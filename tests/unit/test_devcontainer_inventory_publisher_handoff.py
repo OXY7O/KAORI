@@ -97,3 +97,32 @@ def test_unstageable_source_is_reported_before_asking_for_inventory_review(monke
     assert handoff.local_handoff(2, review=review) == 44
     assert len(calls) == 1
     assert 'PUBLISHER_HANDOFF=BLOCKED_PUBLISHER_STAGE_SOURCE' in capsys.readouterr().err
+
+
+def test_pending_material_command_is_only_protected_one_shot(tmp_path):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    target = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    volume = 'kaori-dev-native-portable-state-v1'
+    image, installed_image = 'sha256:'+'b'*64, 'sha256:'+'c'*64
+    cluster = '12345678-1234-4234-8234-123456789abc'
+    key = tmp_path / 'publisher.pem'
+    args = handoff.pending_material_command(
+        target=target, volume=volume, tool_image=image, installed_image=installed_image,
+        installed='d'*40, tooling='e'*40, cluster=cluster, db_version=4, connection=2, key=key,
+    )
+    assert args[:3] == ['run', '--rm', '-i']
+    assert args[args.index('--network')+1] == f'{target}_default'
+    assert args[args.index('--user')+1] == '0:0'
+    assert '--read-only' in args and '--pull' in args and '--privileged' not in args and '-p' not in args
+    mounts = [args[index+1] for index, value in enumerate(args) if value == '--mount']
+    assert len(mounts) == 4
+    assert sum('type=bind' in item for item in mounts) == 1
+    assert f'source={key}' in mounts[-1] and mounts[-1].endswith(',readonly')
+    assert not any('docker.sock' in item or '/workspace/kaori' in item for item in mounts)
+    assert '--stage-editor-pending' in args and '--expected-connection' in args
+    assert image in args and installed_image in args
+    with pytest.raises(ValueError):
+        handoff.pending_material_command(target=target, volume='foreign', tool_image=image,
+                                         installed_image=installed_image, installed='d'*40, tooling='e'*40,
+                                         cluster=cluster, db_version=4, connection=2, key=key)

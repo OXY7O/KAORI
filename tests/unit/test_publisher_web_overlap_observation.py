@@ -82,3 +82,51 @@ def test_redis_readback_requires_exact_acl_and_active_positive_and_negative_chec
     else:
         with pytest.raises(ValueError, match='independently measured'):
             overlap._verify_acl_readback(raw, patterns=patterns, password_sha256=expected)
+
+
+def test_existing_native_budget_preserves_default_and_never_reissues(tmp_path):
+    import hashlib
+    import os
+
+    from redis import Redis
+
+    from scripts.devcontainer.inventory_editor_material import install_existing_authentication_budget
+
+    if os.geteuid() != 0 or os.environ.get('KAORI_QA_PENDING_REDIS') != 'loopback-56379':
+        pytest.skip('isolated test-only Redis and ownership fixture required')
+    redis = Redis(host='127.0.0.1', port=56379, password='fixture-only', decode_responses=True)
+    name = 'kaori_inventory_authentication_budget'
+    assert redis.ping()
+    assert name not in redis.acl_users()
+    original = set(redis.acl_list())
+    root = tmp_path / 'redis'
+    root.mkdir(mode=0o700)
+    os.chown(root, 1000, 1000)
+    acl = root / 'users.acl'
+    default_line = 'user default on #' + hashlib.sha256(b'fixture-only').hexdigest() + ' ~* &* +@all\n'
+    acl.write_text(default_line)
+    acl.chmod(0o600)
+    os.chown(acl, 999, 999)
+    try:
+        material = install_existing_authentication_budget(root, redis=redis, default_password='fixture-only')
+        assert material['schema'] == 'kaori.login_budget.redis_acl.v1'
+        assert material == install_existing_authentication_budget(root, redis=redis, default_password='fixture-only')
+        assert original <= set(redis.acl_list())
+        assert len(set(redis.acl_list())-original) == 1
+        assert acl.read_text().startswith(default_line)
+        assert 'user '+name in acl.read_text()
+        assert acl.stat().st_uid == 999 and acl.stat().st_mode & 0o777 == 0o600
+        scoped = Redis(host='127.0.0.1', port=56379, username=name, password=material['password'],
+                       db=2, decode_responses=True)
+        from redis.exceptions import ResponseError
+        with pytest.raises(ResponseError):
+            scoped.get('unrelated')
+        with pytest.raises(ResponseError):
+            scoped.execute_command('SELECT', 1)
+        with pytest.raises(ResponseError):
+            scoped.acl_list()
+        assert scoped.acl_whoami() == name
+        scoped.close()
+    finally:
+        redis.acl_deluser(name)
+        redis.close()

@@ -614,3 +614,75 @@ def test_pending_dev_activation_starts_only_protected_services_in_order(case, tm
             assert started.exists() and not pending.exists()
             receipt = json.loads(started.read_text())
             assert receipt['publication_authorized'] is receipt['execution_authorized'] is False
+
+
+@pytest.mark.parametrize('case', ['ready', 'missing_budget', 'no_review'])
+def test_pending_material_caller_prepares_only_current_protected_request(case, tmp_path, monkeypatch):
+    import os
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer import inventory_editor_material as material
+    from scripts.devcontainer import inventory_publisher_activation as activation
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('ownership integration fixture requires isolated root')
+    state = tmp_path / TARGET
+    state.mkdir()
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, CLUSTER, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    calls = []
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'c' * 64}
+
+    def read(root, name, mode, **_kwargs):
+        if name == 'inventory-authentication-budget.json':
+            if case == 'missing_budget':
+                raise FileNotFoundError()
+            return json.dumps(budget).encode(), NOW
+        if name == 'postgres-bootstrap.env':
+            return ('POSTGRES_PASSWORD=' + 'p' * 48 + '\nKAORI_RUNTIME_PASSWORD=' + 'r' * 48 + '\n').encode(), NOW
+        raise AssertionError(name)
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_): return None
+        def cursor(self): return self
+        def close(self): pass
+
+    def observe(cursor, *, scope):
+        assert scope == PublisherScope(CLUSTER, 2, 1, 1000, 1201)
+        calls.append('observe')
+        if case == 'no_review':
+            raise ValueError('no current request')
+        return pending
+
+    def writer(*args, **kwargs):
+        calls.append('writer')
+        return {'scope': {'cluster': CLUSTER, 'connection': 2, 'provider_id': 1, 'web_uid': 1000, 'writer_uid': 1201},
+                'enrollment_sha256': 'e'*64}
+
+    def custody(root, **kwargs):
+        assert kwargs['pending'] == pending and kwargs['budget'] == budget
+        calls.append('custody')
+        return {'signer': b'fixture'}, {'startup': b'fixture'}
+
+    def prepare(root, **kwargs):
+        assert kwargs['pending'] == pending and kwargs['owner'] is not None
+        calls.append('install')
+
+    monkeypatch.setattr(activation, 'read_protected', read)
+    monkeypatch.setattr(activation, 'stage_local_material', writer)
+    monkeypatch.setattr(material, 'observe_native_pending_review', observe)
+    monkeypatch.setattr(material, 'prepare_installer_pending_custody', custody)
+    monkeypatch.setattr(material, 'prepare_native_pending_review_installation', prepare)
+    monkeypatch.setattr('psycopg2.connect', lambda **kw: Connection())
+    args = dict(expected_target=TARGET, expected_image=IMAGE, db_version=4, key_mount=tmp_path/'key')
+    if case == 'ready':
+        activation.stage_existing_pending_material(state, state, _verified_activation_input(), **args)
+        assert calls == ['observe', 'writer', 'custody', 'install']
+    else:
+        with pytest.raises((ValueError, OSError)):
+            activation.stage_existing_pending_material(state, state, _verified_activation_input(), **args)
+        assert 'install' not in calls and 'writer' not in calls

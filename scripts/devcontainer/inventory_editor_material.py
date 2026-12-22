@@ -6,10 +6,13 @@ import fcntl
 import json
 import os
 import re
+import secrets
+import shutil
 import stat
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -17,7 +20,7 @@ from time import time
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, load_pem_private_key
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -39,6 +42,7 @@ from scripts.devcontainer.inventory_editor_launch import (
 )
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
+from scripts.devcontainer.inventory_editor_reviewer_tls import _check, prepare_reviewer_tls
 from scripts.server_database_boundary import (
     provision_editor_inventory_receiver,
     provision_native_pending_inventory_roles,
@@ -622,5 +626,224 @@ def prepare_native_pending_review_installation(
         _sync_directory(enrollment_root)
         reservation.unlink()
         _sync_directory(enrollment_root)
+    finally:
+        os.close(fd)
+
+def _private_installer_payload(directory: Path, name: str, *, limit: int = 8192) -> bytes:
+    fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o600)
+            or info.st_nlink != 1 or not 0 < info.st_size <= limit
+        ):
+            raise ValueError('Unqualified private installer custody.')
+        return stream.read(limit + 1)
+
+
+def prepare_installer_pending_custody(
+    enrollment_root: Path, *, project: str, scope: PublisherScope, pending: PendingReviewerRequest,
+    database_version: int, budget: dict,
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Automatically prepare one root-owned reviewer signer and independent TLS.
+
+    These are installer material only. No review approval or provider grant is
+    produced, and mutable workspace code never receives these files.
+    """
+    if (
+        os.geteuid() != 0 or enrollment_root.resolve(strict=True) != enrollment_root
+        or enrollment_root.parent.parent.name != project or enrollment_root.parent.name != 'inventory-publisher'
+        or not re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name)
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
+        or (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id)
+        != (scope.connection, scope.provider_id, scope.cluster)
+        or type(database_version) is not int or not 0 < database_version < 2**31
+        or type(budget) is not dict or set(budget) != {'schema', 'budget_key', 'password'}
+        or budget['schema'] != 'kaori.login_budget.redis_acl.v1'
+        or any(type(budget[k]) is not str or re.fullmatch(r'[a-f0-9]{64}', budget[k]) is None
+               for k in ('budget_key', 'password')) or budget['budget_key'] == budget['password']
+    ):
+        raise ValueError('Unqualified independent pending custody inputs.')
+    binding = {'schema': 'kaori.inventory.editor_reviewer_binding.v1', 'project': project,
+               'cluster': scope.cluster, 'connection': scope.connection, 'reviewer_id': pending.checker_id}
+    expected = {
+        'schema': 'kaori.inventory.editor_pending_custody.v1', 'binding': binding,
+        'request_event_id': pending.request_event_id, 'request_fingerprint': pending.request_fingerprint,
+        'database_version': database_version,
+    }
+    destination = enrollment_root / 'installer-review-custody'
+    fd = os.open(enrollment_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        info = os.fstat(fd)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Pending custody root is not protected.')
+        if not os.path.lexists(destination):
+            with TemporaryDirectory(prefix='.installer-custody-', dir=enrollment_root) as temporary:
+                draft = Path(temporary) / 'custody'
+                _directory(draft, 0, 0, 0o700)
+                key = Ed25519PrivateKey.generate()
+                _write(draft / 'root.key', key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+                       0, 0, 0o600)
+                _write(draft / 'root.pub', key.public_key().public_bytes_raw().hex().encode('ascii') + b'\n',
+                       0, 0, 0o600)
+                _write(draft / 'binding.json', json.dumps(binding, sort_keys=True).encode('ascii'), 0, 0, 0o600)
+                _write(draft / 'custody.json', json.dumps(expected, sort_keys=True).encode('ascii'), 0, 0, 0o600)
+                material = {'schema': 'kaori.inventory.editor_authentication_startup.v1',
+                            'session_key': secrets.token_hex(32), 'budget_key': budget['budget_key'],
+                            'redis_uri': 'redis://kaori_inventory_authentication_budget:'
+                                         + budget['password'] + '@redis:6379/2'}
+                _write(draft / 'authentication.json', json.dumps(
+                    {'version': database_version, 'material': material}, sort_keys=True,
+                ).encode('ascii'), 0, 0, 0o600)
+                prepare_reviewer_tls(draft)
+                _sync_directory(draft)
+                draft.rename(destination)
+                os.fsync(fd)
+        directory = destination.lstat()
+        if (not stat.S_ISDIR(directory.st_mode) or destination.resolve(strict=True) != destination
+                or (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode)) != (0, 0, 0o700)):
+            raise ValueError('Unqualified existing reviewer custody.')
+        if json.loads(_private_installer_payload(destination, 'custody.json'), object_pairs_hook=_unique_object) != expected:
+            raise ValueError('Preserve the original request-bound installer custody.')
+        signer = {name: _private_installer_payload(destination, name) for name in
+                  ('binding.json', 'root.key', 'root.pub')}
+        if json.loads(signer['binding.json'], object_pairs_hook=_unique_object) != binding:
+            raise ValueError('Existing independent signing binding differs.')
+        key = load_pem_private_key(signer['root.key'], password=None)
+        if not isinstance(key, Ed25519PrivateKey) or key.public_key().public_bytes_raw().hex().encode() != signer['root.pub'].strip():
+            raise ValueError('Existing independent signing key differs.')
+        auth = _private_installer_payload(destination, 'authentication.json')
+        envelope = json.loads(auth, object_pairs_hook=_unique_object)
+        value = envelope['material']
+        if (set(envelope) != {'version', 'material'} or envelope['version'] != database_version
+                or set(value) != {'schema', 'session_key', 'budget_key', 'redis_uri'}
+                or value['schema'] != 'kaori.inventory.editor_authentication_startup.v1'
+                or value['budget_key'] != budget['budget_key']
+                or value['redis_uri'] != 'redis://kaori_inventory_authentication_budget:' + budget['password'] + '@redis:6379/2'
+                or re.fullmatch(r'[a-f0-9]{64}', value['session_key']) is None
+                or value['session_key'] in (budget['budget_key'], budget['password'])):
+            raise ValueError('Existing independent Authentication startup differs.')
+        tls = destination / 'reviewer-tls'
+        openssl = shutil.which('openssl')
+        if openssl is None:
+            raise ValueError('Reviewer TLS readback unavailable.')
+        _check(openssl, tls / 'tls.crt', tls / 'tls.key')
+        return signer, {'authentication.json': auth, 'tls.crt': _private_installer_payload(tls, 'tls.crt'),
+                        'tls.key': _private_installer_payload(tls, 'tls.key')}
+    finally:
+        os.close(fd)
+
+def install_existing_authentication_budget(directory: Path, *, redis, default_password: str) -> dict:
+    """Add only the previously reviewed finite Redis login-budget identity.
+
+    The private installer owns the lifecycle locks. Preserve default ACL and
+    existing users, keep a crash reservation, and never rotate an existing role.
+    The running Redis ACL is verified; a changed bind inode is used on a future
+    target-scoped recreation (an old-container restart will fail closed).
+    """
+    from redis.exceptions import ResponseError
+
+    from scripts.devcontainer.inventory_editor_overlap_observation import (
+        _REDIS_COMMANDS,
+        _REDIS_ROLE,
+        _budget_key_patterns,
+        _verify_acl_readback,
+    )
+
+    if os.geteuid() != 0 or directory.resolve(strict=True) != directory:
+        raise ValueError('Protected Redis budget installer required.')
+    final = directory / 'inventory-authentication-budget.json'
+    pending = directory / 'inventory-authentication-budget.pending'
+    acl = directory / 'users.acl'
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (1000, 1000, 0o700):
+            raise ValueError('Redis budget directory is not private.')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if os.path.lexists(pending):
+            raise ValueError('Preserve incomplete Redis budget installation for reconciliation.')
+        with os.fdopen(os.open(acl, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            before_acl = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(before_acl.st_mode) or before_acl.st_nlink != 1
+                    or stat.S_IMODE(before_acl.st_mode) != 0o600 or not 0 < before_acl.st_size <= 32768):
+                raise ValueError('Existing Redis ACL file is not qualified.')
+            original = stream.read(32769)
+        default_hash = sha256(default_password.encode('ascii')).hexdigest()
+        default = redis.acl_getuser('default')
+        if (not default or default['passwords'] != [default_hash] or not redis.ping()
+                or b'user default on #' + default_hash.encode('ascii') not in original):
+            raise ValueError('Existing native Redis identity differs.')
+
+        def qualification(value):
+            patterns, probes = _budget_key_patterns(bytes.fromhex(value['budget_key']))
+            password_hash = sha256(value['password'].encode('ascii')).hexdigest()
+            raw = redis.execute_command('ACL', 'GETUSER', _REDIS_ROLE)
+            if type(raw) is not list or len(raw) != 12 or len(set(raw[::2])) != 6:
+                raise ValueError('Restricted Authentication Redis identity unavailable.')
+            normalized = dict(zip(raw[::2], raw[1::2], strict=True))
+            checks = []
+            for op in (('GET', probes[0]), ('GET', probes[1]), ('SELECT', 2), ('SELECT', 1),
+                       ('GET', 'unrelated'), ('ACL', 'LIST')):
+                try:
+                    checks.append(redis.execute_command('ACL', 'DRYRUN', _REDIS_ROLE, *op))
+                except ResponseError as exc:
+                    checks.append(str(exc))
+            _verify_acl_readback(json.dumps(normalized) + '\n' + '\n'.join(checks),
+                                 patterns=patterns, password_sha256=password_hash)
+            commands = sorted(_REDIS_COMMANDS, key=lambda item: (item != '-@all', item))
+            return ('user ' + _REDIS_ROLE + ' on #' + password_hash + ' ' + ' '.join(sorted(patterns))
+                    + ' ' + ' '.join(commands) + '\n').encode('ascii')
+
+        if os.path.lexists(final):
+            with os.fdopen(os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (1000, 1000, 0o600)
+                        or not 0 < info.st_size <= 4096):
+                    raise ValueError('Existing Redis budget custody is not protected.')
+                value = json.loads(stream.read(4097), object_pairs_hook=_unique_object)
+            if (type(value) is not dict or set(value) != {'schema', 'budget_key', 'password'}
+                    or value['schema'] != 'kaori.login_budget.redis_acl.v1'
+                    or any(type(value[k]) is not str or re.fullmatch(r'[a-f0-9]{64}', value[k]) is None
+                           for k in ('budget_key', 'password'))):
+                raise ValueError('Existing Redis budget custody differs.')
+            if qualification(value) not in original:
+                raise ValueError('Existing Redis ACL file differs from protected budget.')
+            return value
+        if _REDIS_ROLE in redis.acl_users() or b'user ' + _REDIS_ROLE.encode('ascii') + b' ' in original:
+            raise ValueError('Preserve existing Redis role without qualified installer custody.')
+        active = set(redis.acl_list())
+        value = {'schema': 'kaori.login_budget.redis_acl.v1',
+                 'budget_key': secrets.token_hex(32), 'password': secrets.token_hex(32)}
+        _write(pending, json.dumps(value, sort_keys=True).encode('ascii'), 1000, 1000, 0o600)
+        os.fsync(fd)
+        patterns, _ = _budget_key_patterns(bytes.fromhex(value['budget_key']))
+        password_hash = sha256(value['password'].encode('ascii')).hexdigest()
+        commands = sorted(_REDIS_COMMANDS, key=lambda item: (item != '-@all', item))
+        redis.execute_command('ACL', 'SETUSER', _REDIS_ROLE, 'reset', 'on', '#'+password_hash,
+                              *sorted(patterns), *commands)
+        line = qualification(value)
+        if not active <= set(redis.acl_list()) or len(set(redis.acl_list()) - active) != 1:
+            raise ValueError('Existing Redis ACL changed during additive installation.')
+        def file_identity(info):
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                    info.st_uid, info.st_gid, info.st_mode, info.st_nlink)
+        if file_identity(acl.lstat()) != file_identity(before_acl) or acl.read_bytes() != original:
+            raise ValueError('Existing Redis ACL file changed during installation.')
+        with TemporaryDirectory(prefix='.budget-install-', dir=directory) as temp:
+            candidate = Path(temp) / 'users.acl'
+            _write(candidate, original.rstrip(b'\n') + b'\n' + line,
+                   before_acl.st_uid, before_acl.st_gid, 0o600)
+            candidate.replace(acl)
+            os.fsync(fd)
+        if line not in acl.read_bytes():
+            raise ValueError('Restricted Redis ACL file readback failed.')
+        os.link(pending, final, follow_symlinks=False)
+        os.fsync(fd)
+        pending.unlink()
+        os.fsync(fd)
+        return value
     finally:
         os.close(fd)

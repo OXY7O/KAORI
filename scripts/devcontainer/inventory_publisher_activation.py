@@ -7,9 +7,10 @@ import fcntl
 import hmac
 import json
 import os
+import re
 import stat
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -216,6 +217,115 @@ def stage_local_material(
     return plan
 
 
+
+def stage_existing_pending_material(
+    source_state: Path, destination_state: Path, verified: dict, *,
+    expected_target: str, expected_image: str, db_version: int, key_mount: Path,
+    prepare_budget: bool = False,
+) -> None:
+    """Protected installer-owned caller for writer custody and the pending review.
+
+    No review approval, dispatch, or provider mutation is performed here.
+    """
+    import psycopg2
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from scripts.devcontainer.inventory_editor_material import (
+        install_existing_authentication_budget,
+        observe_native_pending_review,
+        prepare_installer_pending_custody,
+        prepare_native_pending_review_installation,
+    )
+
+    if os.geteuid() != 0:
+        raise ValueError('The protected material installer is required.')
+    plan = render_local_activation(verified, expected_target=expected_target, expected_image=expected_image,
+                                   db_version=db_version)
+    scope = PublisherScope(**plan['scope'])
+    budget = None
+    if not prepare_budget:
+        budget_raw, _ = read_protected(source_state / 'redis', 'inventory-authentication-budget.json', 0o600)
+        budget = json.loads(budget_raw)
+        if (
+            type(budget) is not dict or set(budget) != {'schema', 'budget_key', 'password'}
+            or budget['schema'] != 'kaori.login_budget.redis_acl.v1'
+            or any(type(budget[k]) is not str or re.fullmatch(r'[a-f0-9]{64}', budget[k]) is None
+                   for k in ('budget_key', 'password')) or budget['budget_key'] == budget['password']
+        ):
+            raise ValueError('Independent Authentication budget material is not available.')
+    owner_raw, _ = read_protected(source_state / 'postgres-credentials', 'postgres-bootstrap.env', 0o600)
+    fields = [line.split('=', 1) for line in owner_raw.decode('ascii').splitlines()]
+    if (len(fields) != 2 or any(len(pair) != 2 for pair in fields)
+            or set(pair[0] for pair in fields) != {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'}
+            or any(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', pair[1]) is None for pair in fields)
+            or fields[0][1] == fields[1][1]):
+        raise ValueError('Exact private native database bootstrap material is required.')
+    password = dict(fields)['POSTGRES_PASSWORD']
+    try:
+        with closing(psycopg2.connect(
+            host='db', port=5432, dbname='kaori', user='postgres', password=password,
+            sslmode='verify-full', sslrootcert=str(source_state / 'ca' / 'ca.crt'), connect_timeout=5,
+        )) as owner:
+            del password
+            # Resolve current request from the independently connected DB before
+            # preparing any writer bundle, signer, or role.
+            with owner, owner.cursor() as cursor:
+                pending = observe_native_pending_review(cursor, scope=scope)
+            staged = stage_local_material(source_state, destination_state, verified,
+                                          expected_target=expected_target, expected_image=expected_image,
+                                          db_version=db_version, key_mount=key_mount)
+            if staged['scope'] != plan['scope'] or staged['enrollment_sha256'] != plan['enrollment_sha256']:
+                raise ValueError('Staged material does not match verified enrollment.')
+            enrollment_root = destination_state / 'inventory-publisher' / plan['enrollment_sha256']
+            if prepare_budget:
+                from redis import Redis
+                from redis.exceptions import RedisError
+
+                redis_raw, _ = read_protected(source_state / 'redis', 'redis.env', 0o600)
+                match = re.fullmatch(rb'REDIS_PASSWORD=([A-Za-z0-9_-]{32,256})\n', redis_raw)
+                if match is None:
+                    raise ValueError('Exact private Redis administration material unavailable.')
+                default_password = match.group(1).decode('ascii')
+                try:
+                    with closing(Redis(host='redis', port=6379, password=default_password,
+                                       decode_responses=True, socket_connect_timeout=5, socket_timeout=5)) as client:
+                        budget = install_existing_authentication_budget(
+                            destination_state / 'redis', redis=client, default_password=default_password,
+                        )
+                except RedisError:
+                    raise ValueError('Restricted Redis budget setup failed; preserve exact target.') from None
+            if budget is None:
+                raise ValueError('Protected Authentication budget unavailable.')
+            signer, startup = prepare_installer_pending_custody(
+                enrollment_root, project=expected_target, scope=scope, pending=pending,
+                database_version=db_version, budget=budget,
+            )
+            prepare_native_pending_review_installation(
+                enrollment_root, owner=owner, project=expected_target, scope=scope, pending=pending,
+                database_version=db_version, authentication_startup=startup, signer_custody=signer,
+            )
+    except psycopg2.Error:
+        raise ValueError('Protected pending database material could not be installed; preserve target.') from None
+
+
+def _open_global_lifecycle_lock():
+    """Read-only mount of the existing global lock, never create a new lock."""
+    path = Path('/kaori-global.lock')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stream = os.fdopen(fd, 'rb')
+    try:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 1000 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY):
+            raise ValueError('Existing global lifecycle lock is not qualified.')
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
 def _open_lifecycle_lock(state: Path):
     """Share the installer lock; never create an alternate lock or target."""
     _require_directory(state, 1000, 0o700)
@@ -238,11 +348,21 @@ def main() -> int:
     for name in ('target', 'source', 'tooling', 'image', 'cluster'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--plan-db-version', type=int)
-    parser.add_argument('--stage-material', action='store_true')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--stage-material', action='store_true')
+    action.add_argument('--stage-editor-pending', action='store_true')
+    parser.add_argument('--expected-connection', type=int)
+    parser.add_argument('--prepare-authentication-budget', action='store_true')
     args = parser.parse_args()
     db_version = vars(args).pop('plan_db_version')
     stage_material = vars(args).pop('stage_material')
-    if os.getuid() != (0 if stage_material else 1000) or (stage_material and db_version is None):
+    stage_editor = vars(args).pop('stage_editor_pending')
+    expected_connection = vars(args).pop('expected_connection')
+    prepare_budget = vars(args).pop('prepare_authentication_budget')
+    mutating = stage_material or stage_editor
+    if (os.getuid() != (0 if mutating else 1000) or (mutating and db_version is None)
+            or (stage_editor and (type(expected_connection) is not int or expected_connection <= 0))
+            or (not stage_editor and (expected_connection is not None or prepare_budget))):
         raise SystemExit('Local activation preflight requires the designated private installer identity.')
     state = Path('/kaori-state') / args.target
     try:
@@ -252,8 +372,19 @@ def main() -> int:
         if not 0 < len(pem) <= 1024 or not pem.startswith(b'-----BEGIN PUBLIC KEY-----\n'):
             raise ValueError('Public key unavailable.')
         destination = Path('/kaori-publisher-target')
-        with _open_lifecycle_lock(destination) if stage_material else nullcontext():
+        with (_open_global_lifecycle_lock() if stage_editor else nullcontext()), \
+                (_open_lifecycle_lock(destination) if mutating else nullcontext()):
             result = activation_inputs(state, **vars(args), public_pem=pem.decode('ascii'), now=datetime.now(UTC))
+            if stage_editor:
+                if result['scope']['connection'] != expected_connection:
+                    raise ValueError('Protected installer connection differs from verified enrollment.')
+                stage_existing_pending_material(
+                    state, destination, result, expected_target=args.target,
+                    expected_image=args.image, db_version=db_version,
+                    key_mount=Path('/run/kaori/publisher-input/publisher.pem'), prepare_budget=prepare_budget,
+                )
+                print('PENDING_EDITOR_MATERIAL_STAGED=PASS; no review or publication authorized.')
+                return 0
             if stage_material:
                 stage_local_material(
                     state, destination, result, expected_target=args.target,
@@ -267,7 +398,7 @@ def main() -> int:
                     result, expected_target=args.target, expected_image=args.image, db_version=db_version,
                 )
     except (ValueError, OSError):
-        print('PUBLISHER_MATERIAL_NOT_STAGED' if stage_material else
+        print('PUBLISHER_MATERIAL_NOT_STAGED' if mutating else
               'PUBLISHER_ACTIVATION_PREFLIGHT=NO_MATCHING_COMPLETED_ENROLLMENT', file=sys.stderr)
         return 42
     print(json.dumps(result, sort_keys=True, separators=(',', ':')))

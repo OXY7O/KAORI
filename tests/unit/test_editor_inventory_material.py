@@ -370,3 +370,37 @@ def test_native_pending_install_receipt_waits_for_roles_and_exact_request(case, 
         assert reservation.is_file() and not verified.exists()
         with pytest.raises(ValueError, match='Preserve'):
             material.prepare_native_pending_review_installation(root, **args)
+
+
+def test_installer_owned_pending_custody_is_stable_and_not_a_review_grant(tmp_path):
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'c' * 64}
+    signer, startup = material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=pending, database_version=4, budget=budget,
+    )
+    assert set(signer) == {'binding.json', 'root.key', 'root.pub'}
+    assert set(startup) == {'authentication.json', 'tls.crt', 'tls.key'}
+    auth = json.loads(startup['authentication.json'])
+    assert auth['version'] == 4
+    assert auth['material']['budget_key'] == budget['budget_key']
+    assert auth['material']['session_key'] != budget['budget_key']
+    assert material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=pending, database_version=4, budget=budget,
+    ) == (signer, startup)
+    wrong_checker = PendingReviewerRequest(pending.intent, 10, 12, 42, 'b' * 64)
+    with pytest.raises(ValueError):
+        material.prepare_installer_pending_custody(root, project=project, scope=scope,
+                                                   pending=wrong_checker, database_version=4, budget=budget)
+    assert not (root / 'editor-pending-review').exists()
