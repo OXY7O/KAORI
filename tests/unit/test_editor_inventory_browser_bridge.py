@@ -88,3 +88,40 @@ def test_browser_and_reviewer_copies_across_stdio_preserve_request_half_close():
         assert browser.recv(32) == b'acknowledged'
         bridge_task.result(timeout=3)
         service_task.result(timeout=3)
+
+
+
+def test_pending_authentication_bridge_qualifies_only_exact_runtime():
+    from scripts.devcontainer.inventory_editor_browser_bridge import _AUTH_MOUNTS, qualify_reviewer_endpoint
+
+    project = 'kaori-dev-fresh-vscode-' + '1' * 16
+    image, container = 'sha256:' + '2' * 64, '3' * 64
+    runtime = {
+        'NetworkMode': f'{project}_default', 'PublishAllPorts': False, 'CapDrop': ['ALL'],
+        'SecurityOpt': ['no-new-privileges:true'], 'Privileged': False, 'ReadonlyRootfs': True,
+    }
+    record = {
+        'Id': container, 'Image': image, 'State': {'Running': True}, 'HostConfig': runtime,
+        'Config': {
+            'User': '1203:1203',
+            'Entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch',
+                           'pending-authentication'],
+            'Labels': {'com.docker.compose.project': project,
+                       'com.docker.compose.service': 'editor-inventory-pending-authentication'},
+        },
+        'Mounts': [{'Type': 'volume', 'RW': False, 'Destination': path} for path in _AUTH_MOUNTS],
+    }
+    assert qualify_reviewer_endpoint([record], project=project, image=image, pending_authentication=True) == container
+    for change in ({'NetworkMode': 'host'}, {'PublishAllPorts': True}, {'CapAdd': ['CHOWN']}, {'SecurityOpt': []}):
+        with pytest.raises(ValueError):
+            qualify_reviewer_endpoint(
+                [{**record, 'HostConfig': {**runtime, **change}}],
+                project=project, image=image, pending_authentication=True,
+            )
+    with pytest.raises(ValueError):
+        qualify_reviewer_endpoint(
+            [{**record, 'Mounts': [*record['Mounts'], {'Type': 'volume', 'RW': False, 'Destination': '/unexpected'}]}],
+            project=project, image=image, pending_authentication=True,
+        )
+    with pytest.raises(ValueError):
+        qualify_reviewer_endpoint([record], project=project, image=image)

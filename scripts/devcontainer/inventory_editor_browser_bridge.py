@@ -12,9 +12,15 @@ from time import monotonic
 from scripts.devcontainer.inventory_editor_browser_pipe import REVIEW_PORT, copy_tls
 
 _SERVICE = 'editor-inventory-reviewer'
+_AUTH_MOUNTS = {
+    '/run/kaori/inventory-publication-authority', '/run/kaori/postgres-ca.crt',
+    '/run/kaori/editor-inventory-review', '/run/kaori/editor-inventory-decision',
+    '/run/kaori/inventory-authentication/postgresql-runtime.json',
+    '/run/kaori/inventory-authentication/startup',
+}
 
 
-def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str) -> str:
+def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str, pending_authentication: bool = False) -> str:
     """Identify only the separately launched, immutable reviewer container."""
     if not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise ValueError('Unqualified reviewer bridge deployment.')
@@ -24,18 +30,24 @@ def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str) -> 
     config, state, runtime = (record.get(name) for name in ('Config', 'State', 'HostConfig'))
     if not all(type(part) is dict for part in (config, state, runtime)):
         raise ValueError('Unqualified reviewer container inspection.')
+    if type(pending_authentication) is not bool:
+        raise ValueError('Unqualified reviewer bridge target.')
+    service, uid, role = (
+        ('editor-inventory-pending-authentication', '1203:1203', 'pending-authentication')
+        if pending_authentication else (_SERVICE, '1202:1202', 'reviewer')
+    )
     labels = config.get('Labels')
     cid = record.get('Id')
     if (
         type(labels) is not dict
         or labels.get('com.docker.compose.project') != project
-        or labels.get('com.docker.compose.service') != _SERVICE
+        or labels.get('com.docker.compose.service') != service
         or type(cid) is not str or re.fullmatch(r'[a-f0-9]{64}', cid) is None
         or record.get('Image') != image
         or state.get('Running') is not True
-        or config.get('User') != '1202:1202'
+        or config.get('User') != uid
         or config.get('Entrypoint')
-        != ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', 'reviewer']
+        != ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', role]
         or runtime.get('Privileged') is not False
         or runtime.get('ReadonlyRootfs') is not True
         or runtime.get('PortBindings')
@@ -50,6 +62,19 @@ def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str) -> 
         )
     ):
         raise ValueError('Reviewer bridge will not connect to an unqualified runtime.')
+    if pending_authentication:
+        volumes = [m.get('Destination') for m in record['Mounts'] if m['Type'] == 'volume']
+        if (
+            len(volumes) != len(_AUTH_MOUNTS) or set(volumes) != _AUTH_MOUNTS
+            or runtime.get('NetworkMode') != f'{project}_default'
+            or runtime.get('PublishAllPorts') is not False
+            or runtime.get('CapAdd')
+            or set(runtime.get('CapDrop') or ()) != {'ALL'}
+            or not set(runtime.get('SecurityOpt') or ()).intersection(
+                {'no-new-privileges', 'no-new-privileges:true'}
+            )
+        ):
+            raise ValueError('Pending Authentication bridge runtime is not qualified.')
     return cid
 
 
@@ -60,6 +85,7 @@ def bridge_reviewer(
     project: str,
     image: str,
     stop_requested: Callable[[], bool],
+    pending_authentication: bool = False,
 ) -> None:
     """Serve a short private window; use an exact container ID and no Docker-published port."""
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', context) or not re.fullmatch(r'[a-f0-9]{64}', container_id):
@@ -71,10 +97,15 @@ def bridge_reviewer(
             [*docker, 'inspect', '--type', 'container', container_id],
             capture_output=True, text=True, timeout=5, check=True,
         )
-        if qualify_reviewer_endpoint(json.loads(observation.stdout), project=project, image=image) != container_id:
+        qualified = qualify_reviewer_endpoint(
+            json.loads(observation.stdout), project=project, image=image,
+            pending_authentication=pending_authentication,
+        )
+        if qualified != container_id:
             raise ValueError('Reviewer container changed.')
 
     verify()
+    uid = '1203:1203' if pending_authentication else '1202:1202'
     deadline = monotonic() + 300
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as browser:
         browser.bind(('127.0.0.1', REVIEW_PORT))
@@ -88,8 +119,9 @@ def bridge_reviewer(
             with incoming:
                 verify()
                 with subprocess.Popen(
-                    [*docker, 'exec', '-i', '--user', '1202:1202', container_id, 'python', '-B', '-m',
-                     'scripts.devcontainer.inventory_editor_browser_pipe'],
+                    [*docker, 'exec', '-i', '--user', uid, container_id, 'python', '-B', '-m',
+                     'scripts.devcontainer.inventory_editor_browser_pipe',
+                     *(['pending-authentication'] if pending_authentication else [])],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 ) as pipe:
                     assert pipe.stdin is not None and pipe.stdout is not None
