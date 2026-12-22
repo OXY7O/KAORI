@@ -164,7 +164,10 @@ def test_installer_custody_is_durable_before_commit_and_never_reissues(case, tmp
         'invalid_role': [],
     }[case]
 
-@pytest.mark.parametrize('case', ['valid', 'wrong_scope', 'wrong_db', 'exists', 'write_failure'])
+@pytest.mark.parametrize('case', [
+    'auth_valid', 'auth_wrong_version', 'auth_wrong_role', 'auth_readback_drift',
+    'valid', 'wrong_scope', 'wrong_db', 'exists', 'write_failure',
+])
 def test_pending_installer_material(case, tmp_path, monkeypatch):
     from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
@@ -186,6 +189,26 @@ def test_pending_installer_material(case, tmp_path, monkeypatch):
         'DATABASE_URL': f'postgresql://{role}:fixture-only@db/kaori'
                         '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
     }}).encode()
+    auth_envelope = None
+    if case.startswith('auth_'):
+        auth_role = 'kaori_runtime' if case == 'auth_wrong_role' else 'kaori_inventory_authentication'
+        auth_envelope = json.dumps({
+            'version': 5 if case == 'auth_wrong_version' else 4,
+            'material': {
+                'schema': 'kaori.inventory.editor_authentication_database.v1',
+                'DATABASE_URL': f'postgresql://{auth_role}:fixture-only@db:5432/kaori'
+                                '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+            },
+        }).encode()
+    if case == 'auth_readback_drift':
+        real_write = material._write
+
+        def write_with_drift(path, data, uid, gid, mode):
+            if path.name == 'authentication-postgresql-runtime.json':
+                data += b' '
+            return real_write(path, data, uid, gid, mode)
+
+        monkeypatch.setattr(material, '_write', write_with_drift)
     dest = root / 'editor-pending-review'
     if case == 'exists':
         dest.mkdir()
@@ -197,9 +220,9 @@ def test_pending_installer_material(case, tmp_path, monkeypatch):
 
     def stage():
         material.stage_pending_review_material(root, project=project, scope=scope, pending=pending,
-                                               database_version=4, reviewer_db=envelope)
+                                               database_version=4, reviewer_db=envelope, authentication_db=auth_envelope)
 
-    if case != 'valid':
+    if case not in ('valid', 'auth_valid'):
         with pytest.raises(OSError if case == 'write_failure' else ValueError):
             stage()
         assert sorted(p.name for p in root.iterdir()) == (['editor-pending-review'] if case == 'exists' else [])
@@ -212,10 +235,14 @@ def test_pending_installer_material(case, tmp_path, monkeypatch):
         'reviewer-postgresql-runtime.json': (1202, 1202, 0o600),
         'decision-channel': (1202, 1203, 0o2710),
     }
+    if case == 'auth_valid':
+        expectations['authentication-postgresql-runtime.json'] = (1203, 1203, 0o600)
+        assert (dest / 'authentication-postgresql-runtime.json').read_bytes() == auth_envelope
     for name, expected in expectations.items():
         info = (dest / name).stat()
         assert (info.st_uid, info.st_gid, info.st_mode & 0o7777) == expected
-    assert sorted(p.name for p in dest.iterdir()) == ['config', 'decision-channel', 'reviewer-postgresql-runtime.json']
+    top_level = {name.split('/', 1)[0] for name in expectations}
+    assert {p.name for p in dest.iterdir()} == top_level
     monkeypatch.setattr(launch, 'CONFIG', dest / 'config')
     monkeypatch.setattr(launch, 'publisher_scope', lambda: scope)
     monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', project)

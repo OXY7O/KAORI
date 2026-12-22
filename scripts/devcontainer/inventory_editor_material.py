@@ -28,6 +28,7 @@ from scripts.devcontainer.inventory_editor_launch import (
     AUTHENTICATION_UID,
     REVIEWER_GID,
     REVIEWER_UID,
+    qualify_pending_authentication_database_material,
     qualify_receiver_database_material,
     receiver_request_scope,
     verify_receiver_privileges,
@@ -173,6 +174,7 @@ def stage_pending_review_material(
     pending: PendingReviewerRequest,
     database_version: int,
     reviewer_db: bytes,
+    authentication_db: bytes | None = None,
     receiver_db: bytes | None = None,
     signer_custody: Mapping[str, bytes] | None = None,
 ) -> None:
@@ -208,6 +210,20 @@ def stage_pending_review_material(
         qualify_reviewer_database_material(envelope['material'])
     except (ValueError, UnicodeError):
         raise ValueError('Pending reviewer database material is not qualified.') from None
+    if authentication_db is not None:
+        try:
+            if type(authentication_db) is not bytes or not 0 < len(authentication_db) <= 32768:
+                raise ValueError()
+            authentication_envelope = json.loads(authentication_db, object_pairs_hook=_unique_object)
+            if (
+                type(authentication_envelope) is not dict or set(authentication_envelope) != {'version', 'material'}
+                or type(authentication_envelope['version']) is not int
+                or authentication_envelope['version'] != database_version
+            ):
+                raise ValueError()
+            qualify_pending_authentication_database_material(authentication_envelope['material'])
+        except (ValueError, UnicodeError):
+            raise ValueError('Pending Authentication database material is not qualified.') from None
     if (receiver_db is None) != (signer_custody is None):
         raise ValueError('Pending publication requires both receiver material and independent signer custody.')
     pin = None
@@ -264,6 +280,16 @@ def stage_pending_review_material(
             _directory(stage / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
             _write(stage / 'config' / 'pending.json', config, 0, 0, 0o444)
             _write(stage / 'reviewer-postgresql-runtime.json', reviewer_db, REVIEWER_UID, REVIEWER_GID, 0o600)
+            if authentication_db is not None:
+                auth_file = stage / 'authentication-postgresql-runtime.json'
+                _write(auth_file, authentication_db, AUTHENTICATION_UID, AUTHENTICATION_UID, 0o600)
+                info = auth_file.lstat()
+                if (
+                    not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                    or (info.st_uid, info.st_gid) != (AUTHENTICATION_UID, AUTHENTICATION_UID)
+                    or auth_file.read_bytes() != authentication_db
+                ):
+                    raise ValueError('Pending Authentication database staging did not qualify.')
             if receiver_db is not None and signer_custody is not None and pin is not None:
                 _directory(stage / 'grant-channel', 0, REVIEWER_GID, 0o710)
                 _directory(stage / 'signer', REVIEWER_UID, REVIEWER_GID, 0o700)

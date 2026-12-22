@@ -53,6 +53,7 @@ CUSTODY = Path('/run/kaori/editor-inventory-custody')
 REVIEWER_UID = 1202
 REVIEWER_GID = 1202
 AUTHENTICATION_UID = 1203
+AUTHENTICATION_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/postgresql-runtime.json'
 DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
 PENDING_SIGNER_CUSTODY = Path('/run/kaori/editor-pending-signer')
 PENDING_GRANT_SOCKET = Path('/run/kaori/editor-pending-grant/grant.sock')
@@ -299,6 +300,90 @@ def read_pending_decision() -> PendingReviewerRequest:
                                  str(pod), str(service)),
         record['maker_id'], record['checker_id'], record['request_event_id'], record['request_fingerprint'],
     )
+
+
+def qualify_pending_authentication_database_material(payload: object) -> URL:
+    """Match the dedicated installer envelope and exact bundled verified-TLS target."""
+    error = 'Pending Authentication database material is unqualified.'
+    if (
+        type(payload) is not dict
+        or set(payload) != {'schema', 'DATABASE_URL'}
+        or payload['schema'] != 'kaori.inventory.editor_authentication_database.v1'
+        or type(payload['DATABASE_URL']) is not str
+    ):
+        raise ValueError(error)
+    try:
+        url = make_url(payload['DATABASE_URL'])
+        if (
+            url.drivername != 'postgresql' or url.username != 'kaori_inventory_authentication'
+            or not url.password or url.host != 'db' or url.port != 5432 or url.database != 'kaori'
+            or dict(url.query) != {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
+        ):
+            raise ValueError()
+        return url
+    except Exception:
+        raise ValueError(error) from None
+
+
+def read_pending_authentication_database_url() -> URL:
+    """Read only the protected installer material; never select another DB role."""
+    if (
+        (os.geteuid(), os.getegid()) != (AUTHENTICATION_UID, AUTHENTICATION_UID)
+        or os.getenv('APP_ENV') != 'development'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or os.getenv('DATABASE_MATERIAL_FILE') != AUTHENTICATION_DATABASE_MATERIAL
+        or any(name in os.environ for name in (
+            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD',
+        ))
+    ):
+        raise ValueError('Pending Authentication requires a protected Development database context.')
+    material = read_protected_material(
+        AUTHENTICATION_DATABASE_MATERIAL, version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+    )
+    return qualify_pending_authentication_database_material(material)
+
+
+def create_pending_authentication_database_app() -> Flask:
+    """Build only the scoped database context, without exposing an HTTP service."""
+    uri = read_pending_authentication_database_url()
+    app = Flask(__name__, static_folder=None)
+    app.config.update(
+        APP_ENV='development', SQLALCHEMY_DATABASE_URI=uri, SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={'pool_pre_ping': True, 'connect_args': {'connect_timeout': 5}},
+    )
+    db.init_app(app)
+    try:
+        with app.app_context(), db.engine.connect() as connection:
+            eligible = connection.scalar(text("""
+                SELECT current_user = 'kaori_inventory_authentication'
+                    AND session_user = current_user
+                    AND current_database() = 'kaori'
+                    AND NOT pg_is_in_recovery()
+                    AND r.rolcanlogin
+                    AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                             OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+                    AND d.datdba <> r.oid
+                    AND NOT EXISTS (SELECT 1 FROM pg_auth_members AS m WHERE m.member = r.oid)
+                    AND EXISTS (SELECT 1 FROM pg_stat_ssl AS s WHERE s.pid = pg_backend_pid() AND s.ssl)
+                    AND current_setting('search_path') = 'pg_catalog, kaori_pending_inventory_auth, pg_temp'
+                    AND has_schema_privilege(r.oid, 'kaori_pending_inventory_auth', 'USAGE')
+                    AND NOT has_schema_privilege(r.oid, 'kaori_pending_inventory_auth', 'CREATE')
+                    AND NOT has_schema_privilege(r.oid, 'public', 'CREATE')
+                    AND EXISTS (
+                        SELECT 1 FROM pg_class AS c JOIN pg_namespace AS n ON c.relnamespace = n.oid
+                        WHERE n.nspname = 'public' AND c.relname = 'audit_events'
+                            AND NOT has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE')
+                            AND NOT has_table_privilege(r.oid, c.oid, 'DELETE, TRUNCATE')
+                    )
+                FROM pg_roles AS r JOIN pg_database AS d ON d.datname = current_database()
+                WHERE r.rolname = current_user
+            """))
+    except SQLAlchemyError:
+        raise ValueError('Pending Authentication database privileges could not be verified.') from None
+    if eligible is not True:
+        raise ValueError('Pending Authentication database privileges are not permitted.')
+    return app
 
 
 def create_pending_authentication_surface(*, database_app: Flask, session_key: bytes) -> Flask:

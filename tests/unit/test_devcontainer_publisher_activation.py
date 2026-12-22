@@ -463,6 +463,25 @@ def test_pending_decision_compose_projects_only_distinct_reviewer_material():
         )
 
 
+def test_pending_authentication_mount_is_bound_and_read_only():
+    from scripts.devcontainer.portable_docker import plan_pending_inventory_authentication_database_mount
+
+    result = plan_pending_inventory_authentication_database_mount(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    assert set(result) == {'type', 'source', 'read_only', 'target', 'volume'}
+    assert result['type'] == 'volume' and result['read_only'] is True
+    assert result['target'] == '/run/kaori/inventory-authentication/postgresql-runtime.json'
+    assert result['volume']['nocopy'] is True
+    assert result['volume']['subpath'].endswith(
+        '/editor-pending-review/authentication-postgresql-runtime.json'
+    )
+    with pytest.raises(ValueError, match='qualified enrollment'):
+        plan_pending_inventory_authentication_database_mount(
+            _verified_activation_input(), expected_target=TARGET, expected_image='sha256:' + 'c' * 64, db_version=4,
+        )
+
+
 def test_pending_publication_compose_has_one_writable_inbox_and_no_editor_mount():
     from scripts.devcontainer.portable_docker import plan_pending_inventory_publication
 

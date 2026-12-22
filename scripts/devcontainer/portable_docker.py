@@ -911,6 +911,24 @@ def plan_pending_inventory_reviewer(
     }
 
 
+def plan_pending_inventory_authentication_database_mount(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Describe only the pending Authentication database mount; no service or ingress."""
+    plan = render_local_activation(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    subpath = (
+        f"inventory-publisher/{plan['enrollment_sha256']}/"
+        'editor-pending-review/authentication-postgresql-runtime.json'
+    )
+    return {
+        'type': 'volume', 'source': VOLUME_KEY, 'read_only': True,
+        'target': '/run/kaori/inventory-authentication/postgresql-runtime.json',
+        'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, subpath)},
+    }
+
+
 def plan_pending_inventory_publication(
     verified: dict, *, expected_target: str, expected_image: str, db_version: int,
 ) -> dict:
