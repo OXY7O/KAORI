@@ -196,7 +196,7 @@ def operator_args(
     *, workspace_image: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -211,7 +211,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -220,7 +220,7 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'prepare-transition-checkpoint'}:
         args.extend(['--interactive', '--tty'])
     elif action in {'publisher-stage', 'publisher-web-stage-decision'}:
         args.append('--interactive')
@@ -623,6 +623,17 @@ if __name__ == '__main__':
             operator = prepare_operator(context, sha)
             action = 'publisher-activate' if apply else 'publisher-activate-plan'
             raise SystemExit(docker(context, operator_args(socket_source, identity, operator, action)).returncode)
+        if sys.argv[1:] == ['--prepare-native-transition-checkpoint']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm first transition checkpoint in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'prepare-transition-checkpoint')
+            raise SystemExit(docker(context, args).returncode)
         if sys.argv[1:] == ['--refresh-automation-worker']:
             context, socket_source, identity, sha = preflight(worker_refresh=True)
             existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',

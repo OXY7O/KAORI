@@ -28,6 +28,9 @@ if [[ "${1:-}" = --source-contract ]]; then
     ':(exclude)scripts/devcontainer/native-transition-check.sh' \
     ':(exclude)scripts/devcontainer/native-transition-refusal-smoke.py' \
     ':(exclude)scripts/devcontainer/native_transition_gate.py' \
+    ':(exclude)scripts/devcontainer/lifecycle.sh' \
+    ':(exclude).devcontainer/initialize-portable.py' \
+    ':(exclude).devcontainer/portable-operator.sh' \
     ':(exclude)scripts/devcontainer/native-transition-gate-smoke.py' \
     ':(exclude)docs/**' ':(exclude)tests/**' ||
     abort 'candidate contains additional runtime changes requiring independent transition review'

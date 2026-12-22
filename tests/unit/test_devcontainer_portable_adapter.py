@@ -1397,3 +1397,17 @@ def test_host_issuer_publication_stops_before_signing_without_approved_evidence(
             publish('2')
         assert not signed_calls
         assert len(docker_calls) == 1
+
+
+def test_first_transition_checkpoint_uses_private_bound_operator():
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
+    )
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-3:] == [PROJECT, 'a' * 64, 'prepare-transition-checkpoint']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
+            workspace_image='sha256:' + 'a' * 64,
+        )

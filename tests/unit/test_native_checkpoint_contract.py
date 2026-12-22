@@ -1,7 +1,10 @@
 """Native paired checkpoint and retirement of pre-release ENV recovery."""
 
+import shlex
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -301,3 +304,72 @@ def test_recovered_start_keeps_original_and_publisher_offline(tmp_path):
         assert action.index('verify_recovered_publication_boundary') < action.index('verify_registration' if name == 'web|editor' else 'verify_peer_inactive')
     compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
     assert 'inventory-publisher.compose.yml' not in compose
+
+
+def test_first_portable_checkpoint_captures_only_after_installed_boundary_and_confirmation():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-prepare-transition-checkpoint)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'require_installed' in action
+    assert 'require_clean' in action
+    assert '--source-contract' in action
+    assert 'latest-checkpoint' in action
+    assert 'require_checkpoint_publisher_inactive' in action
+    assert 'verify_installed_transition_schema' in action
+    assert action.index('verify_installed_transition_schema') < action.index('confirm ')
+    assert action.index('confirm ') < action.index('stop_writers')
+    assert action.index('qualify_native_checkpoint_material') < action.index('stop_writers')
+    assert action.index('stop_writers') < action.index('\n    checkpoint\n')
+    assert 'upgrade-pending' not in action
+    assert 'init_db' not in action
+    assert 'installed-source' not in action
+
+
+@pytest.mark.parametrize(
+    ('prior', 'schema_failure', 'expected_status', 'expected_steps'),
+    [
+        (False, False, 0, ['source', 'publisher', 'schema', 'storage', 'registration',
+                           'confirm', 'material', 'drain', 'checkpoint']),
+        (True, False, 19, []),
+        (False, True, 19, ['source', 'publisher', 'schema']),
+    ],
+)
+def test_portable_first_checkpoint_runs_existing_order_and_refuses_drift(
+    tmp_path, prior, schema_failure, expected_status, expected_steps,
+):
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-prepare-transition-checkpoint)\n', 1)[1].split('\n    ;;', 1)[0]
+    state = tmp_path / 'state'
+    state.mkdir()
+    (state / 'install-mode').write_text('native\n')
+    if prior:
+        (state / 'latest-checkpoint').write_text('existing\n')
+    events = tmp_path / 'events'
+    fixture = tmp_path / 'checkpoint.sh'
+    fixture.write_text(
+        'set -euo pipefail\n'
+        f'state={shlex.quote(str(state))}\n'
+        f'events={shlex.quote(str(events))}\n'
+        f'schema_failure={int(schema_failure)}\n'
+        'project=kaori-dev-fresh-vscode-aaaaaaaaaaaaaaaa\n'
+        'KAORI_PORTABLE_PROJECT=$project\nroot=/source\n'
+        'installed_sha=old\nsource_sha=new\n'
+        'abort() { exit 19; }\n'
+        'record() { printf "%s\\n" "$1" >> "$events"; }\n'
+        'require_installed() { :; }\nrequire_clean() { :; }\n'
+        'bash() { record source; }\n'
+        'require_checkpoint_publisher_inactive() { record publisher; }\n'
+        'verify_installed_transition_schema() { record schema; [[ "$schema_failure" = 0 ]] || abort; }\n'
+        'verify_storage() { record storage; }\n'
+        'verify_registration() { record registration; }\n'
+        'confirm() { record confirm; }\n'
+        'qualify_native_checkpoint_material() { record material; }\n'
+        'stop_writers() { record drain; }\n'
+        'checkpoint() { record checkpoint; }\n'
+        + action + '\n',
+    )
+    result = subprocess.run(
+        ['script', '-q', '-e', '-c', f'bash {shlex.quote(str(fixture))}', '/dev/null'],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    assert (events.read_text().splitlines() if events.exists() else []) == expected_steps
