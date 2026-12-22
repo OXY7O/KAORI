@@ -130,3 +130,68 @@ def test_existing_native_budget_preserves_default_and_never_reissues(tmp_path):
     finally:
         redis.acl_deluser(name)
         redis.close()
+
+
+@pytest.mark.parametrize('case', ['success', 'drift', 'operation_failure', 'prepaused', 'foreign_listener'])
+def test_exclusive_editor_window_pauses_only_exact_workspace_and_restores(case):
+    import json
+
+    project = 'kaori-dev-fresh-vscode-' + 'a'*16
+    image = 'sha256:'+'b'*64
+    cid = 'c'*64
+    clock = 0
+    paused = case == 'prepaused'
+    operations = []
+
+    def record():
+        return {'Id': cid, 'Image': image, 'RestartCount': 0,
+                'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+                'State': {'Running': True, 'Paused': paused, 'Restarting': False,
+                          'StartedAt': '2026-12-22T10:00:00Z', 'Pid': 123},
+                'HostConfig': {'Privileged': False, 'NetworkMode': project+'_default', 'PortBindings': {},
+                               'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]}}
+
+    def docker(*args):
+        nonlocal paused
+        if args[0]=='ps':
+            return cid+'\n'+('d'*64+'\n' if case=='foreign_listener' or case=='drift' and clock>30 else '')
+        if args[0]=='inspect':
+            rows=[record()]
+            if 'd'*64 in args:
+                rows.append({'Id':'d'*64, 'HostConfig': {'PortBindings': {'5000/tcp':[{'HostPort':'5443'}]}}})
+            return json.dumps(rows)
+        if args[0]=='pause':
+            assert args[1]==cid
+            paused=True
+            operations.append('pause')
+        elif args[0]=='unpause':
+            assert args[1]==cid
+            paused=False
+            operations.append('unpause')
+        return cid
+
+    def wait(seconds):
+        nonlocal clock
+        clock+=seconds
+
+    def work(evidence, guard):
+        assert paused and evidence['workspace_id']==cid and evidence['web_exclusion_verified']
+        assert evidence['finished_at']-evidence['started_at']==60
+        guard()
+        operations.append('checker')
+        if case=='operation_failure':
+            raise RuntimeError('fixture failure')
+        return 'approved-fixture'
+
+    args = dict(project=project, image=image, docker=docker, work=work,
+                inspect_redis=lambda *_: ('redis','unchanged'), clock=lambda:clock, wall=lambda:1000+clock, wait=wait)
+    if case=='success':
+        assert overlap.run_exclusive_editor_window(**args)=='approved-fixture'
+        assert operations==['pause','checker','unpause'] and not paused
+    else:
+        with pytest.raises((ValueError,RuntimeError)):
+            overlap.run_exclusive_editor_window(**args)
+        if case in ('prepaused','foreign_listener'):
+            assert not operations
+        else:
+            assert 'pause' in operations and 'unpause' in operations and not paused

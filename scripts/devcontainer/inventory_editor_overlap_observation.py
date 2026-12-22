@@ -220,6 +220,107 @@ def measure_publisher_web_overlap(
     except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError):
         raise _deny() from None
 
+
+def run_exclusive_editor_window(
+    *, project: str, image: str, docker, work, inspect_redis,
+    clock=monotonic, wall=time, wait=sleep,
+):
+    """Keep the exact mutable editor paused during a bounded private checker action.
+
+    The trusted caller must hold the existing lifecycle locks. No immutable
+    overlap proof is claimed: this is a separate exclusion observation. The
+    guarded operation must verify the supplied guard before any protected
+    decision/bridge use. Never adopt a preexisting pause or a replacement PID.
+    """
+    if (re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
+            or re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None):
+        raise ValueError('Exact exclusive Development target required.')
+
+    def identity(record, *, paused):
+        state, host = record['State'], record['HostConfig']
+        labels = record['Config']['Labels']
+        cid = record['Id']
+        if (
+            not re.fullmatch(r'[a-f0-9]{64}', cid) or record['Image'] != image
+            or labels.get('com.docker.compose.project') != project
+            or labels.get('com.docker.compose.service') != 'workspace'
+            or state['Running'] is not True or state['Paused'] is not paused
+            or state['Restarting'] is not False or type(state['Pid']) is not int or state['Pid'] < 1
+            or host.get('Privileged') is not False or host.get('NetworkMode') != project+'_default'
+            or not any(m.get('Type') == 'bind' and m.get('Target') == '/workspace/kaori'
+                       for m in host.get('Mounts', []))
+        ):
+            raise ValueError('Exclusive editor identity or pause changed.')
+        return cid, record['Image'], state['Pid'], state['StartedAt'], record['RestartCount']
+
+    def observe(*, paused):
+        ids = docker('ps', '--no-trunc', '-q').splitlines()
+        if not 0 < len(ids) <= 64 or any(re.fullmatch(r'[a-f0-9]{64}', item) is None for item in ids):
+            raise ValueError('Exclusive editor Docker observation unavailable.')
+        records = json.loads(docker('inspect', '--type', 'container', *ids))
+        if sorted(row.get('Id') for row in records) != sorted(ids):
+            raise ValueError('Exclusive editor container set changed.')
+        matches = [row for row in records if (
+            row.get('Config', {}).get('Labels', {}).get('com.docker.compose.project') == project
+            and row.get('Config', {}).get('Labels', {}).get('com.docker.compose.service') == 'workspace'
+        )]
+        if len(matches) != 1:
+            raise ValueError('Exclusive editor requires one exact workspace.')
+        selected = matches[0]
+        for row in records:
+            if row['Id'] == selected['Id']:
+                continue
+            bindings = row.get('HostConfig', {}).get('PortBindings') or {}
+            if any(port.get('HostPort') in ('5000', '5443') for group in bindings.values() if group for port in group):
+                raise ValueError('Another routable web listener prevents exclusive Authentication.')
+        return identity(selected, paused=paused), tuple(sorted(ids)), inspect_redis(docker, records)
+
+    original, _, _ = observe(paused=False)
+    cid = original[0]
+    attempted = False
+    try:
+        attempted = True
+        docker('pause', cid)
+        baseline = observe(paused=True)
+        if baseline[0] != original:
+            raise ValueError('Editor changed during exclusive pause.')
+
+        def snapshot():
+            observed = observe(paused=True)
+            if observed != baseline:
+                raise ValueError('Exclusive pause or restricted budget drifted.')
+            return observed
+
+        started, finished = _stable_window(snapshot, clock=clock, wall=wall, wait=wait)
+        deadline = clock() + 300
+
+        def guard():
+            if clock() >= deadline:
+                raise ValueError('Exclusive checker window expired.')
+            snapshot()
+
+        guard()
+        result = work({'workspace_id': cid, 'workspace_image': image,
+                       'workspace_started_at': original[3], 'started_at': started, 'finished_at': finished,
+                       'web_exclusion_verified': True}, guard)
+        guard()
+        return result
+    finally:
+        if attempted:
+            rows = json.loads(docker('inspect', '--type', 'container', cid))
+            if len(rows) != 1:
+                raise ValueError('Cannot reconcile the original Development workspace.')
+            state = rows[0]['State']
+            actual = identity(rows[0], paused=state['Paused'])
+            if actual != original:
+                raise ValueError('Workspace identity changed; preserve target for independent reconciliation.')
+            if state['Paused']:
+                docker('unpause', cid)
+                after = json.loads(docker('inspect', '--type', 'container', cid))
+                if len(after) != 1 or identity(after[0], paused=False) != original:
+                    raise ValueError('Original Development workspace resume was not verified.')
+
+
 _REDIS_ROLE = 'kaori_inventory_authentication_budget'
 _REDIS_COMMANDS = {'-@all', '+select|2', '+eval', '+get', '+set', '+incr', '+ttl', '+acl|whoami'}
 _REDIS_CHECK = """
