@@ -14,10 +14,11 @@ REFUSAL = "native upgrade changes deployment or startup authority; separate admi
 
 def check_exact_portable_source_contract():
     installed = "1e4157df21d690cda219b921b8f5b3319ec2db05"
-    candidate = "ade04dd75765979235c7a743f8baead82c3df7e3"
+    candidate = "79dd969dbe47edd71a699e1f6392c940ad4c5f30"
     command = ["bash", "scripts/devcontainer/native-transition-check.sh", "--source-contract"]
-    for old, new, valid in ((installed, candidate, True), (candidate, installed, False),
-                            (installed, "0" * 40, False)):
+    reviewed_auth = "3dd3c2aa050ed4dc9f6bcacf285805dd4fec117e"
+    for old, new, valid in ((installed, candidate, True), (installed, reviewed_auth, True),
+                            (candidate, installed, False), (installed, "0" * 40, False)):
         check = subprocess.run(
             [*command, old, new], cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
         )

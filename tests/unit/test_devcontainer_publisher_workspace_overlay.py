@@ -247,3 +247,20 @@ def test_inventory_parser_worker_is_local_only_and_cannot_run_automation():
         'KAORI_LOCAL_INVENTORY_PARSER_REVIEW' not in (service.get('environment') or {})
         for name, service in services.items() if name != 'automation-worker'
     )
+
+
+def test_native_transition_image_fragment_pins_only_migrator_and_application():
+    fragment = portable_docker.render_native_transition_image_fragment(IMAGE, 'migrate')
+    assert fragment == (
+        'services:\n  db-bootstrap:\n    image: ' + IMAGE
+        + '\n    build: !reset null\n'
+    )
+    fragment = portable_docker.render_native_transition_image_fragment(IMAGE, 'workspace')
+    assert fragment == (
+        'services:\n  workspace:\n    image: ' + IMAGE
+        + '\n    build: !reset null\n'
+    )
+    with pytest.raises(portable_docker.TransportRefusal):
+        portable_docker.render_native_transition_image_fragment(IMAGE, 'secret-store')
+    with pytest.raises(portable_docker.TransportRefusal):
+        portable_docker.render_native_transition_image_fragment('latest', 'migrate')

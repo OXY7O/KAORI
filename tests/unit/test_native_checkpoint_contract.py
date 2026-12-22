@@ -373,3 +373,51 @@ def test_portable_first_checkpoint_runs_existing_order_and_refuses_drift(
     )
     assert result.returncode == expected_status, result.stdout + result.stderr
     assert (events.read_text().splitlines() if events.exists() else []) == expected_steps
+
+
+def test_native_transition_real_step_reuses_fence_scoped_migrator_and_recovery_receipts():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    step = source.split('  native-transition-step)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'checkpoint_and_fence_native_transition' in step
+    assert 'native-transition-image migrate' in step
+    assert 'native-transition-image workspace' in step
+    assert step.index('verify_native_transition_current_fence') < step.index('native-transition-image migrate')
+    assert step.index('native-transition-image migrate') < step.index('native-transition-image workspace')
+    assert 'verify_native_transition_candidate' in step
+    assert 'worker-recreate-pending' in step
+    assert 'rm -- "$state/upgrade-pending"' in step
+    assert 'init_db.sh' not in step
+    assert 'restore_payloads' not in step
+
+
+@pytest.mark.parametrize(
+    ('running', 'provider_actual', 'expected'),
+    [('db\nredis', 'provider', 0), ('db\nredis\nworkspace', 'provider', 19),
+     ('db\nredis', 'changed', 19)],
+)
+def test_prepared_transition_requires_stopped_original_and_pinned_provider(running, provider_actual, expected):
+    source = (ROOT / 'scripts/devcontainer/native-transition-check.sh').read_text()
+    helper = 'verify_prepared_services() {' + source.split('verify_prepared_services() {', 1)[1].split('\n}', 1)[0] + '\n}'
+    script = (
+        'set -euo pipefail\n'
+        f'fixture_rows={shlex.quote(running)}\nprovider_actual={shlex.quote(provider_actual)}\n'
+        'project=target\nold_image=old\nworker_digest=worker\nprovider_id=provider\nimage=provider-ref\n'
+        'abort() { echo "$*"; exit 19; }\n'
+        'docker_local() {\n'
+        '  case "$1:$2" in\n'
+        '    ps:--format) printf "%s\\n" "$fixture_rows";;\n'
+        '    inspect:--type)\n'
+        '      if [[ "$5" = "{{.Config.Image}}" ]]; then echo provider-ref; return; fi\n'
+        '      case "${*: -1}" in\n'
+        '        target-workspace-1) echo "target workspace exited old";;\n'
+        '        target-automation-worker-1) echo "target automation-worker exited worker";;\n'
+        '        target-secret-store-1) echo "target secret-store exited $provider_actual";;\n'
+        '        *) exit 99;;\n'
+        '      esac;;\n'
+        '    image:inspect) echo "$provider_actual";;\n'
+        '    *) exit 99;;\n'
+        '  esac\n'
+        '}\n' + helper + '\nverify_prepared_services\n'
+    )
+    result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode == expected, result.stdout + result.stderr

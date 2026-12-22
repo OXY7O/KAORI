@@ -6,6 +6,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 
 usage() {
   echo 'Usage: kaori native-transition-check PROJECT INSTALLED_SHA CANDIDATE_SHA INSTALLED_IMAGE_ID CANDIDATE_IMAGE_ID WORKER_DIGEST CHECKPOINT_MANIFEST_SHA256'
+  echo '       kaori native-transition-check --prepared PROJECT INSTALLED_SHA CANDIDATE_SHA INSTALLED_IMAGE_ID CANDIDATE_IMAGE_ID WORKER_IMAGE_ID PROVIDER_IMAGE_ID CHECKPOINT_MANIFEST_SHA256'
   echo '       kaori native-transition-check --source-contract INSTALLED_SHA CANDIDATE_SHA'
   echo 'Read-only local evidence. This does not authorize or perform a transition.'
 }
@@ -15,7 +16,14 @@ if [[ $# = 1 && "$1" = --help ]]; then usage; exit 0; fi
 if [[ "${1:-}" = --source-contract ]]; then
   [[ $# = 3 ]] || { usage >&2; exit 2; }
   old="$2" new="$3"
-  reviewed=ade04dd75765979235c7a743f8baead82c3df7e3
+  reviewed=79dd969dbe47edd71a699e1f6392c940ad4c5f30
+  # Exact independently approved Authentication source (#6525). Its merge
+  # into the native recovery lineage must not invalidate the gate or create
+  # a blanket allowlist for future application/security changes.
+  auth_reviewed=3dd3c2aa050ed4dc9f6bcacf285805dd4fec117e
+  if git -C "$root" merge-base --is-ancestor "$auth_reviewed" "$new" 2>/dev/null; then
+    reviewed="$auth_reviewed"
+  fi
   [[ "$old" = 1e4157df21d690cda219b921b8f5b3319ec2db05 &&
      "$new" =~ ^[a-f0-9]{40}$ ]] || abort 'no reviewed portable source contract for this pair'
   git -C "$root" merge-base --is-ancestor "$old" "$reviewed" &&
@@ -29,6 +37,10 @@ if [[ "${1:-}" = --source-contract ]]; then
     ':(exclude)scripts/devcontainer/native-transition-refusal-smoke.py' \
     ':(exclude)scripts/devcontainer/native_transition_gate.py' \
     ':(exclude)scripts/devcontainer/lifecycle.sh' \
+    ':(exclude)scripts/devcontainer/fresh-common.sh' \
+    ':(exclude)scripts/devcontainer/fresh-compose.sh' \
+    ':(exclude)scripts/devcontainer/portable_docker.py' \
+    ':(exclude)scripts/devcontainer/native_transition_backend.py' \
     ':(exclude).devcontainer/initialize-portable.py' \
     ':(exclude).devcontainer/portable-operator.sh' \
     ':(exclude)scripts/devcontainer/native-transition-gate-smoke.py' \
@@ -53,9 +65,21 @@ if [[ "${1:-}" = --source-contract ]]; then
     'PORTABLE_TRANSITION_ACTIVATION_AUTHORIZED=false'
   exit 0
 fi
-[[ $# = 7 ]] || { usage >&2; exit 2; }
+prepared=false
+if [[ "${1:-}" = --prepared ]]; then
+  shift
+  [[ $# = 8 ]] || { usage >&2; exit 2; }
+  prepared=true
+  provider_id="$7"
+  [[ "$provider_id" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'exact prepared provider image ID required'
+  manifest="$8"
+else
+  [[ $# = 7 ]] || { usage >&2; exit 2; }
+  manifest="$7"
+fi
 fresh_context "$1"
-old="$2" new="$3" old_image="$4" new_image="$5" worker_digest="$6" manifest="$7"
+old="$2" new="$3" old_image="$4" new_image="$5" worker_digest="$6"
+
 [[ "$old" =~ ^[a-f0-9]{40}$ && "$new" =~ ^[a-f0-9]{40}$ && "$old" != "$new" &&
    "$old_image" =~ ^sha256:[a-f0-9]{64}$ && "$new_image" =~ ^sha256:[a-f0-9]{64}$ &&
    "$old_image" != "$new_image" && "$worker_digest" =~ ^sha256:[a-f0-9]{64}$ &&
@@ -76,8 +100,18 @@ receipt() {
 port=$(receipt web-port)
 check_port "$port"
 checkout=$(receipt checkout)
+expected_checkout="$old"
+if [[ "$prepared" = true ]]; then
+  [[ "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$checkout" = "$root" ]] ||
+    abort 'prepared target requires the bound portable checkout'
+  bash "$root/scripts/devcontainer/native-transition-check.sh" --source-contract "$old" "$new" >/dev/null
+  expected_checkout="$new"
+  for marker in upgrade-pending native-restore-pending config-pending worker-recreate-pending portable-editor-rebuild-pending publisher-web-switch.pending publisher-web-switch.verified; do
+    [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || abort 'prepared target lifecycle marker exists'
+  done
+fi
 [[ "$checkout" = /* && "$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" = "$checkout" &&
-   "$(git -C "$checkout" rev-parse HEAD)" = "$old" ]] || abort 'installed checkout differs'
+   "$(git -C "$checkout" rev-parse HEAD)" = "$expected_checkout" ]] || abort 'installed checkout differs'
 git -C "$checkout" diff --quiet && git -C "$checkout" diff --cached --quiet ||
   abort 'installed checkout contains tracked changes'
 cluster=$(receipt cluster-id)
@@ -93,10 +127,38 @@ service() {
     "$project-$name-1" 2>/dev/null) || abort 'running source container unavailable'
   [[ "$row" = "$project $name running $expected" ]] || abort 'running source image or service binding differs'
 }
-service workspace "$old_image"
-service native-inventory-publisher "$old_image"
-service automation-worker "$worker_digest"
-service secret-store "${image##*@}"
+verify_prepared_services() {
+  local rows service name expected observed reference resolved
+  rows=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+    --filter "label=com.docker.compose.project=$project") || abort 'prepared project observation unavailable'
+  [[ "$(printf '%s\n' "$rows" | LC_ALL=C sort)" = $'db\nredis' ]] ||
+    abort 'prepared project writers are not quiescent'
+  for name in workspace automation-worker secret-store; do
+    case "$name" in
+      workspace) expected="$old_image" ;;
+      automation-worker) expected="$worker_digest" ;;
+      secret-store) expected="$provider_id" ;;
+    esac
+    observed=$(docker_local inspect --type container --format \
+      '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.Image}}' \
+      "$project-$name-1" 2>/dev/null) || abort 'prepared original service unavailable'
+    [[ "$observed" = "$project $name exited $expected" ]] ||
+      abort 'prepared original service identity or stopped state differs'
+  done
+  reference=$(docker_local inspect --type container --format '{{.Config.Image}}' "$project-secret-store-1")
+  resolved=$(docker_local image inspect --format '{{.Id}}' "$image")
+  [[ "$reference" = "$image" && "$resolved" = "$provider_id" ]] ||
+    abort 'prepared provider reference differs from reviewed pinned image'
+}
+
+if [[ "$prepared" = true ]]; then
+  verify_prepared_services
+else
+  service workspace "$old_image"
+  service native-inventory-publisher "$old_image"
+  service automation-worker "$worker_digest"
+  service secret-store "${image##*@}"
+fi
 meta=$(docker_local image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
   "$new_image" 2>/dev/null) || abort 'candidate image unavailable locally'
 [[ "$meta" = "$new_image $new" ]] || abort 'candidate image does not identify the reviewed source'
@@ -104,4 +166,8 @@ meta=$(docker_local image inspect --format '{{.Id}} {{index .Config.Labels "org.
 python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" --checkpoint "$checkpoint" \
   --manifest-sha256 "$manifest" --source-project "$project" --source-sha "$old" \
   --cluster-id "$cluster" --web-port "$port" --provider-image "$image"
-echo 'NATIVE_TRANSITION_READBACK=PASS; required live image bindings and candidate revision; no deployment authority'
+if [[ "$prepared" = true ]]; then
+  echo 'NATIVE_PREPARED_TRANSITION_READBACK=PASS; quiescent original and exact checkpoint/image identities; no deployment authority'
+else
+  echo 'NATIVE_TRANSITION_READBACK=PASS; required live image bindings and candidate revision; no deployment authority'
+fi
