@@ -1683,6 +1683,55 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       "$installed_sha" "$cluster_id" "$fingerprint"
     ;;
 
+  inventory-publisher-setup-stage)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact protected setup installer required'
+    exec 7<&0 </dev/null
+    setup_image="$1"
+    require_publisher_stage_source
+    [[ "$(cat "$state/install-mode")" = native && -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'exact native installer source required'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'current independent native recovery proof required'
+    admission="$state/local-inventory-enrollment-admission.json"
+    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending" "$state/local-inventory-setup-intake.verified"; do
+      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
+    done
+    verify_native_ready >&2
+    verify_peer_inactive
+    require_checkpoint_publisher_inactive
+    observed=$(publisher_workspace_identity) || abort 'unique existing workspace required'
+    read -r workspace image_id _ <<< "$observed"
+    docker_local publisher-workspace-image-check "$image_id" "$installed_sha" ||
+      abort 'exact installed workspace image required'
+    docker_local publisher-workspace-image-check "$setup_image" "$source_sha" ||
+      abort 'exact reviewed setup tooling image required'
+    (
+      temp=$(mktemp "$state/.publisher-setup-intake.XXXXXXXX")
+      stamp=$(mktemp "$state/.publisher-setup-stamp.XXXXXXXX")
+      setup_stamp=$(mktemp "$state/.publisher-setup-authority.XXXXXXXX")
+      trap 'rm -f -- "$temp" "$stamp" "$setup_stamp"' EXIT
+      docker_local publisher-setup-intake "$setup_image" "$image_id" "$installed_sha" "$source_sha" "$cluster_id" <&7 7<&- > "$temp"
+      [[ -s "$temp" && "$(stat -c %s "$temp")" -le 32768 &&
+         "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'pending setup intake or target identity changed'
+      require_clean
+      binding=$(sha256sum -- "$temp")
+      printf '%s %s %s %s %s\n' "$installed_sha" "$source_sha" "$cluster_id" "$image_id" "${binding%% *}" > "$stamp"
+      cp -- "$stamp" "$setup_stamp"
+      chmod 0444 "$temp" "$stamp" "$setup_stamp"
+      # Record the independent setup provenance first. A partial transaction
+      # must not fall through to the legacy mutable-workspace recovery path.
+      ln -T -- "$setup_stamp" "$state/local-inventory-setup-intake.verified" || abort 'setup provenance already exists'
+      sync -f "$state"
+      ln -T -- "$temp" "$admission" || abort 'publisher setup intake already exists'
+      ln -T -- "$stamp" "$state/local-inventory-enrollment-staged" || abort 'preserve incomplete setup intake'
+    )
+    printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_SETUP_INTAKE_STAGED=PASS; no checker decision, enrollment, or publication.'
+    ;;
+
   inventory-publisher-stage)
     [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'portable native installer required for publisher staging'
@@ -1696,7 +1745,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
       abort 'independent recovery receipt required'
     admission="$state/local-inventory-enrollment-admission.json"
-    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending"; do
+    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending" "$state/local-inventory-setup-intake.verified"; do
       [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
     done
     verify_native_ready >&2

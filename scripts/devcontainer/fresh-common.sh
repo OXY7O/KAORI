@@ -139,7 +139,12 @@ publisher_tooling_source_compatible() {
       tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
       tests/unit/test_devcontainer_publisher_source_transition.py|\
       app/infrastructure_automation/ssh_import_review.py|scripts/devcontainer/ssh_import_handoff.py|\
-      tests/unit/test_ssh_import_broker_handoff.py) ;;
+      tests/unit/test_ssh_import_broker_handoff.py|scripts/devcontainer/fresh-compose.sh|\
+      scripts/devcontainer/portable_docker.py|scripts/devcontainer/inventory_editor_material.py|\
+      scripts/server_database_boundary.py|tests/unit/test_native_checkpoint_contract.py|\
+      tests/unit/test_devcontainer_portable_adapter.py|tests/unit/test_editor_inventory_material.py|\
+      tests/unit/test_publisher_web_overlap_observation.py|tests/contracts/release/test_server_postgres_role_boundary_contract.py|\
+      tests/integrations/test_inventory_review_transaction_5257.py) ;;
       *) return 1 ;;
     esac
   done <<< "$changed"

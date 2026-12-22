@@ -76,3 +76,24 @@ def test_portable_recovery_stays_interactive_and_uses_existing_scoped_runner():
     assert ('APP_BUILD_SHA=$admission_source' in section and 'admission_source="$installed_sha"' in section)
     assert section.index('qualified portable publisher intake receipt') < section.index("confirm 'Enroll")
     assert 'readonly' in section and 'recover-inventory-publisher' in section
+
+
+def test_setup_stages_only_through_immutable_installer_and_keeps_provenance():
+    import runpy
+
+    host = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+    image = 'sha256:'+'b'*64
+    args = host['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha',
+                                 'publisher-setup-stage', workspace_image=image)
+    assert args[args.index('--network')+1] == 'none'
+    assert '--interactive' in args and '--tty' not in args
+    assert args[-2:] == ['publisher-setup-stage', image]
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  inventory-publisher-setup-stage)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'publisher-setup-intake' in action
+    assert 'exec -T -u vscode workspace' not in action
+    assert action.index('ln -T -- "$setup_stamp"') < action.index('ln -T -- "$temp"')
+    assert 'local-inventory-setup-intake.verified' in action
+    recovery = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    assert 'cmp -s "$setup_origin" "$state/local-inventory-enrollment-staged"' in recovery
+    assert 'publisher_admitted_workspace_image="$image_id"' in recovery

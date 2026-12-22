@@ -126,3 +126,21 @@ def test_pending_material_command_is_only_protected_one_shot(tmp_path):
         handoff.pending_material_command(target=target, volume='foreign', tool_image=image,
                                          installed_image=installed_image, installed='d'*40, tooling='e'*40,
                                          cluster=cluster, db_version=4, connection=2, key=key)
+
+
+def test_initial_setup_observation_has_no_mutable_editor_or_private_signer_mount():
+    from scripts.devcontainer.inventory_publisher_handoff import setup_observation_command
+
+    target = 'kaori-dev-fresh-vscode-' + 'a'*16
+    image = 'sha256:'+'b'*64
+    args = setup_observation_command(
+        target=target, volume='kaori-dev-native-portable-state-v1', tool_image=image,
+        installed_image='sha256:'+'c'*64, installed='d'*40, cluster='12345678-1234-4234-8234-123456789abc',
+        db_version=4, preview_connection=2,
+    )
+    assert '--setup-only' in args and '--preview-connection' in args
+    assert args[args.index('--user')+1] == '1000:1000'
+    mounts = [args[i+1] for i, value in enumerate(args) if value == '--mount']
+    assert len(mounts)==4 and all('type=volume' in mount and 'readonly' in mount for mount in mounts)
+    assert not any('docker.sock' in mount or '/workspace/kaori' in mount or 'flask-signing' in mount for mount in mounts)
+    assert all('root.key' not in mount and 'publisher.pem' not in mount for mount in mounts)

@@ -49,6 +49,7 @@ def verify_local_enrollment_decision(
     image: str,
     cluster: str,
     now: datetime,
+    setup_only: bool = False,
 ) -> dict:
     """Build intake bytes only from a fresh candidate and an independently pinned signer.
 
@@ -59,7 +60,9 @@ def verify_local_enrollment_decision(
         if (
             not isinstance(current_candidate, dict)
             or set(current_candidate) != _CANDIDATE_KEYS
-            or current_candidate['schema'] != 'kaori.inventory.publisher.local_candidate.v1'
+            or type(setup_only) is not bool
+            or current_candidate['schema'] != ('kaori.inventory.publisher.local_setup_candidate.v1' if setup_only
+                                               else 'kaori.inventory.publisher.local_candidate.v1')
             or (
                 current_candidate['target'],
                 current_candidate['source_sha'],
@@ -74,7 +77,7 @@ def verify_local_enrollment_decision(
             or not isinstance(decision, dict)
             or set(decision) != _DECISION_KEYS
             or decision['schema'] != 'kaori.inventory.publisher.local_decision.v1'
-            or decision['action'] != 'enroll_inventory_publisher'
+            or decision['action'] != ('enroll_inventory_publisher_setup' if setup_only else 'enroll_inventory_publisher')
             or _SIG.fullmatch(decision['signature']) is None
             or _SHA.fullmatch(decision['candidate_sha256']) is None
             or now.utcoffset() != timedelta(0)

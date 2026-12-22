@@ -1925,6 +1925,34 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-setup-intake':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited setup lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 6 and NATIVE_CLUSTER.fullmatch(args[5]) is not None,
+                'exact setup tooling, installation and cluster required')
+        tool_image, installed_image, installed, revision, cluster = args[1:]
+        require_publisher_workspace_image(tool_image, revision)
+        require_publisher_workspace_image(installed_image, installed)
+        path = PARENT / project / 'startup/postgresql-runtime.json'
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 1000 and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 32768,
+                    'protected database version unavailable')
+            version = json.loads(stream.read(32769))['version']
+        require(issuer_authority_available(project), 'protected existing deployment pin required')
+        sys.path.insert(0, str(ROOT))
+        from scripts.devcontainer.inventory_publisher_handoff import setup_observation_command
+
+        command = setup_observation_command(target=project, volume=VOLUME, tool_image=tool_image,
+                                            installed_image=installed_image, installed=installed,
+                                            cluster=cluster, db_version=version)
+        return subprocess.call(['docker', *command])
     if args[0] == 'publisher-authentication-overlap-observe':
         import fcntl
 

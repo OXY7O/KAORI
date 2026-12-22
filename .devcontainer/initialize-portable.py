@@ -216,7 +216,7 @@ def operator_args(
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -224,7 +224,7 @@ def operator_args(
         ), 'invalid portable issuer connection',
     )
     require(
-        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'apply-native-transition'}) == (workspace_image is not None)
+        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'publisher-setup-stage', 'apply-native-transition'}) == (workspace_image is not None)
         and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
         'exact publisher workspace image required',
     )
@@ -238,7 +238,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -249,7 +249,7 @@ def operator_args(
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
     if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
-    elif action in {'publisher-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
+    elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
         args.append('--interactive')
     selector = connection or workspace_image
     return [*args, image, project, identity, action, *([selector] if selector else []), *(observation_fingerprints or ())]
@@ -598,6 +598,18 @@ if __name__ == '__main__':
             operator = prepare_operator(context, sha)
             args = operator_args(socket_source, identity, operator, 'publisher-requalify-recovery')
             raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--stage-inventory-publisher-setup']:
+            payload = sys.stdin.buffer.read(8193)
+            require(0 < len(payload) <= 8192 and payload.isascii(), 'bounded signed pending setup intake required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tooling = prepare_native_transition_image(context, sha)
+            image = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, image, 'publisher-setup-stage', workspace_image=tooling)
+            raise SystemExit(docker(context, args, input=payload).returncode)
         if sys.argv[1:] in (['--stage-inventory-publisher'], ['--recover-inventory-publisher']):
             recovery = sys.argv[1] == '--recover-inventory-publisher'
             if recovery:

@@ -146,6 +146,16 @@ enroll_local_inventory_writer_with_recovery() {
 ' "$installed_sha" "$source_sha" "$cluster_id" "$image_id" "$binding" |
       cmp -s - "$staged" || abort 'qualified portable publisher intake receipt required'
   fi
+  local setup_origin="$state/local-inventory-setup-intake.verified"
+  if [[ -e "$setup_origin" || -L "$setup_origin" ]]; then
+    [[ -n "${KAORI_PORTABLE_PROJECT:-}" && -f "$setup_origin" && ! -L "$setup_origin" &&
+       "$(stat -c %u:%a:%h "$setup_origin")" = 1000:444:1 ]] &&
+      cmp -s "$setup_origin" "$state/local-inventory-enrollment-staged" ||
+      abort 'independent setup provenance does not match staged enrollment'
+    docker_local publisher-workspace-image-check "$image_id" "$installed_sha" ||
+      abort 'exact immutable installed recovery image required'
+    publisher_admitted_workspace_image="$image_id"
+  fi
   local verified="$state/local-inventory-enrollment-$binding.verified"
   [[ ! -e "$verified" && ! -L "$verified" ]] || abort 'exact enrollment already verified'
   confirm 'Enroll the independently approved inventory writer; no Publish or Apply'
