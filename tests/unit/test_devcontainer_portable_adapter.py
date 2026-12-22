@@ -1411,3 +1411,23 @@ def test_first_transition_checkpoint_uses_private_bound_operator():
             '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
             workspace_image='sha256:' + 'a' * 64,
         )
+
+
+def test_pending_authentication_overlap_observer_uses_bound_operator_and_protected_stdin():
+    fingerprints = ('a' * 64, 'b' * 64)
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+        'publisher-authentication-overlap-observe', observation_fingerprints=fingerprints,
+    )
+    assert args[-5:] == [PROJECT, 'a' * 64, 'publisher-authentication-overlap-observe', *fingerprints]
+    assert '--interactive' in args and '--tty' not in args
+    assert args[args.index('--network') + 1] == 'none'
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-authentication-overlap-observe',
+        )
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+            'publisher-authentication-overlap-observe', observation_fingerprints=('invalid', 'b' * 64),
+        )

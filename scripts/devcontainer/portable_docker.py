@@ -1680,6 +1680,51 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-authentication-overlap-observe':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 7, 'exact publisher, request, and enrollment identities required')
+        metadata = qualified_activation_metadata(project, args[1], args[5], args[6])
+        digest = metadata['verified']['enrollment_sha256']
+        version = metadata['version']
+        require(re.fullmatch(r'[a-f0-9]{64}', digest) is not None and type(version) is int,
+                'qualified pending review enrollment is required')
+        sys.path.insert(0, str(ROOT))
+        from scripts.devcontainer.inventory_editor_overlap_observation import collect_pending_authentication_overlap
+
+        body = sys.stdin.buffer.read(4097)
+        require(0 < len(body) <= 4096, 'protected Authentication observation input required')
+        result = collect_pending_authentication_overlap(
+            project=project, image=args[1], web_tls_sha256=args[2], request_fingerprint=args[3],
+            authentication_tls_sha256=args[4], input_material=json.loads(body),
+        )
+        payload = json.dumps(result, sort_keys=True, separators=(',', ':')).encode('ascii')
+        root = f'{project}/inventory-publisher/{digest}/editor-pending-review'
+        writer = (
+            'import sys; from pathlib import Path; '
+            'from scripts.devcontainer.inventory_editor_material import install_measured_pending_authentication_overlap; '
+            'install_measured_pending_authentication_overlap(Path("/startup"), Path("/pending-config"), '
+            'project=sys.argv[1], cluster=sys.argv[2], version=int(sys.argv[3]), '
+            'observation=sys.stdin.buffer.read(4097))'
+        )
+        stored = subprocess.run(
+            ['docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only',
+             '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'CHOWN',
+             '--security-opt', 'no-new-privileges:true',
+             '--mount', f'type=volume,source={VOLUME},target=/startup,volume-nocopy,'
+                        f'volume-subpath={root}/authentication-startup',
+             '--mount', f'type=volume,source={VOLUME},target=/pending-config,readonly,volume-nocopy,'
+                        f'volume-subpath={root}/config',
+             '--entrypoint', 'python', args[1], '-B', '-c', writer, project, args[6], str(version)],
+            input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False,
+        )
+        require(stored.returncode == 0, 'protected Authentication evidence could not be staged; preserve state')
+        print('PENDING_AUTHENTICATION_OVERLAP=STAGED; no service started.')
+        return 0
     if args[0] == 'publisher-workspace-image-check':
         require(len(args) == 3, 'publisher workspace image check needs exact image and source')
         require_publisher_workspace_image(args[1], args[2])
