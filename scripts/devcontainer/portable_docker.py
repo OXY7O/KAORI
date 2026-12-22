@@ -445,7 +445,46 @@ def issuer_authority_available(project: str) -> bool:
     return True
 
 
-def workspace_model(model: dict, project: str, source: str, host_root: str, *, issuer_authority: bool = False) -> dict:
+WEB_BUDGET_OVERLAP_TARGET = '/run/kaori/startup/login-budget-overlap.json'
+WEB_BUDGET_OVERLAP_SUBPATH = 'startup/login-budget-overlap.json'
+
+
+def web_login_budget_overlap_available(project: str) -> bool:
+    require(PROJECT.fullmatch(project) is not None, 'invalid web budget project')
+    directory = PARENT / project / 'startup'
+    path = directory / 'login-budget-overlap.json'
+    if not os.path.lexists(path):
+        return False
+    try:
+        parent = directory.lstat()
+        info = path.lstat()
+        require(
+            stat.S_ISDIR(parent.st_mode) and directory.resolve(strict=True) == directory
+            and parent.st_uid == os.getuid() and not stat.S_IMODE(parent.st_mode) & 0o022
+            and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+            and 0 < info.st_size <= 4096,
+            'unqualified web budget overlap material',
+        )
+    except OSError:
+        raise TransportRefusal('unqualified web budget overlap material') from None
+    return True
+
+
+def web_login_budget_overlap_fragment(project: str) -> dict:
+    return {'services': {'workspace': {
+        'environment': {'AUTH_LOGIN_BUDGET_MATERIAL_FILE': WEB_BUDGET_OVERLAP_TARGET},
+        'volumes': [{
+            'type': 'volume', 'source': VOLUME_KEY, 'target': WEB_BUDGET_OVERLAP_TARGET,
+            'read_only': True, 'volume': {'nocopy': True, 'subpath': private_subpath(project, WEB_BUDGET_OVERLAP_SUBPATH)},
+        }],
+    }}}
+
+
+def workspace_model(
+    model: dict, project: str, source: str, host_root: str, *, issuer_authority: bool = False,
+    budget_overlap: bool = False,
+) -> dict:
     host = PureWindowsPath(host_root) if re.match(r'^[A-Za-z]:[\\/]', host_root) else PurePosixPath(host_root)
     require(
         host.is_absolute() and not any(char in host_root for char in ('$', ',', '\n', '\r')),
@@ -461,7 +500,16 @@ def workspace_model(model: dict, project: str, source: str, host_root: str, *, i
         'unreviewed editor privilege',
     )
     environment = workspace['environment']
-    require(set(environment) <= WORKSPACE_ENV, 'unreviewed editor environment key')
+    allowed_env = WORKSPACE_ENV | ({'AUTH_LOGIN_BUDGET_MATERIAL_FILE'} if budget_overlap else set())
+    require(set(environment) <= allowed_env, 'unreviewed editor environment key')
+    require(
+        not budget_overlap or environment.get('AUTH_LOGIN_BUDGET_MATERIAL_FILE') == WEB_BUDGET_OVERLAP_TARGET,
+        'unreviewed web budget overlap selector',
+    )
+    expected_private = {
+        **WORKSPACE_PRIVATE,
+        **({WEB_BUDGET_OVERLAP_TARGET: WEB_BUDGET_OVERLAP_SUBPATH} if budget_overlap else {}),
+    }
     require(all(environment.get(key, '') == '' for key in BLANK_SECRETS), 'private editor environment value')
     require(environment.get('KAORI_DEV_VSCODE_NATIVE') == '1', 'native editor selector missing')
     for item in workspace.get('env_file', []):
@@ -507,9 +555,9 @@ def workspace_model(model: dict, project: str, source: str, host_root: str, *, i
                 subpath = mount['volume']['subpath']
                 target = mount['target']
                 require(
-                    target in WORKSPACE_PRIVATE
+                    target in expected_private
                     and target not in private_targets
-                    and subpath == private_subpath(project, WORKSPACE_PRIVATE[target])
+                    and subpath == private_subpath(project, expected_private[target])
                     and mount.get('read_only') is True
                     and mount['volume'].get('nocopy') is True,
                     'unreviewed editor private mount',
@@ -525,7 +573,7 @@ def workspace_model(model: dict, project: str, source: str, host_root: str, *, i
                     'unexpected editor data mount',
                 )
             volume_names[key] = {'name': expected, 'external': True}
-    require(private_targets == set(WORKSPACE_PRIVATE), 'incomplete editor material delivery')
+    require(private_targets == set(expected_private), 'incomplete editor material delivery')
     require((_ISSUER_VOLUME in volume_names) == issuer_authority, 'issuer authority mount missing')
     require(
         set(workspace.get('networks', {})) == {'default'}
@@ -544,6 +592,7 @@ def workspace_model(model: dict, project: str, source: str, host_root: str, *, i
 
 def render_publisher_workspace_base(
     workspace: dict, *, checkout: str, target: str, image: str, https_runtime: bool = False,
+    budget_overlap: bool = False,
 ) -> str:
     """Render only the immutable workspace delta, before the writer overlay."""
     if not PROJECT.fullmatch(target) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
@@ -555,7 +604,11 @@ def render_publisher_workspace_base(
         '/workspace/kaori/instance': 'kaori_instance_data',
         '/workspace/kaori/node_modules': 'kaori_node_modules',
     }
-    required = {str(ROOT), *ordinary, *WORKSPACE_PRIVATE}
+    expected_private = {
+        **WORKSPACE_PRIVATE,
+        **({WEB_BUDGET_OVERLAP_TARGET: WEB_BUDGET_OVERLAP_SUBPATH} if budget_overlap else {}),
+    }
+    required = {str(ROOT), *ordinary, *expected_private}
     issuer = issuer_authority_fragment(target)['services']['workspace']['volumes'][0]
     preserved, seen = [], set()
     for mount in mounts:
@@ -571,8 +624,8 @@ def render_publisher_workspace_base(
             allowed = {'type': 'volume', 'source': ordinary[destination], 'target': destination}
             if mount != allowed and mount != {**allowed, 'volume': {}}:
                 raise ValueError('Unexpected workspace data volume.')
-        elif destination in WORKSPACE_PRIVATE:
-            relative = WORKSPACE_PRIVATE[destination]
+        elif destination in expected_private:
+            relative = expected_private[destination]
             allowed = {
                 'type': 'volume', 'source': VOLUME_KEY, 'target': destination,
                 'read_only': True, 'volume': {'nocopy': True, 'subpath': private_subpath(target, relative)},
@@ -633,9 +686,14 @@ def plan_immutable_workspace(
         capture_output=True, text=True, check=False,
     )
     require(result.returncode == 0, 'publisher workspace Compose model unavailable')
-    normalized = workspace_model(json.loads(result.stdout), project, source, host_root, issuer_authority=issuer_authority)
+    budget_overlap = web_login_budget_overlap_available(project)
+    normalized = workspace_model(
+        json.loads(result.stdout), project, source, host_root,
+        issuer_authority=issuer_authority, budget_overlap=budget_overlap,
+    )
     return render_publisher_workspace_base(
         normalized['services']['workspace'], checkout=host_root, target=project, image=image, https_runtime=True,
+        budget_overlap=budget_overlap,
     )
 
 
@@ -927,6 +985,40 @@ def plan_pending_inventory_authentication_database_mount(
         'target': '/run/kaori/inventory-authentication/postgresql-runtime.json',
         'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, subpath)},
     }
+
+
+def plan_pending_inventory_authentication(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Render the separately staged Authentication service; never start or authorize ingress."""
+    plan = plan_pending_inventory_reviewer(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    reviewer = plan['compose']['services']['editor-inventory-pending-reviewer']
+    root = f"inventory-publisher/{plan['enrollment_sha256']}/editor-pending-review"
+    database_mount = plan_pending_inventory_authentication_database_mount(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    service = {
+        **reviewer,
+        'profiles': ['local-inventory-pending-authentication'],
+        'user': '1203:1203',
+        'entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', 'pending-authentication'],
+        'environment': {**reviewer['environment'], 'DATABASE_MATERIAL_FILE': database_mount['target']},
+        'volumes': [
+            *(
+                {**mount, 'read_only': True} for mount in reviewer['volumes']
+                if mount['target'] != reviewer['environment']['DATABASE_MATERIAL_FILE']
+            ),
+            database_mount,
+            {
+                'type': 'volume', 'source': VOLUME_KEY, 'read_only': True,
+                'target': '/run/kaori/inventory-authentication/startup',
+                'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{root}/authentication-startup')},
+            },
+        ],
+    }
+    return {**plan, 'compose': {'services': {'editor-inventory-pending-authentication': service}}}
 
 
 def plan_pending_inventory_publication(
@@ -1465,6 +1557,11 @@ def compose(args: list[str], project: str, source: str) -> int:
         for file in files:
             command.extend(['-f', replacements[file]])
         command.extend(['-f', str(extra)])
+        budget_overlap = profile != RECOVERY_BOOTSTRAP_PROFILE and web_login_budget_overlap_available(project)
+        if budget_overlap:
+            overlap = tmp / 'web-login-budget-overlap.json'
+            overlap.write_text(json.dumps(web_login_budget_overlap_fragment(project)), encoding='utf-8')
+            command.extend(['-f', str(overlap)])
         issuer_authority = profile != RECOVERY_BOOTSTRAP_PROFILE and issuer_authority_available(project)
         if issuer_authority:
             authority = tmp / 'issuer-authority.json'
@@ -1523,7 +1620,7 @@ def compose(args: list[str], project: str, source: str) -> int:
                     project,
                     source,
                     os.environ['KAORI_PORTABLE_HOST_ROOT'],
-                    issuer_authority=issuer_authority,
+                    issuer_authority=issuer_authority, budget_overlap=budget_overlap,
                 )
             )
             return 0

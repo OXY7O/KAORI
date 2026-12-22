@@ -308,6 +308,7 @@ prepare_local_redis() {
   local selector="$1"
   python3 -I - "$state" "$selector" <<'PY' || abort 'Redis service material delivery failed'
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -366,9 +367,48 @@ try:
         stream.write('REDIS_PASSWORD=' + password + '\n')
         stream.flush()
         os.fsync(stream.fileno())
+    restricted_acl = ''
+    auth_file = directory / 'inventory-authentication-budget.json'
+    if os.path.lexists(auth_file):
+        fd = os.open(auth_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r', encoding='ascii') as source:
+            private(os.fstat(source.fileno()))
+            auth = json.load(source)
+        require(type(auth) is dict and set(auth) == {'schema', 'budget_key', 'password'}
+                and auth['schema'] == 'kaori.login_budget.redis_acl.v1')
+        require(all(type(auth[key]) is str and re.fullmatch(r'[a-f0-9]{64}', auth[key])
+                    for key in ('budget_key', 'password')))
+        require(auth['password'] not in (password, auth['budget_key']))
+        budget = bytes.fromhex(auth['budget_key'])
+        patterns = []
+        for kind in ('identity', 'origin-identity'):
+            prefix = f'kaori:login-{kind}:'
+            namespace = hmac.digest(budget, (prefix + 'namespace:v1').encode(), 'sha256').hex()[:24]
+            namespace_prefix = f'~{prefix}v1:{namespace}:'
+            patterns.extend((namespace_prefix + '[0-3]' + '[0-9a-f]' * 4,
+                             namespace_prefix + 'qualification-probe'))
+        restricted_acl = (
+            'user kaori_inventory_authentication_budget on #'
+            + hashlib.sha256(auth['password'].encode()).hexdigest()
+            + ' ' + ' '.join(patterns) + ' -@all +select|2 +eval +get +set +incr +ttl +acl|whoami\n'
+        )
+        startup = target / 'startup'
+        info = startup.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and not stat.S_IMODE(info.st_mode) & 0o022)
+        overlap_version = 1 if selector == 'fresh' else int(selector)
+        fd = os.open(startup / 'login-budget-overlap.json',
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii') as stream:
+            json.dump({'version': overlap_version, 'material': {
+                'schema': 'kaori.login_budget.overlap.v1', 'budget_key': auth['budget_key'],
+            }}, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
     fd = os.open(acl, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as stream:
         stream.write('user default on #' + hashlib.sha256(password.encode()).hexdigest() + ' ~* &* +@all\n')
+        stream.write(restricted_acl)
         stream.flush()
         os.fsync(stream.fileno())
 except Exception:

@@ -380,3 +380,57 @@ def test_pending_authentication_database_app_requires_live_qualification(monkeyp
     assert 'pg_stat_ssl' in sql and 'pg_auth_members' in sql
     assert "c.relname = 'audit_events'" in sql and 'kaori_pending_inventory_auth' in sql
     context.__exit__.assert_called_once()
+
+
+
+@pytest.mark.parametrize('case', ['valid', 'short', 'stale', 'future', 'wrong-project', 'missing-acl',
+                                  'wrong-budget', 'cookie-reuse', 'shared-redis', 'wrong-scope'])
+def test_pending_authentication_startup_requires_exact_independent_evidence(case):
+    from hashlib import sha256
+
+    from scripts.devcontainer.inventory_editor_launch import _pending_authentication_startup
+
+    material = {
+        'schema': 'kaori.inventory.editor_authentication_startup.v1',
+        'session_key': 'aa' * 32, 'budget_key': 'bb' * 32,
+        'redis_uri': 'redis://kaori_inventory_authentication_budget:fixture@redis:6379/2',
+    }
+    now = 100
+    proof = {
+        'schema': 'kaori.inventory.editor_authentication_overlap_observation.v1',
+        'project': PROJECT, 'request_fingerprint': 'c' * 64,
+        'budget_sha256': sha256(bytes.fromhex(material['budget_key'])).hexdigest(),
+        'redis_uri_sha256': sha256(material['redis_uri'].encode()).hexdigest(),
+        'started_at': 30, 'finished_at': 90, 'web_overlap_verified': True,
+        'restricted_acl_verified': True, 'tls_sha256': 'd' * 64, 'origin_budget': True,
+    }
+    mutations = {
+        'short': {'started_at': 31}, 'stale': {'started_at': -21, 'finished_at': 39},
+        'future': {'finished_at': 101}, 'wrong-project': {'project': 'other'},
+        'missing-acl': {'restricted_acl_verified': False}, 'wrong-budget': {'budget_sha256': 'e' * 64},
+        'wrong-scope': {'request_fingerprint': '0' * 64},
+    }
+    if case == 'cookie-reuse':
+        material['session_key'] = material['budget_key']
+    if case == 'shared-redis':
+        material['redis_uri'] = 'redis://:fixture@redis:6379/2'
+        proof['redis_uri_sha256'] = sha256(material['redis_uri'].encode()).hexdigest()
+    proof.update(mutations.get(case, {}))
+    if case == 'valid':
+        assert _pending_authentication_startup(
+            material=material, observation=proof, project=PROJECT, request_fingerprint='c' * 64, now=now,
+        )[1] == bytes.fromhex('bb' * 32)
+    else:
+        with pytest.raises(ValueError, match='not qualified'):
+            _pending_authentication_startup(
+                material=material, observation=proof, project=PROJECT, request_fingerprint='c' * 64, now=now,
+            )
+
+
+def test_pending_authentication_role_cannot_start_without_external_evidence(monkeypatch):
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1203)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1203)
+    monkeypatch.setattr(launch, 'read_pending_decision', lambda: object())
+    monkeypatch.setattr(launch, 'read_authority_file', lambda *_a, **_kw: None)
+    with pytest.raises(ValueError, match='No independently measured'):
+        launch.run('pending-authentication')

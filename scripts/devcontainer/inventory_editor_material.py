@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -28,6 +29,7 @@ from scripts.devcontainer.inventory_editor_launch import (
     AUTHENTICATION_UID,
     REVIEWER_GID,
     REVIEWER_UID,
+    _pending_authentication_startup,
     qualify_pending_authentication_database_material,
     qualify_receiver_database_material,
     receiver_request_scope,
@@ -175,6 +177,7 @@ def stage_pending_review_material(
     database_version: int,
     reviewer_db: bytes,
     authentication_db: bytes | None = None,
+    authentication_startup: Mapping[str, bytes] | None = None,
     receiver_db: bytes | None = None,
     signer_custody: Mapping[str, bytes] | None = None,
 ) -> None:
@@ -224,6 +227,27 @@ def stage_pending_review_material(
             qualify_pending_authentication_database_material(authentication_envelope['material'])
         except (ValueError, UnicodeError):
             raise ValueError('Pending Authentication database material is not qualified.') from None
+    if authentication_startup is not None:
+        try:
+            limits = {'authentication.json': 4096, 'overlap-observation.json': 4096, 'tls.crt': 8192, 'tls.key': 8192}
+            if authentication_db is None or set(authentication_startup) != set(limits) or any(
+                type(raw) is not bytes or not 0 < len(raw) <= limits[name]
+                for name, raw in authentication_startup.items()
+            ):
+                raise ValueError()
+            envelope = json.loads(authentication_startup['authentication.json'], object_pairs_hook=_unique_object)
+            if (
+                type(envelope) is not dict or set(envelope) != {'version', 'material'}
+                or type(envelope['version']) is not int or envelope['version'] != database_version
+            ):
+                raise ValueError()
+            _pending_authentication_startup(
+                material=envelope['material'],
+                observation=json.loads(authentication_startup['overlap-observation.json'], object_pairs_hook=_unique_object),
+                project=project, request_fingerprint=pending.request_fingerprint, now=int(time()),
+            )
+        except (TypeError, ValueError):
+            raise ValueError('Pending Authentication startup custody is not qualified.') from None
     if (receiver_db is None) != (signer_custody is None):
         raise ValueError('Pending publication requires both receiver material and independent signer custody.')
     pin = None
@@ -290,6 +314,15 @@ def stage_pending_review_material(
                     or auth_file.read_bytes() != authentication_db
                 ):
                     raise ValueError('Pending Authentication database staging did not qualify.')
+            if authentication_startup is not None:
+                startup = stage / 'authentication-startup'
+                _directory(startup, 0, AUTHENTICATION_UID, 0o750)
+                for name, raw in authentication_startup.items():
+                    if name == 'overlap-observation.json':
+                        _write(startup / name, raw, 0, AUTHENTICATION_UID, 0o440)
+                    else:
+                        _write(startup / name, raw, AUTHENTICATION_UID, AUTHENTICATION_UID, 0o600)
+                _sync_directory(startup)
             if receiver_db is not None and signer_custody is not None and pin is not None:
                 _directory(stage / 'grant-channel', 0, REVIEWER_GID, 0o710)
                 _directory(stage / 'signer', REVIEWER_UID, REVIEWER_GID, 0o700)
