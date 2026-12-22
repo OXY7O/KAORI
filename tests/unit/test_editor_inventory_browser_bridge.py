@@ -125,3 +125,57 @@ def test_pending_authentication_bridge_qualifies_only_exact_runtime():
         )
     with pytest.raises(ValueError):
         qualify_reviewer_endpoint([record], project=project, image=image)
+
+
+def test_active_browser_copy_cannot_outlive_exclusive_editor_guard():
+    from threading import Event
+
+    a, ingress = socket.socketpair()
+    egress, b = socket.socketpair()
+    invalid = Event()
+
+    def guard():
+        if invalid.is_set():
+            raise ValueError('Exclusive editor resumed.')
+
+    with a, ingress, egress, b, ThreadPoolExecutor(max_workers=1) as pool:
+        a.settimeout(2)
+        b.settimeout(2)
+        result = pool.submit(copy_tls, ingress.fileno(), ingress.fileno(), egress, lifetime=3, guard=guard)
+        a.sendall(b'first')
+        assert b.recv(5) == b'first'
+        invalid.set()
+        a.sendall(b'forbidden')
+        with pytest.raises(ValueError, match='Exclusive editor resumed'):
+            result.result(timeout=2)
+        b.settimeout(0.2)
+        with pytest.raises(TimeoutError):
+            b.recv(9)
+
+
+def test_exclusive_authentication_endpoint_cannot_use_unguarded_legacy_bridge():
+    from scripts.devcontainer.inventory_editor_browser_bridge import _AUTH_MOUNTS
+
+    cid = 'c' * 64
+    record = {
+        'Id': cid, 'Image': IMAGE, 'State': {'Running': True},
+        'HostConfig': {
+            'NetworkMode': f'{PROJECT}_default', 'PublishAllPorts': False, 'CapDrop': ['ALL'],
+            'SecurityOpt': ['no-new-privileges:true'], 'Privileged': False, 'ReadonlyRootfs': True,
+        },
+        'Config': {
+            'User': '1203:1203',
+            'Entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch',
+                           'pending-authentication-exclusive'],
+            'Labels': {'com.docker.compose.project': PROJECT,
+                       'com.docker.compose.service': 'editor-inventory-pending-authentication'},
+        },
+        'Mounts': [{'Type': 'volume', 'RW': False, 'Destination': path} for path in _AUTH_MOUNTS],
+    }
+    with pytest.raises(ValueError):
+        qualify_reviewer_endpoint([record], project=PROJECT, image=IMAGE, pending_authentication=True)
+    assert qualify_reviewer_endpoint(
+        [record], project=PROJECT, image=IMAGE, pending_authentication=True, exclusive=True,
+    ) == cid
+    with pytest.raises(ValueError):
+        qualify_reviewer_endpoint([record], project=PROJECT, image=IMAGE, exclusive=True)

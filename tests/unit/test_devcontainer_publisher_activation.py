@@ -686,3 +686,176 @@ def test_pending_material_caller_prepares_only_current_protected_request(case, t
         with pytest.raises((ValueError, OSError)):
             activation.stage_existing_pending_material(state, state, _verified_activation_input(), **args)
         assert 'install' not in calls and 'writer' not in calls
+
+
+def test_exclusive_pending_activation_uses_candidate_only_for_isolated_services(tmp_path, monkeypatch):
+    from scripts.devcontainer import portable_docker as transport
+
+    verified = _verified_activation_input()
+    tool_image = 'sha256:' + '9' * 64
+    tool_revision = '8' * 40
+    seen = []
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image',
+                        lambda image, revision: seen.append((image, revision)))
+    args = dict(
+        command=['docker', 'compose'], verified=verified, target=TARGET, image=IMAGE, db_version=4,
+        mode='plan', fragment=tmp_path / 'preview.json', pending=tmp_path / 'pending',
+        started=tmp_path / 'started', compose_call=lambda _argv: 0,
+        verify_material=lambda _plan: True, ready=lambda *_: True,
+        exclusive_tool_image=tool_image, exclusive_tool_revision=tool_revision,
+    )
+    transport.activate_native_pending_inventory_services(**args)
+    services = json.loads(args['fragment'].read_text())['services']
+    assert 'workspace' not in services
+    assert {service['image'] for service in services.values()} == {tool_image}
+    auth = services['editor-inventory-pending-authentication']
+    assert auth['entrypoint'][-1] == 'pending-authentication-exclusive'
+    assert auth['environment']['KAORI_LOCAL_AUTHENTICATION_EXCLUSIVE_WORKSPACE_IMAGE'] == IMAGE
+    assert (IMAGE, verified['installed_source']) in seen
+    assert (tool_image, tool_revision) in seen
+    args.update(mode='apply', fragment=tmp_path / 'apply.json')
+    with pytest.raises(transport.TransportRefusal, match='guard'):
+        transport.activate_native_pending_inventory_services(**args)
+    assert not args['pending'].exists() and not args['started'].exists()
+
+
+@pytest.mark.parametrize('case', ['valid', 'expired', 'checker-live', 'grant-changed', 'source-changed'])
+def test_editor_dispatch_requires_committed_current_grant_and_stopped_checker(tmp_path, monkeypatch, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    state = tmp_path / TARGET
+    state.mkdir()
+    scope = {**_verified_activation_input()['scope'], 'web_uid': 1000, 'writer_uid': 1201}
+    grant = {'review_event': 12, 'fingerprint': 'd' * 64,
+             'operation': '00000000-0000-0000-0000-000000000001', 'expires': 1200}
+    record = {'schema': 'kaori.inventory.publisher.exclusive_dispatch.v1', 'target': TARGET,
+              'installed_source': SOURCE, 'installed_image': IMAGE,
+              'tooling_source': TOOL, 'tool_image': 'sha256:' + '9' * 64,
+              'writer_id': '8' * 64, 'enrollment_sha256': 'e' * 64, 'scope': scope,
+              'grant': grant, 'publication_authorized': False, 'execution_authorized': False}
+    path = state / 'local-pending-publication-dispatch.verified'
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    monkeypatch.setattr(transport.time, 'time', lambda: 1300 if case == 'expired' else 1100)
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *_: None)
+    monkeypatch.setattr(transport, '_activation_service_ready', lambda *_: True)
+    monkeypatch.setattr(transport, 'verify_pending_writer_grant',
+                        lambda *_: {**grant, 'review_event': 13} if case == 'grant-changed' else grant)
+
+    def output(args, **_kwargs):
+        if args[0] == 'git':
+            return ('1' * 40 if case == 'source-changed' else TOOL) + '\n'
+        if any('native-inventory-publisher' in item for item in args):
+            return record['writer_id'] + '\n'
+        return 'checker\n' if case == 'checker-live' else ''
+
+    monkeypatch.setattr(transport.subprocess, 'check_output', output)
+    result = transport.qualified_editor_dispatch_projection(TARGET)
+    if case == 'valid':
+        assert result == {'enrollment_sha256': 'e' * 64, 'installed_image': IMAGE}
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize('fail_grant', [False, True])
+def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_path, monkeypatch, fail_grant):
+    from scripts.devcontainer import inventory_editor_overlap_observation as observe
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path / TARGET
+    state.mkdir()
+    temp = tmp_path / 'compose'
+    temp.mkdir()
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *_: None)
+    monkeypatch.setattr(transport, 'qualified_activation_metadata',
+                        lambda *_: {'verified': _verified_activation_input(), 'version': 4})
+    monkeypatch.setattr(transport, 'qualified_native_pending_material', lambda *_, **_kw: True)
+    monkeypatch.setattr(transport, '_native_pending_service_ready', lambda *_: True)
+    tool_image = 'sha256:' + '9' * 64
+    workspace = '7' * 64
+    children = dict(zip(transport.PENDING_DEV_SERVICES, (str(i) * 64 for i in range(1, 5)), strict=True))
+    running = {}
+    operations = []
+    grant = {'review_event': 12, 'fingerprint': 'd' * 64,
+             'operation': '00000000-0000-0000-0000-000000000001', 'expires': 1200}
+
+    def read_grant(*_):
+        operations.append('verified-grant')
+        if fail_grant:
+            raise transport.TransportRefusal('grant readback failed')
+        return grant
+
+    monkeypatch.setattr(transport, 'verify_pending_writer_grant', read_grant)
+
+    def call(args):
+        if 'create' in args:
+            assert 'workspace' not in args
+            running.update({cid: False for cid in children.values()})
+            operations.append('create')
+        elif 'up' in args:
+            name = args[-1]
+            assert 'stage-proof' in operations
+            running[children[name]] = True
+            operations.append(name)
+            if name == transport.PENDING_DEV_SERVICES[-1]:
+                running[children[transport.PENDING_DEV_SERVICES[1]]] = False
+                running[children[transport.PENDING_DEV_SERVICES[2]]] = False
+        return 0
+
+    def run(args, **kwargs):
+        assert args[0] == 'docker'
+        action = args[1]
+        if action == 'ps':
+            service = args[-1].split('=', 2)[-1]
+            cid = workspace if service == 'workspace' else children[service]
+            output = cid + '\n' if service == 'workspace' or cid in running else ''
+            return SimpleNamespace(stdout=output if kwargs.get('text') else output.encode(), returncode=0)
+        if action == 'inspect':
+            cid = args[-1]
+            row = {'Id': cid, 'Image': IMAGE if cid == workspace else tool_image,
+                   'State': {'Running': running.get(cid, False), 'ExitCode': 0},
+                   'Config': {'Env': []}}
+            return SimpleNamespace(stdout=json.dumps([row]).encode(), returncode=0)
+        if action == 'run':
+            if kwargs.get('input'):
+                operations.append('stage-proof')
+                output = b''
+            else:
+                output = json.dumps({'request_fingerprint': 'c' * 64, 'tls': 'd' * 64,
+                                     'budget_key': 'a' * 64, 'redis_uri': 'fixture'}).encode()
+            return SimpleNamespace(stdout=output, returncode=0)
+        if action == 'stop':
+            cid = args[-1]
+            running[cid] = False
+            operations.append('stop-' + cid[0])
+            return SimpleNamespace(stdout=b'', returncode=0)
+        raise AssertionError(action)
+
+    def exclusive(**kwargs):
+        operations.append('pause')
+        try:
+            return kwargs['work']({'schema': 'fixture'}, lambda: None)
+        finally:
+            assert kwargs['cleanup']()
+            operations.append('resume')
+
+    monkeypatch.setattr(transport.subprocess, 'run', run)
+    monkeypatch.setattr(transport.subprocess, 'call', call)
+    monkeypatch.setattr(observe, 'run_pending_authentication_exclusive', exclusive)
+    args = dict(command=['docker', 'compose'], project=TARGET, image=IMAGE, installed=SOURCE,
+                cluster=CLUSTER, tool_image=tool_image, tooling_source=TOOL, temporary=temp)
+    if fail_grant:
+        with pytest.raises(transport.TransportRefusal, match='grant readback'):
+            transport.combine_exclusive_pending_activation(**args)
+        assert not (state / 'local-pending-publication-dispatch.verified').exists()
+        assert not any(running.values())
+    else:
+        assert transport.combine_exclusive_pending_activation(**args) == 0
+        receipt = json.loads((state / 'local-pending-publication-dispatch.verified').read_text())
+        assert receipt['grant'] == grant and receipt['writer_id'] == children[transport.PENDING_DEV_SERVICES[0]]
+        assert receipt['publication_authorized'] is receipt['execution_authorized'] is False
+        assert running[children[transport.PENDING_DEV_SERVICES[0]]]
+    assert operations.index('stage-proof') < operations.index(transport.PENDING_DEV_SERVICES[0])
+    assert operations.index('stop-4') < operations.index('resume')

@@ -434,3 +434,49 @@ def test_pending_authentication_role_cannot_start_without_external_evidence(monk
     monkeypatch.setattr(launch, 'read_authority_file', lambda *_a, **_kw: None)
     with pytest.raises(ValueError, match='No independently measured'):
         launch.run('pending-authentication')
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-mode', 'overlap-claim', 'expired', 'wrong-image',
+                                  'missing-workspace', 'short-window', 'wrong-scope'])
+def test_exclusive_authentication_evidence_cannot_be_used_as_immutable_overlap(case):
+    from hashlib import sha256
+
+    from scripts.devcontainer.inventory_editor_launch import _pending_authentication_startup
+
+    material = {
+        'schema': 'kaori.inventory.editor_authentication_startup.v1',
+        'session_key': 'aa' * 32, 'budget_key': 'bb' * 32,
+        'redis_uri': 'redis://kaori_inventory_authentication_budget:fixture@redis:6379/2',
+    }
+    proof = {
+        'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
+        'project': PROJECT, 'request_fingerprint': 'c' * 64,
+        'budget_sha256': sha256(bytes.fromhex(material['budget_key'])).hexdigest(),
+        'redis_uri_sha256': sha256(material['redis_uri'].encode()).hexdigest(),
+        'started_at': 30, 'finished_at': 90, 'web_exclusion_verified': True,
+        'restricted_acl_verified': True, 'tls_sha256': 'd' * 64, 'origin_budget': True,
+        'workspace_id': 'e' * 64, 'workspace_image': 'sha256:' + 'f' * 64,
+        'workspace_started_at': '2026-12-22T10:00:00Z',
+    }
+    kwargs = dict(material=material, observation=proof, project=PROJECT,
+                  request_fingerprint='c' * 64, now=100, exclusive=True,
+                  workspace_image='sha256:' + 'f' * 64)
+    if case == 'wrong-mode':
+        kwargs['exclusive'] = False
+    elif case == 'overlap-claim':
+        proof['web_overlap_verified'] = True
+    elif case == 'expired':
+        kwargs['now'] = 151
+    elif case == 'wrong-image':
+        kwargs['workspace_image'] = 'sha256:' + '1' * 64
+    elif case == 'missing-workspace':
+        proof.pop('workspace_id')
+    elif case == 'short-window':
+        proof['started_at'] = 31
+    elif case == 'wrong-scope':
+        proof['request_fingerprint'] = '0' * 64
+    if case == 'valid':
+        assert _pending_authentication_startup(**kwargs)[1] == bytes.fromhex('bb' * 32)
+    else:
+        with pytest.raises(ValueError, match='not qualified'):
+            _pending_authentication_startup(**kwargs)

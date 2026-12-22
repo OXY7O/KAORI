@@ -12,7 +12,8 @@ action="$3"
 [[ "$project" = "kaori-dev-fresh-vscode-$(printf '%s' "$identity" | cut -c1-16)" ]] ||
   abort 'target binding mismatch'
 case "$action" in
-  observe|install|start|prepare-transition-checkpoint|ssh-check|worker-refresh|publisher-stage|publisher-recover|publisher-requalify-recovery|publisher-web-reconcile|publisher-web-resume|publisher-web-repair-review|publisher-activate-plan|publisher-activate) [[ $# = 3 ]] || abort 'unexpected operation argument' ;;
+  observe|install|start|prepare-transition-checkpoint|ssh-check|worker-refresh|publisher-stage|publisher-recover|publisher-requalify-recovery|publisher-web-reconcile|publisher-web-resume|publisher-web-repair-review|publisher-activate-plan) [[ $# = 3 ]] || abort 'unexpected operation argument' ;;
+  publisher-activate) [[ $# = 3 || ( $# = 4 && "$4" =~ ^sha256:[a-f0-9]{64}$ ) ]] || abort 'invalid exclusive tooling image' ;;
   publisher-web-switch|publisher-web-stage-decision|publisher-web-review-decision|publisher-setup-stage|apply-native-transition) [[ $# = 4 && "$4" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'invalid publisher workspace image' ;;
   issuer-prepare) [[ $# = 4 && "$4" =~ ^[1-9][0-9]{0,8}$ ]] || abort 'invalid issuer connection' ;;
   publisher-authentication-overlap-observe) [[ $# = 5 && "$4" =~ ^[a-f0-9]{64}$ && "$5" =~ ^[a-f0-9]{64}$ ]] || abort 'invalid request or TLS fingerprint' ;;
@@ -131,7 +132,7 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     fi
     if [[ "$action" = publisher-activate ]]; then
       [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
-      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-activate "$project"
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-activate "$project" ${connection:+"$connection"}
     fi
     if [[ "$action" = publisher-requalify-recovery ]]; then
       [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }

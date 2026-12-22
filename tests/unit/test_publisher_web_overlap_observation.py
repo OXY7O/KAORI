@@ -195,3 +195,95 @@ def test_exclusive_editor_window_pauses_only_exact_workspace_and_restores(case):
             assert not operations
         else:
             assert 'pause' in operations and 'unpause' in operations and not paused
+
+
+@pytest.mark.parametrize('case', ['valid', 'unpaused', 'restarted', 'other_listener', 'expired', 'wrong_project'])
+def test_exclusive_proof_requires_still_paused_exact_editor(case):
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    image = 'sha256:' + 'b' * 64
+    cid = 'c' * 64
+    observation = {
+        'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
+        'project': project, 'workspace_id': cid, 'workspace_image': image,
+        'workspace_started_at': '2026-12-22T10:00:00Z',
+        'started_at': 1000, 'finished_at': 1060, 'web_exclusion_verified': True,
+    }
+    record = {
+        'Id': cid, 'Image': image, 'RestartCount': 0,
+        'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+        'State': {'Running': True, 'Paused': True, 'Restarting': False, 'Pid': 123,
+                  'StartedAt': observation['workspace_started_at']},
+        'HostConfig': {'Privileged': False, 'NetworkMode': project + '_default', 'PortBindings': {},
+                       'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]},
+    }
+    records = [record]
+    if case == 'unpaused':
+        record['State']['Paused'] = False
+    elif case == 'restarted':
+        record['State']['StartedAt'] = '2026-12-22T10:01:00Z'
+    elif case == 'other_listener':
+        records.append({'Id': 'd' * 64, 'State': {'Running': True}, 'HostConfig': {
+            'PortBindings': {'5000/tcp': [{'HostPort': '5443'}]}}})
+    elif case == 'wrong_project':
+        observation['project'] = 'other'
+    args = dict(observation=observation, records=records, project=project, now=1361 if case == 'expired' else 1070)
+    if case == 'valid':
+        assert overlap.qualify_exclusive_editor_guard(**args) == cid
+    else:
+        with pytest.raises(ValueError):
+            overlap.qualify_exclusive_editor_guard(**args)
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_exclusive_window_stops_checker_before_resuming_editor(failure):
+    import json
+
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    image = 'sha256:' + 'b' * 64
+    cid = 'c' * 64
+    paused = False
+    clock = 0
+    operations = []
+
+    def docker(*args):
+        nonlocal paused
+        if args[0] == 'ps':
+            return cid + '\n'
+        if args[0] == 'inspect':
+            return json.dumps([{
+                'Id': cid, 'Image': image, 'RestartCount': 0,
+                'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+                'State': {'Running': True, 'Paused': paused, 'Restarting': False, 'Pid': 123,
+                          'StartedAt': '2026-12-22T10:00:00Z'},
+                'HostConfig': {'Privileged': False, 'NetworkMode': project + '_default',
+                               'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]},
+            }])
+        if args[0] in ('pause', 'unpause'):
+            paused = args[0] == 'pause'
+            operations.append(args[0])
+        return cid
+
+    def wait(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def work(_proof, guard):
+        assert paused
+        guard()
+        operations.append('checker')
+        return 'decision'
+
+    def cleanup():
+        assert paused
+        operations.append('stop-checker')
+        return not failure
+
+    args = dict(project=project, image=image, docker=docker, work=work, cleanup=cleanup,
+                inspect_redis=lambda *_: (), clock=lambda: clock, wall=lambda: 1000 + clock, wait=wait)
+    if failure:
+        with pytest.raises(ValueError, match='preserve'):
+            overlap.run_exclusive_editor_window(**args)
+        assert paused and operations == ['pause', 'checker', 'stop-checker']
+    else:
+        assert overlap.run_exclusive_editor_window(**args) == 'decision'
+        assert not paused and operations == ['pause', 'checker', 'stop-checker', 'unpause']

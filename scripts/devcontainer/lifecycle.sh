@@ -579,8 +579,13 @@ verify_recovered_publication_boundary() {
   running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source") ||
     abort 'cannot verify original recovery source is stopped'
   [[ -z "$running" ]] || abort 'original recovered provider target is active'
-  # Base recovery does not restore publisher attempt markers or authorize
-  # reactivation of an optional inventory-publication overlay.
+  # Base recovery never restores or starts a publisher. Only an editor-only
+  # handoff may coexist with the independently admitted exact writer, after the
+  # protected checker shutdown is verified; all other lifecycle actions retain
+  # the original checkpoint guard.
+  if [[ "${action:-}" = editor ]] && docker_local publisher-editor-dispatch-check >/dev/null 2>&1; then
+    return 0
+  fi
   require_checkpoint_publisher_inactive
 }
 
@@ -1609,9 +1614,10 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     ;;
 
   inventory-publisher-activation-plan|inventory-publisher-activate)
-    [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+    [[ ( $# = 0 || ( $# = 1 && "$action" = inventory-publisher-activate && "$1" =~ ^sha256:[a-f0-9]{64}$ ) ) && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'
     mode=plan
+    exclusive_tool_image="${1:-}"
     if [[ "$action" = inventory-publisher-activate ]]; then
       [[ -t 0 && -t 1 && -t 2 ]] || abort 'private publisher activation terminal required'
       mode=apply
@@ -1638,6 +1644,16 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       docker_local publisher-workspace-image-check "$candidate" "$installed_sha" ||
         abort 'exact installed image required for pending publisher'
       publisher_original_workspace_intact "$observed" || abort 'existing Development HTTPS workspace must be healthy'
+      if [[ -n "$exclusive_tool_image" ]]; then
+        docker_local publisher-workspace-image-check "$exclusive_tool_image" "$source_sha" ||
+          abort 'exact reviewed exclusive tooling image required'
+        confirm 'Pause the same Development editor for one bounded independent checker window; resume after checker shutdown; no Publish or Apply'
+        [[ "$(publisher_workspace_identity)" = "$observed" &&
+           "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+        require_clean
+        "${compose[@]}" publisher-exclusive-review "$candidate" "$installed_sha" "$cluster_id" "$exclusive_tool_image" "$source_sha"
+        exit $?
+      fi
       projected=$("${compose[@]}" publisher-pending-activation plan "$candidate" "$installed_sha" "$cluster_id") ||
         abort 'protected pending publisher projection failed'
       [[ "$projected" = 'PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS' ]] ||
@@ -1653,6 +1669,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       fi
       exit 0
     fi
+    [[ -z "$exclusive_tool_image" ]] || abort 'exclusive review cannot replace immutable runtime workflow'
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
     activation_receipt="$state/local-inventory-activation.verified"

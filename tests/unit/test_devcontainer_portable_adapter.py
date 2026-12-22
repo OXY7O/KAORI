@@ -1478,3 +1478,29 @@ def test_existing_recovery_requalification_is_private_bound_operator_action():
                               'publisher-requalify-recovery', workspace_image='sha256:'+'b'*64)
     shell = (ROOT / '.devcontainer/portable-operator.sh').read_text()
     assert 'inventory-publisher-requalify-recovery "$project"' in shell
+
+
+def test_verified_dispatch_projects_only_readonly_intent_socket_and_original_editor(model):
+    image = 'sha256:' + 'a' * 64
+    digest = 'b' * 64
+    result = TRANSPORT['workspace_model'](
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+        publisher_dispatch={'installed_image': image, 'enrollment_sha256': digest},
+    )
+    workspace = result['services']['workspace']
+    assert workspace['image'] == image and 'build' not in workspace
+    assert workspace['pull_policy'] == 'never' and workspace['group_add'] == ['1201']
+    assert workspace['volumes'][0]['source'] == WINDOWS
+    mounts = [m for m in workspace['volumes'] if m['target'].startswith('/run/kaori/inventory-publication')]
+    assert {m['target'] for m in mounts} == {
+        '/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication',
+    }
+    assert all(m['read_only'] and m['source'] == KEY for m in mounts)
+    assert {m['volume']['subpath'] for m in mounts} == {
+        f'{PROJECT}/inventory-publisher/{digest}/authority', f'{PROJECT}/inventory-publisher/{digest}/socket',
+    }
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](
+            copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+            publisher_dispatch={'installed_image': image, 'enrollment_sha256': '../custody'},
+        )

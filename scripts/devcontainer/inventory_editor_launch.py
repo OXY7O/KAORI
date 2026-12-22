@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -429,6 +430,7 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
 
 def _pending_authentication_startup(
     *, material: object, observation: object, project: str, request_fingerprint: str, now: int,
+    exclusive: bool = False, workspace_image: str | None = None,
 ) -> tuple[bytes, bytes, str, str, bool]:
     from app.access.authentication.login_protection import WINDOW_SECONDS
 
@@ -454,19 +456,44 @@ def _pending_authentication_startup(
     except ValueError:
         raise ValueError(error) from None
     fields = {'schema', 'project', 'request_fingerprint', 'budget_sha256', 'redis_uri_sha256',
-              'started_at', 'finished_at', 'web_overlap_verified', 'restricted_acl_verified',
-              'tls_sha256', 'origin_budget'}
+              'started_at', 'finished_at', 'restricted_acl_verified', 'tls_sha256', 'origin_budget'}
+    if type(exclusive) is not bool or type(observation) is not dict:
+        raise ValueError(error)
+    if exclusive:
+        # A separate protected controller must sustain exclusion throughout the
+        # checker window. This receipt never asserts immutable web overlap.
+        fields |= {'web_exclusion_verified', 'workspace_id', 'workspace_image', 'workspace_started_at'}
+        schema = 'kaori.inventory.editor_authentication_exclusive_observation.v1'
+        if (
+            observation.get('web_exclusion_verified') is not True
+            or type(workspace_image) is not str or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is None
+            or observation.get('workspace_image') != workspace_image
+            or type(observation.get('workspace_id')) is not str
+            or re.fullmatch(r'[a-f0-9]{64}', observation['workspace_id']) is None
+            or type(observation.get('workspace_started_at')) is not str
+            or not observation['workspace_started_at'].endswith('Z')
+        ):
+            raise ValueError(error)
+        try:
+            datetime.fromisoformat(observation['workspace_started_at'])
+        except ValueError:
+            raise ValueError(error) from None
+    else:
+        fields.add('web_overlap_verified')
+        schema = 'kaori.inventory.editor_authentication_overlap_observation.v1'
+        if workspace_image is not None or observation.get('web_overlap_verified') is not True:
+            raise ValueError(error)
     budget_key = bytes.fromhex(material['budget_key'])
     if (
         type(observation) is not dict or set(observation) != fields
-        or observation['schema'] != 'kaori.inventory.editor_authentication_overlap_observation.v1'
+        or observation['schema'] != schema
         or observation['project'] != project or observation['request_fingerprint'] != request_fingerprint
         or observation['budget_sha256'] != sha256(budget_key).hexdigest()
         or observation['redis_uri_sha256'] != sha256(material['redis_uri'].encode()).hexdigest()
         or type(observation['started_at']) is not int or type(observation['finished_at']) is not int
         or observation['finished_at'] - observation['started_at'] < WINDOW_SECONDS
         or not 0 <= now - observation['finished_at'] <= WINDOW_SECONDS
-        or observation['web_overlap_verified'] is not True or observation['restricted_acl_verified'] is not True
+        or observation['restricted_acl_verified'] is not True
         or type(observation['tls_sha256']) is not str
         or re.fullmatch(r'[a-f0-9]{64}', observation['tls_sha256']) is None
         or type(observation['origin_budget']) is not bool
@@ -476,11 +503,12 @@ def _pending_authentication_startup(
             observation['tls_sha256'], observation['origin_budget'])
 
 
-def _run_pending_authentication() -> int:
+def _run_pending_authentication(*, exclusive: bool = False) -> int:
     from app.access.authentication.login_protection import probe_shared_login_protection
 
     pending = read_pending_decision()
-    proof = read_authority_file(AUTHENTICATION_STARTUP, 'overlap-observation.json', max_bytes=4096)
+    filename = 'exclusive-observation.json' if exclusive else 'overlap-observation.json'
+    proof = read_authority_file(AUTHENTICATION_STARTUP, filename, max_bytes=4096)
     if proof is None:
         raise ValueError('No independently measured pending Authentication overlap.')
     material = read_protected_material(
@@ -491,6 +519,8 @@ def _run_pending_authentication() -> int:
     session_key, budget_key, redis_uri, tls_sha256, origin_enabled = _pending_authentication_startup(
         material=material, observation=json.loads(proof, object_pairs_hook=_unique_pairs),
         project=project, request_fingerprint=pending.request_fingerprint, now=int(time()),
+        exclusive=exclusive,
+        workspace_image=os.getenv('KAORI_LOCAL_AUTHENTICATION_EXCLUSIVE_WORKSPACE_IMAGE') if exclusive else None,
     )
     certificate, key = (AUTHENTICATION_STARTUP / name for name in ('tls.crt', 'tls.key'))
     openssl = shutil.which('openssl')
@@ -550,13 +580,14 @@ def run(role: str) -> int:
         'receiver': (0, 0),
         'pending-grant-receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
         'pending-authentication': (AUTHENTICATION_UID, AUTHENTICATION_UID),
+        'pending-authentication-exclusive': (AUTHENTICATION_UID, AUTHENTICATION_UID),
         'pending-decision': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision-publication': (REVIEWER_UID, REVIEWER_GID),
     }
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
-    if role == 'pending-authentication':
-        return _run_pending_authentication()
+    if role in ('pending-authentication', 'pending-authentication-exclusive'):
+        return _run_pending_authentication(exclusive=role == 'pending-authentication-exclusive')
     if role in ('pending-decision', 'pending-decision-publication'):
         return _run_pending_decision(with_publisher_handoff=role == 'pending-decision-publication')
     if role == 'pending-grant-receiver':

@@ -353,24 +353,53 @@ the socket from the web side before committing the activation receipt.
 A failure preserves the pending receipt for reconciliation; do not retry
 blindly. Activation does not publish inventory or authorize execution.
 
-### Live-reloading editor compatibility (not admitted)
+### Live-reloading Development editor candidate (local UAT required)
 
-The editor-writer preview projects only the isolated writer and never
-adds a consumer mount or authority to the editor. It selects the
-`--editor-bridge` entry point, which refuses requests without a current
-independent grant, before it reserves an attempt or contacts OpenBao.
-The immutable-workspace activation path is unchanged.
+The installed immutable workspace path remains unchanged. For the portable VS
+Code Development path, the editor remains a mutable submitter, never a signer
+or provider writer. Independent checker authentication uses a bounded exclusive
+window while the exact original editor is paused. The original dependency
+image and checkout are retained; the reviewed tooling image is confined to the
+isolated services.
 
-The writer resolves the current approved inventory from PostgreSQL, then
-verifies a deployment-pinned reviewer signature for the exact operation,
-actor, review, connection, provider, cluster and inventory fingerprint.
-The grant expires no later than the underlying review. The reviewer pin and
-grant must come from an independently authenticated issuer and be mounted
-read-only in the writer only. The live editor must neither mint those grants
-nor have write access to their directory. The writer's existing one-attempt
-reservation and OpenBao CAS/readback rules still apply.
+After independent review of the exact tooling transition, use the following
+existing-target procedure only with the applicable deployment and checker
+authorization:
 
-The preview is not an installer action. Keep live activation blocked until
-issuer authentication, protected delivery, exact enrollment, and editor
-restart/reopen behavior are verified on the existing target. No provider
-credential or publisher signing key belongs in the editor.
+1. Verify native recovery and the existing target/cluster. When an initial
+   pending inventory request has no publisher enrollment, use
+   `python3 -m scripts.devcontainer.inventory_publisher_handoff review-initial-setup --connection ID`
+   for the deployment owner's setup-only consent. This is not an inventory
+   approval. Use the existing private `--recover-inventory-publisher` operation
+   if enrollment is still required; do not replace the existing identity.
+2. In the private deployment terminal, run
+   `python3 -m scripts.devcontainer.inventory_publisher_handoff stage-pending-material --connection ID`.
+   It stages only scoped PostgreSQL/Redis material and isolated checker,
+   receiver and writer custody. It does not decide or publish the inventory.
+3. Run `python3 .devcontainer/initialize-portable.py --review-pending-inventory`.
+   Confirm the exact target in the private terminal. The installer precreates
+   only the isolated sidecars, measures a complete 60-second exclusive
+   window and a restricted Redis ACL, and then starts the protected services.
+   Use `https://reviewer.localhost:5444` through the installer-managed loopback
+   bridge. The browser relay checks continued editor exclusion and closes on
+   drift. The independent checker confirms identity and decides the exact
+   pending request once. A receipt without independent approval is insufficient.
+4. After successful committed decision and signed grant readback, temporary
+   Authentication, reviewer and receiver processes are stopped before the
+   original editor resumes. Reopen the same VS Code Dev Container to project
+   only the root-owned public scope and read-only intent socket, retaining the
+   original editor image and live checkout. Use the existing
+   **KAORI: Flask (HTTPS)** Run and Debug profile. This requires one targeted
+   reopen for the new Docker mount, not a reinstall or data reset.
+5. The maker selects **Publish Inventory** once in KAORI. The writer verifies
+   the current approval and independent grant, reserves one attempt, and uses
+   existing OpenBao CAS/readback. Validate the committed receipt and the
+   separate offline Ansible verification state. No host SSH or execution is
+   included.
+
+The protected grant expires no later than the reviewed inventory. A failure,
+expired grant, unknown delivery result or incomplete checker cleanup preserves
+existing receipts for reconciliation; never repeat approval or Publish to
+guess the outcome. The independent signer, grant inbox, scoped database
+credentials and provider credentials remain outside the editor. This is a
+source candidate until actual existing-target UAT is recorded.

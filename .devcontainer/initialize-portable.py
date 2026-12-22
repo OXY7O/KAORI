@@ -224,7 +224,7 @@ def operator_args(
         ), 'invalid portable issuer connection',
     )
     require(
-        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'publisher-setup-stage', 'apply-native-transition'}) == (workspace_image is not None)
+        ((action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'publisher-setup-stage', 'apply-native-transition'}) == (workspace_image is not None) or action == 'publisher-activate')
         and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
         'exact publisher workspace image required',
     )
@@ -661,6 +661,24 @@ if __name__ == '__main__':
                       'publisher-web-repair-review' if repair_review else 'publisher-web-resume')
             args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
             raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--review-pending-inventory']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'private pending inventory checker terminal required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tool_image = prepare_native_transition_image(context, sha)
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
+            sys.path.insert(0, str(ROOT))
+            from scripts.devcontainer.inventory_editor_browser_bridge import run_private_exclusive_checker
+
+            raise SystemExit(run_private_exclusive_checker(
+                context=context, project='kaori-dev-fresh-vscode-' + identity[:16], image=tool_image,
+                operator_command=['docker', '--context', context, *args],
+            ))
         if sys.argv[1:] in (['--plan-inventory-publisher-activation'], ['--activate-inventory-publisher']):
             apply = sys.argv[1] == '--activate-inventory-publisher'
             require(not apply or all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),

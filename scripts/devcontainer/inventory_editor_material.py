@@ -355,6 +355,7 @@ def stage_pending_review_material(
 
 def install_measured_pending_authentication_overlap(
     startup: Path, config: Path, *, project: str, cluster: str, version: int, observation: bytes,
+    exclusive: bool = False, workspace_image: str | None = None,
 ) -> None:
     """Persist independently measured evidence; never overwrite or start Authentication."""
     from app.security.authority_files import read_authority_file
@@ -399,10 +400,11 @@ def install_measured_pending_authentication_overlap(
         _pending_authentication_startup(
             material=envelope['material'], observation=json.loads(observation, object_pairs_hook=_unique_object),
             project=project, request_fingerprint=pending['request_fingerprint'], now=int(time()),
+            exclusive=exclusive, workspace_image=workspace_image,
         )
-        destination = startup / 'overlap-observation.json'
-        if os.path.lexists(destination):
-            raise ValueError('Preserve the existing pending Authentication overlap observation.')
+        destination = startup / ('exclusive-observation.json' if exclusive else 'overlap-observation.json')
+        if any(os.path.lexists(startup / name) for name in ('overlap-observation.json', 'exclusive-observation.json')):
+            raise ValueError('Preserve the existing pending Authentication observation.')
         with TemporaryDirectory(prefix='.observation-', dir=startup) as temp:
             payload = Path(temp) / destination.name
             _write(payload, observation, 0, AUTHENTICATION_UID, 0o440)

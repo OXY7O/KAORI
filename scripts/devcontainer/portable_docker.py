@@ -483,7 +483,7 @@ def web_login_budget_overlap_fragment(project: str) -> dict:
 
 def workspace_model(
     model: dict, project: str, source: str, host_root: str, *, issuer_authority: bool = False,
-    budget_overlap: bool = False,
+    budget_overlap: bool = False, publisher_dispatch: dict | None = None,
 ) -> dict:
     host = PureWindowsPath(host_root) if re.match(r'^[A-Za-z]:[\\/]', host_root) else PurePosixPath(host_root)
     require(
@@ -575,6 +575,27 @@ def workspace_model(
             volume_names[key] = {'name': expected, 'external': True}
     require(private_targets == set(expected_private), 'incomplete editor material delivery')
     require((_ISSUER_VOLUME in volume_names) == issuer_authority, 'issuer authority mount missing')
+    if publisher_dispatch is not None:
+        require(type(publisher_dispatch) is dict and set(publisher_dispatch) == {'enrollment_sha256', 'installed_image'}
+                and re.fullmatch(r'[a-f0-9]{64}', publisher_dispatch['enrollment_sha256']) is not None
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', publisher_dispatch['installed_image']) is not None,
+                'unqualified editor publication projection')
+        material = 'inventory-publisher/' + publisher_dispatch['enrollment_sha256']
+        for subpath, target in (
+            ('authority', '/run/kaori/inventory-publication-authority'),
+            ('socket', '/run/kaori/inventory-publication'),
+        ):
+            require(not any(m['target'] == target for m in workspace['volumes']), 'duplicate publisher editor mount')
+            workspace['volumes'].append({
+                'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': True,
+                'volume': {'nocopy': True, 'subpath': private_subpath(project, f'{material}/{subpath}')},
+            })
+        workspace['group_add'] = sorted(set(map(str, workspace.get('group_add', []))) | {'1201'})
+        # Reopen the same editor with its original dependency image and
+        # writable checkout. The publisher tool image is never the editor.
+        workspace['image'] = publisher_dispatch['installed_image']
+        workspace['pull_policy'] = 'never'
+        workspace.pop('build', None)
     require(
         set(workspace.get('networks', {})) == {'default'}
         and model['networks']['default']['name'] == project + '_default',
@@ -1122,9 +1143,15 @@ def activate_native_pending_inventory_services(
     mode: str, fragment: Path, pending: Path, started: Path,
     compose_call: Callable[[list[str]], int], verify_material: Callable[[dict], bool],
     ready: Callable[[str, dict], bool],
+    exclusive_tool_image: str | None = None, exclusive_tool_revision: str | None = None,
+    guard: Callable[[], None] | None = None,
 ) -> None:
     """One protected startup transaction, without recreating the VS Code workspace."""
     require(mode in {'plan', 'apply'}, 'invalid pending activation operation')
+    exclusive = exclusive_tool_image is not None
+    require(exclusive == (exclusive_tool_revision is not None), 'exact exclusive tooling image/source required')
+    require(not exclusive or mode == 'plan' or callable(guard), 'exclusive Authentication guard required')
+    require(exclusive or guard is None, 'unexpected exclusive Authentication guard')
     require(not os.path.lexists(pending) and not os.path.lexists(started),
             'preserve existing pending activation receipts')
     plan = plan_pending_inventory_publication(
@@ -1140,6 +1167,15 @@ def activate_native_pending_inventory_services(
     services.update(authentication['compose']['services'])
     require(set(services) == set(PENDING_DEV_SERVICES), 'unqualified pending service projection')
     require_publisher_workspace_image(image, verified['installed_source'])
+    if exclusive:
+        require_publisher_workspace_image(exclusive_tool_image, exclusive_tool_revision)
+        for service in services.values():
+            service['image'] = exclusive_tool_image
+        auth = services['editor-inventory-pending-authentication']
+        auth['entrypoint'][-1] = 'pending-authentication-exclusive'
+        auth['environment']['KAORI_LOCAL_AUTHENTICATION_EXCLUSIVE_WORKSPACE_IMAGE'] = image
+    if guard is not None:
+        guard()
     require(verify_material(plan) is True, 'protected pending role/material or Authentication evidence unavailable')
     with fragment.open('x', encoding='utf-8') as stream:
         json.dump(plan['compose'], stream, sort_keys=True)
@@ -1155,6 +1191,10 @@ def activate_native_pending_inventory_services(
         'services': list(PENDING_DEV_SERVICES), 'editor_dispatch_authorized': False,
         'publication_authorized': False, 'execution_authorized': False,
     }
+    if exclusive:
+        receipt.update(tool_image=exclusive_tool_image, tooling_source=exclusive_tool_revision,
+                       exclusive_editor=True)
+        guard()
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as stream:
         json.dump(receipt, stream, sort_keys=True)
@@ -1164,9 +1204,13 @@ def activate_native_pending_inventory_services(
     try:
         os.fsync(directory)
         for name in PENDING_DEV_SERVICES:
+            if guard is not None:
+                guard()
             operation = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--no-recreate', name]
             require(compose_call([*argv, *operation]) == 0, f'{name} startup unconfirmed; preserve pending receipt')
             require(ready(name, plan) is True, f'{name} readiness unconfirmed; preserve pending receipt')
+            if guard is not None:
+                guard()
         os.link(pending, started, follow_symlinks=False)
         os.fsync(directory)
         pending.unlink()
@@ -1176,7 +1220,10 @@ def activate_native_pending_inventory_services(
 
 
 
-def qualified_native_pending_material(project: str, image: str, plan: dict, db_version: int) -> bool:
+def qualified_native_pending_material(
+    project: str, image: str, plan: dict, db_version: int, *,
+    exclusive_workspace_image: str | None = None, precreate: bool = False,
+) -> bool:
     digest = plan['enrollment_sha256']
     scope = plan['scope']
     root = private_subpath(project, f'inventory-publisher/{digest}')
@@ -1188,7 +1235,7 @@ from app.security.protected_startup_material import _unique_object
 from scripts.devcontainer.inventory_editor_launch import _pending_authentication_startup
 
 def qualify_native_pending_installation(root: Path, *, project: str, enrollment_sha256: str,
-                                        scope: dict, database_version: int) -> bool:
+                                        scope: dict, database_version: int, exclusive_image: str, precreate: bool) -> bool:
     # Read back committed material inside a one-shot read-only installer image.
     if os.geteuid() != 0 or root != Path('/pending-install') or root.resolve(strict=True) != root:
         raise ValueError('Unqualified pending installation readback.')
@@ -1224,21 +1271,30 @@ def qualify_native_pending_installation(root: Path, *, project: str, enrollment_
         raise ValueError('Pending installation does not match current protected request.')
     startup = 'editor-pending-review/authentication-startup/'
     auth = protected_json(startup + 'authentication.json', uid=1203, gid=1203, mode=0o600)
-    proof = protected_json(startup + 'overlap-observation.json', uid=0, gid=1203, mode=0o440)
     if set(auth) != {'version', 'material'} or auth['version'] != database_version:
         raise ValueError('Pending Authentication material version differs.')
+    if precreate:
+        if not exclusive_image or any(os.path.lexists(root / (startup + name))
+                                     for name in ('exclusive-observation.json', 'overlap-observation.json')):
+            raise ValueError('Existing observation must be independently reconciled.')
+        return True
+    filename = 'exclusive-observation.json' if exclusive_image else 'overlap-observation.json'
+    proof = protected_json(startup + filename, uid=0, gid=1203, mode=0o440)
     _pending_authentication_startup(material=auth['material'], observation=proof, project=project,
-                                    request_fingerprint=config['request_fingerprint'], now=int(time()))
+                                    request_fingerprint=config['request_fingerprint'], now=int(time()),
+                                    exclusive=bool(exclusive_image), workspace_image=exclusive_image or None)
     return True
 
 assert qualify_native_pending_installation(Path("/pending-install"), project=sys.argv[1],
-    enrollment_sha256=sys.argv[2], scope=json.loads(sys.argv[3]), database_version=int(sys.argv[4]))
+    enrollment_sha256=sys.argv[2], scope=json.loads(sys.argv[3]), database_version=int(sys.argv[4]),
+    exclusive_image=sys.argv[5], precreate=sys.argv[6] == "1")
 """
     result = subprocess.run(
         ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
          '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
          '--mount', f'type=volume,source={VOLUME},target=/pending-install,readonly,volume-nocopy,volume-subpath={root}',
-         '--entrypoint', 'python', image, '-B', '-c', probe, project, digest, json.dumps(scope), str(db_version)],
+         '--entrypoint', 'python', image, '-B', '-c', probe, project, digest, json.dumps(scope), str(db_version),
+         exclusive_workspace_image or '', '1' if precreate else '0'],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False,
     )
     return result.returncode == 0
@@ -1286,7 +1342,9 @@ def _native_pending_service_ready(project: str, image: str, service: str, plan: 
         if service == PENDING_DEV_SERVICES[-1]:
             from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint
 
-            if qualify_reviewer_endpoint(records, project=project, image=image, pending_authentication=True) != cid:
+            exclusive = expected['entrypoint'][-1] == 'pending-authentication-exclusive'
+            if qualify_reviewer_endpoint(records, project=project, image=image, pending_authentication=True,
+                                         exclusive=exclusive) != cid:
                 return False
             probe = (
                 'import socket,ssl; '
@@ -1337,6 +1395,301 @@ def combine_native_pending_activation(command: list[str], project: str, *, mode:
     print('PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS' if mode == 'plan' else
           'PENDING_DEV_PUBLICATION_SERVICES_STARTED=PASS; no publication or editor dispatch authorized.')
     return 0
+
+
+
+
+def verify_pending_writer_grant(writer: str, scope: dict) -> dict:
+    require(re.fullmatch(r'[a-f0-9]{64}', writer) is not None, 'exact pending writer required')
+    probe = """
+import json,sys
+from dataclasses import asdict
+from datetime import UTC,datetime
+from app.infrastructure_automation.kubernetes import inventory_publication_handoff as handoff
+from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
+    DIRECTORY,editor_publication_deadline,editor_publication_grant_name,
+)
+from app.security.authority_files import read_authority_file
+from scripts.inventory_native_publish import create_publisher_app,resolve_operation
+scope=handoff.publisher_scope()
+assert scope is not None and asdict(scope)==json.loads(sys.argv[1])
+paths=list(DIRECTORY.glob('editor-publish-*.json'))
+assert len(paths)==1
+raw=read_authority_file(DIRECTORY,paths[0].name,max_bytes=4096)
+assert raw is not None
+payload=json.loads(raw)['payload']
+dispatch=handoff.PublicationDispatch(scope,payload['actor'],payload['review_event'])
+with create_publisher_app().app_context():
+    intent,_=resolve_operation(dispatch)
+    assert paths[0].name==editor_publication_grant_name(intent)
+    deadline=editor_publication_deadline(intent,now=datetime.now(UTC))
+    assert deadline is not None
+    print(json.dumps({'review_event':intent.review_event,'fingerprint':intent.fingerprint,
+                      'operation':intent.operation,'expires':int(deadline.timestamp())}))
+"""
+    result = subprocess.run(['docker', 'exec', '--user', '1201:1201', writer, 'python', '-B', '-c', probe,
+                             json.dumps(scope)], capture_output=True, check=False, timeout=15)
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 1024, 'current signed publisher grant unavailable')
+    evidence = json.loads(result.stdout)
+    require(type(evidence) is dict and set(evidence) == {'review_event', 'fingerprint', 'operation', 'expires'}
+            and type(evidence['review_event']) is int and evidence['review_event'] > 0
+            and re.fullmatch(r'[a-f0-9]{64}', evidence['fingerprint']) is not None
+            and str(UUID(evidence['operation'])) == evidence['operation']
+            and type(evidence['expires']) is int and evidence['expires'] > int(time.time()),
+            'unqualified current signed publisher grant')
+    return evidence
+
+
+def qualified_editor_dispatch_projection(project: str, *, require_current_grant: bool = True) -> dict | None:
+    """Expose only the current qualified writer's intent socket; never its custody."""
+    path = PARENT / project / 'local-pending-publication-dispatch.verified'
+    if not os.path.lexists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096,
+                    'unqualified editor dispatch receipt')
+            record = json.loads(stream.read(4097))
+        require(record['schema'] == 'kaori.inventory.publisher.exclusive_dispatch.v1'
+                and record['target'] == project and record['publication_authorized'] is False
+                and record['execution_authorized'] is False, 'unqualified editor dispatch receipt')
+        require(re.fullmatch(r'[a-f0-9]{64}', record['enrollment_sha256']) is not None,
+                'invalid editor enrollment digest')
+        require_publisher_workspace_image(record['installed_image'], record['installed_source'])
+        require_publisher_workspace_image(record['tool_image'], record['tooling_source'])
+        current = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True, timeout=5).strip()
+        require(current == record['tooling_source'], 'editor dispatch source changed')
+        # The current grant is re-derived by the writer before exposing the
+        # socket. Expired or already consumed grants do not enable a new one.
+        if require_current_grant and record['grant']['expires'] <= int(time.time()):
+            return None
+        for name in PENDING_DEV_SERVICES[1:]:
+            running = subprocess.check_output(
+                ['docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                 '--filter', f'label=com.docker.compose.service={name}'], text=True, timeout=5,
+            )
+            require(not running.strip(), 'protect checker shutdown before editor ingress')
+        writer_ids = subprocess.check_output(
+            ['docker', 'ps', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={project}',
+             '--filter', 'label=com.docker.compose.service=native-inventory-publisher'], text=True, timeout=5,
+        ).splitlines()
+        require(writer_ids == [record['writer_id']] and re.fullmatch(r'[a-f0-9]{64}', record['writer_id']) is not None,
+                'qualified writer identity changed')
+        require(_activation_service_ready(project, 'native-inventory-publisher', record['tool_image'],
+                                          record['scope'], ''), 'qualified writer unavailable')
+        if require_current_grant:
+            require(verify_pending_writer_grant(record['writer_id'], record['scope']) == record['grant'],
+                    'current signed publisher grant changed')
+        return {'enrollment_sha256': record['enrollment_sha256'], 'installed_image': record['installed_image']}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, TransportRefusal):
+        # An invalid/expired publication route must never block ordinary editor
+        # use or silently grant an alternate publisher.
+        return None
+
+
+def combine_exclusive_pending_activation(
+    command: list[str], project: str, *, image: str, installed: str, cluster: str,
+    tool_image: str, tooling_source: str, temporary: Path,
+) -> int:
+    """Run one protected reviewer window without replacing the existing editor.
+
+    The lifecycle caller holds global and target locks and verified the exact
+    tooling transition. Precreate only isolated, nonrunning sidecars, then
+    independently measure editor exclusion, stage evidence, and start them.
+    """
+    from scripts.devcontainer.inventory_editor_overlap_observation import run_pending_authentication_exclusive
+
+    require_publisher_workspace_image(image, installed)
+    require_publisher_workspace_image(tool_image, tooling_source)
+    metadata = qualified_activation_metadata(project, image, installed, cluster)
+    verified, version = metadata['verified'], metadata['version']
+    digest = verified['enrollment_sha256']
+    state = PARENT / project
+    pending = state / 'local-pending-publication-activation.pending'
+    started = state / 'local-pending-publication-activation.verified'
+    preview = temporary / 'exclusive-preview.json'
+    apply_fragment = temporary / 'exclusive-apply.json'
+    require(not any(os.path.lexists(path) for path in (pending, started)),
+            'preserve existing pending activation receipts')
+
+    def docker(*args: str, **kwargs):
+        return subprocess.run(['docker', *args], capture_output=True, check=True, timeout=20, **kwargs).stdout
+
+    def service_ids(name: str) -> list[str]:
+        found = docker('ps', '--all', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                       '--filter', f'label=com.docker.compose.service={name}', text=True).splitlines()
+        require(all(re.fullmatch(r'[a-f0-9]{64}', cid) is not None for cid in found),
+                'unqualified pending service identity')
+        return found
+
+    require(all(not service_ids(name) for name in PENDING_DEV_SERVICES),
+            'preserve existing pending publication service')
+    bindings = dict(
+        command=command, verified=verified, target=project, image=image, db_version=version,
+        pending=pending, started=started, compose_call=subprocess.call,
+        exclusive_tool_image=tool_image, exclusive_tool_revision=tooling_source,
+        ready=lambda name, plan: _native_pending_service_ready(project, tool_image, name, plan),
+    )
+    activate_native_pending_inventory_services(
+        **bindings, fragment=preview, mode='plan',
+        verify_material=lambda plan: qualified_native_pending_material(
+            project, tool_image, plan, version, exclusive_workspace_image=image, precreate=True,
+        ),
+    )
+    # Read only the scoped budget and TLS pin within the trusted operator.
+    # No secret is printed to the terminal or mounted in the editor.
+    root = f'{project}/inventory-publisher/{digest}/editor-pending-review'
+    read_inputs = """
+import json, os, shutil, stat
+from pathlib import Path
+from app.security.protected_startup_material import _unique_object
+from scripts.devcontainer.inventory_editor_reviewer_tls import _check
+root=Path('/pending')
+def read(name, uid, gid, mode):
+    path=root/name
+    assert path.resolve(strict=True)==path
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno())
+        assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=4096
+        assert (st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode))==(uid,gid,mode)
+        assert os.fstatvfs(fd).f_flag & os.ST_RDONLY
+        raw=f.read(4097)
+        assert len(raw)==st.st_size
+        return json.loads(raw,object_pairs_hook=_unique_object)
+material=read('authentication-startup/authentication.json',1203,1203,0o600)['material']
+request=read('config/pending.json',0,0,0o444)
+tls=root/'authentication-startup'
+pin=_check(shutil.which('openssl'),tls/'tls.crt',tls/'tls.key')
+print(json.dumps({'request_fingerprint':request['request_fingerprint'],'tls':pin,
+                  'budget_key':material['budget_key'],'redis_uri':material['redis_uri']}))
+"""
+    raw = docker(
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+        '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
+        '--mount', f'type=volume,source={VOLUME},target=/pending,readonly,volume-nocopy,volume-subpath={root}',
+        '--entrypoint', 'python', tool_image, '-B', '-c', read_inputs,
+    )
+    require(0 < len(raw) <= 4096, 'protected pending Authentication inputs unavailable')
+    inputs = json.loads(raw)
+    workspaces = service_ids('workspace')
+    require(len(workspaces) == 1, 'exact existing editor required')
+    workspace = json.loads(docker('inspect', '--type', 'container', workspaces[0]))[0]
+    environment = [entry.split('=', 1)[1] for entry in workspace['Config']['Env']
+                   if entry.startswith('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=')]
+    require(len(environment) <= 1 and all(value in ('0', '1') for value in environment),
+            'existing login origin policy unavailable')
+    origin = bool(environment and environment[0] == '1')
+    argv = [*command, '-f', str(preview), '--profile', 'local-inventory-pending-review',
+            '--profile', 'local-inventory-pending-authentication']
+    require(subprocess.call([*argv, 'create', '--no-build', '--pull', 'never', '--no-recreate',
+                             *PENDING_DEV_SERVICES]) == 0, 'isolated pending service creation refused')
+    children = {}
+    for name in PENDING_DEV_SERVICES:
+        ids = service_ids(name)
+        require(len(ids) == 1, 'exact precreated pending service required')
+        row = json.loads(docker('inspect', '--type', 'container', ids[0]))[0]
+        require(row['Id'] == ids[0] and row['Image'] == tool_image and row['State']['Running'] is False,
+                'precreated service differs or already running')
+        children[name] = ids[0]
+    committed = False
+
+    def cleanup():
+        # Never resume while the temporary Authentication/reviewer can still
+        # accept an action. Preserve the writer only after the one-shot grant.
+        for name in reversed(PENDING_DEV_SERVICES):
+            if name == PENDING_DEV_SERVICES[0] and committed:
+                continue
+            cid = children[name]
+            row = json.loads(docker('inspect', '--type', 'container', cid))[0]
+            require(row['Id'] == cid and row['Image'] == tool_image, 'pending service identity changed')
+            if row['State']['Running']:
+                docker('stop', '--time', '3', cid)
+            row = json.loads(docker('inspect', '--type', 'container', cid))[0]
+            if row['Id'] != cid or row['State']['Running'] is not False:
+                return False
+        return True
+
+    def protected_work(proof, guard):
+        nonlocal committed
+        payload = json.dumps(proof, sort_keys=True, separators=(',', ':')).encode('ascii')
+        writer = (
+            'import sys; from pathlib import Path; '
+            'from scripts.devcontainer.inventory_editor_material import install_measured_pending_authentication_overlap; '
+            'install_measured_pending_authentication_overlap(Path("/startup"), Path("/pending-config"), '
+            'project=sys.argv[1], cluster=sys.argv[2], version=int(sys.argv[3]), '
+            'observation=sys.stdin.buffer.read(4097), exclusive=True, workspace_image=sys.argv[4])'
+        )
+        docker(
+            'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only',
+            '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'CHOWN',
+            '--security-opt', 'no-new-privileges:true',
+            '--mount', f'type=volume,source={VOLUME},target=/startup,volume-nocopy,'
+                      f'volume-subpath={root}/authentication-startup',
+            '--mount', f'type=volume,source={VOLUME},target=/pending-config,readonly,volume-nocopy,'
+                      f'volume-subpath={root}/config',
+            '--entrypoint', 'python', tool_image, '-B', '-c', writer, project, cluster, str(version), image,
+            input=payload,
+        )
+        guard()
+        activate_native_pending_inventory_services(
+            **bindings, fragment=apply_fragment, mode='apply', guard=guard,
+            verify_material=lambda plan: qualified_native_pending_material(
+                project, tool_image, plan, version, exclusive_workspace_image=image,
+            ),
+        )
+        print('EXCLUSIVE_CHECKER_READY: open the protected browser bridge; no publication authorized.', flush=True)
+        while True:
+            guard()
+            outcomes = []
+            for name in PENDING_DEV_SERVICES[1:3]:
+                row = json.loads(docker('inspect', '--type', 'container', children[name]))[0]
+                require(row['Id'] == children[name] and row['Image'] == tool_image,
+                        'pending reviewer or receiver changed')
+                status = row['State']
+                if not status['Running']:
+                    require(status['ExitCode'] == 0, 'checker or grant delivery unconfirmed; preserve state')
+                outcomes.append(not status['Running'])
+            if all(outcomes):
+                guard()
+                grant = verify_pending_writer_grant(children[PENDING_DEV_SERVICES[0]], {
+                    **verified['scope'], 'web_uid': 1000, 'writer_uid': 1201,
+                })
+                guard()
+                receipt = {
+                    'schema': 'kaori.inventory.publisher.exclusive_dispatch.v1', 'target': project,
+                    'installed_source': installed, 'installed_image': image,
+                    'tooling_source': tooling_source, 'tool_image': tool_image,
+                    'writer_id': children[PENDING_DEV_SERVICES[0]], 'enrollment_sha256': digest,
+                    'scope': {**verified['scope'], 'web_uid': 1000, 'writer_uid': 1201}, 'grant': grant,
+                    'publication_authorized': False, 'execution_authorized': False,
+                }
+                path = state / 'local-pending-publication-dispatch.verified'
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, 'w', encoding='ascii') as stream:
+                    json.dump(receipt, stream, sort_keys=True)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+                committed = True
+                return 0
+            time.sleep(0.5)
+
+    result = run_pending_authentication_exclusive(
+        project=project, image=image, request_fingerprint=inputs['request_fingerprint'],
+        authentication_tls_sha256=inputs['tls'],
+        input_material={'budget_key': inputs['budget_key'], 'redis_uri': inputs['redis_uri'], 'origin_budget': origin},
+        work=protected_work, cleanup=cleanup,
+    )
+    print('EXCLUSIVE_CHECKER_WINDOW_CLOSED; original editor resumed. Verify committed review and grant before Publish.')
+    return result
 
 
 def start_editor_inventory_services(
@@ -1833,6 +2186,17 @@ def compose(args: list[str], project: str, source: str) -> int:
                         'KAORI_PORTABLE_PUBLISHER_PLAN', 'KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE',
                     )), 'invalid pending publisher activation transport')
             parts = pending.split()
+            if len(parts) == 6 and parts[0] == 'exclusive':
+                _, image, installed, cluster, tool_image, tooling_source = parts
+                require(NATIVE_CLUSTER.fullmatch(cluster) is not None
+                        and all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) is not None
+                                for value in (image, tool_image))
+                        and all(re.fullmatch(r'[a-f0-9]{40}', value) is not None
+                                for value in (installed, tooling_source)), 'invalid exclusive publisher bindings')
+                return combine_exclusive_pending_activation(
+                    command, project, image=image, installed=installed, cluster=cluster,
+                    tool_image=tool_image, tooling_source=tooling_source, temporary=tmp,
+                )
             require(len(parts) == 4 and parts[0] in {'plan', 'apply'}
                     and re.fullmatch(r'sha256:[a-f0-9]{64}', parts[1]) is not None
                     and re.fullmatch(r'[a-f0-9]{40}', parts[2]) is not None
@@ -1908,6 +2272,7 @@ def compose(args: list[str], project: str, source: str) -> int:
                     source,
                     os.environ['KAORI_PORTABLE_HOST_ROOT'],
                     issuer_authority=issuer_authority, budget_overlap=budget_overlap,
+                    publisher_dispatch=qualified_editor_dispatch_projection(project),
                 )
             )
             return 0
@@ -1997,6 +2362,10 @@ def main(args: list[str]) -> int:
         )
         require(stored.returncode == 0, 'protected Authentication evidence could not be staged; preserve state')
         print('PENDING_AUTHENTICATION_OVERLAP=STAGED; no service started.')
+        return 0
+    if args[0] == 'publisher-editor-dispatch-check':
+        require(len(args) == 1 and qualified_editor_dispatch_projection(project, require_current_grant=False) is not None,
+                'exact separately admitted editor publication writer required')
         return 0
     if args[0] == 'publisher-workspace-image-check':
         require(len(args) == 3, 'publisher workspace image check needs exact image and source')
