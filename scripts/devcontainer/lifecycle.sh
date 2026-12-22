@@ -118,7 +118,7 @@ require_installed() {
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate) ;;
+      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -1591,6 +1591,23 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     fi
     python3 -m scripts.devcontainer.portable_worker_refresh "$project"
     ;;
+  inventory-publisher-authentication-overlap-observe)
+    [[ "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native &&
+       -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'Authentication observation requires exact native installer source'
+    read_verified_publisher_runtime_source || abort 'signed immutable web workspace required'
+    verify_native_ready >&2
+    verify_peer_inactive
+    [[ $# = 2 && ! -t 0 && "$1" =~ ^[a-f0-9]{64}$ && "$2" =~ ^[a-f0-9]{64}$ ]] ||
+      abort 'supply request and Authentication TLS fingerprints with protected input on stdin'
+    docker_local publisher-authentication-overlap-observe "$candidate" "$fingerprint" "$1" "$2" \
+      "$installed_sha" "$cluster_id"
+    ;;
+
   inventory-publisher-activation-plan|inventory-publisher-activate)
     [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'

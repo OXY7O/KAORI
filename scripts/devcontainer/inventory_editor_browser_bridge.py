@@ -80,7 +80,7 @@ def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str, pen
 
 def bridge_reviewer(
     *,
-    context: str,
+    context: str | None,
     container_id: str,
     project: str,
     image: str,
@@ -88,9 +88,12 @@ def bridge_reviewer(
     pending_authentication: bool = False,
 ) -> None:
     """Serve a short private window; use an exact container ID and no Docker-published port."""
-    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', context) or not re.fullmatch(r'[a-f0-9]{64}', container_id):
+    if (
+        (context is not None and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', context) is None)
+        or re.fullmatch(r'[a-f0-9]{64}', container_id) is None
+    ):
         raise ValueError('Exact Docker context and reviewer ID required.')
-    docker = ['docker', '--context', context]
+    docker = ['docker', *(['--context', context] if context is not None else [])]
 
     def verify() -> None:
         observation = subprocess.run(
@@ -136,3 +139,29 @@ def bridge_reviewer(
                     finally:
                         if pipe.poll() is None:
                             pipe.kill()
+
+
+
+def main() -> None:
+    """Operator entrypoint for the already-qualified isolated Authentication service only."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Protected pending Authentication browser bridge.')
+    parser.add_argument('--context', required=True)
+    parser.add_argument('--container', required=True)
+    parser.add_argument('--project', required=True)
+    parser.add_argument('--image', required=True)
+    args = parser.parse_args()
+    try:
+        bridge_reviewer(
+            context=args.context, container_id=args.container, project=args.project, image=args.image,
+            stop_requested=lambda: False, pending_authentication=True,
+        )
+    except KeyboardInterrupt:
+        return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise SystemExit('Protected Authentication bridge refused; no fallback was used.') from None
+
+
+if __name__ == '__main__':
+    main()

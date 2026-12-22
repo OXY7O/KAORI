@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -28,6 +29,7 @@ from scripts.devcontainer.inventory_editor_launch import (
     AUTHENTICATION_UID,
     REVIEWER_GID,
     REVIEWER_UID,
+    _pending_authentication_startup,
     qualify_pending_authentication_database_material,
     qualify_receiver_database_material,
     receiver_request_scope,
@@ -175,6 +177,7 @@ def stage_pending_review_material(
     database_version: int,
     reviewer_db: bytes,
     authentication_db: bytes | None = None,
+    authentication_startup: Mapping[str, bytes] | None = None,
     receiver_db: bytes | None = None,
     signer_custody: Mapping[str, bytes] | None = None,
 ) -> None:
@@ -224,6 +227,30 @@ def stage_pending_review_material(
             qualify_pending_authentication_database_material(authentication_envelope['material'])
         except (ValueError, UnicodeError):
             raise ValueError('Pending Authentication database material is not qualified.') from None
+    if authentication_startup is not None:
+        try:
+            limits = {'authentication.json': 4096, 'overlap-observation.json': 4096, 'tls.crt': 8192, 'tls.key': 8192}
+            if authentication_db is None or set(authentication_startup) not in (set(limits), set(limits) - {'overlap-observation.json'}) or any(
+                type(raw) is not bytes or not 0 < len(raw) <= limits[name]
+                for name, raw in authentication_startup.items()
+            ):
+                raise ValueError()
+            envelope = json.loads(authentication_startup['authentication.json'], object_pairs_hook=_unique_object)
+            if (
+                type(envelope) is not dict or set(envelope) != {'version', 'material'}
+                or type(envelope['version']) is not int or envelope['version'] != database_version
+            ):
+                raise ValueError()
+            if 'overlap-observation.json' in authentication_startup:
+                _pending_authentication_startup(
+                    material=envelope['material'],
+                    observation=json.loads(
+                        authentication_startup['overlap-observation.json'], object_pairs_hook=_unique_object,
+                    ),
+                    project=project, request_fingerprint=pending.request_fingerprint, now=int(time()),
+                )
+        except (TypeError, ValueError):
+            raise ValueError('Pending Authentication startup custody is not qualified.') from None
     if (receiver_db is None) != (signer_custody is None):
         raise ValueError('Pending publication requires both receiver material and independent signer custody.')
     pin = None
@@ -290,6 +317,15 @@ def stage_pending_review_material(
                     or auth_file.read_bytes() != authentication_db
                 ):
                     raise ValueError('Pending Authentication database staging did not qualify.')
+            if authentication_startup is not None:
+                startup = stage / 'authentication-startup'
+                _directory(startup, 0, AUTHENTICATION_UID, 0o750)
+                for name, raw in authentication_startup.items():
+                    if name == 'overlap-observation.json':
+                        _write(startup / name, raw, 0, AUTHENTICATION_UID, 0o440)
+                    else:
+                        _write(startup / name, raw, AUTHENTICATION_UID, AUTHENTICATION_UID, 0o600)
+                _sync_directory(startup)
             if receiver_db is not None and signer_custody is not None and pin is not None:
                 _directory(stage / 'grant-channel', 0, REVIEWER_GID, 0o710)
                 _directory(stage / 'signer', REVIEWER_UID, REVIEWER_GID, 0o700)
@@ -303,6 +339,65 @@ def stage_pending_review_material(
             for directory in ('config', 'decision-channel', '.'):
                 _sync_directory(stage / directory)
             stage.rename(destination)
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def install_measured_pending_authentication_overlap(
+    startup: Path, config: Path, *, project: str, cluster: str, version: int, observation: bytes,
+) -> None:
+    """Persist independently measured evidence; never overwrite or start Authentication."""
+    from app.security.authority_files import read_authority_file
+
+    if (
+        os.geteuid() != 0 or startup != Path('/startup') or config != Path('/pending-config')
+        or startup.resolve(strict=True) != startup or config.resolve(strict=True) != config
+        or type(observation) is not bytes or not 0 < len(observation) <= 4096
+    ):
+        raise ValueError('Pending Authentication observation staging is not qualified.')
+    fd = os.open(startup, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, AUTHENTICATION_UID, 0o750):
+            raise ValueError('Pending Authentication startup directory is not protected.')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        raw = read_authority_file(config, 'pending.json', max_bytes=1024)
+        pending = json.loads(raw, object_pairs_hook=_unique_object) if raw else {}
+        if (
+            pending.get('schema') != 'kaori.inventory.pending_reviewer.v1'
+            or pending.get('project') != project or pending.get('cluster') != cluster
+        ):
+            raise ValueError('Pending Authentication request binding is not qualified.')
+        material_fd = os.open(
+            'authentication.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd,
+        )
+        with os.fdopen(material_fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4096
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+                != (AUTHENTICATION_UID, AUTHENTICATION_UID, 0o600)
+            ):
+                raise ValueError('Pending Authentication startup material is not protected.')
+            data = stream.read(4097)
+        envelope = json.loads(data, object_pairs_hook=_unique_object)
+        if (
+            type(envelope) is not dict or set(envelope) != {'version', 'material'}
+            or type(envelope['version']) is not int or envelope['version'] != version
+        ):
+            raise ValueError('Pending Authentication startup material version changed.')
+        _pending_authentication_startup(
+            material=envelope['material'], observation=json.loads(observation, object_pairs_hook=_unique_object),
+            project=project, request_fingerprint=pending['request_fingerprint'], now=int(time()),
+        )
+        destination = startup / 'overlap-observation.json'
+        if os.path.lexists(destination):
+            raise ValueError('Preserve the existing pending Authentication overlap observation.')
+        with TemporaryDirectory(prefix='.observation-', dir=startup) as temp:
+            payload = Path(temp) / destination.name
+            _write(payload, observation, 0, AUTHENTICATION_UID, 0o440)
+            os.link(payload, destination, follow_symlinks=False)
             os.fsync(fd)
     finally:
         os.close(fd)

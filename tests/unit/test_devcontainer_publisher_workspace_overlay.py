@@ -85,8 +85,8 @@ def test_installer_dry_run_uses_only_canonical_compose_config(monkeypatch):
         assert kwargs == {'capture_output': True, 'text': True, 'check': False}
         return SimpleNamespace(returncode=0, stdout=json.dumps(model))
 
-    def verified_model(full, project, source, host_root, *, issuer_authority):
-        assert (project, source, host_root, issuer_authority) == (TARGET, CHECKOUT, CHECKOUT, True)
+    def verified_model(full, project, source, host_root, *, issuer_authority, budget_overlap):
+        assert (project, source, host_root, issuer_authority, budget_overlap) == (TARGET, CHECKOUT, CHECKOUT, True, False)
         assert full == model
         return full
 
