@@ -1776,9 +1776,19 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       commit)
         verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         verify_native_transition_candidate "$candidate_image"
+        # The editor baseline is derived source-refresh evidence. Qualify
+        # any existing receipt against the old installed authority before
+        # rebinding it to the candidate workspace verified above.
+        portable_editor_baseline "$installed_sha" "$installed_sha" >/dev/null ||
+          abort 'original portable editor baseline unavailable'
         # Preserve the fence until every admission write is durable. The
         # normal resume action recreates/qualifies workers before Beat.
         (set -C; : > "$state/worker-recreate-pending") || abort 'worker admission marker already exists'
+        temporary=$(mktemp "$state/.portable-editor-source.XXXXXXXX")
+        printf '%s %s\n' "$candidate" "$candidate" > "$temporary"
+        chmod 0600 "$temporary"
+        sync -- "$temporary"
+        mv -T -- "$temporary" "$state/portable-editor-source"
         temporary=$(mktemp "$state/native-upgrade-admitted.XXXXXXXX")
         printf '%s %s\n' "$candidate" "$cluster_id" > "$temporary"
         sync -- "$temporary"

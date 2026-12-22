@@ -421,3 +421,52 @@ def test_prepared_transition_requires_stopped_original_and_pinned_provider(runni
     )
     result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == expected, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('old_receipt_valid', [True, False])
+def test_native_transition_commit_rebinds_editor_receipt_before_releasing_fence(tmp_path, old_receipt_valid):
+    """Exercise the actual commit phase against disposable local receipts."""
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    step = source.split('  native-transition-step)\n', 1)[1].split('\n    ;;', 1)[0]
+    commit = step.split('      commit)\n', 1)[1].split('\n      stop-candidate)', 1)[0].rsplit(';;', 1)[0]
+    old = '1' * 40
+    new = '2' * 40
+    cluster = '11111111-1111-4111-8111-111111111111'
+    recorded = old if old_receipt_valid else '3' * 40
+    project = 'kaori-dev-fresh-vscode-1111111111111111'
+    state = tmp_path / project
+    state.mkdir(mode=0o700)
+    for name, value in {
+        'installed-source': old + '\n',
+        'portable-editor-source': f'{recorded} {recorded}\n',
+        'upgrade-pending': 'fixture fence\n',
+    }.items():
+        path = state / name
+        path.write_text(value)
+        path.chmod(0o600)
+    command = (
+        'set -euo pipefail\numask 077\n'
+        f'source {shlex.quote(str(ROOT / "scripts/devcontainer/fresh-common.sh"))}\n'
+        f'state={shlex.quote(str(state))}\nproject={project}\n'
+        f'export KAORI_PORTABLE_PROJECT={project}\ninstalled_sha={old}\ncandidate={new}\n'
+        f'cluster_id={cluster}\n'
+        'operation=fixture; approval_pin=fixture; authority_kind=local-dev; candidate_image=fixture\n'
+        'verify_native_transition_current_fence() { test -f "$state/upgrade-pending"; }\n'
+        'verify_native_transition_candidate() { test -f "$state/upgrade-pending"; }\n'
+        + commit
+    )
+    result = subprocess.run(['bash', '-c', command], capture_output=True, text=True, check=False)
+    if not old_receipt_valid:
+        assert result.returncode != 0
+        assert (state / 'installed-source').read_text() == old + '\n'
+        assert (state / 'portable-editor-source').read_text() == f'{recorded} {recorded}\n'
+        assert (state / 'upgrade-pending').is_file()
+        assert not (state / 'worker-recreate-pending').exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert (state / 'installed-source').read_text() == new + '\n'
+    assert (state / 'portable-editor-source').read_text() == f'{new} {new}\n'
+    assert (state / 'portable-editor-source').stat().st_mode & 0o777 == 0o600
+    assert (state / 'native-upgrade-admitted').read_text() == f'{new} {cluster}\n'
+    assert (state / 'worker-recreate-pending').is_file()
+    assert not (state / 'upgrade-pending').exists()
