@@ -1,17 +1,17 @@
 """Exercise the actual installer lock, dual approval and consumption together."""
 
+import fcntl
+import unittest
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
-import fcntl
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.common.credential_version_proof import canonical_statement
-from scripts.devcontainer.native_transition_approval import Binding, CUSTODIAN, REVIEWER, SCHEMA
+from scripts.devcontainer.native_transition_approval import CUSTODIAN, REVIEWER, SCHEMA, Binding
 from scripts.devcontainer.native_transition_gate import ApprovalPacket, InstallerGate
 from scripts.devcontainer.native_transition_order import TransitionState, run_transition
 
@@ -62,6 +62,40 @@ class InstallerGateTest(unittest.TestCase):
         self.assertEqual(run_transition(self.ops, gate=self.gate()), TransitionState.COMPLETE)
         self.assertEqual(run_transition(self.ops, gate=self.gate()), TransitionState.HOLD)
         self.ops.drain.assert_called_once()
+
+    def test_portable_entry_checks_source_under_real_locks_before_migration(self):
+        import scripts.devcontainer.native_transition_gate as native_gate
+
+        def source_check(binding):
+            self.assertEqual(binding, self.binding)
+            self.assertFalse(list(self.state.glob("*.spent")))
+            for target in (self.fresh, self.state):
+                with (target / "lifecycle.lock").open("rb") as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        with patch.object(native_gate, "_verify_portable_source", side_effect=source_check) as check:
+            self.assertEqual(native_gate.run_portable_transition(
+                self.ops, state=self.state, expected=self.binding, packet=self.packet,
+                custodian_key=self.keys[0], reviewer_key=self.keys[1],
+                observe=self.observe, now=lambda: self.now,
+            ), TransitionState.COMPLETE)
+        check.assert_called_once_with(self.binding)
+        self.ops.verify_fence.assert_called_once()
+
+    def test_portable_source_refusal_does_not_spend_or_start(self):
+        import scripts.devcontainer.native_transition_gate as native_gate
+
+        with patch.object(native_gate, "_verify_portable_source", create=True,
+                          side_effect=ValueError("unreviewed source")):
+            self.assertEqual(native_gate.run_portable_transition(
+                self.ops, state=self.state, expected=self.binding, packet=self.packet,
+                custodian_key=self.keys[0], reviewer_key=self.keys[1],
+                observe=self.observe, now=lambda: self.now,
+            ), TransitionState.REFUSED)
+        self.assertFalse(list(self.state.glob("*.spent")))
+        self.ops.drain.assert_not_called()
+        self.ops.apply_candidate.assert_not_called()
 
     def test_existing_target_lock_refuses_without_service_operations(self):
         with (self.state / "lifecycle.lock").open("rb") as lock:

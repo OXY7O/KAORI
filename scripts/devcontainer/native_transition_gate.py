@@ -1,18 +1,20 @@
 """Bind transition ordering to the same locks as the native local installer."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime
 import fcntl
 import hashlib
 import os
-from pathlib import Path
 import stat
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from scripts.devcontainer.native_transition_approval import Binding, verify_approval
 from scripts.devcontainer.native_transition_consumption import consume_approval
+from scripts.devcontainer.native_transition_order import TransitionBackend, TransitionState, run_transition
 
 
 @dataclass(frozen=True)
@@ -105,3 +107,42 @@ class InstallerGate:
         self._checked = False
         while self._locks:
             os.close(self._locks.pop())
+
+
+def _verify_portable_source(binding: Binding) -> None:
+    """Check the exact candidate through the existing source contract, not an activation bypass."""
+    root = Path(__file__).resolve().parents[2]
+    try:
+        head = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, timeout=15,
+        ).strip()
+        if head != binding.candidate_source:
+            raise ValueError()
+        for args in (["diff", "--quiet"], ["diff", "--cached", "--quiet"]):
+            subprocess.run(["git", "-C", str(root), *args], check=True, timeout=15, capture_output=True)
+        subprocess.run(
+            ["bash", str(root / "scripts/devcontainer/native-transition-check.sh"), "--source-contract",
+             binding.installed_source, binding.candidate_source],
+            check=True, timeout=30, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError("Portable transition source contract refused.") from None
+
+
+def run_portable_transition(
+    backend: TransitionBackend, *, state: Path, expected: Binding, packet: ApprovalPacket,
+    custodian_key: Ed25519PublicKey, reviewer_key: Ed25519PublicKey,
+    observe: Callable[[], Binding], now: Callable[[], datetime],
+) -> TransitionState:
+    """Internal installed-driver entry; never accepts unsigned or source-only approval."""
+    def observe_source_and_runtime() -> Binding:
+        # InstallerGate invokes this under both existing lifecycle locks and
+        # re-verifies the signed exact binding immediately before consumption.
+        _verify_portable_source(expected)
+        return observe()
+
+    gate = InstallerGate(
+        state=state, expected=expected, packet=packet, custodian_key=custodian_key,
+        reviewer_key=reviewer_key, observe=observe_source_and_runtime, now=now,
+    )
+    return run_transition(backend, gate=gate)

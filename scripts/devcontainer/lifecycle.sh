@@ -243,6 +243,22 @@ print("PASS: current application schema and runtime ACL")
 '
 }
 
+# For the reviewed first-checkpoint path only: the installed DB must still
+# have the exact pre-migration schema, and its actual protected runtime role
+# must pass the same ACL check. The newer editor is not admitted to run here.
+verify_installed_transition_schema() {
+  "${compose[@]}" exec -T -u vscode workspace python -c '
+from scripts.wait_for_db import _current_migration_heads, _database_url, _runtime_database_admitted
+try:
+    url = _database_url()
+    assert _current_migration_heads(url) == frozenset({"20261203_integration_origins"})
+    assert _runtime_database_admitted(url)
+except Exception:
+    raise SystemExit("ABORT: installed checkpoint schema or runtime ACL not qualified") from None
+print("PASS: installed checkpoint schema and runtime ACL")
+'
+}
+
 verify_peer_inactive() {
   # Detect known same-UUID peers, in either recovery direction. This is
   # local Docker/receipt admission, not a distributed fencing guarantee.
@@ -1646,6 +1662,27 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     [[ -n "$result" ]] || abort 'qualified current approved issuer evidence unavailable'
     stop_native_proxy native-checkpoint-proxy >&2
     printf '%s' "$result"
+    ;;
+  native-prepare-transition-checkpoint)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] ||
+      abort 'first transition checkpoint requires bound portable private terminal'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native &&
+       ! -e "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" &&
+       ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
+      abort 'first transition checkpoint requires existing native installation without a prior checkpoint'
+    bash "$root/scripts/devcontainer/native-transition-check.sh" --source-contract "$installed_sha" "$source_sha"
+    require_checkpoint_publisher_inactive
+    verify_installed_transition_schema
+    verify_storage
+    verify_registration
+    confirm 'Confirm job drain, stopped web, private paired checkpoint custody; no upgrade or schema mutation'
+    qualify_native_checkpoint_material
+    stop_writers
+    checkpoint
+    echo 'FIRST_TRANSITION_CHECKPOINT_CAPTURED=PASS; transition authorization and migration remain separate.'
     ;;
   native-checkpoint)
     [[ $# -eq 0 && "$(cat "$state/install-mode")" = native ]] ||
