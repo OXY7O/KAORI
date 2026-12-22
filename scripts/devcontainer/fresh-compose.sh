@@ -28,6 +28,31 @@ if [[ "$1" = editor-config ]]; then
   set -- config --no-env-resolution --format json
 fi
 unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION
+unset KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE
+if [[ "$1" = native-transition-image ]]; then
+  [[ $# = 6 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = migrate || "$2" = workspace ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[a-f0-9-]{36}$ && "$6" =~ ^[a-f0-9]{64}$ ]] ||
+    abort 'exact portable transition phase, image, source and operation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for native transition'
+  [[ "$(git -C "$root" rev-parse HEAD)" = "$4" ]] &&
+    git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'native transition source drift'
+  [[ -f "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" ]] || abort "missing native transition checkpoint"
+  checkpoint=$(cat "$state/latest-checkpoint")
+  [[ "$checkpoint" == "$state/backups/checkpoint."* && "${checkpoint#"$state/backups/"}" != */* ]] ||
+    abort "checkpoint does not belong to target"
+  manifest_pin=$(sha256sum -- "$checkpoint/SHA256SUMS")
+  python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
+    --verify-transition-state "$state" --operation "$5" --approval-sha256 "$6" \
+    --candidate-sha "$4" --checkpoint "$checkpoint" --manifest-sha256 "${manifest_pin%% *}" \
+    --source-project "$project" --source-sha "$(cat "$state/installed-source")" \
+    --cluster-id "$(cat "$state/cluster-id")" --web-port "$port" --provider-image "$image"
+  export KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE="$2 $3 $4"
+  set -- config --quiet
+fi
 if [[ "$1" = publisher-activation ]]; then
   [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
      ( "$2" = plan || "$2" = apply ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&

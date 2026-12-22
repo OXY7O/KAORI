@@ -1,6 +1,7 @@
 """Exercise the actual installer lock, dual approval and consumption together."""
 
 import fcntl
+import os
 import unittest
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -96,6 +97,54 @@ class InstallerGateTest(unittest.TestCase):
         self.assertFalse(list(self.state.glob("*.spent")))
         self.ops.drain.assert_not_called()
         self.ops.apply_candidate.assert_not_called()
+
+    def test_actual_backend_cannot_dispatch_before_consumption_and_carries_locks(self):
+        from scripts.devcontainer.native_transition_backend import PortableTransitionBackend
+
+        gate = self.gate()
+        backend = PortableTransitionBackend(
+            binding=self.binding, payload=self.packet.payload, locked_descriptors=gate.locked_descriptors,
+        )
+        with patch('scripts.devcontainer.native_transition_backend.subprocess.run') as run:
+            with self.assertRaises(ValueError):
+                backend.apply_candidate()
+            run.assert_not_called()
+            gate.lock()
+            try:
+                gate.recheck()
+                with self.assertRaises(ValueError):
+                    backend.apply_candidate()
+                gate.consume()
+                original = gate.locked_descriptors()
+
+                def inspect(args, **kwargs):
+                    self.assertIn('native-transition-step', args)
+                    self.assertIn('apply', args)
+                    self.assertTrue(kwargs['check'])
+                    for fd, original_fd in zip(kwargs['pass_fds'], original, strict=True):
+                        self.assertEqual(os.fstat(fd).st_ino, os.fstat(original_fd).st_ino)
+
+                run.side_effect = inspect
+                backend.apply_candidate()
+                run.assert_called_once()
+            finally:
+                gate.unlock()
+
+    def test_prepared_observer_requires_real_completed_readback(self):
+        from scripts.devcontainer.native_transition_backend import observe_prepared_transition
+
+        with patch('scripts.devcontainer.native_transition_backend.subprocess.run') as run:
+            run.return_value = Mock(returncode=1, stdout='')
+            with self.assertRaises(ValueError):
+                observe_prepared_transition(self.binding)
+            run.return_value = Mock(returncode=0, stdout=(
+                'CHECKPOINT_EVIDENCE=PASS; manifest\n'
+                'NATIVE_PREPARED_TRANSITION_READBACK=PASS; exact identities\n'
+            ))
+            self.assertEqual(observe_prepared_transition(self.binding), self.binding)
+            args = run.call_args.args[0]
+            self.assertIn('--prepared', args)
+            self.assertEqual(args[-1], self.binding.reviewed_checkpoint_sha256)
 
     def test_existing_target_lock_refuses_without_service_operations(self):
         with (self.state / "lifecycle.lock").open("rb") as lock:
