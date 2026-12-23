@@ -1,0 +1,56 @@
+{% import "components/action_button.html" as action_button %}
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Inventory Review · KAORI</title>
+        <link rel="stylesheet" href="/static/css/output.css" />
+        <script src="/static/js/protected_inventory_review.js" defer></script>
+    </head>
+    <body class="min-h-full bg-surface-page font-sans text-content-primary antialiased">
+        <main class="mx-auto w-full max-w-2xl p-4 sm:p-6" data-protected-review data-csrf="{{ state.csrf }}">
+            <header class="mb-5 flex items-center justify-between gap-3">
+                <div>
+                    <p class="text-sm font-semibold text-kaori-primary">KAORI · Work Inbox</p>
+                    <h1 class="text-2xl font-bold text-content-primary">Inventory Review</h1>
+                </div>
+                <button id="protected-review-theme" type="button" class="{{ action_button.classes('secondary') }}"
+                        aria-label="Switch color theme">Theme</button>
+            </header>
+            <div id="protected-review-status" role="status" aria-live="polite"
+                 class="mb-3 break-words text-sm text-content-secondary"></div>
+            {% if not state.authenticated %}
+                <section class="rounded-xl border border-outline-default bg-surface-card p-5" aria-labelledby="protected-sign-in-title">
+                    <h2 id="protected-sign-in-title" class="text-lg font-semibold text-content-primary">Sign In</h2>
+                    <p class="mt-2 text-sm text-content-secondary">Sign in as the assigned reviewer to open the requested snapshot.</p>
+                    <form id="protected-inventory-sign-in" method="post" class="mt-4 space-y-3">
+                        <label for="protected-sign-in-password" class="block text-sm text-content-primary">Password</label>
+                        <input id="protected-sign-in-password" name="password" type="password" required maxlength="512"
+                               autocomplete="current-password"
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <label for="protected-sign-in-code" class="block text-sm text-content-primary">Verification Code</label>
+                        <input id="protected-sign-in-code" name="totp_code" type="text" required inputmode="numeric"
+                               autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <button type="submit" class="{{ action_button.classes('primary') }}">Sign In</button>
+                    </form>
+                </section>
+            {% else %}
+                <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card">
+                    {% with preview=state.snapshot if state.review_state == 'current' else none,
+                        decision_request=state.snapshot.request_fingerprint if state.review_state == 'current' else none,
+                        pod_cidr=state.snapshot.pod_cidr if state.review_state == 'current' else '',
+                        service_cidr=state.snapshot.service_cidr if state.review_state == 'current' else '',
+                        error='The requested snapshot is no longer current or is unavailable.',
+                        protected_review=true %}
+                        {% include "infrastructure_automation/_inventory_review_content.html" %}
+                    {% endwith %}
+                </section>
+            {% endif %}
+            <a id="protected-review-return" hidden
+               href="/platform-operations/infrastructure-automation/?tab=inventory&amp;connection_id={{ connection_id }}"
+               class="{{ action_button.classes('secondary') }} mt-4 hidden">Return to Inventory</a>
+        </main>
+    </body>
+</html>

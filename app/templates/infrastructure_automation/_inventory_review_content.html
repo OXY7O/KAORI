@@ -50,12 +50,34 @@
                         </dd>
                     </div>
                 </dl>
-                <div class="mt-4 border-t border-outline-subtle pt-3" role="status">
-                    <p class="text-sm font-medium text-content-primary">Protected review unavailable</p>
-                    <p class="mt-1 text-xs leading-5 text-content-secondary">
-                        This snapshot is read-only. Approval requires the independently authenticated Protected Reviewer.
-                    </p>
-                </div>
+                {% if protected_review|default(false) %}
+                    <dl class="mt-4 space-y-2 border-t border-outline-subtle pt-3">
+                        <dt class="text-xs font-medium text-content-secondary">Inventory fingerprint</dt>
+                        <dd class="break-all font-mono text-xs text-content-primary">{{ preview.inventory_fingerprint }}</dd>
+                        <dt class="text-xs font-medium text-content-secondary">Review expires</dt>
+                        <dd class="text-xs text-content-primary">{{ preview.expires_at }}</dd>
+                    </dl>
+                    <form id="protected-inventory-confirm" class="mt-4 space-y-3" method="post">
+                        <h3 class="text-sm font-semibold text-content-primary">Confirm Identity</h3>
+                        <p class="text-xs text-content-secondary">Confirm the current identity for this snapshot. This does not approve it.</p>
+                        <label for="protected-confirm-password" class="block text-sm text-content-primary">Password</label>
+                        <input id="protected-confirm-password" name="password" type="password"
+                               autocomplete="current-password" maxlength="512" required
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <label for="protected-confirm-code" class="block text-sm text-content-primary">Verification Code</label>
+                        <input id="protected-confirm-code" name="totp_code" type="text" inputmode="numeric"
+                               autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <button type="submit" class="{{ action_button.classes('primary') }}">Confirm Identity</button>
+                    </form>
+                {% else %}
+                    <div class="mt-4 border-t border-outline-subtle pt-3" role="status">
+                        <p class="text-sm font-medium text-content-primary">Protected review unavailable</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">
+                            This snapshot is read-only. Approval requires the independently authenticated Protected Reviewer.
+                        </p>
+                    </div>
+                {% endif %}
             </section>
         {% else %}
             <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
@@ -65,8 +87,15 @@
     <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
             aria-label="Inventory Review Actions">
         <p class="min-w-0 text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
-        <button type="button"
+        {% if protected_review|default(false) %}
+            {% if preview and decision_request %}
+                <button id="protected-inventory-approve" type="button" disabled
+                        class="{{ action_button.classes('primary') }} shrink-0">Approve Inventory Review</button>
+            {% endif %}
+        {% else %}
+            <button type="button"
                 data-kaori-dialog-close
                 class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
+        {% endif %}
     </footer>
 </div>
