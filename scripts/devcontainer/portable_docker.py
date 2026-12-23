@@ -1646,16 +1646,20 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
 
     workspace = _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False)
     containers = stopped_attempt()
-    # Preserve only known, non-secret Gunicorn lifecycle output for a fully
-    # started timeout. Any other output (including request logs) is ambiguous
-    # and requires independent reconciliation, not automatic deletion.
+    # Preserve known, non-secret Gunicorn lifecycle output and the exact
+    # loopback pre-HTTP TLS certificate-unknown alert observed on a started
+    # timeout. Other TLS alerts, HTTP request logs and ambiguous output still
+    # require independent reconciliation. Protected readback independently
+    # verifies the expired, undecided request before removal.
     def qualified_logs():
         logs = {}
         lifecycle = re.compile(
             r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+0000\] \[\d+\] "
             r"(?:\[INFO\] (?:Starting gunicorn \d+(?:\.\d+)+|Listening at: https://127\.0\.0\.1:5444 \(\d+\)|"
             r"Using worker: sync|Booting worker with pid: \d+|Handling signal: term|Worker exiting \(pid: \d+\)|"
-            r"Shutting down: Master)|\[ERROR\] Control server error: \[Errno 30\] Read-only file system: '/\.gunicorn')"
+            r"Shutting down: Master)|\[ERROR\] Control server error: \[Errno 30\] Read-only file system: '/\.gunicorn'|"
+            r"\[WARNING\] Invalid request from ip=127\.0\.0\.1: \[SSL: SSLV3_ALERT_CERTIFICATE_UNKNOWN\] "
+            r"sslv3 alert certificate unknown \(_ssl\.c:\d+\))"
         )
         for service, row in containers.items():
             logged = subprocess.run(['docker', 'logs', row['id']], capture_output=True, timeout=10, check=True)

@@ -1049,7 +1049,9 @@ def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(cas
 
 
 @pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure', 'started_timeout',
-                                  'started_timeout_archive_failure', 'started_timeout_unexpected_log'])
+                                  'started_timeout_archive_failure', 'started_timeout_unexpected_log',
+                                  'started_timeout_tls_unknown', 'started_timeout_other_tls',
+                                  'started_timeout_http_request'])
 def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_path, monkeypatch, case):
     import os
     import subprocess
@@ -1102,6 +1104,14 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
             if started and args[-1] == ids[transport.PENDING_DEV_SERVICES[-1]]:
                 logged = (b'[2026-12-23 03:21:59 +0000] [1] [INFO] Starting gunicorn 26.0.0\n'
                           b"[2026-12-23 03:21:59 +0000] [1] [ERROR] Control server error: [Errno 30] Read-only file system: '/.gunicorn'\n")
+                if case in ('started_timeout_tls_unknown', 'started_timeout_other_tls'):
+                    alert = (b'SSLV3_ALERT_CERTIFICATE_UNKNOWN] sslv3 alert certificate unknown'
+                             if case == 'started_timeout_tls_unknown' else
+                             b'SSLV3_ALERT_BAD_CERTIFICATE] sslv3 alert bad certificate')
+                    logged += (b'[2026-12-23 05:00:20 +0000] [35] [WARNING] Invalid request from ip=127.0.0.1: [SSL: '
+                               + alert + b' (_ssl.c:2581)\n')
+                if case == 'started_timeout_http_request':
+                    logged += b'127.0.0.1 - - "POST /inventory-review/session HTTP/1.1" 200 4\n'
                 if case == 'started_timeout_unexpected_log':
                     logged += b'unqualified output\n'
             return SimpleNamespace(stdout=b'', stderr=logged)
@@ -1128,11 +1138,11 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(transport.subprocess, 'run', run)
     monkeypatch.setattr(transport.subprocess, 'call', lambda *_, **_kw: 0)
     kwargs = dict(image=IMAGE, installed=SOURCE, cluster=CLUSTER, tool_image=candidate, tooling_source='a'*40)
-    if case == 'started_timeout_unexpected_log':
+    if case in ('started_timeout_unexpected_log', 'started_timeout_other_tls', 'started_timeout_http_request'):
         with pytest.raises(transport.TransportRefusal):
             transport.reconcile_failed_pending_launch(TARGET, **kwargs)
         assert pending.exists() and not removed
-    elif case not in ('success', 'started_timeout'):
+    elif case not in ('success', 'started_timeout', 'started_timeout_tls_unknown'):
         with pytest.raises(subprocess.CalledProcessError):
             transport.reconcile_failed_pending_launch(TARGET, **kwargs)
         assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
@@ -1143,3 +1153,7 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
         assert not pending.exists()
         assert (state/'failed-launch-receipts-42/cleanup.verified').exists()
         assert (state/'failed-launch-receipts-42'/pending.name).exists()
+        if case == 'started_timeout_tls_unknown':
+            archived = json.loads((state/'failed-launch-receipts-42/cleanup.verified').read_text())
+            lines = archived['sanitized_logs'][transport.PENDING_DEV_SERVICES[-1]]
+            assert any('SSLV3_ALERT_CERTIFICATE_UNKNOWN' in line for line in lines)
