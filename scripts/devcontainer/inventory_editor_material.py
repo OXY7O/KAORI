@@ -539,7 +539,10 @@ def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingRe
         expires = datetime.fromisoformat(record['expires_at'])
         if requested.utcoffset() != UTC.utcoffset(None) or expires.utcoffset() != UTC.utcoffset(None):
             raise ValueError()
-        if not requested <= datetime.now(UTC) < expires:
+        now = datetime.now(UTC)
+        if expires <= now:
+            raise ValueError('Pending installer review expired.')
+        if not requested <= now < expires:
             raise ValueError()
         pod, service = pilot_networks(record['pod_cidr'], record['service_cidr'])
         pending = PendingReviewerRequest(
@@ -548,6 +551,8 @@ def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingRe
             maker, checker, event, record['request_fingerprint'],
         )
     except (KeyError, TypeError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(exc) == 'Pending installer review expired.':
+            raise ValueError('Pending installer review expired.') from None
         raise ValueError('No current pending installer review.') from exc
     cursor.execute("""
         SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
@@ -590,22 +595,29 @@ def verify_expired_pending_generation(
           FROM public.audit_events
          WHERE target_type = 'automation_inventory_publication_review'
            AND target_id = %s AND id >= %s
-         ORDER BY id LIMIT 3
+         ORDER BY id LIMIT 17
     """, (str(scope.connection), previous.request_event_id))
     rows = cursor.fetchall()
-    if len(rows) != 2:
+    if not 2 <= len(rows) <= 16:
         raise ValueError(denied)
     moments = []
     records = []
-    for row, expected in zip(rows, (previous, pending), strict=True):
-        event, actor, action, record = row
+    seen = set()
+    last_id = 0
+    for index, (event, actor, action, record) in enumerate(rows):
+        expected = previous if index == 0 else pending
         if (
-            event != expected.request_event_id or actor != expected.maker_id
+            event <= last_id or actor != expected.maker_id
+            or (index == 0 and event != previous.request_event_id)
+            or (index == len(rows) - 1 and event != pending.request_event_id)
             or action != 'automation.inventory.publication_requested'
             or type(record) is not dict or record.get('state') != 'pending'
             or record.get('requester_id') != expected.maker_id
             or record.get('assigned_reviewer_id') != expected.checker_id
-            or record.get('request_fingerprint') != expected.request_fingerprint
+            or re.fullmatch(r'[a-f0-9]{64}', str(record.get('request_fingerprint'))) is None
+            or record['request_fingerprint'] in seen
+            or (index == 0 and record['request_fingerprint'] != previous.request_fingerprint)
+            or (index == len(rows) - 1 and record['request_fingerprint'] != pending.request_fingerprint)
             or record.get('publication_authorized') is not False
             or record.get('execution_authorized') is not False
             or record.get('pod_cidr') != expected.intent.pod_cidr
@@ -624,9 +636,12 @@ def verify_expired_pending_generation(
             raise ValueError(denied) from None
         moments.append((began, ended))
         records.append(record)
+        seen.add(record['request_fingerprint'])
+        last_id = event
     if (
-        not moments[0][0] < moments[0][1] <= moments[1][0] <= now < moments[1][1]
-        or any(records[0].get(key) != records[1].get(key) for key in
+        not moments[-1][0] <= now < moments[-1][1]
+        or any(left[1] > right[0] for left, right in zip(moments, moments[1:], strict=False))
+        or any(records[0].get(key) != record.get(key) for record in records[1:] for key in
                ('inventory_fingerprint', 'requester_access', 'reviewer_access'))
         or any(type(records[0].get(key)) is not list or len(records[0][key]) != 3
                for key in ('requester_access', 'reviewer_access'))
