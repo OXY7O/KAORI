@@ -266,7 +266,11 @@ def _serve_reviewer(app, certificate: Path, key: Path) -> None:
     class ReviewerServer(BaseApplication):
         def load_config(self):
             for name, value in {
-                'bind': '127.0.0.1:5444', 'workers': 1, 'threads': 1, 'worker_class': 'sync',
+                # A browser can hold an idle TLS connection while opening
+                # another for navigation. Keep one isolated process with a
+                # bounded thread pool; decision authority remains in its IPC.
+                'bind': '127.0.0.1:5444', 'workers': 1, 'threads': 8, 'worker_class': 'gthread',
+                'worker_connections': 16,
                 'timeout': 20, 'graceful_timeout': 3, 'forwarded_allow_ips': '',
                 'secure_scheme_headers': {}, 'accesslog': None,
                 'certfile': str(certificate), 'keyfile': str(key), 'reload': False,
