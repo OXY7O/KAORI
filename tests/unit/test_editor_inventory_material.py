@@ -630,7 +630,9 @@ def test_recovery_requires_exact_effective_relation_privilege_set(case):
             activation.qualify_recovery_relation_grants('receiver', all_columns, actual)
 
 
-@pytest.mark.parametrize('case', ['expired', 'current', 'decision', 'proof', 'receipt', 'request_drift'])
+@pytest.mark.parametrize('case', ['expired', 'current', 'decision', 'proof', 'receipt', 'request_drift',
+                                  'successor', 'successor_decision', 'successor_overlap', 'successor_actor',
+                                  'successor_proof', 'successor_receipt', 'successor_replay', 'successor_scope'])
 def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
     from datetime import UTC, datetime
 
@@ -653,27 +655,41 @@ def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
     class Cursor:
         def execute(self, query, args):
             if 'authentication_action_proofs' in query:
-                self.rows = [(1,)] if case == 'proof' else []
+                self.rows = [(1,)] if case in ('proof', 'successor_proof') else []
             elif 'public.users' in query:
                 self.rows = [(10, 1, 'database', False, True, None), (11, 2, 'database', True, True, None)]
             elif 'integration_instances' in query:
-                self.rows = [(case != 'receipt',)]
+                self.rows = [(case not in ('receipt', 'successor_receipt'),)]
             else:
                 self.rows = [(43 if case=='request_drift' else 42, 10,
                               'automation.inventory.publication_reviewed' if case=='decision' else
                               'automation.inventory.publication_requested', record)]
+                if case.startswith('successor'):
+                    later = dict(record, request_fingerprint='e'*64,
+                                 requested_at=(now-timedelta(seconds=30)).isoformat(),
+                                 expires_at=(now+timedelta(minutes=14)).isoformat())
+                    if case == 'successor_overlap':
+                        later['requested_at'] = (now-timedelta(minutes=2)).isoformat()
+                    if case == 'successor_replay':
+                        later['request_fingerprint'] = old.request_fingerprint
+                    if case == 'successor_scope':
+                        later['pod_cidr'] = '10.234.0.0/18'
+                    self.rows.append((45, 12 if case == 'successor_actor' else 10,
+                                      'automation.inventory.publication_reviewed' if case == 'successor_decision' else
+                                      'automation.inventory.publication_requested', later))
 
         def fetchall(self):
             return self.rows
 
-    if case == 'expired':
+    if case in ('expired', 'successor'):
         material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
     else:
         with pytest.raises(ValueError):
             material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
 
 
-@pytest.mark.parametrize('case', ['success', 'proof', 'grant', 'started_timeout', 'started_timeout_proof'])
+@pytest.mark.parametrize('case', ['success', 'proof', 'grant', 'started_timeout', 'started_timeout_proof',
+                                  'started_timeout_digest', 'started_timeout_missing'])
 def test_failed_launch_archive_keeps_receipts_and_old_generation_before_container_cleanup(case, tmp_path, monkeypatch):
     from contextlib import contextmanager
     from dataclasses import asdict
@@ -718,8 +734,16 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
                 'attempt_source': 'd'*40, 'request_event_id': 42, 'workspace_id': 'f'*64, 'workspace_started_at': 'start'}
     started = case.startswith('started_timeout')
     activation_name = 'local-pending-publication-activation.verified' if started else 'local-pending-publication-activation.pending'
+    private_log = b'Traceback: synthetic private output\n' * 160 if started else None
     if started:
+        from scripts.devcontainer.portable_docker import failed_launch_authentication_log_evidence
+
         evidence['activation_name'] = activation_name
+        evidence['authentication_log'] = failed_launch_authentication_log_evidence(private_log)
+        if case == 'started_timeout_digest':
+            private_log += b'changed'
+        if case == 'started_timeout_missing':
+            private_log = None
     material._write(state/activation_name, receipt, 1000, 1000, 0o600)
     journal = json.dumps(evidence).encode()
     material._write(state/'failed-launch-cleanup.pending', journal, 1000, 1000, 0o600)
@@ -771,13 +795,21 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
     archive = root/'failed-launch-42'
     if case not in ('success', 'started_timeout'):
         with pytest.raises(ValueError):
-            activation.archive_failed_pending_launch(state, state, evidence=evidence)
+            activation.archive_failed_pending_launch(state, state, evidence=evidence, authentication_log=private_log)
         assert obs.exists() and not archive.exists()
     else:
-        activation.archive_failed_pending_launch(state, state, evidence=evidence)
+        activation.archive_failed_pending_launch(state, state, evidence=evidence, authentication_log=private_log)
         assert not obs.exists()
         assert (archive/'exclusive-observation.json').read_bytes() == observation
         assert (archive/'attempt.json').read_bytes() == journal
+        if started:
+            archived_log = archive / 'authentication.log'
+            assert archived_log.read_bytes() == private_log
+            assert archived_log.stat().st_uid == 0
+            assert archived_log.stat().st_mode & 0o777 == 0o600
+            assert private_log not in journal
+        else:
+            assert not (archive / 'authentication.log').exists()
         assert (archive/('activation.verified' if started else 'activation.pending')).read_bytes() == receipt
     assert (state/activation_name).read_bytes() == receipt
     assert (root/'editor-pending-install.verified').is_file()
@@ -804,3 +836,20 @@ def test_protected_canonical_tls_leaf_is_distinct_and_preserves_legacy(tmp_path)
     with pytest.raises(ValueError, match='different hostname'):
         prepare_reviewer_tls(legacy, host='localhost')
     assert prepare_reviewer_tls(legacy) == legacy_pin
+
+
+def test_failed_launch_private_log_evidence_is_bounded_and_digest_only():
+    from hashlib import sha256
+
+    from scripts.devcontainer.portable_docker import (
+        FAILED_LAUNCH_AUTH_LOG_LIMIT,
+        TransportRefusal,
+        failed_launch_authentication_log_evidence,
+    )
+
+    raw = b'Traceback private fixture\n' * 200
+    assert len(raw) > 4096
+    assert failed_launch_authentication_log_evidence(raw) == {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
+    for invalid in (b'', b'x' * (FAILED_LAUNCH_AUTH_LOG_LIMIT + 1)):
+        with pytest.raises(TransportRefusal):
+            failed_launch_authentication_log_evidence(invalid)

@@ -383,7 +383,8 @@ def verify_existing_pending_roles(credentials: dict, *, ca: Path, version: int, 
         raise ValueError('Existing restricted role readback could not be qualified.') from None
 
 
-def archive_failed_pending_launch(source_state: Path, destination_state: Path, *, evidence: dict) -> None:
+def archive_failed_pending_launch(source_state: Path, destination_state: Path, *, evidence: dict,
+                                  authentication_log: bytes | None = None) -> None:
     """Protected one-shot archive; operator still holds global/target locks.
 
     No provider or database mutation, no container daemon socket. Retain the
@@ -417,6 +418,16 @@ def archive_failed_pending_launch(source_state: Path, destination_state: Path, *
     markers = {'local-pending-publication-activation.pending', 'local-pending-publication-activation.verified'}
     if marker not in markers or any(os.path.lexists(source_state / name) for name in markers - {marker}):
         raise ValueError(denied)
+    from scripts.devcontainer.portable_docker import (
+        FAILED_LAUNCH_AUTH_LOG_LIMIT,
+        failed_launch_authentication_log_evidence,
+    )
+
+    if marker.endswith('.verified'):
+        if authentication_log is None or evidence.get('authentication_log') != failed_launch_authentication_log_evidence(authentication_log):
+            raise ValueError('Failed launch Authentication archive digest differs.')
+    elif authentication_log is not None or 'authentication_log' in evidence:
+        raise ValueError('Unexpected Authentication log for unstarted checker.')
     raw, _ = read_protected(source_state, marker, 0o600, size=4096)
     journal, _ = read_protected(source_state, 'failed-launch-cleanup.pending', 0o600, size=16384)
     if json.loads(journal) != evidence or evidence['activation_sha256'] != sha256(raw).hexdigest():
@@ -505,6 +516,11 @@ def archive_failed_pending_launch(source_state: Path, destination_state: Path, *
                    raw, 0, 0, 0o600)
             _write(archive / 'attempt.json', journal, 0, 0, 0o600)
             _write(archive / 'exclusive-observation.json', observation, 0, 0, 0o600)
+            if authentication_log is not None:
+                _write(archive / 'authentication.log', authentication_log, 0, 0, 0o600)
+                if _read_generation_material(archive / 'authentication.log', uid=0, gid=0, mode=0o600,
+                                             limit=FAILED_LAUNCH_AUTH_LOG_LIMIT) != authentication_log:
+                    raise ValueError('Failed launch Authentication archive readback differs.')
             _sync_directory(archive)
             _sync_directory(destination)
             # Evidence is durably preserved. Clear only the stale observation,
