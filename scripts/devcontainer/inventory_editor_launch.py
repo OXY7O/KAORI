@@ -408,17 +408,16 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
     from scripts.devcontainer.inventory_editor_reviewer_session import create_login_enabled_pending_reviewer_app
 
     pending = read_pending_decision()
+    observe_binding = partial(
+        observe_pending_inventory_binding, DECISION_CHANNEL, reviewer_uid=REVIEWER_UID,
+        authentication_uid=AUTHENTICATION_UID,
+    )
     return create_login_enabled_pending_reviewer_app(
         database_app=database_app,
         pending=pending,
         session_key=session_key,
-        confirm_identity=partial(
-            confirm_inventory_approval_identity,
-            observe_binding=partial(
-                observe_pending_inventory_binding, DECISION_CHANNEL, reviewer_uid=REVIEWER_UID,
-                authentication_uid=AUTHENTICATION_UID,
-            ),
-        ),
+        observe_binding=observe_binding,
+        confirm_identity=partial(confirm_inventory_approval_identity, observe_binding=observe_binding),
         handoff_decision=partial(
             deliver_inventory_decision,
             DECISION_CHANNEL,

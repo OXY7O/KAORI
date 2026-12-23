@@ -258,6 +258,8 @@ def test_pending_authentication_launcher_requires_separate_process_and_ipc(monke
     monkeypatch.setattr(launch, 'create_pending_reviewer_database_app', Mock(side_effect=AssertionError('wrong DB')))
     deliver = Mock(side_effect=OSError('unavailable') if case == 'delivery-unavailable' else None)
     monkeypatch.setattr(launch, 'deliver_inventory_decision', deliver, raising=False)
+    observe = Mock()
+    monkeypatch.setattr(launch, 'observe_pending_inventory_binding', observe)
     app = Flask('isolated-surface')
     factory = Mock(return_value=app)
     monkeypatch.setattr(protected_session, 'create_login_enabled_pending_reviewer_app', factory)
@@ -271,6 +273,10 @@ def test_pending_authentication_launcher_requires_separate_process_and_ipc(monke
     supplied = factory.call_args.kwargs
     assert supplied['database_app'] is auth_database and supplied['pending'] is pending
     assert supplied['session_key'] == b't' * 32
+    binding = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b' * 64)
+    supplied['observe_binding'](**binding)
+    observe.assert_called_once_with(launch.DECISION_CHANNEL, reviewer_uid=1202, authentication_uid=1203, **binding)
+    assert supplied['confirm_identity'].keywords['observe_binding'] is supplied['observe_binding']
     proof = dict(checker_id=11, session_generation=7, request_event_id=19,
                  expected_request='b' * 64, proof_handle='q' * 43)
     if case == 'delivery-unavailable':
