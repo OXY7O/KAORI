@@ -1031,9 +1031,13 @@ def test_independent_binding_observation_leaves_review_and_proofs_unchanged(revi
     from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
     from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
         observe_inventory_approval_binding,
+        observe_inventory_approval_snapshot,
     )
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
 
     app, fingerprint, request_id = review_store
+    reference = service.reference_for_inventory_review(_INTENT)
+    monkeypatch.setattr(confirmation, 'reference_and_topology_for_inventory_review', lambda _: (reference, 1, 2))
     monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
     from app.models.authentication_security import AuthenticationMfaFactor
 
@@ -1045,6 +1049,17 @@ def test_independent_binding_observation_leaves_review_and_proofs_unchanged(revi
         binding, expiry = observe_inventory_approval_binding(_INTENT, **args)
         assert (binding.actor_id, binding.session_generation) == (1, 8)
         assert len(binding.intent_digest) == 64 and expiry > datetime.now(UTC)
+        assert not db.session().in_transaction()
+        projected_binding, projected_expiry, snapshot = observe_inventory_approval_snapshot(_INTENT, **args)
+        assert (projected_binding, projected_expiry) == (binding, expiry)
+        assert (snapshot.fingerprint, snapshot.control_planes, snapshot.workers) == (reference.fingerprint, 1, 2)
+        assert not db.session().in_transaction()
+        from dataclasses import replace
+
+        monkeypatch.setattr(confirmation, 'reference_and_topology_for_inventory_review',
+                            lambda _: (replace(reference, fingerprint='0' * 64), 1, 2))
+        with pytest.raises(InventoryPublicationReviewDenied):
+            observe_inventory_approval_snapshot(_INTENT, **args)
         assert not db.session().in_transaction()
         with pytest.raises(InventoryPublicationReviewDenied):
             observe_inventory_approval_binding(_INTENT, **(args | {'request_event_id': request_id + 1}))

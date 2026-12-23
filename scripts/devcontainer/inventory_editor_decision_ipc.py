@@ -18,8 +18,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.access.authentication.action_proof import ActionProofDenied, InventoryDecisionProofBinding
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
 from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+    InventoryReviewSnapshot,
     commit_inventory_approval_with_proof,
-    observe_inventory_approval_binding,
+    observe_inventory_approval_snapshot,
 )
 from app.security.local_publication_ipc import peer_uid, read_frame, send_frame
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
@@ -84,12 +85,13 @@ def receive_inventory_decision(
             assert type(checker) is int and type(generation) is int
             try:
                 with database_app.app_context():
-                    binding, expiry = observe_inventory_approval_binding(
+                    binding, expiry, snapshot = observe_inventory_approval_snapshot(
                         pending.intent, checker_id=checker, session_generation=generation,
                         request_event_id=pending.request_event_id, expected_request=pending.request_fingerprint,
                     )
                 send_frame(connection, {'status': 'binding', 'digest': binding.intent_digest,
-                                        'expires': int(expiry.timestamp())})
+                                        'expires': int(expiry.timestamp()), 'fingerprint': snapshot.fingerprint,
+                                        'control_planes': snapshot.control_planes, 'workers': snapshot.workers})
             except (OSError, SQLAlchemyError):
                 try:
                     send_frame(connection, {'status': 'unknown'})
@@ -195,11 +197,11 @@ def deliver_inventory_decision(
         )
 
 
-def observe_pending_inventory_binding(
+def observe_pending_inventory_snapshot(
     directory: Path, *, reviewer_uid: int, authentication_uid: int, checker_id: int,
     session_generation: int, request_event_id: int, expected_request: str,
-) -> tuple[InventoryDecisionProofBinding, datetime]:
-    """Obtain only the bounded binding from the independent Reviewer, without approval."""
+) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]:
+    """Obtain the bounded binding and display projection without approval."""
     if (
         not _identity(authentication_uid) or authentication_uid == reviewer_uid
         or os.geteuid() != authentication_uid or not directory.is_absolute()
@@ -218,10 +220,15 @@ def observe_pending_inventory_binding(
             if reply == {'status': 'refused'}:
                 raise ActionProofDenied('Protected reviewer refused the binding.')
             expiry, digest = reply.get('expires'), reply.get('digest')
+            fingerprint = reply.get('fingerprint')
+            control_planes, workers = reply.get('control_planes'), reply.get('workers')
             if (
-                set(reply) != {'status', 'digest', 'expires'} or reply['status'] != 'binding'
-                or type(expiry) is not int or not isinstance(digest, str)
-                or re.fullmatch(r'[a-f0-9]{64}', digest) is None
+                set(reply) != {'status', 'digest', 'expires', 'fingerprint', 'control_planes', 'workers'}
+                or reply['status'] != 'binding' or type(expiry) is not int
+                or not isinstance(digest, str) or re.fullmatch(r'[a-f0-9]{64}', digest) is None
+                or not isinstance(fingerprint, str) or re.fullmatch(r'[a-f0-9]{64}', fingerprint) is None
+                or type(control_planes) is not int or type(workers) is not int
+                or (control_planes, workers) != (1, 2)
             ):
                 raise ValueError()
             expires = datetime.fromtimestamp(expiry, UTC)
@@ -231,7 +238,19 @@ def observe_pending_inventory_binding(
             raise OSError('Protected reviewer binding unavailable.') from None
     if expires <= datetime.now(UTC):
         raise ActionProofDenied('Protected reviewer binding expired.')
-    return InventoryDecisionProofBinding(checker_id, session_generation, digest), expires
+    return (InventoryDecisionProofBinding(checker_id, session_generation, digest), expires,
+            InventoryReviewSnapshot(fingerprint, control_planes, workers))
+
+
+def observe_pending_inventory_binding(
+    directory: Path, *, reviewer_uid: int, authentication_uid: int, checker_id: int,
+    session_generation: int, request_event_id: int, expected_request: str,
+) -> tuple[InventoryDecisionProofBinding, datetime]:
+    binding, expiry, _ = observe_pending_inventory_snapshot(
+        directory, reviewer_uid=reviewer_uid, authentication_uid=authentication_uid, checker_id=checker_id,
+        session_generation=session_generation, request_event_id=request_event_id, expected_request=expected_request,
+    )
+    return binding, expiry
 
 
 def serve_pending_decision(

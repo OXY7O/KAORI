@@ -184,14 +184,28 @@ def preview_inventory_configuration(
     }
 
 
-def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
-    """Re-derive exact source-only inventory under the caller's review transaction."""
+def _review_reference_and_document(intent: LocalInventoryStoreIntent) -> tuple[InventoryStoreReference, dict[str, Any]]:
+    """Re-derive the source-only inventory once under the caller's review transaction."""
     _require_scope(intent)
     connection, inventory = _source(intent, lock=True)
     if not is_source_only_inventory_preparation(connection):
         raise ValueError('An active source-only lab connection is required.')
     provider = _provider(intent)
-    return _reference(intent, provider.provider_key, inventory)
+    return _reference(intent, provider.provider_key, inventory), inventory
+
+
+def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Re-derive exact source-only inventory under the caller's review transaction."""
+    return _review_reference_and_document(intent)[0]
+
+
+def reference_and_topology_for_inventory_review(
+    intent: LocalInventoryStoreIntent,
+) -> tuple[InventoryStoreReference, int, int]:
+    """Return only the topology counts from the exact fingerprinted review document."""
+    reference, inventory = _review_reference_and_document(intent)
+    hosts = inventory['hosts']
+    return reference, sum(host['role'] == 'control_plane' for host in hosts), sum(host['role'] == 'worker' for host in hosts)
 
 
 def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
