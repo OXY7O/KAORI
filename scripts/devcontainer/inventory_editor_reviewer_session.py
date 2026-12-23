@@ -160,7 +160,9 @@ def create_login_enabled_pending_reviewer_app(
         database_app=database_app, pending=pending, session_key=session_key, handoff_decision=handoff_decision,
         confirm_identity=confirm_identity, canonical_browser=canonical_browser,
     )
-    LoginManager(app)
+    # Templates use only the explicitly verified review state, not Flask-Login's
+    # implicit current_user loader. LoginManager still establishes the session.
+    LoginManager(app, add_context_processor=False)
     host = _CANONICAL_HOST if canonical_browser else _HOST
     origin = _CANONICAL_ORIGIN if canonical_browser else _ORIGIN
 
