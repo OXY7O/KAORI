@@ -11,9 +11,7 @@
   "shutdownAction": "none",
   "remoteUser": "vscode",
   "updateRemoteUserUID": false,
-  "forwardPorts": [
-    5443
-  ],
+  "forwardPorts": [],
   "portsAttributes": {
     "5000": {
       "label": "KAORI Flask (HTTP debug)",
@@ -23,8 +21,7 @@
     "5443": {
       "label": "KAORI HTTPS",
       "protocol": "https",
-      "onAutoForward": "openBrowser",
-      "requireLocalPort": true
+      "onAutoForward": "ignore"
     }
   },
   "customizations": {
