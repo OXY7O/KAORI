@@ -372,12 +372,22 @@ and the explicit approval action use the existing protected Authentication
 operations. The previous transport must not serve this page. The exclusive
 Authentication launcher selects the canonical adapter and
 checks its independently held localhost TLS leaf against the measured pin.
-The internal 5444 hop is private, not an operator URL. The installer must
-reserve 5443 before starting its protected controller; on WSL a random
-Windows loopback challenge must reach that same reservation. If an existing
-VS Code forward owns the address, stop before starting a checker. Current
-Windows port handoff, browser trust and clean protected browser context are
-still required UAT evidence; no trust bypass or alternate origin is allowed.
+The internal 5444 hop is private, not an operator URL. The existing host
+bridge owns the normal Development address from Dev Container initialization.
+The VS Code profile still serves HTTPS on its original internal 5443; the
+host relay moves opaque TLS only to the exact ordinary workspace. The private
+installer takes an exclusive lease, waits for the normal listener and active
+pipes to drain, reserves the same browser address, and only then starts the
+protected controller. On WSL a random Windows loopback challenge must reach
+that reservation. After verified cleanup the original normal relay reclaims
+5443; no alternate operator address or new permanent deployment service.
+For an existing editor opened with the old forwarding configuration, release
+its 5443 forward once and reopen the Dev Container on the admitted candidate.
+Do not kill Code or rewrite host networking. Actual Windows restoration,
+browser trust and a clean protected browser context remain UAT requirements;
+no TLS trust bypass is allowed. Native Deployment must qualify its own existing
+canonical ingress independently; the product workflow is identical. Connected
+native checker/browser proof remains outstanding.
 
 The installed immutable workspace path remains unchanged. For the portable VS
 Code Development path, the editor remains a mutable submitter, never a signer

@@ -224,3 +224,111 @@ def test_exclusive_bridge_refuses_unreserved_listener():
             context='default', container_id='c' * 64, project=PROJECT, image=IMAGE,
             pending_authentication=True, exclusive=True, stop_requested=lambda: False,
         )
+
+
+@pytest.mark.parametrize('checker_failure', [False, True])
+def test_lifecycle_ingress_drains_then_restores_same_normal_owner(tmp_path, monkeypatch, checker_failure):
+    from contextlib import nullcontext
+    from threading import Event, Thread
+    from time import monotonic, sleep
+
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(bridge, 'CANONICAL_BROWSER_PORT', port)
+    monkeypatch.setattr(bridge.platform, 'release', lambda: 'native-test')
+    monkeypatch.setattr(owner, '_workspace', lambda *args: 'c' * 64)
+    finished, connected, drained = Event(), Event(), Event()
+    monkeypatch.setattr(owner, '_source_digest', lambda: 'new' if finished.is_set() else 'original')
+
+    def normal_connection(context, workspace, browser, stop):
+        with browser:
+            assert workspace == 'c' * 64
+            connected.set()
+            assert stop.wait(5)
+            drained.set()
+
+    monkeypatch.setattr(owner, '_normal_connection', normal_connection)
+
+    errors = []
+
+    def serve():
+        try:
+            owner.serve_editor_ingress('default', PROJECT, 'c' * 64, tmp_path)
+        except Exception as exc:
+            errors.append(exc)
+
+    relay = Thread(target=serve, daemon=True)
+    relay.start()
+    try:
+        deadline = monotonic() + 5
+        while owner._read_ready(tmp_path) is None and monotonic() < deadline:
+            sleep(0.05)
+        first = owner._read_ready(tmp_path)
+        assert first is not None
+        with socket.create_connection(('127.0.0.1', port), timeout=2):
+            assert connected.wait(2)
+            outcome = pytest.raises(RuntimeError, match='synthetic checker failure') if checker_failure else nullcontext()
+            with outcome, owner.exclusive_ingress_lease(tmp_path):
+                assert drained.is_set()
+                assert owner._read_ready(tmp_path) is None
+                with bridge.reserve_canonical_browser_listener() as protected:
+                    assert protected.getsockname() == ('127.0.0.1', port)
+                if checker_failure:
+                    raise RuntimeError('synthetic checker failure')
+        assert owner._read_ready(tmp_path) == first
+    finally:
+        finished.set()
+        relay.join(6)
+    assert not relay.is_alive()
+    assert not errors
+
+
+def test_lifecycle_ingress_requires_existing_normal_owner(tmp_path):
+    from scripts.devcontainer.inventory_editor_ingress_owner import exclusive_ingress_lease
+
+    with pytest.raises(ValueError, match='not ready'):
+        with exclusive_ingress_lease(tmp_path):
+            pytest.fail('No protected checker without owned normal ingress.')
+
+
+def test_normal_ingress_moves_opaque_asset_larger_than_protected_limit(monkeypatch):
+    import subprocess
+    import sys
+    from threading import Event, Thread
+
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    original_popen = subprocess.Popen
+
+    def normal_pipe(argv, **kwargs):
+        assert argv[-1] == 'editor'
+        assert '1000:1000' in argv
+        assert 'c' * 64 in argv
+        return original_popen(
+            [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(owner.subprocess, 'Popen', normal_pipe)
+    data = b'\x16\x03\x03' + b'x' * 500_000
+    browser, host = socket.socketpair()
+    with browser, host:
+        stop = Event()
+        worker = Thread(target=owner._normal_connection, args=('default', 'c' * 64, host, stop), daemon=True)
+        worker.start()
+        try:
+            browser.settimeout(5)
+            browser.sendall(data)
+            browser.shutdown(socket.SHUT_WR)
+            received = bytearray()
+            while part := browser.recv(65536):
+                received.extend(part)
+            assert received == data
+        finally:
+            stop.set()
+            worker.join(5)
+        assert not worker.is_alive()

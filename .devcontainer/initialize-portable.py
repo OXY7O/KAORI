@@ -587,11 +587,19 @@ def publish_approved_issuer(connection: str) -> int:
     return 0
 
 
+def ensure_canonical_editor_ingress(context: str, identity: str) -> None:
+    sys.path.insert(0, str(ROOT))
+    from scripts.devcontainer.inventory_editor_ingress_owner import ensure_editor_ingress
+
+    ensure_editor_ingress(context=context, project='kaori-dev-fresh-vscode-' + identity[:16], root=ROOT)
+
+
 def main() -> int:
     context, socket_source, identity, sha = preflight()
     image = prepare_operator(context, sha)
     observed = docker(context, operator_args(socket_source, identity, image, 'observe')).returncode
     if observed == 0:
+        ensure_canonical_editor_ingress(context, identity)
         return 0
     require(observed in {42, 43}, 'native target observation failed; preserve state')
     action = 'install' if observed == 42 else 'start'
@@ -614,6 +622,7 @@ def main() -> int:
             raise RuntimeError('private terminal did not report completion; do not replay partial setup')
     require(docker(context, operator_args(socket_source, identity, image, 'observe')).returncode == 0,
             'final native editor admission failed; preserve target')
+    ensure_canonical_editor_ingress(context, identity)
     return 0
 
 
@@ -725,9 +734,12 @@ if __name__ == '__main__':
             args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
             sys.path.insert(0, str(ROOT))
             from scripts.devcontainer.inventory_editor_browser_bridge import run_private_exclusive_checker
+            from scripts.devcontainer.inventory_editor_ingress_owner import ingress_state_directory
 
+            project = 'kaori-dev-fresh-vscode-' + identity[:16]
             raise SystemExit(run_private_exclusive_checker(
-                context=context, project='kaori-dev-fresh-vscode-' + identity[:16], image=tool_image,
+                context=context, project=project, image=tool_image,
+                ingress_state=ingress_state_directory(project),
                 operator_command=['docker', '--context', context, *args],
             ))
         if sys.argv[1:] in (['--plan-inventory-publisher-activation'], ['--activate-inventory-publisher']):
