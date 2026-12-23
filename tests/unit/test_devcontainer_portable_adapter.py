@@ -1539,3 +1539,22 @@ def test_publisher_tooling_uses_source_bearing_target_not_editor(monkeypatch, ca
     monkeypatch.setattr(subprocess, 'run', archive)
     assert prepare('fixture', sha) == image
     assert [call[0] for call in calls] == (['image', 'run'] if cached else ['image', 'build', 'image', 'run'])
+
+
+def test_isolated_portable_script_resolves_only_checkout_review_helpers(tmp_path):
+    import sys
+
+    # The actual operator launches the file using python -I (no cwd or
+    # PYTHONPATH). Loading it as a script must resolve its own sibling package.
+    program = (
+        'import runpy, sys; '
+        'runpy.run_path(sys.argv[1]); '
+        'from scripts.devcontainer.inventory_editor_overlap_observation import run_pending_authentication_exclusive; '
+        'from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint; '
+        'assert callable(run_pending_authentication_exclusive) and callable(qualify_reviewer_endpoint)'
+    )
+    result = subprocess.run(
+        [sys.executable, '-I', '-c', program, str(ROOT / 'scripts/devcontainer/portable_docker.py')],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr

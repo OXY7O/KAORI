@@ -21,6 +21,12 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
+# The operator intentionally starts this file with python -I. Resolve
+# only sibling helpers from this exact checkout, never ambient cwd or
+# PYTHONPATH. Package imports used by the protected checker stay isolated.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 ROOT = Path('/workspace/kaori')
 PARENT = Path('/home/vscode/.kaori-dev/fresh')
 VOLUME = 'kaori-dev-native-portable-state-v1'
