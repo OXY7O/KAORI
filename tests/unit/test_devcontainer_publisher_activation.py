@@ -977,3 +977,137 @@ def test_pending_receiver_readiness_matches_native_docker_projection(case, monke
     monkeypatch.setattr(transport.subprocess, 'run', run)
     result = transport._native_pending_service_ready(TARGET, IMAGE, service, plan)
     assert result is (case in ('docker_native', 'explicit_false'))
+
+
+@pytest.mark.parametrize('case', ['valid', 'reviewer_started', 'receiver_running', 'restart', 'unknown_exit', 'wrong_image'])
+def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(case):
+    from scripts.devcontainer import portable_docker as transport
+
+    tool_image = 'sha256:' + '9' * 64
+    plan = transport.plan_pending_inventory_publication(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    services = plan['compose']['services']
+    services.update(transport.plan_pending_inventory_authentication(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )['compose']['services'])
+    services[transport.PENDING_DEV_SERVICES[-1]]['entrypoint'][-1] = 'pending-authentication-exclusive'
+    records = {}
+    for index, service in enumerate(transport.PENDING_DEV_SERVICES):
+        expected = services[service]
+        never = index >= 2
+        start = '0001-01-01T00:00:00Z' if never else '2026-12-23T02:51:14Z'
+        end = '0001-01-01T00:00:00Z' if never else '2026-12-23T02:51:30Z'
+        mounts = [{'Type': 'volume', 'Source': transport.VOLUME, 'Target': item['target'],
+                   'VolumeOptions': {'Subpath': item['volume']['subpath']}, 'ReadOnly': item['read_only']}
+                  for item in expected['volumes']]
+        records[service] = {'Id': str(index+1)*64, 'Image': tool_image, 'RestartCount': 0,
+                            'Config': {'User': expected['user'], 'Entrypoint': expected['entrypoint'],
+                                       'Labels': {'com.docker.compose.project': TARGET, 'com.docker.compose.service': service}},
+                            'State': {'Running': False, 'Paused': False, 'Restarting': False, 'OOMKilled': False,
+                                      'Status': 'created' if never else 'exited', 'StartedAt': start,
+                                      'FinishedAt': end, 'ExitCode': 137 if index == 1 else 0},
+                            'HostConfig': {'Mounts': mounts, 'ReadonlyRootfs': True, 'Privileged': False,
+                                           'NetworkMode': f'{TARGET}_default', 'PortBindings': {},
+                                           'CapDrop': ['ALL'], 'CapAdd': expected.get('cap_add', [])}}
+    if case == 'reviewer_started':
+        records[transport.PENDING_DEV_SERVICES[2]]['State']['StartedAt'] = '2026-12-23T02:51:14Z'
+    elif case == 'receiver_running':
+        records[transport.PENDING_DEV_SERVICES[1]]['State']['Running'] = True
+    elif case == 'restart':
+        records[transport.PENDING_DEV_SERVICES[1]]['RestartCount'] = 1
+    elif case == 'unknown_exit':
+        records[transport.PENDING_DEV_SERVICES[1]]['State']['ExitCode'] = 42
+    elif case == 'wrong_image':
+        records[transport.PENDING_DEV_SERVICES[1]]['Image'] = IMAGE
+    if case == 'valid':
+        evidence = transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services)
+        assert set(evidence) == set(services)
+        assert evidence[transport.PENDING_DEV_SERVICES[2]]['status'] == 'created'
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services)
+
+
+@pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure'])
+def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_path, monkeypatch, case):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import inventory_editor_overlap_observation as observe
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path / TARGET
+    state.mkdir()
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *_: None)
+    verified = _verified_activation_input()
+    monkeypatch.setattr(transport, 'qualified_activation_metadata', lambda *_, **_kw: {'verified': verified, 'version': 4})
+    original = 'sha256:' + '9'*64
+    candidate = 'sha256:' + '8'*64
+    receipt = {'schema': 'kaori.inventory.publisher.native_pending_start.v1', 'target': TARGET,
+               'installed_source': SOURCE, 'image': IMAGE, 'enrollment_sha256': verified['enrollment_sha256'],
+               'scope': {**verified['scope'], 'web_uid': 1000, 'writer_uid': 1201},
+               'services': list(transport.PENDING_DEV_SERVICES), 'editor_dispatch_authorized': False,
+               'publication_authorized': False, 'execution_authorized': False, 'exclusive_editor': True,
+               'tool_image': original, 'tooling_source': TOOL}
+    pending = state / 'local-pending-publication-activation.pending'
+    pending.write_text(json.dumps(receipt))
+    pending.chmod(0o600)
+    if os.geteuid() == 0:
+        os.chown(pending, 1000, 1000)
+    else:
+        pytest.skip('protected owner fixture')
+    ids = {name: str(i+1)*64 for i, name in enumerate(transport.PENDING_DEV_SERVICES)}
+    ids['workspace'] = '7'*64
+    evidence = {name: {'id': ids[name]} for name in transport.PENDING_DEV_SERVICES}
+    monkeypatch.setattr(transport, 'qualify_failed_launch_containers', lambda *_, **_kw: evidence)
+    monkeypatch.setattr(observe, '_exclusive_workspace_identity', lambda *_, **_kw: ('7'*64, IMAGE, 1, 'start', 0))
+    seen = []
+    removed = set()
+
+    def run(args, **kwargs):
+        if args[:2] == ['git', 'merge-base']:
+            return SimpleNamespace(returncode=0)
+        if args[1] == 'ps':
+            key = args[-1].split('=', 2)[-1]
+            output = '' if ids[key] in removed else ids[key]
+        elif args[1] == 'inspect':
+            output = json.dumps([{'Id': args[-1]}])
+        elif args[1] == 'logs':
+            return SimpleNamespace(stdout=b'', stderr=b'')
+        elif args[1] == 'run':
+            if kwargs.get('input'):
+                seen.append('archive')
+                assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
+                if case == 'archive_failure':
+                    raise subprocess.CalledProcessError(42, args)
+                output = ''
+            else:
+                output = '42'
+        elif args[1] == 'rm':
+            assert seen[0] == 'archive' and args[-1] != ids['workspace'] and len(args) == 3
+            if case == 'remove_failure':
+                raise subprocess.CalledProcessError(1, args)
+            seen.append(args[-1])
+            removed.add(args[-1])
+            output = ''
+        else:
+            raise AssertionError(args)
+        return SimpleNamespace(stdout=output if kwargs.get('text') else output.encode(), returncode=0)
+
+    monkeypatch.setattr(transport.subprocess, 'run', run)
+    monkeypatch.setattr(transport.subprocess, 'call', lambda *_, **_kw: 0)
+    kwargs = dict(image=IMAGE, installed=SOURCE, cluster=CLUSTER, tool_image=candidate, tooling_source='a'*40)
+    if case != 'success':
+        with pytest.raises(subprocess.CalledProcessError):
+            transport.reconcile_failed_pending_launch(TARGET, **kwargs)
+        assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
+        assert not removed
+    else:
+        assert transport.reconcile_failed_pending_launch(TARGET, **kwargs) == 0
+        assert removed == {ids[name] for name in transport.PENDING_DEV_SERVICES}
+        assert not pending.exists()
+        assert (state/'failed-launch-receipts-42/cleanup.verified').exists()
+        assert (state/'failed-launch-receipts-42'/pending.name).exists()

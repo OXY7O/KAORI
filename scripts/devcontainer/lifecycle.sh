@@ -1613,6 +1613,37 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       "$installed_sha" "$cluster_id"
     ;;
 
+  inventory-publisher-failed-launch-reconcile)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && -t 0 && -t 1 && -t 2 ]] ||
+      abort 'exact private failed launch reconciliation required'
+    tool_image="$1"
+    require_publisher_stage_source
+    [[ "$(cat "$state/install-mode")" = native && ! -e "$state/publisher-web-switch.verified" &&
+       ! -L "$state/publisher-web-switch.verified" &&
+       -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'failed launch recovery requires original Development editor'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'current independent native recovery proof required'
+    verify_native_ready >&2
+    verify_peer_inactive
+    require_checkpoint_publisher_inactive
+    observed=$(publisher_workspace_identity) || abort 'unique Development workspace required'
+    read -r workspace candidate _ <<< "$observed"
+    docker_local publisher-workspace-image-check "$candidate" "$installed_sha" ||
+      abort 'exact installed image required'
+    publisher_original_workspace_intact "$observed" || abort 'existing Development HTTPS workspace must be healthy'
+    docker_local publisher-workspace-image-check "$tool_image" "$source_sha" ||
+      abort 'exact reviewed reconciliation tooling required'
+    phrase="ARCHIVE $project"
+    read -r -p "Preserve expired failed checker evidence and remove only four exact stopped attempt containers; no volume or Publish. Type $phrase: " reply
+    [[ "$reply" = "$phrase" ]] || abort 'failed launch reconciliation confirmation refused'
+    require_clean
+    docker_local publisher-failed-launch-reconcile "$tool_image" "$candidate" "$installed_sha" "$source_sha" "$cluster_id"
+    ;;
+
   inventory-publisher-activation-plan|inventory-publisher-activate)
     [[ ( $# = 0 || ( $# = 1 && "$action" = inventory-publisher-activate && "$1" =~ ^sha256:[a-f0-9]{64}$ ) ) && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'

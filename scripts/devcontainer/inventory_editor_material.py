@@ -650,6 +650,69 @@ def verify_expired_pending_generation(
         raise ValueError(denied)
 
 
+def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: PendingReviewerRequest, now: datetime) -> None:
+    """Require the latest request to be expired and never independently decided."""
+    denied = 'Failed launch request history is not qualified.'
+    if (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id) != (
+        scope.connection, scope.provider_id, scope.cluster,
+    ):
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT id, actor_user_id, action, metadata_json
+          FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review' AND target_id = %s AND id >= %s
+         ORDER BY id LIMIT 2
+    """, (str(scope.connection), pending.request_event_id))
+    rows = cursor.fetchall()
+    if len(rows) != 1:
+        raise ValueError(denied)
+    event, maker, action, record = rows[0]
+    if (
+        event != pending.request_event_id or maker != pending.maker_id
+        or action != 'automation.inventory.publication_requested' or type(record) is not dict
+        or record.get('state') != 'pending' or record.get('requester_id') != pending.maker_id
+        or record.get('assigned_reviewer_id') != pending.checker_id
+        or record.get('request_fingerprint') != pending.request_fingerprint
+        or record.get('pod_cidr') != pending.intent.pod_cidr or record.get('service_cidr') != pending.intent.service_cidr
+        or record.get('publication_authorized') is not False or record.get('execution_authorized') is not False
+        or re.fullmatch(r'[a-f0-9]{64}', str(record.get('inventory_fingerprint'))) is None
+    ):
+        raise ValueError(denied)
+    try:
+        requested = datetime.fromisoformat(record['requested_at'])
+        expires = datetime.fromisoformat(record['expires_at'])
+        if not (requested.utcoffset() == expires.utcoffset() == now.utcoffset() == UTC.utcoffset(None)
+                and requested < expires <= now):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(denied) from None
+    cursor.execute("""
+        SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
+          FROM public.users WHERE id = ANY(%s) ORDER BY id
+    """, ([pending.maker_id, pending.checker_id],))
+    actors = {row[0]: row[1:] for row in cursor.fetchall()}
+    if (
+        set(actors) != {pending.maker_id, pending.checker_id}
+        or any(not row[3] or row[4] is not None for row in actors.values())
+        or actors[pending.checker_id][1:3] != ('database', True)
+        or list(actors[pending.maker_id][:3]) != record.get('requester_access')
+        or list(actors[pending.checker_id][:3]) != record.get('reviewer_access')
+    ):
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT 1 FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s LIMIT 1
+    """, (pending.checker_id, requested))
+    if cursor.fetchall():
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+          FROM public.integration_instances WHERE id = %s
+    """, (scope.connection,))
+    if cursor.fetchall() != [(True,)]:
+        raise ValueError(denied)
+
+
 def archive_expired_generation(enrollment_root: Path, *, event_id: int, reservation: bytes) -> Path:
     """Preserve all original objects behind a durable fail-closed reservation.
 

@@ -383,6 +383,136 @@ def verify_existing_pending_roles(credentials: dict, *, ca: Path, version: int, 
         raise ValueError('Existing restricted role readback could not be qualified.') from None
 
 
+def archive_failed_pending_launch(source_state: Path, destination_state: Path, *, evidence: dict) -> None:
+    """Protected one-shot archive; operator still holds global/target locks.
+
+    No provider or database mutation, no container daemon socket. Retain the
+    active startup receipt until the operator verifies exact stopped-container
+    removal. A partial archive leaves the caller's pending journal in place.
+    """
+    import psycopg2
+    from redis import Redis
+    from redis.exceptions import RedisError
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_material import (
+        _directory,
+        _private_installer_payload,
+        _read_generation_material,
+        _sync_directory,
+        _write,
+        install_existing_authentication_budget,
+        prepare_installer_pending_custody,
+        verify_failed_request_history,
+    )
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    denied = 'Failed launch archive not qualified; preserve target.'
+    a = _require_directory(source_state, 1000, 0o700)
+    b = _require_directory(destination_state, 1000, 0o700)
+    if os.geteuid() != 0 or (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
+        raise ValueError(denied)
+    raw, _ = read_protected(source_state, 'local-pending-publication-activation.pending', 0o600, size=4096)
+    journal, _ = read_protected(source_state, 'failed-launch-cleanup.pending', 0o600, size=16384)
+    if json.loads(journal) != evidence or evidence['activation_sha256'] != sha256(raw).hexdigest():
+        raise ValueError(denied)
+    receipt = json.loads(raw)
+    target = source_state.name
+    digest = receipt['enrollment_sha256']
+    if (receipt['target'] != target or evidence['project'] != target or receipt['exclusive_editor'] is not True
+            or receipt['tool_image'] != evidence['attempt_image'] or receipt['tooling_source'] != evidence['attempt_source']
+            or receipt['publication_authorized'] is not False or receipt['execution_authorized'] is not False
+            or receipt['editor_dispatch_authorized'] is not False or re.fullmatch(r'[a-f0-9]{64}', digest) is None
+            or any(os.path.lexists(source_state / name) for name in
+                   ('local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified'))):
+        raise ValueError(denied)
+    root = source_state / 'inventory-publisher' / digest
+    destination = destination_state / 'inventory-publisher' / digest
+    old = root / 'editor-pending-review'
+    config = json.loads(_read_generation_material(old / 'config/pending.json', uid=0, gid=0, mode=0o444))
+    committed = json.loads(_private_installer_payload(root, 'editor-pending-install.verified'))
+    scope = PublisherScope(**receipt['scope'])
+    if (committed['scope'] != receipt['scope'] or committed['request_event_id'] != config['request_event_id']
+            or committed['request_fingerprint'] != config['request_fingerprint']
+            or committed['publication_authorized'] is not False or committed['execution_authorized'] is not False
+            or os.path.lexists(root / 'editor-pending-install.pending')):
+        raise ValueError(denied)
+    pending = PendingReviewerRequest(
+        LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                  config['pod_cidr'], config['service_cidr']),
+        config['maker_id'], config['checker_id'], config['request_event_id'], config['request_fingerprint'],
+    )
+    if (pending.request_event_id != evidence['request_event_id']
+            or any(list(path.iterdir()) for path in (root / 'socket', old / 'decision-channel', old / 'grant-channel'))
+            or {path.name for path in (old / 'publish-authority').iterdir()} != {'editor-publish-reviewer.pub'}):
+        raise ValueError(denied)
+    obs_path = old / 'authentication-startup/exclusive-observation.json'
+    observation = _read_generation_material(obs_path, uid=0, gid=1203, mode=0o440, limit=4096)
+    observed = json.loads(observation)
+    if (observed['schema'] != 'kaori.inventory.editor_authentication_exclusive_observation.v1'
+            or observed['project'] != target or observed['request_fingerprint'] != pending.request_fingerprint
+            or observed['workspace_id'] != evidence['workspace_id']
+            or observed['workspace_started_at'] != evidence['workspace_started_at']
+            or observed['workspace_image'] != receipt['image'] or observed['web_exclusion_verified'] is not True
+            or observed['restricted_acl_verified'] is not True):
+        raise ValueError(denied)
+    version = committed['database_version']
+    budget_raw, _ = read_protected(source_state / 'redis', 'inventory-authentication-budget.json', 0o600)
+    budget = json.loads(budget_raw)
+    redis_raw, _ = read_protected(source_state / 'redis', 'redis.env', 0o600)
+    redis_password = redis_raw.decode('ascii').strip().split('=', 1)[1]
+    try:
+        with closing(Redis(host='redis', port=6379, password=redis_password, decode_responses=True,
+                           socket_connect_timeout=5, socket_timeout=5)) as redis:
+            actual_budget = install_existing_authentication_budget(source_state / 'redis', redis=redis,
+                                                                   default_password=redis_password, existing_only=True)
+    except RedisError:
+        raise ValueError(denied) from None
+    if actual_budget != budget:
+        raise ValueError(denied)
+    signer, startup = prepare_installer_pending_custody(root, project=target, scope=scope, pending=pending,
+                                                        database_version=version, budget=budget)
+    for name, value in signer.items():
+        if _read_generation_material(old / 'signer' / name, uid=1202, gid=1202, mode=0o600) != value:
+            raise ValueError(denied)
+    for name, value in startup.items():
+        if _read_generation_material(old / 'authentication-startup' / name, uid=1203, gid=1203, mode=0o600) != value:
+            raise ValueError(denied)
+    if _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
+                                 uid=0, gid=0, mode=0o444) != signer['root.pub'].strip() + b'\n':
+        raise ValueError(denied)
+    credentials = {role + '_db': _read_generation_material(old / (role + '-postgresql-runtime.json'),
+                                                           uid=uid, gid=uid, mode=0o600)
+                   for role, uid in (('receiver', 0), ('reviewer', 1202), ('authentication', 1203))}
+    verify_existing_pending_roles(credentials, ca=source_state / 'ca' / 'ca.crt', version=version, checker=pending.checker_id)
+    owner_raw, _ = read_protected(source_state / 'postgres-credentials', 'postgres-bootstrap.env', 0o600)
+    fields = dict(line.split('=', 1) for line in owner_raw.decode('ascii').splitlines())
+    password = fields['POSTGRES_PASSWORD']
+    with closing(psycopg2.connect(host='db', port=5432, dbname='kaori', user='postgres', password=password,
+                                  sslmode='verify-full', sslrootcert=str(source_state / 'ca/ca.crt'),
+                                  connect_timeout=5)) as owner:
+        owner.set_session(readonly=True)
+        with owner, owner.cursor() as cursor:
+            verify_failed_request_history(cursor, scope=scope, pending=pending, now=datetime.now(UTC))
+            archive = destination / f'failed-launch-{pending.request_event_id}'
+            _directory(archive, 0, 0, 0o700)
+            _write(archive / 'activation.pending', raw, 0, 0, 0o600)
+            _write(archive / 'attempt.json', journal, 0, 0, 0o600)
+            _write(archive / 'exclusive-observation.json', observation, 0, 0, 0o600)
+            _sync_directory(archive)
+            _sync_directory(destination)
+            # Evidence is durably preserved. Clear only the stale observation,
+            # not the old generation or its committed receipt. The pending
+            # activation/journal gates still block all new work.
+            exact = destination / 'editor-pending-review/authentication-startup/exclusive-observation.json'
+            if exact.read_bytes() != observation:
+                raise ValueError(denied)
+            exact.unlink()
+            _sync_directory(exact.parent)
+    print('FAILED_LAUNCH_ARCHIVE=PASS; no publication authorized.')
+
+
 def stage_existing_pending_material(
     source_state: Path, destination_state: Path, verified: dict, *,
     expected_target: str, expected_image: str, db_version: int, key_mount: Path,
@@ -412,6 +542,7 @@ def stage_existing_pending_material(
     if reconcile:
         if not prepare_budget or any(os.path.lexists(destination_state / name) for name in (
             'local-pending-publication-activation.pending', 'local-pending-publication-activation.verified',
+            'failed-launch-cleanup.pending',
         )):
             raise ValueError('Preserve existing publication activation evidence.')
         _require_directory(enrollment_root, 0, 0o700, gid=0)

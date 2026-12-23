@@ -7,6 +7,7 @@ the service/configuration authority; no private ENV is exported to VS Code.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import ntpath
 import os
@@ -1347,6 +1348,35 @@ def qualified_pending_service_projection(record: dict, *, project: str, image: s
         return False
 
 
+def qualify_failed_launch_containers(records: dict, *, project: str, image: str, services: dict) -> dict:
+    """Only an exact stopped writer/receiver attempt with never-started checker is recoverable."""
+    denied = 'Failed launch is not an exact stopped pre-checker attempt.'
+    require(set(records) == set(services) == set(PENDING_DEV_SERVICES), denied)
+    result = {}
+    sentinel = '0001-01-01T00:00:00Z'
+    for index, service in enumerate(PENDING_DEV_SERVICES):
+        record = records[service]
+        state, labels = record['State'], record['Config']['Labels']
+        cid = record['Id']
+        require(re.fullmatch(r'[a-f0-9]{64}', cid) is not None
+                and labels.get('com.docker.compose.project') == project
+                and labels.get('com.docker.compose.service') == service
+                and qualified_pending_service_projection(record, project=project, image=image, expected=services[service])
+                and record['RestartCount'] == 0
+                and all(state[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')), denied)
+        if index >= 2:
+            require(state['Status'] == 'created' and state['StartedAt'] == state['FinishedAt'] == sentinel
+                    and state['ExitCode'] == 0, denied)
+        else:
+            require(state['Status'] == 'exited' and state['ExitCode'] in ((0,) if index == 0 else (0, 137, 143))
+                    and state['StartedAt'] != sentinel and state['FinishedAt'] != sentinel
+                    and state['StartedAt'] <= state['FinishedAt'], denied)
+        result[service] = {'id': cid, 'image': image, 'status': state['Status'], 'started': state['StartedAt'],
+                           'finished': state['FinishedAt'], 'exit': state['ExitCode']}
+    require(len({item['id'] for item in result.values()}) == 4, denied)
+    return result
+
+
 def _native_pending_service_ready(project: str, image: str, service: str, plan: dict) -> bool:
     if service == PENDING_DEV_SERVICES[0]:
         return _activation_service_ready(project, service, image, plan['scope'], '')
@@ -1542,6 +1572,140 @@ def qualified_login_origin_policy(entries: list[str]) -> bool:
     return accepted[values[0]] if values else False
 
 
+def reconcile_failed_pending_launch(project: str, *, image: str, installed: str, cluster: str,
+                                    tool_image: str, tooling_source: str) -> int:
+    """Archive one expired pre-checker startup and remove only its stopped containers."""
+    from scripts.devcontainer.inventory_editor_overlap_observation import _exclusive_workspace_identity
+
+    require_publisher_workspace_image(image, installed)
+    require_publisher_workspace_image(tool_image, tooling_source)
+    metadata = qualified_activation_metadata(project, image, installed, cluster, observer_image=tool_image)
+    verified, version = metadata['verified'], metadata['version']
+    state = PARENT / project
+    pending = state / 'local-pending-publication-activation.pending'
+    journal = state / 'failed-launch-cleanup.pending'
+    denied = 'Preserve failed launch for independent reconciliation.'
+    require(not any(os.path.lexists(state / name) for name in (
+        journal.name, 'local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified',
+    )), denied)
+    fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 1000 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096, denied)
+        raw = stream.read(4097)
+    attempt = json.loads(raw)
+    original_tool = attempt['tool_image']
+    require(attempt == {
+        'schema': 'kaori.inventory.publisher.native_pending_start.v1', 'target': project,
+        'installed_source': installed, 'image': image, 'enrollment_sha256': verified['enrollment_sha256'],
+        'scope': {**verified['scope'], 'web_uid': 1000, 'writer_uid': 1201},
+        'services': list(PENDING_DEV_SERVICES), 'editor_dispatch_authorized': False,
+        'publication_authorized': False, 'execution_authorized': False, 'exclusive_editor': True,
+        'tool_image': original_tool, 'tooling_source': attempt['tooling_source'],
+    }, denied)
+    require_publisher_workspace_image(original_tool, attempt['tooling_source'])
+    require(subprocess.call(['git', 'merge-base', '--is-ancestor', attempt['tooling_source'], tooling_source],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0, denied)
+    plan = plan_pending_inventory_publication(verified, expected_target=project, expected_image=image, db_version=version)
+    services = plan['compose']['services']
+    services.update(plan_pending_inventory_authentication(
+        verified, expected_target=project, expected_image=image, db_version=version,
+    )['compose']['services'])
+    services[PENDING_DEV_SERVICES[-1]]['entrypoint'][-1] = 'pending-authentication-exclusive'
+
+    def docker(*args, **kwargs):
+        return subprocess.run(['docker', *args], capture_output=True, check=True, timeout=30, **kwargs).stdout
+
+    def find(name):
+        ids = docker('ps', '--all', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                     '--filter', f'label=com.docker.compose.service={name}', text=True).splitlines()
+        require(len(ids) == 1 and re.fullmatch(r'[a-f0-9]{64}', ids[0]) is not None, denied)
+        rows = json.loads(docker('inspect', '--type', 'container', ids[0]))
+        require(len(rows) == 1 and rows[0]['Id'] == ids[0], denied)
+        return rows[0]
+
+    def stopped_attempt():
+        return qualify_failed_launch_containers({name: find(name) for name in PENDING_DEV_SERVICES},
+                                                 project=project, image=original_tool, services=services)
+
+    workspace = _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False)
+    containers = stopped_attempt()
+    # The observed attempt has empty logs. Do not discard a nonempty log
+    # or accept any ambiguous evidence under this narrow recovery scope.
+    for row in containers.values():
+        logged = subprocess.run(['docker', 'logs', row['id']], capture_output=True, timeout=10, check=True)
+        require(not logged.stdout and not logged.stderr, denied)
+    root = f'{project}/inventory-publisher/{verified["enrollment_sha256"]}'
+    probe = (
+        'import json; from pathlib import Path; '
+        'from scripts.devcontainer.inventory_editor_material import _private_installer_payload; '
+        'print(json.loads(_private_installer_payload(Path("/pending"),"editor-pending-install.verified"))["request_event_id"])'
+    )
+    event = int(docker(
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+        '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
+        '--mount', f'type=volume,source={VOLUME},target=/pending,readonly,volume-nocopy,volume-subpath={root}',
+        '--entrypoint', 'python', tool_image, '-B', '-c', probe, text=True,
+    ).strip())
+    require(0 < event < 2**63, denied)
+    evidence = {
+        'schema': 'kaori.inventory.failed_launch_cleanup.v1', 'project': project, 'request_event_id': event,
+        'activation_sha256': hashlib.sha256(raw).hexdigest(), 'attempt_image': original_tool,
+        'attempt_source': attempt['tooling_source'], 'workspace_id': workspace[0],
+        'workspace_started_at': workspace[3], 'containers': containers,
+    }
+    archive = state / f'failed-launch-receipts-{event}'
+    require(not os.path.lexists(archive), denied)
+    payload = json.dumps(evidence, sort_keys=True).encode('ascii')
+    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    def sync(path):
+        dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    sync(state)
+    archive.mkdir(mode=0o700)
+    sync(state)
+    protected_archive = (
+        'import json,sys; from pathlib import Path; '
+        'from scripts.devcontainer.inventory_publisher_activation import archive_failed_pending_launch; '
+        'archive_failed_pending_launch(Path("/kaori-state")/sys.argv[1], '
+        'Path("/kaori-publisher-target")/sys.argv[1], evidence=json.loads(sys.stdin.buffer.read(16385)))'
+    )
+    docker(
+        'run', '--rm', '-i', '--pull', 'never', '--network', f'{project}_default', '--read-only', '--user', '0:0',
+        '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'CHOWN',
+        '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
+        '--mount', f'type=volume,source={VOLUME},target=/kaori-state/{project},readonly,volume-nocopy,volume-subpath={project}',
+        '--mount', f'type=volume,source={VOLUME},target=/kaori-publisher-target/{project},volume-nocopy,volume-subpath={project}',
+        '--entrypoint', 'python', tool_image, '-B', '-c', protected_archive, project, input=payload,
+    )
+    require(stopped_attempt() == containers
+            and _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False) == workspace
+            and pending.read_bytes() == raw and journal.read_bytes() == payload, denied)
+    # No force or volumes: exact stopped attempt identities only.
+    for service in reversed(PENDING_DEV_SERVICES):
+        docker('rm', containers[service]['id'])
+    for service in PENDING_DEV_SERVICES:
+        require(not docker('ps', '--all', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                           '--filter', f'label=com.docker.compose.service={service}', text=True).strip(), denied)
+    require(_exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False) == workspace, denied)
+    pending.rename(archive / pending.name)
+    sync(archive)
+    sync(state)
+    journal.rename(archive / 'cleanup.verified')
+    sync(archive)
+    sync(state)
+    print('FAILED_LAUNCH_RECONCILED=PASS; original editor retained; no review or Publish.')
+    return 0
+
+
 def combine_exclusive_pending_activation(
     command: list[str], project: str, *, image: str, installed: str, cluster: str,
     tool_image: str, tooling_source: str, temporary: Path,
@@ -1560,6 +1724,7 @@ def combine_exclusive_pending_activation(
     verified, version = metadata['verified'], metadata['version']
     digest = verified['enrollment_sha256']
     state = PARENT / project
+    require(not os.path.lexists(state / 'failed-launch-cleanup.pending'), 'preserve incomplete failed launch cleanup')
     pending = state / 'local-pending-publication-activation.pending'
     started = state / 'local-pending-publication-activation.verified'
     preview = temporary / 'exclusive-preview.json'
@@ -2356,6 +2521,18 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-failed-launch-reconcile':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 6 and NATIVE_CLUSTER.fullmatch(args[5]) is not None,
+                'exact failed-launch tooling, installation and cluster required')
+        tool_image, installed_image, installed, revision, cluster = args[1:]
+        return reconcile_failed_pending_launch(project, image=installed_image, installed=installed,
+                                               cluster=cluster, tool_image=tool_image, tooling_source=revision)
     if args[0] == 'publisher-setup-intake':
         import fcntl
 
