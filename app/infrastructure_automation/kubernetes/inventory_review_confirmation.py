@@ -7,6 +7,7 @@ authenticated checker boundary may call this service.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
@@ -27,7 +28,10 @@ from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_publication_audit as audit
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
-from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+from app.infrastructure_automation.kubernetes.inventory_store import (
+    LocalInventoryStoreIntent,
+    reference_and_topology_for_inventory_review,
+)
 from app.infrastructure_automation.security_review import (
     begin_security_review_transaction,
     local_security_review_enabled,
@@ -36,10 +40,17 @@ from app.models.user import User
 from app.security.inventory_reviewer_locks import uses_authentication_lock_boundary, uses_reviewer_lock_boundary
 
 
-def inventory_approval_proof_binding(
+@dataclass(frozen=True, slots=True)
+class InventoryReviewSnapshot:
+    fingerprint: str
+    control_planes: int
+    workers: int
+
+
+def _inventory_approval_context(
     intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str,
-) -> tuple[InventoryDecisionProofBinding, datetime]:
+    request_event_id: int, expected_request: str, include_snapshot: bool,
+) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot | None]:
     """Derive scope from the current, locked pending event and canonical snapshot."""
     if type(request_event_id) is not int or not 0 < request_event_id < 2**63:
         raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
@@ -51,7 +62,12 @@ def inventory_approval_proof_binding(
     )
     if pending != (intent.pod_cidr, intent.service_cidr, expected_request):
         raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
-    reference = audit.reference_for_inventory_review(intent)
+    snapshot = None
+    if include_snapshot:
+        reference, control_planes, workers = reference_and_topology_for_inventory_review(intent)
+        snapshot = InventoryReviewSnapshot(reference.fingerprint, control_planes, workers)
+    else:
+        reference = audit.reference_for_inventory_review(intent)
     record = event.metadata_json or {}
     if record.get('inventory_fingerprint') != reference.fingerprint:
         raise InventoryPublicationReviewDenied('The reviewed inventory is no longer current.')
@@ -69,7 +85,37 @@ def inventory_approval_proof_binding(
         'snapshot_fingerprint': reference.fingerprint,
     }
     digest = sha256(canonical_statement(payload)).hexdigest()
-    return InventoryDecisionProofBinding(checker_id, session_generation, digest), expires
+    return InventoryDecisionProofBinding(checker_id, session_generation, digest), expires, snapshot
+
+
+def inventory_approval_proof_binding(
+    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
+    request_event_id: int, expected_request: str,
+) -> tuple[InventoryDecisionProofBinding, datetime]:
+    binding, expiry, _ = _inventory_approval_context(
+        intent, checker_id=checker_id, session_generation=session_generation,
+        request_event_id=request_event_id, expected_request=expected_request, include_snapshot=False,
+    )
+    return binding, expiry
+
+
+def observe_inventory_approval_snapshot(
+    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
+    request_event_id: int, expected_request: str,
+) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]:
+    """Return the canonical display projection under the same locked review observation."""
+    if not uses_reviewer_lock_boundary():
+        raise ActionProofDenied('Protected reviewer database is required.')
+    try:
+        begin_security_review_transaction()
+        binding, expiry, snapshot = _inventory_approval_context(
+            intent, checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request, include_snapshot=True,
+        )
+        assert snapshot is not None
+        return binding, expiry, snapshot
+    finally:
+        db.session.rollback()
 
 
 def observe_inventory_approval_binding(

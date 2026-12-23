@@ -35,6 +35,7 @@ from app.access.authentication.session import (
 )
 from app.access.authentication.session_lifecycle import SessionDeadlines, read_session_policy, session_deadlines
 from app.extensions.db import db
+from app.infrastructure_automation.kubernetes.inventory_review_confirmation import InventoryReviewSnapshot
 from app.models.user import User
 from app.security.credentials import CredentialEncryptionError
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
@@ -143,7 +144,7 @@ def create_login_enabled_pending_reviewer_app(
     *, database_app: Flask, pending: PendingReviewerRequest, session_key: bytes,
     handoff_decision: Callable[..., None] | None = None,
     confirm_identity: Callable[..., str] | None = None,
-    observe_binding: Callable[..., tuple[InventoryDecisionProofBinding, datetime]] | None = None,
+    observe_snapshot: Callable[..., tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]] | None = None,
 ) -> Flask:
     """Add bound Local Database login and read-only reviewer snapshot status."""
     app = create_authenticated_pending_reviewer_app(
@@ -195,10 +196,10 @@ def create_login_enabled_pending_reviewer_app(
                 return response
             # The Authentication role cannot read the canonical audit snapshot.
             # The actual Reviewer must independently resolve currentness over IPC.
-            if observe_binding is None:
+            if observe_snapshot is None:
                 return {**response, 'review_state': 'unavailable'}
             try:
-                binding, expires = observe_binding(
+                binding, expires, snapshot = observe_snapshot(
                     checker_id=checker.user_id, session_generation=checker.generation,
                     request_event_id=pending.request_event_id, expected_request=pending.request_fingerprint,
                 )
@@ -213,6 +214,11 @@ def create_login_enabled_pending_reviewer_app(
                 or re.fullmatch(r'[0-9a-f]{64}', binding.intent_digest) is None
                 or not isinstance(expires, datetime) or expires.utcoffset() is None
                 or expires <= _now()
+                or type(snapshot) is not InventoryReviewSnapshot
+                or not isinstance(snapshot.fingerprint, str)
+                or re.fullmatch(r'[a-f0-9]{64}', snapshot.fingerprint) is None
+                or type(snapshot.control_planes) is not int or type(snapshot.workers) is not int
+                or (snapshot.control_planes, snapshot.workers) != (1, 2)
             ):
                 return {**response, 'review_state': 'not_current'}
             # Only non-secret inputs already bound to the verified pending request.
@@ -227,6 +233,9 @@ def create_login_enabled_pending_reviewer_app(
                     'pod_cidr': pending.intent.pod_cidr,
                     'service_cidr': pending.intent.service_cidr,
                     'expires_at': expires.isoformat(),
+                    'inventory_fingerprint': snapshot.fingerprint,
+                    'control_planes': snapshot.control_planes,
+                    'workers': snapshot.workers,
                 },
             }
 

@@ -40,6 +40,7 @@ from app.security.protected_startup_material import parse_version, read_protecte
 from scripts.devcontainer.inventory_editor_decision_ipc import (
     deliver_inventory_decision,
     observe_pending_inventory_binding,
+    observe_pending_inventory_snapshot,
     serve_pending_decision,
 )
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
@@ -416,7 +417,10 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
         database_app=database_app,
         pending=pending,
         session_key=session_key,
-        observe_binding=observe_binding,
+        observe_snapshot=partial(
+            observe_pending_inventory_snapshot, DECISION_CHANNEL, reviewer_uid=REVIEWER_UID,
+            authentication_uid=AUTHENTICATION_UID,
+        ),
         confirm_identity=partial(confirm_inventory_approval_identity, observe_binding=observe_binding),
         handoff_decision=partial(
             deliver_inventory_decision,

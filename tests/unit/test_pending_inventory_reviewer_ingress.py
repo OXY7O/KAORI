@@ -282,13 +282,15 @@ def test_reviewer_observation_is_bound_and_cannot_approve(ingress, monkeypatch, 
     from sqlalchemy.exc import SQLAlchemyError
 
     from app.access.authentication.action_proof import InventoryDecisionProofBinding
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import InventoryReviewSnapshot
     from scripts.devcontainer import inventory_editor_decision_ipc as ipc
 
     expires = datetime.now(UTC) + timedelta(seconds=30)
-    observe = Mock(return_value=(InventoryDecisionProofBinding(11, 7, 'd' * 64), expires))
+    observe = Mock(return_value=(InventoryDecisionProofBinding(11, 7, 'd' * 64), expires,
+                                 InventoryReviewSnapshot('e' * 64, 1, 2)))
     if case == 'unknown':
         observe.side_effect = SQLAlchemyError('fixture unavailable')
-    monkeypatch.setattr(ipc, 'observe_inventory_approval_binding', observe)
+    monkeypatch.setattr(ipc, 'observe_inventory_approval_snapshot', observe)
     monkeypatch.setattr(ipc, 'commit_inventory_approval_with_proof', ingress.commit)
     after_commit = Mock()
     client, reviewer = socket.socketpair()
@@ -301,7 +303,8 @@ def test_reviewer_observation_is_bound_and_cannot_approve(ingress, monkeypatch, 
         ipc.send_frame(client, dict(operation='observe-binding', checker_id=11, session_generation=7,
                                    request_event_id=18 if case == 'other-request' else 19,
                                    expected_request='a' * 64 if case == 'other-snapshot' else 'b' * 64))
-        expected = {'status': 'binding', 'digest': 'd' * 64, 'expires': int(expires.timestamp())}
+        expected = {'status': 'binding', 'digest': 'd' * 64, 'expires': int(expires.timestamp()),
+                    'fingerprint': 'e' * 64, 'control_planes': 1, 'workers': 2}
         if case != 'valid':
             expected = {'status': 'unknown' if case == 'unknown' else 'refused'}
         assert ipc.read_frame(client) == expected

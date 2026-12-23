@@ -8,6 +8,7 @@ from flask_wtf.csrf import generate_csrf
 
 from app.access.authentication.action_proof import ActionProofDenied, InventoryDecisionProofBinding
 from app.access.authentication.session_lifecycle import SessionPolicy
+from app.infrastructure_automation.kubernetes.inventory_review_confirmation import InventoryReviewSnapshot
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 
 ORIGIN = 'https://reviewer.localhost:5444'
@@ -29,14 +30,15 @@ def protected(monkeypatch):
     load = Mock(return_value=owner)
     approve = Mock(return_value={'publication_authorized': False})
     expiry = NOW + timedelta(minutes=1)
-    observe = Mock(return_value=(InventoryDecisionProofBinding(CHECKER, 7, 'a' * 64), expiry))
+    snapshot = InventoryReviewSnapshot('e' * 64, 1, 2)
+    observe = Mock(return_value=(InventoryDecisionProofBinding(CHECKER, 7, 'a' * 64), expiry, snapshot))
     monkeypatch.setattr(verifier, '_load_checker', load)
     monkeypatch.setattr(verifier, 'read_session_policy', SessionPolicy)
     monkeypatch.setattr(verifier, '_now', lambda: NOW)
     monkeypatch.setattr(module, 'commit_inventory_approval_with_proof', approve)
     app = verifier.create_login_enabled_pending_reviewer_app(
         database_app=Flask('fixture-owner'), pending=pending, session_key=b'p' * 32,
-        observe_binding=observe,
+        observe_snapshot=observe,
     )
 
     @app.get('/test-issue')
@@ -107,7 +109,8 @@ def test_protected_session_projects_only_current_reviewer_snapshot(protected):
     assert response.json['snapshot'] == {
         'connection_id': 2, 'request_event_id': 19, 'request_fingerprint': 'b' * 64,
         'pod_cidr': '10.0.0.0/16', 'service_cidr': '10.1.0.0/16',
-        'expires_at': protected.expiry.isoformat(),
+        'expires_at': protected.expiry.isoformat(), 'inventory_fingerprint': 'e' * 64,
+        'control_planes': 1, 'workers': 2,
     }
     protected.observe.assert_called_once_with(
         checker_id=CHECKER, session_generation=7, request_event_id=19, expected_request='b' * 64,
@@ -116,7 +119,9 @@ def test_protected_session_projects_only_current_reviewer_snapshot(protected):
     protected.approve.assert_not_called()
 
 
-@pytest.mark.parametrize('case', ['revoked', 'refused', 'unavailable', 'wrong-actor', 'wrong-generation', 'expired'])
+@pytest.mark.parametrize('case', [
+    'revoked', 'refused', 'unavailable', 'wrong-actor', 'wrong-generation', 'expired', 'invalid-topology', 'invalid-fingerprint',
+])
 def test_protected_session_never_projects_unverified_snapshot(protected, case):
     client = protected.app.test_client()
     client.get('/test-issue', base_url=ORIGIN)
@@ -131,6 +136,8 @@ def test_protected_session_never_projects_unverified_snapshot(protected, case):
             InventoryDecisionProofBinding(12 if case == 'wrong-actor' else CHECKER,
                                           8 if case == 'wrong-generation' else 7, 'a' * 64),
             NOW if case == 'expired' else protected.expiry,
+            InventoryReviewSnapshot('invalid' if case == 'invalid-fingerprint' else 'e' * 64,
+                                    2 if case == 'invalid-topology' else 1, 2),
         )
     response = client.get('/inventory-review/session', base_url=ORIGIN)
     assert response.status_code == 200 and 'snapshot' not in response.json
@@ -156,7 +163,7 @@ def test_protected_cookie_cannot_follow_the_editor_into_another_request(protecte
     replacement = verifier.create_login_enabled_pending_reviewer_app(
         database_app=Flask('fixture-owner'), pending=replace(
             protected.pending, request_event_id=20, request_fingerprint='c' * 64,
-        ), session_key=b'p' * 32, observe_binding=protected.observe,
+        ), session_key=b'p' * 32, observe_snapshot=protected.observe,
     )
     client = replacement.test_client()
     client.set_cookie(COOKIE, old_cookie.value, domain='reviewer.localhost')
@@ -164,3 +171,16 @@ def test_protected_cookie_cannot_follow_the_editor_into_another_request(protecte
     assert state['authenticated'] is False and 'snapshot' not in state
     protected.observe.assert_not_called()
     protected.approve.assert_not_called()
+
+
+def test_review_topology_comes_from_the_fingerprinted_document(monkeypatch):
+    from app.infrastructure_automation.kubernetes import inventory_store
+
+    reference = object()
+    intent = object()
+    source = Mock(return_value=(reference, {'hosts': [
+        {'role': 'control_plane'}, {'role': 'worker'}, {'role': 'worker'},
+    ]}))
+    monkeypatch.setattr(inventory_store, '_review_reference_and_document', source)
+    assert inventory_store.reference_and_topology_for_inventory_review(intent) == (reference, 1, 2)
+    source.assert_called_once_with(intent)
