@@ -179,3 +179,48 @@ def test_exclusive_authentication_endpoint_cannot_use_unguarded_legacy_bridge():
     ) == cid
     with pytest.raises(ValueError):
         qualify_reviewer_endpoint([record], project=PROJECT, image=IMAGE, exclusive=True)
+
+
+def test_canonical_port_conflict_stops_before_private_operator(monkeypatch):
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+
+    with socket.socket() as occupied:
+        occupied.bind(('127.0.0.1', 0))
+        occupied.listen()
+        monkeypatch.setattr(bridge, 'CANONICAL_BROWSER_PORT', occupied.getsockname()[1])
+        monkeypatch.setattr(bridge.subprocess, 'check_output', lambda *args, **kwargs: '')
+
+        def unexpected(*args, **kwargs):
+            pytest.fail('Private operator must not start while canonical address is occupied.')
+
+        monkeypatch.setattr(bridge.subprocess, 'Popen', unexpected)
+        with pytest.raises(OSError):
+            bridge.run_private_exclusive_checker(
+                context='default', project=PROJECT, image=IMAGE, operator_command=['unused'],
+            )
+
+
+def test_canonical_listener_has_exclusive_ownership_and_releases(monkeypatch):
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+
+    with socket.socket() as initial:
+        initial.bind(('127.0.0.1', 0))
+        port = initial.getsockname()[1]
+    monkeypatch.setattr(bridge, 'CANONICAL_BROWSER_PORT', port)
+    monkeypatch.setattr(bridge.platform, 'release', lambda: 'native-linux')
+    with bridge.reserve_canonical_browser_listener() as reserved:
+        assert reserved.getsockname() == ('127.0.0.1', port)
+        with socket.socket() as second, pytest.raises(OSError):
+            second.bind(('127.0.0.1', port))
+    with socket.socket() as restored:
+        restored.bind(('127.0.0.1', port))
+
+
+def test_exclusive_bridge_refuses_unreserved_listener():
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+
+    with pytest.raises(ValueError, match='reserved canonical listener'):
+        bridge.bridge_reviewer(
+            context='default', container_id='c' * 64, project=PROJECT, image=IMAGE,
+            pending_authentication=True, exclusive=True, stop_requested=lambda: False,
+        )
