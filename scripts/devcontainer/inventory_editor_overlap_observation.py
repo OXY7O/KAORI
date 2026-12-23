@@ -277,6 +277,10 @@ def qualify_exclusive_editor_guard(*, observation: dict, records: list[dict], pr
         raise ValueError(error) from None
 
 
+class ExclusiveCheckerExpired(ValueError):
+    """The bounded checker window ended; existing cleanup still runs first."""
+
+
 def run_exclusive_editor_window(
     *, project: str, image: str, docker, work, inspect_redis, cleanup=None,
     clock=monotonic, wall=time, wait=sleep,
@@ -336,7 +340,7 @@ def run_exclusive_editor_window(
 
         def guard():
             if clock() >= deadline:
-                raise ValueError('Exclusive checker window expired.')
+                raise ExclusiveCheckerExpired('Exclusive checker window expired.')
             snapshot()
 
         guard()

@@ -1348,8 +1348,9 @@ def qualified_pending_service_projection(record: dict, *, project: str, image: s
         return False
 
 
-def qualify_failed_launch_containers(records: dict, *, project: str, image: str, services: dict) -> dict:
-    """Only an exact stopped writer/receiver attempt with never-started checker is recoverable."""
+def qualify_failed_launch_containers(records: dict, *, project: str, image: str, services: dict,
+                                     started_checker: bool = False) -> dict:
+    """Qualify exact stopped attempt; verified startup permits only known timeout exits."""
     denied = 'Failed launch is not an exact stopped pre-checker attempt.'
     require(set(records) == set(services) == set(PENDING_DEV_SERVICES), denied)
     result = {}
@@ -1364,7 +1365,11 @@ def qualify_failed_launch_containers(records: dict, *, project: str, image: str,
                 and qualified_pending_service_projection(record, project=project, image=image, expected=services[service])
                 and record['RestartCount'] == 0
                 and all(state[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')), denied)
-        if index >= 2:
+        if started_checker:
+            require(state['Status'] == 'exited' and state['ExitCode'] == (0, 2, 2, 0)[index]
+                    and state['StartedAt'] != sentinel and state['FinishedAt'] != sentinel
+                    and state['StartedAt'] <= state['FinishedAt'], denied)
+        elif index >= 2:
             require(state['Status'] == 'created' and state['StartedAt'] == state['FinishedAt'] == sentinel
                     and state['ExitCode'] == 0, denied)
         else:
@@ -1374,6 +1379,10 @@ def qualify_failed_launch_containers(records: dict, *, project: str, image: str,
         result[service] = {'id': cid, 'image': image, 'status': state['Status'], 'started': state['StartedAt'],
                            'finished': state['FinishedAt'], 'exit': state['ExitCode']}
     require(len({item['id'] for item in result.values()}) == 4, denied)
+    if started_checker:
+        ordered = list(result.values())
+        require(all(a['started'] <= b['started'] for a, b in zip(ordered, ordered[1:]))
+                and all(a['finished'] >= b['finished'] for a, b in zip(ordered, ordered[1:])), denied)
     return result
 
 
@@ -1574,7 +1583,7 @@ def qualified_login_origin_policy(entries: list[str]) -> bool:
 
 def reconcile_failed_pending_launch(project: str, *, image: str, installed: str, cluster: str,
                                     tool_image: str, tooling_source: str) -> int:
-    """Archive one expired pre-checker startup and remove only its stopped containers."""
+    """Archive one expired undecided attempt and remove only its stopped containers."""
     from scripts.devcontainer.inventory_editor_overlap_observation import _exclusive_workspace_identity
 
     require_publisher_workspace_image(image, installed)
@@ -1583,10 +1592,15 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
     verified, version = metadata['verified'], metadata['version']
     state = PARENT / project
     pending = state / 'local-pending-publication-activation.pending'
+    started = state / 'local-pending-publication-activation.verified'
     journal = state / 'failed-launch-cleanup.pending'
     denied = 'Preserve failed launch for independent reconciliation.'
+    require(os.path.lexists(pending) != os.path.lexists(started), denied)
+    started_checker = os.path.lexists(started)
+    if started_checker:
+        pending = started
     require(not any(os.path.lexists(state / name) for name in (
-        journal.name, 'local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified',
+        journal.name, 'local-pending-publication-dispatch.verified',
     )), denied)
     fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
@@ -1627,15 +1641,35 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
 
     def stopped_attempt():
         return qualify_failed_launch_containers({name: find(name) for name in PENDING_DEV_SERVICES},
-                                                 project=project, image=original_tool, services=services)
+                                                 project=project, image=original_tool, services=services,
+                                                 started_checker=started_checker)
 
     workspace = _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False)
     containers = stopped_attempt()
-    # The observed attempt has empty logs. Do not discard a nonempty log
-    # or accept any ambiguous evidence under this narrow recovery scope.
-    for row in containers.values():
-        logged = subprocess.run(['docker', 'logs', row['id']], capture_output=True, timeout=10, check=True)
-        require(not logged.stdout and not logged.stderr, denied)
+    # Preserve only known, non-secret Gunicorn lifecycle output for a fully
+    # started timeout. Any other output (including request logs) is ambiguous
+    # and requires independent reconciliation, not automatic deletion.
+    def qualified_logs():
+        logs = {}
+        lifecycle = re.compile(
+            r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+0000\] \[\d+\] "
+            r"(?:\[INFO\] (?:Starting gunicorn \d+(?:\.\d+)+|Listening at: https://127\.0\.0\.1:5444 \(\d+\)|"
+            r"Using worker: sync|Booting worker with pid: \d+|Handling signal: term|Worker exiting \(pid: \d+\)|"
+            r"Shutting down: Master)|\[ERROR\] Control server error: \[Errno 30\] Read-only file system: '/\.gunicorn')"
+        )
+        for service, row in containers.items():
+            logged = subprocess.run(['docker', 'logs', row['id']], capture_output=True, timeout=10, check=True)
+            raw_log = logged.stdout + logged.stderr
+            if started_checker and service == PENDING_DEV_SERVICES[-1]:
+                require(0 < len(raw_log) <= 4096, denied)
+                lines = raw_log.decode('ascii').splitlines()
+                require(all(lifecycle.fullmatch(line) is not None for line in lines), denied)
+                logs[service] = lines
+            else:
+                require(not raw_log, denied)
+        return logs
+
+    logs = qualified_logs()
     root = f'{project}/inventory-publisher/{verified["enrollment_sha256"]}'
     probe = (
         'import json; from pathlib import Path; '
@@ -1654,6 +1688,7 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
         'activation_sha256': hashlib.sha256(raw).hexdigest(), 'attempt_image': original_tool,
         'attempt_source': attempt['tooling_source'], 'workspace_id': workspace[0],
         'workspace_started_at': workspace[3], 'containers': containers,
+        'activation_name': pending.name, 'sanitized_logs': logs,
     }
     archive = state / f'failed-launch-receipts-{event}'
     require(not os.path.lexists(archive), denied)
@@ -1686,7 +1721,7 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
         '--mount', f'type=volume,source={VOLUME},target=/kaori-publisher-target/{project},volume-nocopy,volume-subpath={project}',
         '--entrypoint', 'python', tool_image, '-B', '-c', protected_archive, project, input=payload,
     )
-    require(stopped_attempt() == containers
+    require(stopped_attempt() == containers and qualified_logs() == logs
             and _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False) == workspace
             and pending.read_bytes() == raw and journal.read_bytes() == payload, denied)
     # No force or volumes: exact stopped attempt identities only.
@@ -1716,7 +1751,10 @@ def combine_exclusive_pending_activation(
     tooling transition. Precreate only isolated, nonrunning sidecars, then
     independently measure editor exclusion, stage evidence, and start them.
     """
-    from scripts.devcontainer.inventory_editor_overlap_observation import run_pending_authentication_exclusive
+    from scripts.devcontainer.inventory_editor_overlap_observation import (
+        ExclusiveCheckerExpired,
+        run_pending_authentication_exclusive,
+    )
 
     require_publisher_workspace_image(image, installed)
     require_publisher_workspace_image(tool_image, tooling_source)
@@ -1868,7 +1906,7 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],
                 project, tool_image, plan, version, exclusive_workspace_image=image,
             ),
         )
-        print('EXCLUSIVE_CHECKER_READY: open the protected browser bridge; no publication authorized.', flush=True)
+        print('EXCLUSIVE_CHECKER_READY: open https://reviewer.localhost:5444 now; no publication authorized.', flush=True)
         while True:
             guard()
             outcomes = []
@@ -1909,12 +1947,15 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],
                 return 0
             time.sleep(0.5)
 
-    result = run_pending_authentication_exclusive(
-        project=project, image=image, request_fingerprint=inputs['request_fingerprint'],
-        authentication_tls_sha256=inputs['tls'],
-        input_material={'budget_key': inputs['budget_key'], 'redis_uri': inputs['redis_uri'], 'origin_budget': origin},
-        work=protected_work, cleanup=cleanup,
-    )
+    try:
+        result = run_pending_authentication_exclusive(
+            project=project, image=image, request_fingerprint=inputs['request_fingerprint'],
+            authentication_tls_sha256=inputs['tls'],
+            input_material={'budget_key': inputs['budget_key'], 'redis_uri': inputs['redis_uri'], 'origin_budget': origin},
+            work=protected_work, cleanup=cleanup,
+        )
+    except ExclusiveCheckerExpired:
+        raise TransportRefusal('exclusive checker window expired; preserve attempt for reconciliation') from None
     print('EXCLUSIVE_CHECKER_WINDOW_CLOSED; original editor resumed. Verify committed review and grant before Publish.')
     return result
 

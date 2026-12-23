@@ -413,7 +413,11 @@ def archive_failed_pending_launch(source_state: Path, destination_state: Path, *
     b = _require_directory(destination_state, 1000, 0o700)
     if os.geteuid() != 0 or (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
         raise ValueError(denied)
-    raw, _ = read_protected(source_state, 'local-pending-publication-activation.pending', 0o600, size=4096)
+    marker = evidence.get('activation_name', 'local-pending-publication-activation.pending')
+    markers = {'local-pending-publication-activation.pending', 'local-pending-publication-activation.verified'}
+    if marker not in markers or any(os.path.lexists(source_state / name) for name in markers - {marker}):
+        raise ValueError(denied)
+    raw, _ = read_protected(source_state, marker, 0o600, size=4096)
     journal, _ = read_protected(source_state, 'failed-launch-cleanup.pending', 0o600, size=16384)
     if json.loads(journal) != evidence or evidence['activation_sha256'] != sha256(raw).hexdigest():
         raise ValueError(denied)
@@ -425,7 +429,7 @@ def archive_failed_pending_launch(source_state: Path, destination_state: Path, *
             or receipt['publication_authorized'] is not False or receipt['execution_authorized'] is not False
             or receipt['editor_dispatch_authorized'] is not False or re.fullmatch(r'[a-f0-9]{64}', digest) is None
             or any(os.path.lexists(source_state / name) for name in
-                   ('local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified'))):
+                   ('local-pending-publication-dispatch.verified',))):
         raise ValueError(denied)
     root = source_state / 'inventory-publisher' / digest
     destination = destination_state / 'inventory-publisher' / digest
@@ -497,7 +501,8 @@ def archive_failed_pending_launch(source_state: Path, destination_state: Path, *
             verify_failed_request_history(cursor, scope=scope, pending=pending, now=datetime.now(UTC))
             archive = destination / f'failed-launch-{pending.request_event_id}'
             _directory(archive, 0, 0, 0o700)
-            _write(archive / 'activation.pending', raw, 0, 0, 0o600)
+            _write(archive / ('activation.verified' if marker.endswith('.verified') else 'activation.pending'),
+                   raw, 0, 0, 0o600)
             _write(archive / 'attempt.json', journal, 0, 0, 0o600)
             _write(archive / 'exclusive-observation.json', observation, 0, 0, 0o600)
             _sync_directory(archive)

@@ -234,7 +234,7 @@ def test_exclusive_proof_requires_still_paused_exact_editor(case):
             overlap.qualify_exclusive_editor_guard(**args)
 
 
-@pytest.mark.parametrize('failure', [False, True])
+@pytest.mark.parametrize('failure', [False, True, 'timeout'])
 def test_exclusive_window_stops_checker_before_resuming_editor(failure):
     import json
 
@@ -271,16 +271,23 @@ def test_exclusive_window_stops_checker_before_resuming_editor(failure):
         assert paused
         guard()
         operations.append('checker')
+        if failure == 'timeout':
+            wait(300)
+            guard()
         return 'decision'
 
     def cleanup():
         assert paused
         operations.append('stop-checker')
-        return not failure
+        return failure is not True
 
     args = dict(project=project, image=image, docker=docker, work=work, cleanup=cleanup,
                 inspect_redis=lambda *_: (), clock=lambda: clock, wall=lambda: 1000 + clock, wait=wait)
-    if failure:
+    if failure == 'timeout':
+        with pytest.raises(overlap.ExclusiveCheckerExpired):
+            overlap.run_exclusive_editor_window(**args)
+        assert not paused and operations == ['pause', 'checker', 'stop-checker', 'unpause']
+    elif failure:
         with pytest.raises(ValueError, match='preserve'):
             overlap.run_exclusive_editor_window(**args)
         assert paused and operations == ['pause', 'checker', 'stop-checker']

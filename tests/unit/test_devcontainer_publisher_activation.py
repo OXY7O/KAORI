@@ -979,7 +979,8 @@ def test_pending_receiver_readiness_matches_native_docker_projection(case, monke
     assert result is (case in ('docker_native', 'explicit_false'))
 
 
-@pytest.mark.parametrize('case', ['valid', 'reviewer_started', 'receiver_running', 'restart', 'unknown_exit', 'wrong_image'])
+@pytest.mark.parametrize('case', ['valid', 'reviewer_started', 'receiver_running', 'restart', 'unknown_exit', 'wrong_image',
+                                  'started_timeout', 'started_timeout_unknown_exit', 'started_timeout_running'])
 def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(case):
     from scripts.devcontainer import portable_docker as transport
 
@@ -1010,7 +1011,21 @@ def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(cas
                             'HostConfig': {'Mounts': mounts, 'ReadonlyRootfs': True, 'Privileged': False,
                                            'NetworkMode': f'{TARGET}_default', 'PortBindings': {},
                                            'CapDrop': ['ALL'], 'CapAdd': expected.get('cap_add', [])}}
-    if case == 'reviewer_started':
+    if case.startswith('started_timeout'):
+        # Actual X300 started-checker timeout: all four entered running state,
+        # no successful decision/grant delivery, editor already resumed.
+        starts = ('03:21:34', '03:21:44', '03:21:49', '03:21:55')
+        ends = ('03:26:39', '03:26:37', '03:26:36', '03:26:27')
+        for index, service in enumerate(transport.PENDING_DEV_SERVICES):
+            records[service]['State'].update(
+                Status='exited', StartedAt=f'2026-12-23T{starts[index]}Z',
+                FinishedAt=f'2026-12-23T{ends[index]}Z', ExitCode=(0, 2, 2, 0)[index],
+            )
+        if case == 'started_timeout_unknown_exit':
+            records[transport.PENDING_DEV_SERVICES[2]]['State']['ExitCode'] = 42
+        elif case == 'started_timeout_running':
+            records[transport.PENDING_DEV_SERVICES[3]]['State']['Running'] = True
+    elif case == 'reviewer_started':
         records[transport.PENDING_DEV_SERVICES[2]]['State']['StartedAt'] = '2026-12-23T02:51:14Z'
     elif case == 'receiver_running':
         records[transport.PENDING_DEV_SERVICES[1]]['State']['Running'] = True
@@ -1020,16 +1035,21 @@ def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(cas
         records[transport.PENDING_DEV_SERVICES[1]]['State']['ExitCode'] = 42
     elif case == 'wrong_image':
         records[transport.PENDING_DEV_SERVICES[1]]['Image'] = IMAGE
-    if case == 'valid':
-        evidence = transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services)
+    if case in ('valid', 'started_timeout'):
+        evidence = transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services,
+                                                             started_checker=case == 'started_timeout')
         assert set(evidence) == set(services)
-        assert evidence[transport.PENDING_DEV_SERVICES[2]]['status'] == 'created'
+        assert evidence[transport.PENDING_DEV_SERVICES[2]]['status'] == (
+            'created' if case == 'valid' else 'exited'
+        )
     else:
         with pytest.raises(transport.TransportRefusal):
-            transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services)
+            transport.qualify_failed_launch_containers(records, project=TARGET, image=tool_image, services=services,
+                                                       started_checker=case.startswith('started_timeout'))
 
 
-@pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure'])
+@pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure', 'started_timeout',
+                                  'started_timeout_archive_failure', 'started_timeout_unexpected_log'])
 def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_path, monkeypatch, case):
     import os
     import subprocess
@@ -1052,7 +1072,9 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
                'services': list(transport.PENDING_DEV_SERVICES), 'editor_dispatch_authorized': False,
                'publication_authorized': False, 'execution_authorized': False, 'exclusive_editor': True,
                'tool_image': original, 'tooling_source': TOOL}
-    pending = state / 'local-pending-publication-activation.pending'
+    started = case.startswith('started_timeout')
+    pending = state / ('local-pending-publication-activation.verified' if started else
+                       'local-pending-publication-activation.pending')
     pending.write_text(json.dumps(receipt))
     pending.chmod(0o600)
     if os.geteuid() == 0:
@@ -1076,12 +1098,18 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
         elif args[1] == 'inspect':
             output = json.dumps([{'Id': args[-1]}])
         elif args[1] == 'logs':
-            return SimpleNamespace(stdout=b'', stderr=b'')
+            logged = b''
+            if started and args[-1] == ids[transport.PENDING_DEV_SERVICES[-1]]:
+                logged = (b'[2026-12-23 03:21:59 +0000] [1] [INFO] Starting gunicorn 26.0.0\n'
+                          b"[2026-12-23 03:21:59 +0000] [1] [ERROR] Control server error: [Errno 30] Read-only file system: '/.gunicorn'\n")
+                if case == 'started_timeout_unexpected_log':
+                    logged += b'unqualified output\n'
+            return SimpleNamespace(stdout=b'', stderr=logged)
         elif args[1] == 'run':
             if kwargs.get('input'):
                 seen.append('archive')
                 assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
-                if case == 'archive_failure':
+                if case in ('archive_failure', 'started_timeout_archive_failure'):
                     raise subprocess.CalledProcessError(42, args)
                 output = ''
             else:
@@ -1100,7 +1128,11 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(transport.subprocess, 'run', run)
     monkeypatch.setattr(transport.subprocess, 'call', lambda *_, **_kw: 0)
     kwargs = dict(image=IMAGE, installed=SOURCE, cluster=CLUSTER, tool_image=candidate, tooling_source='a'*40)
-    if case != 'success':
+    if case == 'started_timeout_unexpected_log':
+        with pytest.raises(transport.TransportRefusal):
+            transport.reconcile_failed_pending_launch(TARGET, **kwargs)
+        assert pending.exists() and not removed
+    elif case not in ('success', 'started_timeout'):
         with pytest.raises(subprocess.CalledProcessError):
             transport.reconcile_failed_pending_launch(TARGET, **kwargs)
         assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()

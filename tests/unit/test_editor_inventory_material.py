@@ -673,7 +673,7 @@ def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
             material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
 
 
-@pytest.mark.parametrize('case', ['success', 'proof', 'grant'])
+@pytest.mark.parametrize('case', ['success', 'proof', 'grant', 'started_timeout', 'started_timeout_proof'])
 def test_failed_launch_archive_keeps_receipts_and_old_generation_before_container_cleanup(case, tmp_path, monkeypatch):
     from contextlib import contextmanager
     from dataclasses import asdict
@@ -716,7 +716,11 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
     from hashlib import sha256
     evidence = {'project': project, 'activation_sha256': sha256(receipt).hexdigest(), 'attempt_image': 'sha256:'+'c'*64,
                 'attempt_source': 'd'*40, 'request_event_id': 42, 'workspace_id': 'f'*64, 'workspace_started_at': 'start'}
-    material._write(state/'local-pending-publication-activation.pending', receipt, 1000, 1000, 0o600)
+    started = case.startswith('started_timeout')
+    activation_name = 'local-pending-publication-activation.verified' if started else 'local-pending-publication-activation.pending'
+    if started:
+        evidence['activation_name'] = activation_name
+    material._write(state/activation_name, receipt, 1000, 1000, 0o600)
     journal = json.dumps(evidence).encode()
     material._write(state/'failed-launch-cleanup.pending', journal, 1000, 1000, 0o600)
     observation = json.dumps({'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
@@ -754,7 +758,7 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
             yield SimpleNamespace()
 
     def verify(cursor, *, scope, pending, now):
-        if case == 'proof':
+        if case in ('proof', 'started_timeout_proof'):
             raise ValueError('proof exists')
 
     monkeypatch.setattr(activation, 'read_protected', read)
@@ -765,7 +769,7 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
     monkeypatch.setattr('psycopg2.connect', lambda **_: DB())
     monkeypatch.setattr('redis.Redis', lambda **_: DB())
     archive = root/'failed-launch-42'
-    if case != 'success':
+    if case not in ('success', 'started_timeout'):
         with pytest.raises(ValueError):
             activation.archive_failed_pending_launch(state, state, evidence=evidence)
         assert obs.exists() and not archive.exists()
@@ -774,7 +778,7 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
         assert not obs.exists()
         assert (archive/'exclusive-observation.json').read_bytes() == observation
         assert (archive/'attempt.json').read_bytes() == journal
-        assert (archive/'activation.pending').read_bytes() == receipt
-    assert (state/'local-pending-publication-activation.pending').read_bytes() == receipt
+        assert (archive/('activation.verified' if started else 'activation.pending')).read_bytes() == receipt
+    assert (state/activation_name).read_bytes() == receipt
     assert (root/'editor-pending-install.verified').is_file()
     assert (old_dir/'reviewer-postgresql-runtime.json').read_bytes() == credentials['reviewer_db']
