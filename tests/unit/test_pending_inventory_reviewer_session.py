@@ -47,7 +47,8 @@ def protected(monkeypatch):
         session['auth_source'] = 'database'
         return {'csrf': generate_csrf()}
 
-    return SimpleNamespace(app=app, load=load, approve=approve, owner=owner, observe=observe, expiry=expiry)
+    return SimpleNamespace(app=app, load=load, approve=approve, owner=owner, observe=observe, expiry=expiry,
+                           pending=pending)
 
 
 def test_protected_session_and_csrf_reach_pending_approval(protected):
@@ -60,6 +61,7 @@ def test_protected_session_and_csrf_reach_pending_approval(protected):
                          headers={'Origin': ORIGIN, 'X-CSRF-Token': issue.json['csrf']}, data={'proof': 'z' * 43})
     assert result.status_code == 200
     assert result.json['publication_authorized'] is False
+    assert client.get_cookie(COOKIE, domain='reviewer.localhost') is None
     protected.approve.assert_called_once()
     assert protected.approve.call_args.kwargs['session_generation'] == 7
 
@@ -137,4 +139,28 @@ def test_protected_session_never_projects_unverified_snapshot(protected, case):
         protected.observe.assert_not_called()
     else:
         assert response.json['review_state'] == ('unavailable' if case == 'unavailable' else 'not_current')
+    protected.approve.assert_not_called()
+
+
+def test_protected_cookie_cannot_follow_the_editor_into_another_request(protected):
+    from dataclasses import replace
+
+    from scripts.devcontainer import inventory_editor_reviewer_session as verifier
+
+    original = protected.app.test_client()
+    original.get('/test-issue', base_url=ORIGIN)
+    old_cookie = original.get_cookie(COOKIE, domain='reviewer.localhost')
+    assert old_cookie is not None
+    assert original.get('/inventory-review/session', base_url=ORIGIN).json['authenticated'] is True
+    protected.observe.reset_mock()
+    replacement = verifier.create_login_enabled_pending_reviewer_app(
+        database_app=Flask('fixture-owner'), pending=replace(
+            protected.pending, request_event_id=20, request_fingerprint='c' * 64,
+        ), session_key=b'p' * 32, observe_binding=protected.observe,
+    )
+    client = replacement.test_client()
+    client.set_cookie(COOKIE, old_cookie.value, domain='reviewer.localhost')
+    state = client.get('/inventory-review/session', base_url=ORIGIN).json
+    assert state['authenticated'] is False and 'snapshot' not in state
+    protected.observe.assert_not_called()
     protected.approve.assert_not_called()

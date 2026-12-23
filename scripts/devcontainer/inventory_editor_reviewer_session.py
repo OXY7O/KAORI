@@ -105,8 +105,17 @@ def create_authenticated_pending_reviewer_app(
         database_app=database_app, pending=pending, admit_checker=admit, handoff_decision=handoff_decision,
         confirm_identity=confirm_identity,
     )
+    # The same KAORI browser address may be reused after the exclusive window.
+    # Keep the installer secret in its existing custody; make its cookie
+    # signature valid for only this exact pending request, even if a browser
+    # retains that cookie when the editor is restored.
+    context = (
+        f'kaori.inventory.reviewer-session.v1:{pending.intent.connection_id}:'
+        f'{pending.checker_id}:{pending.request_event_id}:{pending.request_fingerprint}'
+    ).encode('ascii')
+    request_session_key = hmac.digest(session_key, context, 'sha256')
     app.config.update(
-        SECRET_KEY=session_key,
+        SECRET_KEY=request_session_key,
         SESSION_COOKIE_NAME=COOKIE_NAME,
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_HTTPONLY=True,
@@ -115,6 +124,18 @@ def create_authenticated_pending_reviewer_app(
         SESSION_COOKIE_DOMAIN=None,
         SESSION_REFRESH_EACH_REQUEST=False,
     )
+
+    @app.after_request
+    def close_completed_review_session(response):
+        if request.endpoint == 'decide_pending_review' and response.status_code in (200, 503):
+            payload = response.get_json(silent=True)
+            if isinstance(payload, dict) and payload.get('review') in ('approved', 'unknown'):
+                # The request is complete or its outcome needs readback, not
+                # another browser approval. Clear only this protected cookie;
+                # do not revoke or modify the canonical KAORI login generation.
+                session.clear()
+        return response
+
     return app
 
 
