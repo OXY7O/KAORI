@@ -452,3 +452,23 @@ existing receipts for reconciliation; never repeat approval or Publish to
 guess the outcome. The independent signer, grant inbox, scoped database
 credentials and provider credentials remain outside the editor. This is a
 source candidate until actual existing-target UAT is recorded.
+
+
+### Stopped protected reviewer recovery
+
+For an expired failed exclusive Development attempt, use the existing private
+`--reconcile-failed-inventory-launch` archive operation. A started Authentication
+service's bounded original log (up to 64 KiB) is opaque diagnostic evidence;
+only its SHA-256 and byte length enter the ordinary installer journal. Exact
+bytes are transferred privately and written/read back in the root-owned 0600
+protected archive before stopped container removal. Do not copy logs to issues
+or the mutable web. Logs cannot authorize approval or publication.
+
+A request submitted after the failed request expires does not itself authorize
+recovery or invalidate the old archive. Independent read-only database history
+must prove the exact expired request and a bounded ordered request-only sequence
+with unchanged actors, access and network scope, with no subsequent decision,
+review action proof, grant or publication receipt. Existing stopped-container,
+source, custody and lifecycle checks remain mandatory. Reconcile the archived
+request generation using the existing private material handoff before launching
+the current request. Never delete an unqualified attempt or repeat a decision.
