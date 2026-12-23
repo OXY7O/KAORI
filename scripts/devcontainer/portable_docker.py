@@ -1306,6 +1306,47 @@ assert qualify_native_pending_installation(Path("/pending-install"), project=sys
     return result.returncode == 0
 
 
+def qualified_pending_service_projection(record: dict, *, project: str, image: str, expected: dict) -> bool:
+    """Compare exact authority after normalizing Docker API serialization only.
+
+    Docker reports CHOWN as CAP_CHOWN and omits ReadOnly on writable
+    mounts. Treat omission as false, not null/unknown. No additional
+    capability, mount, writable secret or host port is accepted.
+    """
+    def capabilities(values):
+        if values is None:
+            return set()
+        if type(values) is not list or any(type(value) is not str for value in values):
+            raise ValueError()
+        normalized = {value.removeprefix('CAP_') for value in values}
+        if len(normalized) != len(values):
+            raise ValueError()
+        return normalized
+
+    try:
+        host, config = record['HostConfig'], record['Config']
+        mounts = host.get('Mounts') or []
+        expected_mounts = {(item['target'], item['volume']['subpath'], item['read_only'])
+                           for item in expected['volumes']}
+        actual_mounts = {(item.get('Target'), (item.get('VolumeOptions') or {}).get('Subpath'),
+                          item.get('ReadOnly', False))
+                         for item in mounts if item.get('Type') == 'volume' and item.get('Source') == VOLUME}
+        return (
+            record['Image'] == image and config['User'] == expected['user']
+            and config['Entrypoint'] == expected['entrypoint']
+            and host.get('ReadonlyRootfs') is True and host.get('Privileged') is False
+            and host.get('NetworkMode') == f'{project}_default' and not host.get('PortBindings')
+            and capabilities(host.get('CapDrop')) == {'ALL'}
+            and capabilities(host.get('CapAdd')) == set(expected.get('cap_add', []))
+            and actual_mounts == expected_mounts
+            and all(item.get('Type') in ('volume', 'tmpfs') for item in mounts)
+            and len([item for item in mounts if item.get('Type') == 'volume']) == len(expected_mounts)
+            and all(type(item.get('ReadOnly', False)) is bool for item in mounts if item.get('Type') == 'volume')
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
+
+
 def _native_pending_service_ready(project: str, image: str, service: str, plan: dict) -> bool:
     if service == PENDING_DEV_SERVICES[0]:
         return _activation_service_ready(project, service, image, plan['scope'], '')
@@ -1328,22 +1369,9 @@ def _native_pending_service_ready(project: str, image: str, service: str, plan: 
         if len(records) != 1:
             return False
         record = records[0]
-        host, config = record['HostConfig'], record['Config']
-        mounts = host.get('Mounts') or []
-        expected_mounts = {(item['target'], item['volume']['subpath'], item['read_only']) for item in expected['volumes']}
-        actual_mounts = {(item.get('Target'), (item.get('VolumeOptions') or {}).get('Subpath'), item.get('ReadOnly'))
-                         for item in mounts if item.get('Type') == 'volume' and item.get('Source') == VOLUME}
-        if (
-            record['Image'] != image or not record['State']['Running']
-            or config['User'] != expected['user'] or config['Entrypoint'] != expected['entrypoint']
-            or host.get('ReadonlyRootfs') is not True or host.get('Privileged') is not False
-            or host.get('NetworkMode') != f'{project}_default' or host.get('PortBindings')
-            or set(host.get('CapDrop') or []) != {'ALL'}
-            or set(host.get('CapAdd') or []) != set(expected.get('cap_add', []))
-            or actual_mounts != expected_mounts
-            or any(item.get('Type') not in ('volume', 'tmpfs') for item in mounts)
-            or len([item for item in mounts if item.get('Type') == 'volume']) != len(expected_mounts)
-        ):
+        if not qualified_pending_service_projection(record, project=project, image=image, expected=expected):
+            return False
+        if record['State']['Running'] is not True:
             return False
         if service == PENDING_DEV_SERVICES[-1]:
             from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint

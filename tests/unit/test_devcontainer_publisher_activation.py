@@ -928,3 +928,52 @@ def test_login_origin_policy_refuses_duplicate_or_unqualified_values(entries):
 
     with pytest.raises(transport.TransportRefusal, match='existing login origin policy unavailable'):
         transport.qualified_login_origin_policy(entries)
+
+
+@pytest.mark.parametrize('case', ['docker_native', 'explicit_false', 'extra_cap', 'writable_readonly', 'duplicate_cap',
+                                  'wrong_subpath', 'invalid_readonly'])
+def test_pending_receiver_readiness_matches_native_docker_projection(case, monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import portable_docker as transport
+
+    plan = transport.plan_pending_inventory_publication(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    service = 'editor-inventory-pending-grant-receiver'
+    expected = plan['compose']['services'][service]
+    mounts = []
+    for item in expected['volumes']:
+        mount = {'Type': 'volume', 'Source': transport.VOLUME, 'Target': item['target'],
+                 'VolumeOptions': {'Subpath': item['volume']['subpath']}}
+        if item['read_only'] or case == 'explicit_false':
+            mount['ReadOnly'] = item['read_only']
+        mounts.append(mount)
+    caps = ['CAP_CHOWN']
+    if case == 'extra_cap':
+        caps.append('CAP_DAC_OVERRIDE')
+    if case == 'duplicate_cap':
+        caps.append('CHOWN')
+    if case == 'writable_readonly':
+        mounts[0].pop('ReadOnly', None)
+    if case == 'wrong_subpath':
+        mounts[0]['VolumeOptions']['Subpath'] = 'foreign'
+    if case == 'invalid_readonly':
+        mounts[0]['ReadOnly'] = None
+    record = {'Image': IMAGE, 'State': {'Running': True},
+              'Config': {'User': expected['user'], 'Entrypoint': expected['entrypoint']},
+              'HostConfig': {'Mounts': mounts, 'ReadonlyRootfs': True, 'Privileged': False,
+                             'NetworkMode': f'{TARGET}_default', 'PortBindings': {},
+                             'CapDrop': ['ALL'], 'CapAdd': caps}}
+
+    def run(args, **kwargs):
+        if args[1] == 'ps':
+            return SimpleNamespace(stdout='a'*64, returncode=0)
+        if args[1] == 'inspect':
+            return SimpleNamespace(stdout=json.dumps([record]), returncode=0)
+        assert args[1] == 'exec'
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(transport.subprocess, 'run', run)
+    result = transport._native_pending_service_ready(TARGET, IMAGE, service, plan)
+    assert result is (case in ('docker_native', 'explicit_false'))
