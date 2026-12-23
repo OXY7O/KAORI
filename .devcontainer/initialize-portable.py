@@ -211,6 +211,44 @@ def prepare_native_transition_image(context: str, sha: str) -> str:
     return observed.group(1)
 
 
+
+def prepare_publisher_tooling_image(context: str, sha: str) -> str:
+    """Build the existing source-bearing publisher target from exact committed bytes."""
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact publisher tooling source required')
+    tag = 'kaori-dev-publisher-tooling:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True)
+    if existing.returncode:
+        with tempfile.TemporaryFile() as archive:
+            exported = subprocess.run(['git', 'archive', sha], cwd=ROOT, stdout=archive, check=False)
+            require(exported.returncode == 0, 'exact publisher Git source unavailable')
+            archive.seek(0)
+            built = docker(context, [
+                'build', '--target', 'development-inventory-publisher',
+                '--label', 'org.opencontainers.image.revision=' + sha, '--tag', tag, '-',
+            ], stdin=archive)
+            require(built.returncode == 0, 'source-bearing publisher tooling build failed')
+        existing = docker(context, check, capture_output=True, text=True)
+    require(existing.returncode == 0, 'publisher tooling image unavailable')
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(observed is not None and observed.group(2) == sha, 'publisher tooling revision differs')
+    assert observed is not None
+    image = observed.group(1)
+    # The ordinary editor image has no installed modules. Refuse that image
+    # before opening a private recovery/checker or any protected state mount.
+    smoke = docker(context, [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'python',
+        '--workdir', '/workspace/kaori', image, '-B', '-c',
+        'from importlib.util import find_spec; '
+        'assert all(find_spec(name) is not None for name in ('
+        '"scripts.openbao_native_recovery","scripts.devcontainer.inventory_publisher_activation",'
+        '"scripts.devcontainer.inventory_editor_launch","app"))',
+    ])
+    require(smoke.returncode == 0, 'publisher tooling modules missing from isolated image')
+    return image
+
+
 def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
@@ -606,7 +644,7 @@ if __name__ == '__main__':
                                         STATE_VOLUME], capture_output=True, text=True)
             require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
                     'existing portable state volume is required')
-            tooling = prepare_native_transition_image(context, sha)
+            tooling = prepare_publisher_tooling_image(context, sha)
             image = prepare_operator(context, sha)
             args = operator_args(socket_source, identity, image, 'publisher-setup-stage', workspace_image=tooling)
             raise SystemExit(docker(context, args, input=payload).returncode)
@@ -669,7 +707,7 @@ if __name__ == '__main__':
                                         STATE_VOLUME], capture_output=True, text=True)
             require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
                     'existing portable state volume is required')
-            tool_image = prepare_native_transition_image(context, sha)
+            tool_image = prepare_publisher_tooling_image(context, sha)
             operator = prepare_operator(context, sha)
             args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
             sys.path.insert(0, str(ROOT))
@@ -706,6 +744,11 @@ if __name__ == '__main__':
             args = operator_args(socket_source, identity, operator, 'publisher-authentication-overlap-observe',
                                  observation_fingerprints=fingerprints)
             raise SystemExit(docker(context, args, input=payload).returncode)
+        if sys.argv[1:] == ['--prepare-publisher-tooling-image']:
+            context, _, _, sha = preflight()
+            candidate = prepare_publisher_tooling_image(context, sha)
+            print('PUBLISHER_TOOLING_IMAGE=' + candidate)
+            raise SystemExit(0)
         if sys.argv[1:] == ['--prepare-native-transition-image']:
             context, _, _, sha = preflight()
             existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',

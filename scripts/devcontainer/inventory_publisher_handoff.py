@@ -336,7 +336,7 @@ def initial_setup_handoff(connection: int) -> int:
                                          '{{index .Labels "'+label+'"}}', name], text=True, timeout=10).strip()
         if value != expected:
             raise ValueError('Existing exact installer or independent deployment pin unavailable.')
-    tool_image = host['prepare_native_transition_image'](context, revision)
+    tool_image = host['prepare_publisher_tooling_image'](context, revision)
     metadata = subprocess.check_output([
         *docker, 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000',
         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
@@ -440,7 +440,7 @@ def stage_pending_material_handoff(connection: int) -> int:
         raise ValueError('Exact existing installation required.')
     # This is a separate cached protected tooling image, never a workspace
     # replacement or a native migration for editor source changes.
-    tool_image = host['prepare_native_transition_image'](context, sha)
+    tool_image = host['prepare_publisher_tooling_image'](context, sha)
     binding = subprocess.check_output([
         *docker, 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
         '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',

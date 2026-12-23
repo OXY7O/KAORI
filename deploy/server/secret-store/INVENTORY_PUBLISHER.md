@@ -362,6 +362,14 @@ window while the exact original editor is paused. The original dependency
 image and checkout are retained; the reviewed tooling image is confined to the
 isolated services.
 
+The original development-editor image carries dependencies, not application
+modules. Recovery obtains only the exact installed `app` and `scripts` Git
+archive inside temporary private installer state, mounted read-only for the
+original image. No mutable workspace source or secret file is copied. Protected
+publisher/checker tooling is separately built from the reviewed Git archive
+using the existing `development-inventory-publisher` target, with module
+availability checked without network or private mounts before any activation.
+
 After independent review of the exact tooling transition, use the following
 existing-target procedure only with the applicable deployment and checker
 authorization:

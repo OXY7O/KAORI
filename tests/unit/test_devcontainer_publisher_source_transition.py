@@ -110,6 +110,8 @@ esac
 chmod 600 "$proof"
 printf '%s\n' native > "$state/install-mode"
 cp "$proof" "$state/before"
+mkdir -p "$state/fixture-source/app" "$state/fixture-source/scripts"
+printf "%s\n" "exact source" > "$state/fixture-source/scripts/openbao_native_recovery.py"
 abort() { echo "$*" >&2; exit 1; }
 require_publisher_stage_source() { :; }
 require_clean() { :; }
@@ -121,6 +123,10 @@ verify_recovery_terminal() { :; }
 git() {
   if [[ "$3" = merge-base ]]; then return 0; fi
   if [[ "$3" = rev-parse ]]; then printf '%s\n' "$source_sha"; fi
+  if [[ "$3" = archive ]]; then
+    [[ "$4 $5 $6" = "$installed_sha app scripts" ]] || return 9
+    tar -C "$state/fixture-source" -cf - app scripts
+  fi
 }
 stat() {
   if [[ "$2" = %u:%a:%h ]]; then printf '1000:%s\n' "$(command stat -c %a:%h "$3")"
@@ -141,6 +147,13 @@ docker_local() {
       [[ "$mode" != proof_failed ]] || return 42
       [[ "$*" = *"--read-only"* && "$*" = *"verify-install-recovery $cluster_id" ]]
       [[ "$*" != *"/workspace/kaori/app"* && "$*" != *"/workspace/kaori/scripts"* ]]
+      local arg source_mount=''
+      for arg in "$@"; do
+        if [[ "$arg" = type=bind,source="$state"/.recovery-source.*,target=/workspace/kaori,readonly ]]; then
+          source_mount=${arg#type=bind,source=}; source_mount=${source_mount%,target=/workspace/kaori,readonly}
+        fi
+      done
+      [[ -n "$source_mount" && "$(cat "$source_mount/scripts/openbao_native_recovery.py")" = "exact source" ]]
       ;;
     *) return 1 ;;
   esac
@@ -158,3 +171,4 @@ docker_local() {
         else:
             assert actual == previous
         assert (target / 'called').exists() == (mode in {'valid', 'proof_failed', 'identity_drift'})
+        assert not list(target.glob('.recovery-source.*'))

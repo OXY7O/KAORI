@@ -31,6 +31,20 @@ prove_local_install_recovery() {
 }
 
 
+# The ordinary editor image contains dependencies, not checked-out Python modules.
+# Give the isolated recovery command only the original installed Git tree from
+# the private installer state volume, never a mutable editor bind.
+run_installed_recovery() (
+  local recovery_source
+  recovery_source=$(mktemp -d "$state/.recovery-source.XXXXXXXX") || abort 'private recovery source unavailable'
+  trap 'rm -rf -- "$recovery_source"' EXIT
+  git -C "$root" archive "$installed_sha" app scripts | tar -xf - -C "$recovery_source" ||
+    abort 'exact installed recovery source unavailable'
+  [[ -f "$recovery_source/scripts/openbao_native_recovery.py" ]] ||
+    abort 'installed recovery module unavailable'
+  docker_local run --mount "type=bind,source=$recovery_source,target=/workspace/kaori,readonly" "$@"
+)
+
 # Existing-native identity proof is deliberately separate from fresh bootstrap.
 # No mutable editor mounts, reenrollment or migration; commit only after the
 # isolated installed image proves real original custody.
@@ -66,7 +80,7 @@ requalify_local_install_recovery() (
   [[ "$(publisher_workspace_identity)" = "$observed" &&
      "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'target drift before custody proof'
   require_clean
-  docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
+  run_installed_recovery --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
     --workdir /workspace/kaori --entrypoint python --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges:true \
     --mount "type=bind,source=$state/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly" \
@@ -162,12 +176,15 @@ enroll_local_inventory_writer_with_recovery() {
   local marker="$state/local-inventory-enrollment.pending"
   (set -C; printf '%s %s %s\n' "$cluster_id" "$admission_source" "$binding" > "$marker") ||
     abort 'inventory enrollment pending; preserve it for audit reconciliation'
-  local -a source_mounts=()
+  local -a source_mounts=() runner=(docker_local run)
+  if [[ -e "$setup_origin" ]]; then
+    runner=(run_installed_recovery)
+  fi
   if [[ -z "$publisher_admitted_workspace_image" ]]; then
     source_mounts=(--mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly"
                    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly")
   fi
-  docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
+  "${runner[@]}" --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
     --workdir /workspace/kaori --entrypoint python --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges:true \
     "${source_mounts[@]}" \

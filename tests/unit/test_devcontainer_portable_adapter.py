@@ -1504,3 +1504,38 @@ def test_verified_dispatch_projects_only_readonly_intent_socket_and_original_edi
             copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
             publisher_dispatch={'installed_image': image, 'enrollment_sha256': '../custody'},
         )
+
+
+@pytest.mark.parametrize('cached', [True, False])
+def test_publisher_tooling_uses_source_bearing_target_not_editor(monkeypatch, cached):
+    from types import SimpleNamespace
+
+    assert 'prepare_publisher_tooling_image' in HOST
+    prepare = HOST['prepare_publisher_tooling_image']
+    sha, image = 'a' * 40, 'sha256:' + 'b' * 64
+    calls = []
+
+    def archive(args, **kwargs):
+        assert args == ['git', 'archive', sha]
+        kwargs['stdout'].write(b'exact committed tree')
+        return SimpleNamespace(returncode=0)
+
+    def docker(context, args, **kwargs):
+        calls.append(args)
+        if args[0] == 'build':
+            assert args[1:3] == ['--target', 'development-inventory-publisher']
+            assert 'kaori-dev-publisher-tooling:' + sha in args
+            assert args[-1] == '-'
+            assert kwargs['stdin'].read() == b'exact committed tree'
+            return SimpleNamespace(returncode=0)
+        if args[0] == 'run':
+            assert '--network' in args and 'none' in args and '--read-only' in args
+            assert image in args
+            return SimpleNamespace(returncode=0)
+        assert args[-1] == 'kaori-dev-publisher-tooling:' + sha
+        return SimpleNamespace(returncode=0 if cached or len(calls) > 1 else 1, stdout=image + ' ' + sha)
+
+    monkeypatch.setitem(prepare.__globals__, 'docker', docker)
+    monkeypatch.setattr(subprocess, 'run', archive)
+    assert prepare('fixture', sha) == image
+    assert [call[0] for call in calls] == (['image', 'run'] if cached else ['image', 'build', 'image', 'run'])
