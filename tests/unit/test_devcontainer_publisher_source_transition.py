@@ -196,9 +196,11 @@ git() {
         if [[ "$4" = --quiet && "$5" = "$fixture_anchor" && "$6" = "$fixture_candidate" ]]; then
             [[ "$mode" != after_anchor_drift ]]
         elif [[ "$4" = --quiet && "$5" = cc655e611a23b6ffda62d541a1b495192392d940 ]]; then
-            [[ "$mode" != extra_tree_change && "$mode" != recovery_valid ]]
+            [[ "$mode" != extra_tree_change && "$mode" != recovery_valid && "$mode" != material_valid ]]
         elif [[ "$4" = --quiet && "$5" = 87e011145eee332bc635b13c3569ca3daf6623d5 ]]; then
             [[ "$mode" = recovery_valid ]]
+        elif [[ "$4" = --quiet && "$5" = bbeafd5c9b304e12729c6633e5382769d4be6e68 ]]; then
+            [[ "$mode" = material_valid ]]
         elif [[ "$4" = --name-only ]]; then
             # A generic tooling allowlist must not authorize the application file.
             printf 'app/infrastructure_automation/plan_routes.py\n'
@@ -211,7 +213,7 @@ git() {
 """
     script += '\ncanonical_inventory_transition_anchor() {' + helpers
     script += '\nportable_editor_canonical_inventory_source "$fixture_installed" "$fixture_candidate"'
-    for mode in ('valid', 'recovery_valid', 'unrelated', 'extra_tree_change', 'after_anchor_drift'):
+    for mode in ('valid', 'recovery_valid', 'material_valid', 'unrelated', 'extra_tree_change', 'after_anchor_drift'):
         result = subprocess.run(['bash', '-c', script, 'fixture', mode], capture_output=True, check=False)
-        assert (result.returncode == 0) == (mode in {'valid', 'recovery_valid'}), (mode, result.stderr)
+        assert (result.returncode == 0) == (mode in {'valid', 'recovery_valid', 'material_valid'}), (mode, result.stderr)
 
