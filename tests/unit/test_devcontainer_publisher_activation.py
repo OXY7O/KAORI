@@ -758,8 +758,10 @@ def test_editor_dispatch_requires_committed_current_grant_and_stopped_checker(tm
         assert result is None
 
 
+@pytest.mark.parametrize('origin,expected', [('false', False), ('true', True), ('0', False), ('1', True)])
 @pytest.mark.parametrize('fail_grant', [False, True])
-def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_path, monkeypatch, fail_grant):
+def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_path, monkeypatch, fail_grant,
+                                                                          origin, expected):
     from scripts.devcontainer import inventory_editor_overlap_observation as observe
     from scripts.devcontainer import portable_docker as transport
 
@@ -819,7 +821,7 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
             cid = args[-1]
             row = {'Id': cid, 'Image': IMAGE if cid == workspace else tool_image,
                    'State': {'Running': running.get(cid, False), 'ExitCode': 0},
-                   'Config': {'Env': []}}
+                   'Config': {'Env': ['AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=' + origin] if cid == workspace else []}}
             return SimpleNamespace(stdout=json.dumps([row]).encode(), returncode=0)
         if action == 'run':
             if kwargs.get('input'):
@@ -843,6 +845,7 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
         raise AssertionError(action)
 
     def exclusive(**kwargs):
+        assert kwargs['input_material']['origin_budget'] is expected
         operations.append('pause')
         try:
             return kwargs['work']({'schema': 'fixture'}, lambda: None)
@@ -914,3 +917,14 @@ def test_editor_enrollment_metadata_uses_tooling_image_not_original_dependency_i
     assert transport.qualified_activation_metadata(TARGET, IMAGE, SOURCE, CLUSTER, observer_image=tool_image) == {
         'version': 4,
     }
+
+
+@pytest.mark.parametrize('entries', [
+    ['AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=false', 'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=true'],
+    ['AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=unknown'], ['AUTH_LOGIN_ORIGIN_BUDGET_ENABLED='],
+])
+def test_login_origin_policy_refuses_duplicate_or_unqualified_values(entries):
+    from scripts.devcontainer import portable_docker as transport
+
+    with pytest.raises(transport.TransportRefusal, match='existing login origin policy unavailable'):
+        transport.qualified_login_origin_policy(entries)

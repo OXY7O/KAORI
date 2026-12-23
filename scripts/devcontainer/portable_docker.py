@@ -1496,6 +1496,24 @@ def qualified_editor_dispatch_projection(project: str, *, require_current_grant:
         return None
 
 
+def qualified_login_origin_policy(entries: list[str]) -> bool:
+    """Read the exact existing application boolean without changing its policy.
+
+    The application accepts true/false and 1/0 (and normalizes yes/on/y).
+    Reject duplicates and ambiguous/unknown spellings rather than treating
+    them as disabled. Absence retains the canonical application's false default.
+    """
+    require(type(entries) is list and all(type(entry) is str and '=' in entry for entry in entries),
+            'existing login origin policy unavailable')
+    values = [entry.split('=', 1)[1].strip().lower() for entry in entries
+              if entry.startswith('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=')]
+    accepted = {'0': False, 'false': False, 'no': False, 'n': False, 'off': False,
+                '1': True, 'true': True, 'yes': True, 'y': True, 'on': True}
+    require(len(values) <= 1 and all(value in accepted for value in values),
+            'existing login origin policy unavailable')
+    return accepted[values[0]] if values else False
+
+
 def combine_exclusive_pending_activation(
     command: list[str], project: str, *, image: str, installed: str, cluster: str,
     tool_image: str, tooling_source: str, temporary: Path,
@@ -1598,11 +1616,7 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],
     workspaces = service_ids('workspace')
     require(len(workspaces) == 1, 'exact existing editor required')
     workspace = json.loads(docker('inspect', '--type', 'container', workspaces[0]))[0]
-    environment = [entry.split('=', 1)[1] for entry in workspace['Config']['Env']
-                   if entry.startswith('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=')]
-    require(len(environment) <= 1 and all(value in ('0', '1') for value in environment),
-            'existing login origin policy unavailable')
-    origin = bool(environment and environment[0] == '1')
+    origin = qualified_login_origin_policy(workspace['Config']['Env'])
     argv = [*command, '-f', str(preview), '--profile', 'local-inventory-pending-review',
             '--profile', 'local-inventory-pending-authentication']
     require(subprocess.call([*argv, 'create', '--no-build', '--pull', 'never', '--no-recreate',
