@@ -45,7 +45,7 @@ from scripts.devcontainer.inventory_editor_decision_ipc import (
 )
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
-from scripts.devcontainer.inventory_editor_reviewer_tls import _check
+from scripts.devcontainer.inventory_editor_reviewer_tls import CANONICAL_REVIEWER_HOST, REVIEWER_HOST, _check
 from scripts.devcontainer.inventory_editor_runtime import (
     pending_publication_handoff,
     receiver_for_pending_review,
@@ -394,7 +394,9 @@ def create_pending_authentication_database_app() -> Flask:
     return app
 
 
-def create_pending_authentication_surface(*, database_app: Flask, session_key: bytes) -> Flask:
+def create_pending_authentication_surface(
+    *, database_app: Flask, session_key: bytes, canonical_browser: bool = False,
+) -> Flask:
     """Wire the isolated Authentication process to the installed pending reviewer.
 
     The installer supplies the independently qualified Authentication database
@@ -417,6 +419,7 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
         database_app=database_app,
         pending=pending,
         session_key=session_key,
+        canonical_browser=canonical_browser,
         observe_snapshot=partial(
             observe_pending_inventory_snapshot, DECISION_CHANNEL, reviewer_uid=REVIEWER_UID,
             authentication_uid=AUTHENTICATION_UID,
@@ -527,7 +530,8 @@ def _run_pending_authentication(*, exclusive: bool = False) -> int:
     )
     certificate, key = (AUTHENTICATION_STARTUP / name for name in ('tls.crt', 'tls.key'))
     openssl = shutil.which('openssl')
-    if openssl is None or _check(openssl, certificate, key) != tls_sha256:
+    host = CANONICAL_REVIEWER_HOST if exclusive else REVIEWER_HOST
+    if openssl is None or _check(openssl, certificate, key, host=host) != tls_sha256:
         raise ValueError('Independent Authentication TLS pin was not qualified.')
     database_app = create_pending_authentication_database_app()
     database_app.config.update(
@@ -544,7 +548,9 @@ def _run_pending_authentication(*, exclusive: bool = False) -> int:
             probe_shared_login_protection()
     except RedisError:
         raise ValueError('Pending Authentication Redis check failed.') from None
-    app = create_pending_authentication_surface(database_app=database_app, session_key=session_key)
+    app = create_pending_authentication_surface(
+        database_app=database_app, session_key=session_key, canonical_browser=exclusive,
+    )
     _serve_reviewer(app, certificate, key)
     return 0
 

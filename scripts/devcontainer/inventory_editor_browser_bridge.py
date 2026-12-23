@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import secrets
 import socket
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from time import monotonic, sleep, time
 
 from scripts.devcontainer.inventory_editor_browser_pipe import REVIEW_PORT, copy_tls
 
+CANONICAL_BROWSER_PORT = 5443
 _SERVICE = 'editor-inventory-reviewer'
 _AUTH_MOUNTS = {
     '/run/kaori/inventory-publication-authority', '/run/kaori/postgres-ca.crt',
@@ -81,6 +85,47 @@ def qualify_reviewer_endpoint(
     return cid
 
 
+@contextmanager
+def reserve_canonical_browser_listener() -> Iterator[socket.socket]:
+    """Reserve the existing KAORI address before any exclusive operator starts.
+
+    A WSL bind alone does not prove Windows localhost reaches that socket. A
+    one-use random challenge proves the actual Windows loopback route. Never
+    kill a listener, change portproxy, or select an alternate browser origin.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(('127.0.0.1', CANONICAL_BROWSER_PORT))
+        listener.listen(3)
+        if 'microsoft' in platform.release().lower():
+            challenge = secrets.token_hex(16)
+            # Nonsecret challenge; no HTTPS bypass, credentials or trust changes.
+            command = (
+                "$ErrorActionPreference='Stop'; "
+                "$c=[Net.Sockets.TcpClient]::new(); "
+                "try { $c.Connect('127.0.0.1',5443); $s=$c.GetStream(); "
+                "$s.ReadTimeout=3000; $r=[IO.StreamReader]::new($s); "
+                "[Console]::WriteLine($r.ReadLine()) } finally { $c.Dispose() }"
+            )
+            with subprocess.Popen(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            ) as probe:
+                try:
+                    listener.settimeout(5)
+                    with listener.accept()[0] as observed:
+                        observed.settimeout(2)
+                        observed.sendall((challenge + '\n').encode('ascii'))
+                    output, _ = probe.communicate(timeout=5)
+                    if probe.returncode != 0 or output.strip() != challenge:
+                        raise ValueError('Windows canonical KAORI loopback route is not qualified.')
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ValueError('Windows canonical KAORI loopback route is not qualified.') from exc
+                finally:
+                    if probe.poll() is None:
+                        probe.kill()
+        yield listener
+
+
 def bridge_reviewer(
     *,
     context: str | None,
@@ -90,6 +135,7 @@ def bridge_reviewer(
     stop_requested: Callable[[], bool],
     pending_authentication: bool = False,
     exclusive: bool = False,
+    canonical_listener: socket.socket | None = None,
 ) -> None:
     """Serve a short private window; use an exact container ID and no Docker-published port."""
     if (
@@ -97,6 +143,10 @@ def bridge_reviewer(
         or re.fullmatch(r'[a-f0-9]{64}', container_id) is None
     ):
         raise ValueError('Exact Docker context and reviewer ID required.')
+    if exclusive != (canonical_listener is not None):
+        raise ValueError('Exclusive browser requires the reserved canonical listener.')
+    if canonical_listener is not None and canonical_listener.getsockname() != ('127.0.0.1', CANONICAL_BROWSER_PORT):
+        raise ValueError('Canonical listener identity differs.')
     docker = ['docker', *(['--context', context] if context is not None else [])]
 
     def verify() -> None:
@@ -153,9 +203,29 @@ def bridge_reviewer(
         guard()
     uid = '1203:1203' if pending_authentication else '1202:1202'
     deadline = monotonic() + 300
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as browser:
-        browser.bind(('127.0.0.1', REVIEW_PORT))
-        browser.listen(3)
+    with (nullcontext(canonical_listener) if canonical_listener is not None else
+          socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as browser:
+        if canonical_listener is None:
+            browser.bind(('127.0.0.1', REVIEW_PORT))
+            browser.listen(3)
+        else:
+            # The exact request is read from the qualified protected container,
+            # never from the mutable editor or a user-entered URL.
+            code = (
+                'from scripts.devcontainer.inventory_editor_launch import read_pending_decision; '
+                'p=read_pending_decision(); print(p.intent.connection_id,p.request_event_id)'
+            )
+            raw = subprocess.check_output(
+                [*docker, 'exec', '--user', uid, container_id, 'python', '-B', '-c', code],
+                text=True, timeout=5,
+            ).strip()
+            if re.fullmatch(r'[1-9][0-9]* [1-9][0-9]*', raw) is None:
+                raise ValueError('Qualified pending browser route unavailable.')
+            connection, event_id = raw.split()
+            assert guard is not None
+            guard()
+            print(f'Protected checker: https://localhost:{CANONICAL_BROWSER_PORT}/platform-operations/'
+                  f'infrastructure-automation/{connection}/inventory-preview?request_event={event_id}', flush=True)
         browser.settimeout(0.5)
         while not stop_requested() and monotonic() < deadline:
             if guard is not None:
@@ -208,7 +278,10 @@ def run_private_exclusive_checker(*, context: str, project: str, image: str, ope
 
     if list_ids(all_containers=True):
         raise ValueError('Existing protected Authentication service requires reconciliation.')
-    with subprocess.Popen(operator_command) as operator:
+    # Do not start a timed request or pause the editor if its normal browser
+    # forward still owns the canonical address. Retain the reservation until
+    # the protected controller has finished cleanup.
+    with reserve_canonical_browser_listener() as listener, subprocess.Popen(operator_command) as operator:
         # The protected operator independently bounds the actual paused window.
         # Do not kill the Docker client or unpause on a bridge error: its
         # controller must first stop the exact checker processes.
@@ -219,11 +292,10 @@ def run_private_exclusive_checker(*, context: str, project: str, image: str, ope
             if ids:
                 if re.fullmatch(r'[a-f0-9]{64}', ids[0]) is None:
                     raise ValueError('Unqualified protected Authentication identity.')
-                print('Protected checker: https://reviewer.localhost:5444', flush=True)
                 try:
                     bridge_reviewer(context=context, container_id=ids[0], project=project, image=image,
                                     pending_authentication=True, exclusive=True,
-                                    stop_requested=lambda: operator.poll() is not None)
+                                    stop_requested=lambda: operator.poll() is not None, canonical_listener=listener)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     print('Protected browser window closed; wait for installer reconciliation.', flush=True)
                 break
@@ -242,6 +314,8 @@ def main() -> None:
     parser.add_argument('--image', required=True)
     parser.add_argument('--exclusive-editor', action='store_true')
     args = parser.parse_args()
+    if args.exclusive_editor:
+        parser.error('Use the private installer to reserve the canonical KAORI browser listener.')
     try:
         bridge_reviewer(
             context=args.context, container_id=args.container, project=args.project, image=args.image,

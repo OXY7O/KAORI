@@ -782,3 +782,25 @@ def test_failed_launch_archive_keeps_receipts_and_old_generation_before_containe
     assert (state/activation_name).read_bytes() == receipt
     assert (root/'editor-pending-install.verified').is_file()
     assert (old_dir/'reviewer-postgresql-runtime.json').read_bytes() == credentials['reviewer_db']
+
+
+def test_protected_canonical_tls_leaf_is_distinct_and_preserves_legacy(tmp_path):
+    import shutil
+
+    from scripts.devcontainer.inventory_editor_reviewer_tls import _check, prepare_reviewer_tls
+
+    openssl = shutil.which('openssl')
+    assert openssl is not None
+    legacy, canonical = tmp_path / 'legacy', tmp_path / 'canonical'
+    for directory in (legacy, canonical):
+        directory.mkdir(mode=0o700)
+    legacy_pin = prepare_reviewer_tls(legacy)
+    canonical_pin = prepare_reviewer_tls(canonical, host='localhost')
+    assert canonical_pin != legacy_pin
+    assert prepare_reviewer_tls(canonical, host='localhost') == canonical_pin
+    assert prepare_reviewer_tls(legacy) == legacy_pin
+    with pytest.raises(ValueError, match='different hostname'):
+        _check(openssl, canonical / 'reviewer-tls/tls.crt', canonical / 'reviewer-tls/tls.key')
+    with pytest.raises(ValueError, match='different hostname'):
+        prepare_reviewer_tls(legacy, host='localhost')
+    assert prepare_reviewer_tls(legacy) == legacy_pin
