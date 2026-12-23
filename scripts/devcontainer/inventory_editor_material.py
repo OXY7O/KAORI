@@ -42,7 +42,7 @@ from scripts.devcontainer.inventory_editor_launch import (
 )
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
-from scripts.devcontainer.inventory_editor_reviewer_tls import _check, prepare_reviewer_tls
+from scripts.devcontainer.inventory_editor_reviewer_tls import CANONICAL_REVIEWER_HOST, _check, prepare_reviewer_tls
 from scripts.server_database_boundary import (
     provision_editor_inventory_receiver,
     provision_native_pending_inventory_roles,
@@ -890,7 +890,7 @@ def prepare_installer_pending_custody(
                 _write(draft / 'authentication.json', json.dumps(
                     {'version': database_version, 'material': material}, sort_keys=True,
                 ).encode('ascii'), 0, 0, 0o600)
-                prepare_reviewer_tls(draft)
+                prepare_reviewer_tls(draft, host=CANONICAL_REVIEWER_HOST)
                 _sync_directory(draft)
                 draft.rename(destination)
                 os.fsync(fd)
@@ -922,7 +922,12 @@ def prepare_installer_pending_custody(
         openssl = shutil.which('openssl')
         if openssl is None:
             raise ValueError('Reviewer TLS readback unavailable.')
-        _check(openssl, tls / 'tls.crt', tls / 'tls.key')
+        # Historical custody must remain readable for the existing expiry/archive checks.
+        # Only the new exclusive Authentication listener requires the canonical leaf.
+        try:
+            _check(openssl, tls / 'tls.crt', tls / 'tls.key', host=CANONICAL_REVIEWER_HOST)
+        except ValueError:
+            _check(openssl, tls / 'tls.crt', tls / 'tls.key')
         return signer, {'authentication.json': auth, 'tls.crt': _private_installer_payload(tls, 'tls.crt'),
                         'tls.key': _private_installer_payload(tls, 'tls.key')}
     finally:
@@ -1057,13 +1062,13 @@ def reconcile_native_pending_review_installation(
                 check_current()
                 qualify_existing_roles(credentials)
                 # Make a fresh Authentication session context but retain the
-                # exact existing signer, Redis budget, TLS and restricted DBs.
+                # exact existing signer, Redis budget and restricted DBs. Retain a
+                # canonical TLS leaf; migrate only an archived legacy hostname.
                 envelope = json.loads(startup['authentication.json'], object_pairs_hook=_unique_object)
                 envelope['material']['session_key'] = secrets.token_hex(32)
                 startup = {**startup, 'authentication.json': json.dumps(envelope, sort_keys=True).encode('ascii')}
                 new_custody = draft / 'installer-review-custody'
                 _directory(new_custody, 0, 0, 0o700)
-                _directory(new_custody / 'reviewer-tls', 0, 0, 0o700)
                 for name, raw in signer.items():
                     _write(new_custody / name, raw, 0, 0, 0o600)
                 old_custody = json.loads(_private_installer_payload(custody, 'custody.json'),
@@ -1073,8 +1078,20 @@ def reconcile_native_pending_review_installation(
                     'request_fingerprint': pending.request_fingerprint,
                 }, sort_keys=True).encode('ascii'), 0, 0, 0o600)
                 _write(new_custody / 'authentication.json', startup['authentication.json'], 0, 0, 0o600)
-                for name in ('tls.crt', 'tls.key'):
-                    _write(new_custody / 'reviewer-tls' / name, startup[name], 0, 0, 0o600)
+                if x509.load_pem_x509_certificate(startup['tls.crt']).extensions.get_extension_for_class(
+                    x509.SubjectAlternativeName
+                ).value.get_values_for_type(x509.DNSName) == [CANONICAL_REVIEWER_HOST]:
+                    _directory(new_custody / 'reviewer-tls', 0, 0, 0o700)
+                    for name in ('tls.crt', 'tls.key'):
+                        _write(new_custody / 'reviewer-tls' / name, startup[name], 0, 0, 0o600)
+                else:
+                    # Old TLS files remain in the existing immutable generation archive.
+                    # A new leaf is created only in the isolated, uncommitted draft.
+                    prepare_reviewer_tls(new_custody, host=CANONICAL_REVIEWER_HOST)
+                    startup = {**startup, **{
+                        name: _private_installer_payload(new_custody / 'reviewer-tls', name)
+                        for name in ('tls.crt', 'tls.key')
+                    }}
                 _sync_directory(new_custody / 'reviewer-tls')
                 _sync_directory(new_custody)
                 stage_pending_review_material(
