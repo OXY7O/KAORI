@@ -406,7 +406,9 @@ def test_installer_owned_pending_custody_is_stable_and_not_a_review_grant(tmp_pa
     assert not (root / 'editor-pending-review').exists()
 
 
-@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access', 'new_expired', 'receipt'])
+@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access',
+                                  'new_expired', 'receipt', 'multiple_expired', 'intermediate_overlap',
+                                  'intermediate_snapshot', 'intermediate_replay', 'intermediate_actor', 'intermediate_decision'])
 def test_expired_generation_reconciliation_requires_distinct_current_undecided_snapshot(case):
     from datetime import UTC, datetime
 
@@ -441,6 +443,20 @@ def test_expired_generation_reconciliation_requires_distinct_current_undecided_s
     rows = [(42, 10, 'automation.inventory.publication_requested', prior)]
     if case == 'decision':
         rows.append((43, 11, 'automation.inventory.publication_reviewed', {}))
+    if case == 'multiple_expired' or case.startswith('intermediate_'):
+        prior = record(old, now - timedelta(minutes=32))
+        rows = [(42, 10, 'automation.inventory.publication_requested', prior)]
+        intermediate = dict(record(old, now - timedelta(minutes=16)), request_fingerprint='f' * 64)
+        if case == 'intermediate_overlap':
+            intermediate['requested_at'] = (now-timedelta(minutes=20)).isoformat()
+        if case == 'intermediate_snapshot':
+            intermediate['inventory_fingerprint'] = 'e' * 64
+        if case == 'intermediate_replay':
+            intermediate['request_fingerprint'] = old.request_fingerprint
+        if case == 'intermediate_actor':
+            intermediate['assigned_reviewer_id'] = 12
+        rows.append((44, 10, 'automation.inventory.publication_reviewed' if case == 'intermediate_decision'
+                     else 'automation.inventory.publication_requested', intermediate))
     rows.append((45, 10, 'automation.inventory.publication_requested', current))
 
     class Cursor:
@@ -455,7 +471,7 @@ def test_expired_generation_reconciliation_requires_distinct_current_undecided_s
         def fetchall(self):
             return self.result
 
-    if case == 'expired':
+    if case in ('expired', 'multiple_expired'):
         material.verify_expired_pending_generation(Cursor(), scope=scope, previous=old, pending=new, now=now)
     else:
         with pytest.raises(ValueError):
