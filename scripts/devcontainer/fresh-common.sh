@@ -117,13 +117,20 @@ portable_editor_source_compatible() {
 # Compose, dependency, migration or native installation bypass is admitted.
 canonical_inventory_transition_anchor() {
   local installed="$1" anchor="$2"
-  local reviewed='cc655e611a23b6ffda62d541a1b495192392d940'
+  local reviewed
   [[ "$installed" = a678475c44fcc922bc6ededf592a6e727465bead &&
      "$anchor" =~ ^[a-f0-9]{40}$ ]] || return 1
-  git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
-    git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
-      ':(exclude)scripts/devcontainer/fresh-common.sh' \
-      ':(exclude)tests/unit/test_devcontainer_publisher_source_transition.py'
+  # Preserve the previous source-qualified reopen and admit only the exact
+  # reviewed recovery tree, not future arbitrary runtime changes.
+  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5; do
+    if git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
+       git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
+         ':(exclude)scripts/devcontainer/fresh-common.sh' \
+         ':(exclude)tests/unit/test_devcontainer_publisher_source_transition.py'; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 portable_editor_canonical_inventory_source() {
