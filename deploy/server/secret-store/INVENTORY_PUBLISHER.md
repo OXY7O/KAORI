@@ -355,6 +355,15 @@ blindly. Activation does not publish inventory or authorize execution.
 
 ### Live-reloading Development editor candidate (local UAT required)
 
+**Current blocker (#5257):** the exclusive checker transport below is retained as
+historical Development qualification evidence, not the accepted routine operator
+workflow. The canonical KAORI Inventory Review dialog is read-only until it is
+connected to the independently authenticated Protected Reviewer. Do not submit
+another request or repeat checker startup simply to test the obsolete transport.
+The accepted workflow requires the same KAORI experience, exact committed
+snapshot, same-context Confirm Identity and a single independent decision.
+No direct web approval or alternative browser origin is a substitute.
+
 The installed immutable workspace path remains unchanged. For the portable VS
 Code Development path, the editor remains a mutable submitter, never a signer
 or provider writer. Independent checker authentication uses a bounded exclusive

@@ -1060,7 +1060,10 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     body, footer = review.split('<footer', 1)
     assert 'Read-only snapshot' in body
     assert payload['pod_cidr'] in body and payload['service_cidr'] in body
-    assert 'Approve Inventory Review' in body.split('</form>', 1)[0]
+    assert 'Protected review unavailable' in body
+    assert 'Approve Inventory Review' not in body
+    assert '<form' not in body
+    assert 'inventory-publication-decision' not in body
     assert 'Close' in footer and 'Approval does not publish or provision.' in footer
     assert 'Approve Inventory Review' not in footer
     for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):
@@ -1187,31 +1190,29 @@ def test_inventory_review_locks_user_without_locking_optional_joined_role(monkey
     assert calls == [(audit.User, 9, {'with_for_update': {'of': audit.User}, 'populate_existing': True})]
 
 
-def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monkeypatch):
+def test_inventory_decision_http_cannot_commit_without_protected_reviewer(monkeypatch):
     from inspect import unwrap
 
     import pytest
     from werkzeug.exceptions import HTTPException
 
     from app.infrastructure_automation import plan_routes
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit as audit
 
     app = create_app('testing')
-    connection, intent = SimpleNamespace(id=3), object()
     token = 'a' * 64
-    saved = ('10.233.64.0/18', '10.233.0.0/18', token)
-    calls = []
     actor = SimpleNamespace(id=9, auth_source='database', is_super_admin=False)
-    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: connection)
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: SimpleNamespace(id=3))
     monkeypatch.setattr(plan_routes, 'current_user', actor)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
-    monkeypatch.setattr(plan_routes, 'pending_inventory_review_inputs', lambda *args, **kwargs: saved)
-    monkeypatch.setattr(
-        plan_routes, '_inventory_review_intent', lambda *args: intent if args == (connection, *saved[:2]) else None
-    )
-    monkeypatch.setattr(
-        plan_routes, 'record_inventory_review_decision', lambda *args, **kwargs: calls.append((args, kwargs))
-    )
-    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: None)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('The ordinary web decision route must not obtain or commit reviewer authority.')
+
+    monkeypatch.setattr(plan_routes, 'record_inventory_review_decision', forbidden, raising=False)
+    monkeypatch.setattr(audit, 'record_inventory_review_decision', forbidden)
+    monkeypatch.setattr(plan_routes, 'pending_inventory_review_inputs', forbidden)
+    monkeypatch.setattr(plan_routes, '_inventory_review_intent', forbidden)
     handler = unwrap(plan_routes.inventory_publication_decision)
     fields = {'csrf_token': 'test', 'review_request': token}
     with app.test_request_context(method='POST', data=fields):
@@ -1219,16 +1220,17 @@ def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monk
             handler(3)
         assert denial.value.code == 403
     actor.is_super_admin = True
-    with app.test_request_context(method='POST', data={**fields, 'pod_cidr': '10.1.0.0/16'}):
-        with pytest.raises(HTTPException) as denial:
-            handler(3)
-        assert denial.value.code == 400
-    with app.test_request_context(method='POST', data={**fields, 'review_request': 'b' * 64}):
-        assert handler(3).status_code == 302
-    assert calls == []
-    with app.test_request_context(method='POST', data=fields):
-        assert handler(3).status_code == 302
-    assert calls == [((intent,), {'actor_id': 9, 'expected_request': token})]
+    for extra in ({'pod_cidr': '10.1.0.0/16'}, {'proof': 'x' * 43}, {'actor_id': '9'}):
+        with app.test_request_context(method='POST', data={**fields, **extra}):
+            with pytest.raises(HTTPException) as denial:
+                handler(3)
+            assert denial.value.code == 400
+    for fingerprint in (token, 'b' * 64):
+        with app.test_request_context(method='POST', data={**fields, 'review_request': fingerprint}):
+            with pytest.raises(HTTPException) as denial:
+                handler(3)
+            assert denial.value.code == 409
+            assert 'protected reviewer' in denial.value.description
 
 
 def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):

@@ -35,7 +35,6 @@ from app.infrastructure_automation.kubernetes.inventory_publication_audit import
     inventory_review_status,
     inventory_review_status_inputs,
     pending_inventory_review_inputs,
-    record_inventory_review_decision,
     record_inventory_review_request,
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
@@ -441,8 +440,8 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
 def inventory_publication_decision(connection_id: int) -> ResponseReturnValue:
-    """Record review only; the result is never an OpenBao or provisioning grant."""
-    connection = _inventory_review_connection(connection_id)
+    """Reject legacy decision submissions; only the Protected Reviewer may commit."""
+    _inventory_review_connection(connection_id)
     if not is_local_break_glass(current_user):
         abort(403)
     fields = {'csrf_token', 'review_request'}
@@ -458,36 +457,10 @@ def inventory_publication_decision(connection_id: int) -> ResponseReturnValue:
         validate_csrf(request.form['csrf_token'])
     except ValidationError:
         abort(400)
-    checker_id = int(current_user.id)
-    try:
-        saved = pending_inventory_review_inputs(connection_id, viewer_id=checker_id)
-        if saved is None or saved[2] != request.form['review_request']:
-            raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
-        intent = _inventory_review_intent(connection, saved[0], saved[1])
-        db.session.rollback()
-        record_inventory_review_decision(intent, actor_id=checker_id, expected_request=saved[2])
-    except (
-        AutomationSecurityReviewDenied,
-        InventoryPublicationReviewDenied,
-        SecretProviderError,
-        SQLAlchemyError,
-        ValueError,
-    ):
-        db.session.rollback()
-        queue_transient_feedback(
-            status='warning',
-            title='Inventory decision not recorded',
-            message='Check that the request is current and the reviewer is an independent Super Admin.',
-        )
-    else:
-        queue_transient_feedback(
-            status='success',
-            title='Inventory reviewed',
-            message='The decision was recorded. Inventory publication and provisioning are not authorized.',
-        )
-    return redirect(
-        url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id)
-    )
+    # This web surface is not the independently authenticated Protected Reviewer.
+    # A valid editor session, CSRF token and pending fingerprint are insufficient
+    # to consume a protected action proof or commit the sole reviewer decision.
+    abort(409, description='Inventory approval requires the protected reviewer.')
 
 
 @bp.route('/<int:connection_id>/inventory-preview', methods=['GET', 'POST'])
