@@ -859,3 +859,30 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
         assert running[children[transport.PENDING_DEV_SERVICES[0]]]
     assert operations.index('stage-proof') < operations.index(transport.PENDING_DEV_SERVICES[0])
     assert operations.index('stop-4') < operations.index('resume')
+
+
+def test_pending_cli_preserves_canonical_project_name_on_writable_mount(monkeypatch):
+    import io
+    import os
+    import sys
+    from contextlib import nullcontext
+
+    from scripts.devcontainer import inventory_publisher_activation as activation
+
+    monkeypatch.setattr(os, 'getuid', lambda: 0)
+    monkeypatch.setattr(sys, 'argv', [
+        'activation', '--target', TARGET, '--source', SOURCE, '--tooling', TOOL,
+        '--image', IMAGE, '--cluster', CLUSTER, '--plan-db-version', '4',
+        '--expected-connection', '2', '--stage-editor-pending', '--prepare-authentication-budget',
+    ])
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'-----BEGIN PUBLIC KEY-----\nfixture')))
+    monkeypatch.setattr(Path, 'is_dir', lambda _: True)
+    monkeypatch.setattr(Path, 'is_symlink', lambda _: False)
+    monkeypatch.setattr(activation, '_open_global_lifecycle_lock', nullcontext)
+    monkeypatch.setattr(activation, '_open_lifecycle_lock', lambda _: nullcontext())
+    monkeypatch.setattr(activation, 'activation_inputs', lambda *a, **k: _verified_activation_input())
+    captured = []
+    monkeypatch.setattr(activation, 'stage_existing_pending_material',
+                        lambda source, destination, *a, **k: captured.append((source, destination)))
+    assert activation.main() == 0
+    assert captured == [(Path('/kaori-state') / TARGET, Path('/kaori-publisher-target') / TARGET)]

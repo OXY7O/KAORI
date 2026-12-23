@@ -395,7 +395,7 @@ def pending_material_command(*, target: str, volume: str, tool_image: str, insta
         '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
         '--mount', f'type=volume,source={volume},target=/kaori-global.lock,readonly,volume-nocopy,volume-subpath=lifecycle.lock',
         '--mount', f'type=volume,source={volume},target=/kaori-state/{target},readonly,volume-nocopy,volume-subpath={target}',
-        '--mount', f'type=volume,source={volume},target=/kaori-publisher-target,volume-nocopy,volume-subpath={target}',
+        '--mount', f'type=volume,source={volume},target=/kaori-publisher-target/{target},volume-nocopy,volume-subpath={target}',
         '--mount', f'type=bind,source={key},target=/run/kaori/publisher-input/publisher.pem,readonly',
         '--entrypoint', 'python', tool_image, '-B', '-m', 'scripts.devcontainer.inventory_publisher_activation',
         '--target', target, '--source', installed, '--tooling', tooling, '--image', installed_image,

@@ -117,6 +117,7 @@ def test_pending_material_command_is_only_protected_one_shot(tmp_path):
     assert '--read-only' in args and '--pull' in args and '--privileged' not in args and '-p' not in args
     mounts = [args[index+1] for index, value in enumerate(args) if value == '--mount']
     assert len(mounts) == 4
+    assert any(f'target=/kaori-publisher-target/{target},' in item and f'volume-subpath={target}' in item for item in mounts)
     assert sum('type=bind' in item for item in mounts) == 1
     assert f'source={key}' in mounts[-1] and mounts[-1].endswith(',readonly')
     assert not any('docker.sock' in item or '/workspace/kaori' in item for item in mounts)

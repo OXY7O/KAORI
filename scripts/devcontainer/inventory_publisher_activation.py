@@ -373,6 +373,9 @@ def main() -> int:
         if not 0 < len(pem) <= 1024 or not pem.startswith(b'-----BEGIN PUBLIC KEY-----\n'):
             raise ValueError('Public key unavailable.')
         destination = Path('/kaori-publisher-target')
+        if stage_editor:
+            # Preserve the canonical project name for request-bound custody.
+            destination /= args.target
         with (_open_global_lifecycle_lock() if stage_editor else nullcontext()), \
                 (_open_lifecycle_lock(destination) if mutating else nullcontext()):
             result = activation_inputs(state, **vars(args), public_pem=pem.decode('ascii'), now=datetime.now(UTC))
