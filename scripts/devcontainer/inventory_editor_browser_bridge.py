@@ -9,8 +9,10 @@ import secrets
 import socket
 import subprocess
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep, time
 
 from scripts.devcontainer.inventory_editor_browser_pipe import REVIEW_PORT, copy_tls
@@ -35,7 +37,7 @@ def qualify_reviewer_endpoint(
         raise ValueError('Unqualified reviewer container inspection.')
     record = metadata[0]
     config, state, runtime = (record.get(name) for name in ('Config', 'State', 'HostConfig'))
-    if not all(type(part) is dict for part in (config, state, runtime)):
+    if type(config) is not dict or type(state) is not dict or type(runtime) is not dict:
         raise ValueError('Unqualified reviewer container inspection.')
     if type(pending_authentication) is not bool or type(exclusive) is not bool or (exclusive and not pending_authentication):
         raise ValueError('Unqualified reviewer bridge target.')
@@ -96,7 +98,7 @@ def reserve_canonical_browser_listener() -> Iterator[socket.socket]:
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_EXCLUSIVEADDRUSE'), 1)
         else:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(('127.0.0.1', CANONICAL_BROWSER_PORT))
@@ -167,7 +169,7 @@ def bridge_reviewer(
             raise ValueError('Reviewer container changed.')
 
     verify()
-    guard = None
+    guard: Callable[[], None] | None = None
     if exclusive:
         from scripts.devcontainer.inventory_editor_overlap_observation import qualify_exclusive_editor_guard
 
@@ -185,7 +187,7 @@ def bridge_reviewer(
             raise ValueError('Exclusive editor observation unavailable.')
         proof = json.loads(raw)
 
-        def guard():
+        def exclusive_guard():
             try:
                 ids = subprocess.check_output([*docker, 'ps', '--no-trunc', '-q'], text=True, timeout=4).splitlines()
                 if not 0 < len(ids) <= 64 or any(re.fullmatch(r'[a-f0-9]{64}', item) is None for item in ids):
@@ -205,6 +207,7 @@ def bridge_reviewer(
                 # client connection. No fallback to the immutable endpoint.
                 raise RuntimeError('Exclusive Authentication browser window closed.') from exc
 
+        guard = exclusive_guard
         guard()
     uid = '1203:1203' if pending_authentication else '1202:1202'
     deadline = monotonic() + 300
@@ -231,36 +234,86 @@ def bridge_reviewer(
             guard()
             print(f'Protected checker: https://localhost:{CANONICAL_BROWSER_PORT}/platform-operations/'
                   f'infrastructure-automation/{connection}/inventory-preview?request_event={event_id}', flush=True)
-        browser.settimeout(0.5)
-        while not stop_requested() and monotonic() < deadline:
+        # Browsers reuse idle TLS connections and open parallel asset streams.
+        # One idle stream must not occupy the only accept loop. Keep the same
+        # exact endpoint, per-stream qualification, byte/time limits and guard;
+        # a protected guard failure closes every stream and the entire bridge.
+        closing, failed = Event(), Event()
+        max_streams = 8
+        browser.listen(max_streams)
+        browser.settimeout(0.2)
+
+        def check_stream():
+            if closing.is_set() or failed.is_set() or stop_requested() or monotonic() >= deadline:
+                raise ValueError('Protected browser window closed.')
             if guard is not None:
-                guard()
-            try:
-                incoming, _ = browser.accept()
-            except TimeoutError:
-                continue
-            with incoming:
-                verify()
-                if guard is not None:
+                try:
                     guard()
-                with subprocess.Popen(
-                    [*docker, 'exec', '-i', '--user', uid, container_id, 'python', '-B', '-m',
-                     'scripts.devcontainer.inventory_editor_browser_pipe',
-                     *(['pending-authentication'] if pending_authentication else [])],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                ) as pipe:
-                    assert pipe.stdin is not None and pipe.stdout is not None
+                except RuntimeError:
+                    failed.set()
+                    raise
+
+        def serve_stream(incoming):
+            with incoming:
+                try:
+                    check_stream()
+                except ValueError:
+                    return
+                try:
+                    verify()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # Qualification failures are not client disconnects.
+                    failed.set()
+                    raise
+                try:
+                    check_stream()
+                    with subprocess.Popen(
+                        [*docker, 'exec', '-i', '--user', uid, container_id, 'python', '-B', '-m',
+                         'scripts.devcontainer.inventory_editor_browser_pipe',
+                         *(['pending-authentication'] if pending_authentication else [])],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    ) as pipe:
+                        assert pipe.stdin is not None and pipe.stdout is not None
+                        try:
+                            copy_tls(
+                                pipe.stdout.fileno(), pipe.stdin.fileno(), incoming,
+                                lifetime=max(0.0, min(25, deadline - monotonic())),
+                                close_local_input=pipe.stdin.close, guard=check_stream,
+                            )
+                        finally:
+                            if pipe.poll() is None:
+                                pipe.kill()
+                except RuntimeError:
+                    failed.set()
+                    raise
+                except (OSError, ValueError):
+                    # Client disconnect, bounds or normal shutdown are local.
+                    pass
+                except subprocess.SubprocessError:
+                    failed.set()
+                    raise
+
+        with ThreadPoolExecutor(max_workers=max_streams) as pool:
+            tasks = set()
+            try:
+                while not stop_requested() and monotonic() < deadline:
+                    for done in {task for task in tasks if task.done()}:
+                        tasks.remove(done)
+                        done.result()
+                    if failed.is_set():
+                        raise RuntimeError('Exclusive Authentication browser window closed.')
+                    if guard is not None:
+                        guard()
                     try:
-                        copy_tls(
-                            pipe.stdout.fileno(), pipe.stdin.fileno(), incoming,
-                            lifetime=max(0.0, min(25, deadline - monotonic())),
-                            close_local_input=pipe.stdin.close, guard=guard,
-                        )
-                    except (OSError, ValueError):
-                        pass
-                    finally:
-                        if pipe.poll() is None:
-                            pipe.kill()
+                        incoming, _ = browser.accept()
+                    except TimeoutError:
+                        continue
+                    if len(tasks) >= max_streams:
+                        incoming.close()
+                        continue
+                    tasks.add(pool.submit(serve_stream, incoming))
+            finally:
+                closing.set()
 
 
 

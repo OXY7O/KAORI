@@ -498,3 +498,66 @@ def test_exclusive_authentication_evidence_cannot_be_used_as_immutable_overlap(c
     else:
         with pytest.raises(ValueError, match='not qualified'):
             _pending_authentication_startup(**kwargs)
+
+
+def test_protected_https_serves_request_while_first_tls_connection_is_idle(tmp_path):
+    """Browser pre-connects must not monopolize the one protected server process."""
+    import os
+    import signal
+    import socket
+    import ssl
+    import subprocess
+    import sys
+    from time import monotonic, sleep
+
+    from scripts.devcontainer.inventory_editor_reviewer_tls import prepare_reviewer_tls
+
+    prepare_reviewer_tls(tmp_path, host='localhost')
+    certificate = tmp_path / 'reviewer-tls/tls.crt'
+    key = tmp_path / 'reviewer-tls/tls.key'
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    # Override only the bind in this disposable child; exercise the actual
+    # application server configuration and strict hostname/certificate checks.
+    code = """
+import sys
+from pathlib import Path
+from flask import Flask
+from gunicorn.config import Config
+from scripts.devcontainer.inventory_editor_launch import _serve_reviewer
+original = Config.set
+def test_bind(self, name, value):
+    return original(self, name, '127.0.0.1:' + sys.argv[1] if name == 'bind' else value)
+Config.set = test_bind
+app = Flask(__name__)
+app.add_url_rule('/health', 'health', lambda: 'ok')
+_serve_reviewer(app, Path(sys.argv[2]), Path(sys.argv[3]))
+"""
+    context = ssl.create_default_context(cafile=str(certificate))
+    with subprocess.Popen(
+        [sys.executable, '-c', code, str(port), str(certificate), str(key)],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as server:
+        try:
+            deadline = monotonic() + 5
+            while True:
+                try:
+                    raw = socket.create_connection(('127.0.0.1', port), timeout=2)
+                    break
+                except ConnectionRefusedError:
+                    if server.poll() is not None or monotonic() >= deadline:
+                        raise
+                    sleep(0.05)
+            with context.wrap_socket(raw, server_hostname='localhost') as first:
+                first.settimeout(2)
+                with socket.create_connection(('127.0.0.1', port), timeout=2) as second:
+                    with context.wrap_socket(second, server_hostname='localhost') as connection:
+                        connection.sendall(b'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+                        assert b'HTTP/1.1 200' in connection.recv(4096)
+        finally:
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+                server.wait(timeout=6)

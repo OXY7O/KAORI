@@ -335,3 +335,145 @@ def test_normal_ingress_moves_opaque_asset_larger_than_protected_limit(monkeypat
             stop.set()
             worker.join(5)
         assert not worker.is_alive()
+
+
+def test_browser_bridge_serves_second_connection_while_first_is_idle(monkeypatch):
+    """A real browser opens parallel TCP streams; an idle one must not block the next."""
+    import subprocess
+    import sys
+    from threading import Event, Thread
+    from time import monotonic, sleep
+
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+
+    original_popen = subprocess.Popen
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(bridge, 'REVIEW_PORT', port)
+    monkeypatch.setattr(bridge.subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout='[]'))
+    monkeypatch.setattr(bridge, 'qualify_reviewer_endpoint', lambda *a, **kw: 'c' * 64)
+
+    def opaque_pipe(argv, **kwargs):
+        assert argv[-1] == 'scripts.devcontainer.inventory_editor_browser_pipe'
+        assert '1202:1202' in argv
+        return original_popen(
+            [sys.executable, '-u', '-c', 'import os; b=os.read(0, 5); os.write(1, b)'],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(bridge.subprocess, 'Popen', opaque_pipe)
+    stop = Event()
+    errors = []
+
+    def serve():
+        try:
+            bridge.bridge_reviewer(
+                context=None, container_id='c' * 64, project=PROJECT, image=IMAGE,
+                stop_requested=stop.is_set,
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    server = Thread(target=serve, daemon=True)
+    server.start()
+    try:
+        deadline = monotonic() + 3
+        while True:
+            try:
+                first = socket.create_connection(('127.0.0.1', port), timeout=0.5)
+                break
+            except ConnectionRefusedError:
+                if monotonic() >= deadline:
+                    raise
+                sleep(0.02)
+        with first, socket.create_connection(('127.0.0.1', port), timeout=2) as second:
+            second.settimeout(2)
+            second.sendall(b'hello')
+            assert second.recv(5) == b'hello'
+    finally:
+        stop.set()
+        server.join(5)
+    assert not server.is_alive()
+    assert not errors
+
+
+def test_exclusive_guard_failure_closes_all_parallel_browser_streams(monkeypatch):
+    import json
+    import subprocess
+    import sys
+    from threading import Event, Thread
+
+    from scripts.devcontainer import inventory_editor_browser_bridge as bridge
+    from scripts.devcontainer import inventory_editor_overlap_observation as observation
+
+    cid = 'c' * 64
+    original_popen = subprocess.Popen
+    invalid, stop = Event(), Event()
+    monkeypatch.setattr(bridge.platform, 'release', lambda: 'native-test')
+    monkeypatch.setattr(bridge.subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout='[]'))
+    monkeypatch.setattr(bridge, 'qualify_reviewer_endpoint', lambda *a, **kw: cid)
+
+    def inspect_command(argv, **kwargs):
+        if 'ps' in argv:
+            return cid
+        if 'inspect' in argv:
+            return json.dumps([{'Id': cid}]).encode()
+        if 'read_pending_decision' in argv[-1]:
+            return '2 1974'
+        return b'{}'
+
+    def confirm_guard(**kwargs):
+        if invalid.is_set():
+            raise ValueError('Editor resumed.')
+
+    def opaque_pipe(argv, **kwargs):
+        assert argv[-1] == 'pending-authentication'
+        assert '1203:1203' in argv
+        return original_popen(
+            [sys.executable, '-u', '-c', 'import os\nwhile b := os.read(0, 5): os.write(1, b)'],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(bridge.subprocess, 'check_output', inspect_command)
+    monkeypatch.setattr(bridge.subprocess, 'Popen', opaque_pipe)
+    monkeypatch.setattr(observation, 'qualify_exclusive_editor_guard', confirm_guard)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(bridge, 'CANONICAL_BROWSER_PORT', port)
+    errors = []
+    with bridge.reserve_canonical_browser_listener() as listener:
+        def serve():
+            try:
+                bridge.bridge_reviewer(
+                    context=None, container_id=cid, project=PROJECT, image=IMAGE,
+                    pending_authentication=True, exclusive=True, stop_requested=stop.is_set,
+                    canonical_listener=listener,
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        server = Thread(target=serve, daemon=True)
+        server.start()
+        try:
+            with (
+                socket.create_connection(('127.0.0.1', port), timeout=2) as first,
+                socket.create_connection(('127.0.0.1', port), timeout=2) as second,
+            ):
+                for connection in (first, second):
+                    connection.sendall(b'hello')
+                    assert connection.recv(5) == b'hello'
+                invalid.set()
+                server.join(3)
+                assert not server.is_alive()
+                assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+                for connection in (first, second):
+                    try:
+                        connection.sendall(b'never')
+                        assert connection.recv(5) == b''
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+        finally:
+            stop.set()
+            server.join(5)
