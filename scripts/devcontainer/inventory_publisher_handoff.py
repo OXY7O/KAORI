@@ -377,7 +377,7 @@ def initial_setup_handoff(connection: int) -> int:
 
 def pending_material_command(*, target: str, volume: str, tool_image: str, installed_image: str,
                              installed: str, tooling: str, cluster: str, db_version: int, connection: int,
-                             key: Path) -> list[str]:
+                             key: Path, reconcile: bool = False) -> list[str]:
     """One immutable local installer, without the editor checkout or daemon socket."""
     if (
         re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', target) is None
@@ -401,6 +401,7 @@ def pending_material_command(*, target: str, volume: str, tool_image: str, insta
         '--target', target, '--source', installed, '--tooling', tooling, '--image', installed_image,
         '--cluster', cluster, '--plan-db-version', str(db_version), '--expected-connection', str(connection),
         '--stage-editor-pending', '--prepare-authentication-budget',
+        *(['--reconcile-expired'] if reconcile else []),
     ]
 
 
@@ -421,7 +422,7 @@ print(json.dumps([src,tool,cl,image,version]))
 """
 
 
-def stage_pending_material_handoff(connection: int) -> int:
+def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) -> int:
     """Canonical private setup path; no repeat inventory approval or runtime rebuild."""
     from scripts.devcontainer.inventory_publisher_identity import ensure_publisher_identity
 
@@ -469,6 +470,18 @@ def stage_pending_material_handoff(connection: int) -> int:
     ], text=True, timeout=10).strip()
     if observed != installed_image or label != installed or network != target:
         raise ValueError('Installed image or isolated target network differs.')
+    def confirm_no_pending_services():
+        from scripts.devcontainer.portable_docker import PENDING_DEV_SERVICES
+
+        for service in PENDING_DEV_SERVICES:
+            if subprocess.check_output([
+                *docker, 'ps', '-a', '-q', '--filter', f'label=com.docker.compose.project={target}',
+                '--filter', f'label=com.docker.compose.service={service}',
+            ], text=True, timeout=10).strip():
+                raise ValueError('Preserve existing pending publisher/checker services.')
+
+    if reconcile:
+        confirm_no_pending_services()
     custody = Path.home() / '.kaori-publisher-identities' / identity / cluster / str(connection)
     if not (custody / 'publisher.pem').is_file() or not (custody / 'publisher.pub').is_file():
         raise ValueError('Original enrolled publisher identity required.')
@@ -476,22 +489,28 @@ def stage_pending_material_handoff(connection: int) -> int:
     args = pending_material_command(target=target, volume=volume, tool_image=tool_image,
                                     installed_image=installed_image, installed=installed, tooling=tooling,
                                     cluster=cluster, db_version=version, connection=connection,
-                                    key=custody / 'publisher.pem')
-    phrase = f'STAGE {target} {connection}'
-    print(f'Prepare only isolated inventory publisher and pending checker material for {target}, connection {connection}.')
-    print('Prepare separate scoped Redis and PostgreSQL identities only; no inventory decision, provider grant, Publish, workspace switch, or Apply.')
+                                    key=custody / 'publisher.pem', reconcile=reconcile)
+    phrase = f'{"RECONCILE" if reconcile else "STAGE"} {target} {connection}'
+    if reconcile:
+        print(f'Preserve expired request evidence and rebind only existing protected identities for {target}, connection {connection}.')
+        print('No new signer, roles, enrollment, provider grant, Publish, workspace switch, or Apply.')
+    else:
+        print(f'Prepare only isolated inventory publisher and pending checker material for {target}, connection {connection}.')
+        print('Prepare separate scoped Redis and PostgreSQL identities only; no inventory decision, provider grant, Publish, workspace switch, or Apply.')
     if input(f'Type {phrase} to continue: ').strip() != phrase:
         raise ValueError('Installer confirmation did not match target.')
     if (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != sha
             or not _stage_source_clean()):
         raise ValueError('Reviewed tooling changed during confirmation.')
+    if reconcile:
+        confirm_no_pending_services()
     result = subprocess.run([*docker, *args], input=public, check=False)
     return result.returncode
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('workspace', 'check', 'review', 'stage-pending-material', 'review-initial-setup'))
+    parser.add_argument('action', choices=('workspace', 'check', 'review', 'stage-pending-material', 'review-initial-setup', 'reconcile-pending-material'))
     parser.add_argument('--connection', required=True, type=int)
     for field in ('target', 'source', 'image', 'cluster'):
         parser.add_argument('--' + field)
@@ -505,6 +524,8 @@ def main() -> int:
             return initial_setup_handoff(args.connection)
         if args.action == 'stage-pending-material':
             return stage_pending_material_handoff(args.connection)
+        if args.action == 'reconcile-pending-material':
+            return stage_pending_material_handoff(args.connection, reconcile=True)
         return local_handoff(args.connection, review=args.action == 'review')
     except (OSError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         raise SystemExit('Publisher handoff could not be prepared; existing installation unchanged.') from None

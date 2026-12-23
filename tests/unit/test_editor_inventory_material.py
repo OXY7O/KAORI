@@ -406,7 +406,7 @@ def test_installer_owned_pending_custody_is_stable_and_not_a_review_grant(tmp_pa
     assert not (root / 'editor-pending-review').exists()
 
 
-@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access', 'new_expired'])
+@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access', 'new_expired', 'receipt'])
 def test_expired_generation_reconciliation_requires_distinct_current_undecided_snapshot(case):
     from datetime import UTC, datetime
 
@@ -447,6 +447,8 @@ def test_expired_generation_reconciliation_requires_distinct_current_undecided_s
         def execute(self, query, params):
             if 'authentication_action_proofs' in query:
                 self.result = [(1,)] if case == 'proof' else []
+            elif 'integration_instances' in query:
+                self.result = [(case != 'receipt',)]
             else:
                 self.result = rows
 
@@ -504,3 +506,125 @@ def test_expired_generation_archive_preserves_all_three_protected_objects(case, 
     assert all(not (root / name).exists() for name in names)
     assert (archive / names[2]).read_bytes() == b'original immutable verified receipt'
     assert all((archive / name / 'evidence').read_bytes() == name.encode() for name in names[:2])
+
+
+@pytest.mark.parametrize('case', ['success', 'grant', 'role_drift', 'changed_request', 'stage_failure'])
+def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import asdict
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    assert os.geteuid() == 0
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b' * 64)
+    new = PendingReviewerRequest(intent, 10, 11, 45, 'c' * 64)
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'c' * 64}
+    signer, startup = material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=old, database_version=4, budget=budget,
+    )
+
+    def db_envelope(role):
+        return json.dumps({'version': 4, 'material': {
+            'schema': f'kaori.inventory.editor_{role}_database.v1',
+            'DATABASE_URL': f'postgresql://kaori_inventory_{role}:fixture@db:5432/kaori'
+                            '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+        }}).encode()
+
+    credentials = {role + '_db': db_envelope(role) for role in ('receiver', 'reviewer', 'authentication')}
+    material.stage_pending_review_material(root, project=project, scope=scope, pending=old, database_version=4,
+                                           signer_custody=signer, authentication_startup=startup, **credentials)
+    receipt = {'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+               'enrollment_sha256': root.name, 'request_event_id': old.request_event_id,
+               'request_fingerprint': old.request_fingerprint, 'scope': asdict(scope), 'database_version': 4,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt, sort_keys=True).encode('ascii')
+    material._write(root / 'editor-pending-install.verified', raw, 0, 0, 0o600)
+    if case == 'grant':
+        (root / 'editor-pending-review/grant-channel/old-grant').touch()
+
+    class Owner:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        @contextmanager
+        def cursor(self):
+            yield SimpleNamespace()
+
+    checked = []
+
+    def observe(cursor, *, scope):
+        return new if case != 'changed_request' or not checked else old
+
+    def verify(cursor, *, scope, previous, pending, now):
+        assert previous == old and pending == new
+
+    def qualify(values):
+        assert values == credentials
+        checked.append(True)
+        if case == 'role_drift':
+            raise ValueError('role mismatch')
+
+    def never(*args, **kwargs):
+        raise AssertionError('existing signer, TLS and role identities must never be regenerated')
+
+    monkeypatch.setattr(material, 'observe_native_pending_review', observe)
+    monkeypatch.setattr(material, 'verify_expired_pending_generation', verify)
+    monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', never)
+    monkeypatch.setattr(material, 'prepare_reviewer_tls', never)
+    if case == 'stage_failure':
+        def fail(*args, **kwargs):
+            raise OSError('stage failure')
+
+        monkeypatch.setattr(material, 'stage_pending_review_material', fail)
+    args = dict(owner=Owner(), project=project, scope=scope, pending=new, database_version=4, budget=budget,
+                qualify_existing_roles=qualify)
+    if case != 'success':
+        with pytest.raises((ValueError, OSError)):
+            material.reconcile_native_pending_review_installation(root, **args)
+        assert (root / 'editor-pending-install.verified').read_bytes() == raw
+        assert not (root / 'expired-generation-42').exists()
+        return
+    material.reconcile_native_pending_review_installation(root, **args)
+    archive = root / 'expired-generation-42'
+    assert (archive / 'editor-pending-install.verified').read_bytes() == raw
+    assert (archive / 'installer-review-custody/root.key').read_bytes() == signer['root.key']
+    for path in ('root.key', 'root.pub', 'reviewer-tls/tls.crt', 'reviewer-tls/tls.key'):
+        assert (root / 'installer-review-custody' / path).read_bytes() == (
+            archive / 'installer-review-custody' / path).read_bytes()
+    for role, value in credentials.items():
+        assert (root / 'editor-pending-review' / (role.removesuffix('_db') + '-postgresql-runtime.json')).read_bytes() == value
+    assert json.loads((root / 'editor-pending-install.verified').read_bytes())['request_event_id'] == 45
+    auth = json.loads((root / 'installer-review-custody/authentication.json').read_bytes())['material']
+    prior = json.loads(startup['authentication.json'])['material']
+    assert auth['session_key'] != prior['session_key']
+    assert auth['budget_key'] == prior['budget_key'] and auth['redis_uri'] == prior['redis_uri']
+    assert not (root / 'editor-pending-install.pending').exists()
+
+
+@pytest.mark.parametrize('case', ['exact', 'extra', 'missing'])
+def test_recovery_requires_exact_effective_relation_privilege_set(case):
+    from scripts.devcontainer import inventory_publisher_activation as activation
+    from scripts.server_database_boundary import INVENTORY_RECEIVER_READ_COLUMNS
+
+    columns = {(table, column, 'SELECT') for table, names in INVENTORY_RECEIVER_READ_COLUMNS.items() for column in names}
+    actual = {('public', table, column, privilege) for table, column, privilege in columns}
+    if case == 'extra':
+        actual.add(('public', 'users', 'password_hash', 'SELECT'))
+    if case == 'missing':
+        actual.remove(next(iter(actual)))
+    all_columns = {('public', table, column) for table, column, _ in columns}
+    if case == 'exact':
+        activation.qualify_recovery_relation_grants('receiver', all_columns, actual)
+    else:
+        with pytest.raises(ValueError):
+            activation.qualify_recovery_relation_grants('receiver', all_columns, actual)

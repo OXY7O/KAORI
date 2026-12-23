@@ -642,6 +642,12 @@ def verify_expired_pending_generation(
     """, (pending.checker_id, moments[0][0]))
     if cursor.fetchall():
         raise ValueError(denied)
+    cursor.execute("""
+        SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+          FROM public.integration_instances WHERE id = %s
+    """, (scope.connection,))
+    if cursor.fetchall() != [(True,)]:
+        raise ValueError(denied)
 
 
 def archive_expired_generation(enrollment_root: Path, *, event_id: int, reservation: bytes) -> Path:
@@ -859,7 +865,176 @@ def prepare_installer_pending_custody(
     finally:
         os.close(fd)
 
-def install_existing_authentication_budget(directory: Path, *, redis, default_password: str) -> dict:
+def _read_generation_material(path: Path, *, uid: int, gid: int, mode: int, limit: int = 32768) -> bytes:
+    if path.resolve(strict=True) != path:
+        raise ValueError('Unqualified existing generation path.')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
+            or not 0 < info.st_size <= limit
+        ):
+            raise ValueError('Unqualified existing generation material.')
+        raw = stream.read(limit + 1)
+        if len(raw) != info.st_size:
+            raise ValueError('Existing generation material changed.')
+        return raw
+
+
+def reconcile_native_pending_review_installation(
+    enrollment_root: Path, *, owner, project: str, scope: PublisherScope,
+    pending: PendingReviewerRequest, database_version: int, budget: dict,
+    qualify_existing_roles: Callable[[dict[str, bytes]], None],
+) -> None:
+    """Retain the original protected identities; replace only request-bound material.
+
+    The caller owns global/target lifecycle exclusion and independent proof
+    that no publisher/checker process or publication side effect exists.
+    The role callback must verify effective privileges and credential readback,
+    never provision or modify identities. No application or provider writes.
+    """
+    denied = 'Existing pending generation is not qualified for reconciliation.'
+    if (
+        os.geteuid() != 0 or enrollment_root.resolve(strict=True) != enrollment_root
+        or enrollment_root.parent.parent.name != project or enrollment_root.parent.name != 'inventory-publisher'
+        or not re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name)
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
+        or type(database_version) is not int or not 0 < database_version < 2**31
+    ):
+        raise ValueError(denied)
+    def directory(path, uid, gid, mode):
+        info = path.lstat()
+        if (path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)):
+            raise ValueError(denied)
+    fd = os.open(enrollment_root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        parent = os.fstat(fd)
+        if parent.st_uid != 0 or parent.st_mode & 0o022:
+            raise ValueError(denied)
+        directory(enrollment_root, 0, 0, 0o700)
+        journal = enrollment_root / 'editor-pending-install.pending'
+        if os.path.lexists(journal):
+            raise ValueError(denied)
+        old = enrollment_root / 'editor-pending-review'
+        custody = enrollment_root / 'installer-review-custody'
+        directory(old, 0, 0, 0o711)
+        directory(custody, 0, 0, 0o700)
+        directory(old / 'config', 0, 0, 0o755)
+        directory(old / 'authentication-startup', 0, AUTHENTICATION_UID, 0o750)
+        directory(old / 'signer', REVIEWER_UID, REVIEWER_GID, 0o700)
+        directory(old / 'publish-authority', 0, 0, 0o755)
+        directory(old / 'grant-channel', 0, REVIEWER_GID, 0o710)
+        directory(old / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
+        if any(list((old / part).iterdir()) for part in ('grant-channel', 'decision-channel')):
+            raise ValueError(denied)
+        if {p.name for p in (old / 'authentication-startup').iterdir()} != {'authentication.json', 'tls.crt', 'tls.key'}:
+            raise ValueError(denied)
+        config = json.loads(_read_generation_material(old / 'config/pending.json', uid=0, gid=0, mode=0o444),
+                            object_pairs_hook=_unique_object)
+        previous = PendingReviewerRequest(
+            LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                      config['pod_cidr'], config['service_cidr']),
+            config['maker_id'], config['checker_id'], config['request_event_id'], config['request_fingerprint'],
+        )
+        if config != {
+            'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
+            'connection': scope.connection, 'provider_id': scope.provider_id, 'maker_id': previous.maker_id,
+            'checker_id': previous.checker_id, 'request_event_id': previous.request_event_id,
+            'request_fingerprint': previous.request_fingerprint, 'pod_cidr': previous.intent.pod_cidr,
+            'service_cidr': previous.intent.service_cidr,
+        }:
+            raise ValueError(denied)
+        receipt = json.loads(_private_installer_payload(enrollment_root, 'editor-pending-install.verified'),
+                             object_pairs_hook=_unique_object)
+        expected = {
+            'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+            'enrollment_sha256': enrollment_root.name, 'request_event_id': previous.request_event_id,
+            'request_fingerprint': previous.request_fingerprint, 'scope': asdict(scope),
+            'database_version': database_version, 'publication_authorized': False, 'execution_authorized': False,
+        }
+        if receipt != expected:
+            raise ValueError(denied)
+        # Existing directory was checked before this read; the custody helper
+        # may only take its read-and-verify branch (no generation).
+        signer, startup = prepare_installer_pending_custody(
+            enrollment_root, project=project, scope=scope, pending=previous,
+            database_version=database_version, budget=budget,
+        )
+        for name, raw in signer.items():
+            if _read_generation_material(old / 'signer' / name, uid=REVIEWER_UID, gid=REVIEWER_GID, mode=0o600) != raw:
+                raise ValueError(denied)
+        for name, raw in startup.items():
+            if _read_generation_material(old / 'authentication-startup' / name, uid=AUTHENTICATION_UID,
+                                         gid=AUTHENTICATION_UID, mode=0o600) != raw:
+                raise ValueError(denied)
+        if _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
+                                     uid=0, gid=0, mode=0o444) != signer['root.pub'].strip() + b'\n':
+            raise ValueError(denied)
+        credentials = {
+            role + '_db': _read_generation_material(old / (role + '-postgresql-runtime.json'), uid=uid, gid=gid,
+                                                   mode=0o600)
+            for role, uid, gid in (('receiver', 0, 0), ('reviewer', REVIEWER_UID, REVIEWER_GID),
+                                   ('authentication', AUTHENTICATION_UID, AUTHENTICATION_UID))
+        }
+        payload = json.dumps({**expected, 'request_event_id': pending.request_event_id,
+                              'request_fingerprint': pending.request_fingerprint}, sort_keys=True).encode('ascii')
+        with TemporaryDirectory(prefix='.pending-recovery-', dir=enrollment_root) as temp:
+            draft = Path(temp) / project / 'inventory-publisher' / enrollment_root.name
+            draft.mkdir(parents=True, mode=0o700)
+            with owner, owner.cursor() as cursor:
+                def check_current():
+                    if observe_native_pending_review(cursor, scope=scope) != pending:
+                        raise ValueError(denied)
+                    verify_expired_pending_generation(cursor, scope=scope, previous=previous,
+                                                      pending=pending, now=datetime.now(UTC))
+                check_current()
+                qualify_existing_roles(credentials)
+                # Make a fresh Authentication session context but retain the
+                # exact existing signer, Redis budget, TLS and restricted DBs.
+                envelope = json.loads(startup['authentication.json'], object_pairs_hook=_unique_object)
+                envelope['material']['session_key'] = secrets.token_hex(32)
+                startup = {**startup, 'authentication.json': json.dumps(envelope, sort_keys=True).encode('ascii')}
+                new_custody = draft / 'installer-review-custody'
+                _directory(new_custody, 0, 0, 0o700)
+                _directory(new_custody / 'reviewer-tls', 0, 0, 0o700)
+                for name, raw in signer.items():
+                    _write(new_custody / name, raw, 0, 0, 0o600)
+                old_custody = json.loads(_private_installer_payload(custody, 'custody.json'),
+                                         object_pairs_hook=_unique_object)
+                _write(new_custody / 'custody.json', json.dumps({
+                    **old_custody, 'request_event_id': pending.request_event_id,
+                    'request_fingerprint': pending.request_fingerprint,
+                }, sort_keys=True).encode('ascii'), 0, 0, 0o600)
+                _write(new_custody / 'authentication.json', startup['authentication.json'], 0, 0, 0o600)
+                for name in ('tls.crt', 'tls.key'):
+                    _write(new_custody / 'reviewer-tls' / name, startup[name], 0, 0, 0o600)
+                _sync_directory(new_custody / 'reviewer-tls')
+                _sync_directory(new_custody)
+                stage_pending_review_material(
+                    draft, project=project, scope=scope, pending=pending, database_version=database_version,
+                    authentication_startup=startup, signer_custody=signer, **credentials,
+                )
+                check_current()
+                archive_expired_generation(enrollment_root, event_id=previous.request_event_id, reservation=payload)
+                for name in ('installer-review-custody', 'editor-pending-review'):
+                    os.rename(draft / name, enrollment_root / name)
+                    _sync_directory(enrollment_root)
+                check_current()
+            os.link(journal, enrollment_root / 'editor-pending-install.verified', follow_symlinks=False)
+            _sync_directory(enrollment_root)
+            journal.unlink()
+            _sync_directory(enrollment_root)
+    finally:
+        os.close(fd)
+
+
+def install_existing_authentication_budget(
+    directory: Path, *, redis, default_password: str, existing_only: bool = False,
+) -> dict:
     """Add only the previously reviewed finite Redis login-budget identity.
 
     The private installer owns the lifecycle locks. Preserve default ACL and
@@ -937,6 +1112,8 @@ def install_existing_authentication_budget(directory: Path, *, redis, default_pa
             if qualification(value) not in original:
                 raise ValueError('Existing Redis ACL file differs from protected budget.')
             return value
+        if existing_only:
+            raise ValueError('Existing restricted Redis budget custody required for recovery.')
         if _REDIS_ROLE in redis.acl_users() or b'user ' + _REDIS_ROLE.encode('ascii') + b' ' in original:
             raise ValueError('Preserve existing Redis role without qualified installer custody.')
         active = set(redis.acl_list())

@@ -154,3 +154,18 @@ def test_embedded_publisher_metadata_is_executable_python(name):
     # The real Docker invocation uses python -c on the resulting string, not the
     # containing module; importing that module alone cannot detect bad escapes.
     compile(getattr(handoff, name), name, 'exec')
+
+
+def test_recovery_handoff_uses_same_restricted_installer_and_explicit_reconcile(tmp_path):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    args = handoff.pending_material_command(
+        target='kaori-dev-fresh-vscode-' + 'a' * 16, volume='kaori-dev-native-portable-state-v1',
+        tool_image='sha256:' + 'b' * 64, installed_image='sha256:' + 'c' * 64,
+        installed='d' * 40, tooling='e' * 40, cluster='12345678-1234-4234-8234-123456789abc',
+        db_version=4, connection=2, key=tmp_path / 'publisher.pem', reconcile=True,
+    )
+    assert '--stage-editor-pending' in args and '--reconcile-expired' in args
+    assert '--prepare-authentication-budget' in args
+    assert '--read-only' in args and '--privileged' not in args
+    assert not any('docker.sock' in item for item in args)

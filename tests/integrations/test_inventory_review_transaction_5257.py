@@ -1133,6 +1133,27 @@ def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case)
                                    "'public.audit_events','INSERT'), "
                                    "has_table_privilege('kaori_inventory_receiver','public.audit_events','UPDATE')")
                     assert cursor.fetchone() == (False, False)
+            if case == 'commit':
+                import json
+
+                from scripts.devcontainer.inventory_publisher_activation import verify_recovery_role_catalog
+
+                for role in ('receiver', 'reviewer', 'authentication'):
+                    url = make_url(json.loads(result[role + '_db'])['material']['DATABASE_URL'])
+                    with closing(psycopg2.connect(host='127.0.0.1', port=55432, dbname='kaori',
+                                                  user=url.username, password=url.password)) as restricted:
+                        restricted.set_session(readonly=True)
+                        with restricted, restricted.cursor() as cursor:
+                            verify_recovery_role_catalog(cursor, role=role)
+                # Actual privilege drift in the disposable database must fail.
+                with owner, owner.cursor() as cursor:
+                    cursor.execute('GRANT UPDATE ON public.users TO kaori_inventory_receiver')
+                url = make_url(json.loads(result['receiver_db'])['material']['DATABASE_URL'])
+                with closing(psycopg2.connect(host='127.0.0.1', port=55432, dbname='kaori',
+                                              user=url.username, password=url.password)) as restricted:
+                    restricted.set_session(readonly=True)
+                    with restricted, restricted.cursor() as cursor, pytest.raises(ValueError, match='privileges differ'):
+                        verify_recovery_role_catalog(cursor, role='receiver')
     finally:
         engine.dispose()
         with admin.connect() as connection:
