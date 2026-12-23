@@ -1419,12 +1419,14 @@ def _native_pending_service_ready(project: str, image: str, service: str, plan: 
             if qualify_reviewer_endpoint(records, project=project, image=image, pending_authentication=True,
                                          exclusive=exclusive) != cid:
                 return False
+            hostname = 'localhost' if exclusive else 'reviewer.localhost'
+            authority = f'{hostname}:{5443 if exclusive else 5444}'
             probe = (
                 'import socket,ssl; '
                 'ctx=ssl.create_default_context(cafile="/run/kaori/inventory-authentication/startup/tls.crt"); '
                 'raw=socket.create_connection(("127.0.0.1",5444),timeout=3); '
-                'c=ctx.wrap_socket(raw,server_hostname="reviewer.localhost"); '
-                'c.sendall(b"GET /inventory-review/session HTTP/1.1\\r\\nHost: reviewer.localhost:5444\\r\\nConnection: close\\r\\n\\r\\n"); '
+                f'c=ctx.wrap_socket(raw,server_hostname={hostname!r}); '
+                f'c.sendall(b"GET /inventory-review/session HTTP/1.1\\r\\nHost: {authority}\\r\\nConnection: close\\r\\n\\r\\n"); '
                 'assert c.recv(128).startswith(b"HTTP/1.1 200 "); c.close()'
             )
         else:
@@ -1837,7 +1839,7 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],
         'import shutil; from pathlib import Path; '
         'from scripts.devcontainer.inventory_editor_reviewer_tls import _check; '
         'root=Path("/authentication-startup"); '
-        'print(_check(shutil.which("openssl"), root/"tls.crt", root/"tls.key"))'
+        'print(_check(shutil.which("openssl"), root/"tls.crt", root/"tls.key", host="localhost"))'
     )
     tls_pin = docker(
         'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
@@ -1910,7 +1912,7 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],
                 project, tool_image, plan, version, exclusive_workspace_image=image,
             ),
         )
-        print('EXCLUSIVE_CHECKER_READY: open https://reviewer.localhost:5444 now; no publication authorized.', flush=True)
+        print('EXCLUSIVE_CHECKER_READY: canonical KAORI protected Authentication; no publication authorized.', flush=True)
         while True:
             guard()
             outcomes = []
