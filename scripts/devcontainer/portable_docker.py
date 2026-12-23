@@ -7,6 +7,7 @@ the service/configuration authority; no private ENV is exported to VS Code.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import ntpath
@@ -1348,6 +1349,16 @@ def qualified_pending_service_projection(record: dict, *, project: str, image: s
         return False
 
 
+FAILED_LAUNCH_AUTH_LOG_LIMIT = 65536
+
+
+def failed_launch_authentication_log_evidence(raw: bytes) -> dict:
+    """Bind opaque Authentication logs without publishing their contents."""
+    require(type(raw) is bytes and 0 < len(raw) <= FAILED_LAUNCH_AUTH_LOG_LIMIT,
+            'Failed launch Authentication log is missing or exceeds private archive limit.')
+    return {'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw)}
+
+
 def qualify_failed_launch_containers(records: dict, *, project: str, image: str, services: dict,
                                      started_checker: bool = False) -> dict:
     """Qualify exact stopped attempt; verified startup permits only known timeout exits."""
@@ -1597,13 +1608,13 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
     started = state / 'local-pending-publication-activation.verified'
     journal = state / 'failed-launch-cleanup.pending'
     denied = 'Preserve failed launch for independent reconciliation.'
-    require(os.path.lexists(pending) != os.path.lexists(started), denied)
+    require(os.path.lexists(pending) != os.path.lexists(started), 'Failed launch activation marker is absent or ambiguous.')
     started_checker = os.path.lexists(started)
     if started_checker:
         pending = started
     require(not any(os.path.lexists(state / name) for name in (
         journal.name, 'local-pending-publication-dispatch.verified',
-    )), denied)
+    )), 'Failed launch cleanup journal or dispatch evidence already exists.')
     fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
@@ -1648,34 +1659,22 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
 
     workspace = _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False)
     containers = stopped_attempt()
-    # Preserve known, non-secret Gunicorn lifecycle output and the exact
-    # loopback pre-HTTP TLS certificate-unknown alert observed on a started
-    # timeout. Other TLS alerts, HTTP request logs and ambiguous output still
-    # require independent reconciliation. Protected readback independently
-    # verifies the expired, undecided request before removal.
+    # Logs are evidence, not authorization. Retain exact bounded bytes only
+    # inside the protected archive after independent DB/custody qualification.
+    # In particular, a traceback or unexpected HTTP log cannot imply a decision.
     def qualified_logs():
-        logs = {}
-        lifecycle = re.compile(
-            r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+0000\] \[\d+\] "
-            r"(?:\[INFO\] (?:Starting gunicorn \d+(?:\.\d+)+|Listening at: https://127\.0\.0\.1:5444 \(\d+\)|"
-            r"Using worker: sync|Booting worker with pid: \d+|Handling signal: term|Worker exiting \(pid: \d+\)|"
-            r"Shutting down: Master)|\[ERROR\] Control server error: \[Errno 30\] Read-only file system: '/\.gunicorn'|"
-            r"\[WARNING\] Invalid request from ip=127\.0\.0\.1: \[SSL: SSLV3_ALERT_CERTIFICATE_UNKNOWN\] "
-            r"sslv3 alert certificate unknown \(_ssl\.c:\d+\))"
-        )
+        authentication_log = None
         for service, row in containers.items():
             logged = subprocess.run(['docker', 'logs', row['id']], capture_output=True, timeout=10, check=True)
             raw_log = logged.stdout + logged.stderr
             if started_checker and service == PENDING_DEV_SERVICES[-1]:
-                require(0 < len(raw_log) <= 4096, denied)
-                lines = raw_log.decode('ascii').splitlines()
-                require(all(lifecycle.fullmatch(line) is not None for line in lines), denied)
-                logs[service] = lines
+                failed_launch_authentication_log_evidence(raw_log)
+                authentication_log = raw_log
             else:
-                require(not raw_log, denied)
-        return logs
+                require(not raw_log, 'Unexpected output from failed-launch non-Authentication service.')
+        return authentication_log
 
-    logs = qualified_logs()
+    authentication_log = qualified_logs()
     root = f'{project}/inventory-publisher/{verified["enrollment_sha256"]}'
     probe = (
         'import json; from pathlib import Path; '
@@ -1694,10 +1693,12 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
         'activation_sha256': hashlib.sha256(raw).hexdigest(), 'attempt_image': original_tool,
         'attempt_source': attempt['tooling_source'], 'workspace_id': workspace[0],
         'workspace_started_at': workspace[3], 'containers': containers,
-        'activation_name': pending.name, 'sanitized_logs': logs,
+        'activation_name': pending.name, 'sanitized_logs': {},
     }
+    if authentication_log is not None:
+        evidence['authentication_log'] = failed_launch_authentication_log_evidence(authentication_log)
     archive = state / f'failed-launch-receipts-{event}'
-    require(not os.path.lexists(archive), denied)
+    require(not os.path.lexists(archive), 'Failed launch request already has an archive.')
     payload = json.dumps(evidence, sort_keys=True).encode('ascii')
     fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'wb') as stream:
@@ -1714,20 +1715,29 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
     archive.mkdir(mode=0o700)
     sync(state)
     protected_archive = (
-        'import json,sys; from pathlib import Path; '
+        'import base64,json,sys; from pathlib import Path; '
         'from scripts.devcontainer.inventory_publisher_activation import archive_failed_pending_launch; '
+        'raw=sys.stdin.buffer.read(131073); assert len(raw)<=131072; bundle=json.loads(raw); '
+        'log=bundle["authentication_log"]; '
         'archive_failed_pending_launch(Path("/kaori-state")/sys.argv[1], '
-        'Path("/kaori-publisher-target")/sys.argv[1], evidence=json.loads(sys.stdin.buffer.read(16385)))'
+        'Path("/kaori-publisher-target")/sys.argv[1], evidence=bundle["evidence"], '
+        'authentication_log=base64.b64decode(log,validate=True) if log is not None else None)'
     )
+    private_bundle = json.dumps({
+        'evidence': evidence,
+        'authentication_log': base64.b64encode(authentication_log).decode('ascii')
+        if authentication_log is not None else None,
+    }).encode('ascii')
+    require(len(private_bundle) <= 131072, 'Failed launch private archive transport exceeds limit.')
     docker(
         'run', '--rm', '-i', '--pull', 'never', '--network', f'{project}_default', '--read-only', '--user', '0:0',
         '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'CHOWN',
         '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
         '--mount', f'type=volume,source={VOLUME},target=/kaori-state/{project},readonly,volume-nocopy,volume-subpath={project}',
         '--mount', f'type=volume,source={VOLUME},target=/kaori-publisher-target/{project},volume-nocopy,volume-subpath={project}',
-        '--entrypoint', 'python', tool_image, '-B', '-c', protected_archive, project, input=payload,
+        '--entrypoint', 'python', tool_image, '-B', '-c', protected_archive, project, input=private_bundle,
     )
-    require(stopped_attempt() == containers and qualified_logs() == logs
+    require(stopped_attempt() == containers and qualified_logs() == authentication_log
             and _exclusive_workspace_identity(find('workspace'), project=project, image=image, paused=False) == workspace
             and pending.read_bytes() == raw and journal.read_bytes() == payload, denied)
     # No force or volumes: exact stopped attempt identities only.
