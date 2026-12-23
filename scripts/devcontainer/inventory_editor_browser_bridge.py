@@ -10,6 +10,7 @@ import socket
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from time import monotonic, sleep, time
 
 from scripts.devcontainer.inventory_editor_browser_pipe import REVIEW_PORT, copy_tls
@@ -94,6 +95,10 @@ def reserve_canonical_browser_listener() -> Iterator[socket.socket]:
     kill a listener, change portproxy, or select an alternate browser origin.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(('127.0.0.1', CANONICAL_BROWSER_PORT))
         listener.listen(3)
         if 'microsoft' in platform.release().lower():
@@ -260,7 +265,9 @@ def bridge_reviewer(
 
 
 
-def run_private_exclusive_checker(*, context: str, project: str, image: str, operator_command: list[str]) -> int:
+def run_private_exclusive_checker(
+    *, context: str, project: str, image: str, operator_command: list[str], ingress_state: Path | None = None,
+) -> int:
     """Keep the host loopback browser entrypoint coupled to the protected operator."""
     if (re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', context) is None
             or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
@@ -281,7 +288,10 @@ def run_private_exclusive_checker(*, context: str, project: str, image: str, ope
     # Do not start a timed request or pause the editor if its normal browser
     # forward still owns the canonical address. Retain the reservation until
     # the protected controller has finished cleanup.
-    with reserve_canonical_browser_listener() as listener, subprocess.Popen(operator_command) as operator:
+    from scripts.devcontainer.inventory_editor_ingress_owner import exclusive_ingress_lease
+
+    lease = exclusive_ingress_lease(ingress_state) if ingress_state is not None else nullcontext()
+    with lease, reserve_canonical_browser_listener() as listener, subprocess.Popen(operator_command) as operator:
         # The protected operator independently bounds the actual paused window.
         # Do not kill the Docker client or unpause on a bridge error: its
         # controller must first stop the exact checker processes.
