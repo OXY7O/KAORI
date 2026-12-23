@@ -15,6 +15,7 @@ from pathlib import Path
 from scripts.devcontainer.inventory_editor_reviewer_credential import _protected_directory
 
 REVIEWER_HOST = 'reviewer.localhost'
+CANONICAL_REVIEWER_HOST = 'localhost'
 
 
 def _run(openssl: str, *args: str) -> bytes:
@@ -31,7 +32,9 @@ def _run(openssl: str, *args: str) -> bytes:
     return result.stdout
 
 
-def _check(openssl: str, cert: Path, key: Path) -> str:
+def _check(openssl: str, cert: Path, key: Path, *, host: str = REVIEWER_HOST) -> str:
+    if host not in (REVIEWER_HOST, CANONICAL_REVIEWER_HOST):
+        raise ValueError('Unqualified reviewer TLS hostname.')
     for file in (cert, key):
         info = file.lstat()
         if (
@@ -45,7 +48,7 @@ def _check(openssl: str, cert: Path, key: Path) -> str:
     raw = str(cert)
     _run(openssl, 'x509', '-in', raw, '-noout', '-checkend', '86400')
     sans = _run(openssl, 'x509', '-in', raw, '-noout', '-ext', 'subjectAltName').decode('ascii').splitlines()
-    if len(sans) != 2 or sans[1].strip() != f'DNS:{REVIEWER_HOST}':
+    if len(sans) != 2 or sans[1].strip() != f'DNS:{host}':
         raise ValueError('Reviewer TLS certificate covers a different hostname.')
     basic = _run(openssl, 'x509', '-in', raw, '-noout', '-ext', 'basicConstraints').decode('ascii').splitlines()
     if len(basic) != 2 or basic[1].strip() != 'CA:FALSE':
@@ -56,8 +59,10 @@ def _check(openssl: str, cert: Path, key: Path) -> str:
     return hashlib.sha256(_run(openssl, 'x509', '-in', raw, '-outform', 'DER')).hexdigest()
 
 
-def prepare_reviewer_tls(custody: Path) -> str:
+def prepare_reviewer_tls(custody: Path, *, host: str = REVIEWER_HOST) -> str:
     """Initialize or re-verify the leaf only. Never replaces an older identity."""
+    if host not in (REVIEWER_HOST, CANONICAL_REVIEWER_HOST):
+        raise ValueError('Unqualified reviewer TLS hostname.')
     _protected_directory(custody)
     openssl = shutil.which('openssl')
     if openssl is None:
@@ -91,9 +96,9 @@ def prepare_reviewer_tls(custody: Path) -> str:
                     '-days',
                     '90',
                     '-subj',
-                    f'/CN={REVIEWER_HOST}',
+                    f'/CN={host}',
                     '-addext',
-                    f'subjectAltName=DNS:{REVIEWER_HOST}',
+                    f'subjectAltName=DNS:{host}',
                     '-addext',
                     'basicConstraints=critical,CA:FALSE',
                     '-addext',
@@ -107,10 +112,10 @@ def prepare_reviewer_tls(custody: Path) -> str:
                     path.chmod(0o600)
                     with path.open('rb') as saved:
                         os.fsync(saved.fileno())
-                _check(openssl, cert, key)
+                _check(openssl, cert, key, host=host)
                 staging.rename(destination)
         _protected_directory(destination)
         cert, key = destination / 'tls.crt', destination / 'tls.key'
         if not all(os.path.lexists(path) for path in (cert, key)):
             raise ValueError('Existing reviewer TLS identity is incomplete; preserve custody.')
-        return _check(openssl, cert, key)
+        return _check(openssl, cert, key, host=host)
