@@ -402,7 +402,10 @@ def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypa
     from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
     from app.models.authentication_security import AuthenticationMfaFactor
     from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
-    from scripts.devcontainer.inventory_editor_reviewer_session import create_authenticated_pending_reviewer_app
+    from scripts.devcontainer.inventory_editor_reviewer_session import (
+        COOKIE_NAME,
+        create_authenticated_pending_reviewer_app,
+    )
 
     app, expected_request, request_id = review_store
     monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
@@ -459,10 +462,19 @@ def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypa
         assert post('confirm-identity', {'password': password, 'totp_code': code}).status_code == 403
 
         payload = {'proof': confirmed.json['proof']}
+        old_cookie = http.get_cookie(COOKIE_NAME, domain='reviewer.localhost')
+        assert old_cookie is not None
         decision = post('approve', payload)
         assert decision.status_code == 200
         assert decision.json == {'review': 'approved', 'publication_authorized': False}
-        assert post('approve', payload).status_code == 409
+        # A completed browser session is cleared before a repeated decision reaches the DB.
+        assert http.get_cookie(COOKIE_NAME, domain='reviewer.localhost') is None
+        assert post('approve', payload).status_code == 403
+        # Even a retained copy of the pre-decision cookie cannot replay the consumed proof.
+        stale_browser = protected.test_client()
+        stale_browser.set_cookie(COOKIE_NAME, old_cookie.value, domain='reviewer.localhost')
+        assert stale_browser.post('/inventory-review/approve', data=payload, headers=headers,
+                                  base_url=origin).status_code == 409
         assert AuditEvent.query.count() == 2
         assert AuthenticationActionProof.query.one().consumed_at is not None
         assert db.session.get(User, 1).auth_session_version == 8
@@ -981,11 +993,19 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
             notices_before = Notification.query.count()
             db.session.rollback()
         body = {'proof': confirmed.json['proof']}
+        old_cookie = client.get_cookie(reviewer.COOKIE_NAME, domain='reviewer.localhost')
+        assert old_cookie is not None
         approved = post('approve', csrf, body)
         assert approved.status_code == 200 and approved.json['publication_authorized'] is False
         assert completed == [True] and len(grant_inbox) == 1, delivery_warnings
         assert not transport._request.called
-        assert post('approve', csrf, body).status_code == 409 and completed == [True, False]
+        assert client.get_cookie(reviewer.COOKIE_NAME, domain='reviewer.localhost') is None
+        assert post('approve', csrf, body).status_code == 403 and completed == [True]
+        stale_browser = protected.test_client()
+        stale_browser.set_cookie(reviewer.COOKIE_NAME, old_cookie.value, domain='reviewer.localhost')
+        stale_response = stale_browser.post('/inventory-review/approve', base_url=origin,
+                                            headers={'Origin': origin, 'X-CSRF-Token': csrf}, data=body)
+        assert stale_response.status_code == 409 and completed == [True, False]
         assert len(grant_inbox) == 1
         with app.app_context():
             assert db.session.get(User, 1).auth_session_version == 9
