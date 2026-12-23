@@ -144,10 +144,13 @@ def _normal_connection(context: str, workspace: str, browser: socket.socket, sto
         if stop.is_set():
             return
         browser.settimeout(1)
+        # Execute this candidate's ordinary transport bytes, not a module from
+        # the independently live-reloading editor checkout. The selected UID
+        # and loopback target remain ordinary Development only.
+        source = Path(__file__).with_name('inventory_editor_browser_pipe.py').read_text(encoding='utf-8')
         with subprocess.Popen(
             ['docker', '--context', context, 'exec', '-i', '--user', '1000:1000',
-             '-w', '/workspace/kaori', workspace, 'python', '-B', '-m',
-             'scripts.devcontainer.inventory_editor_browser_pipe', 'editor'],
+             workspace, 'python', '-B', '-c', source, 'editor'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
         ) as pipe:
             assert pipe.stdin is not None and pipe.stdout is not None
