@@ -744,9 +744,21 @@ def main() -> int:
                 result = render_local_activation(
                     result, expected_target=args.target, expected_image=args.image, db_version=db_version,
                 )
-    except (ValueError, OSError):
-        print('PUBLISHER_MATERIAL_NOT_STAGED' if mutating else
-              'PUBLISHER_ACTIVATION_PREFLIGHT=NO_MATCHING_COMPLETED_ENROLLMENT', file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        # Never print arbitrary exception details from protected material.
+        # Known, non-secret qualification outcomes are safe operator evidence.
+        if mutating:
+            reason = {
+                'Pending installer review expired.': 'REQUEST_EXPIRED',
+                'No current pending installer review.': 'NO_CURRENT_REQUEST',
+                'Pending installer actors are not current.': 'ACTOR_ACCESS_CHANGED',
+                'Expired pending generation cannot be reconciled.': 'REQUEST_HISTORY_NOT_QUALIFIED',
+                'Existing pending generation is not qualified for reconciliation.': 'GENERATION_NOT_QUALIFIED',
+                'Preserve existing publication activation evidence.': 'ACTIVATION_EVIDENCE_PRESENT',
+            }.get(str(exc) if isinstance(exc, ValueError) else '', 'PROTECTED_PREREQUISITE_NOT_QUALIFIED')
+            print(f'PUBLISHER_MATERIAL_NOT_STAGED; REASON={reason}', file=sys.stderr)
+        else:
+            print('PUBLISHER_ACTIVATION_PREFLIGHT=NO_MATCHING_COMPLETED_ENROLLMENT', file=sys.stderr)
         return 42
     print(json.dumps(result, sort_keys=True, separators=(',', ':')))
     return 0
