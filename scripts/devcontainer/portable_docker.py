@@ -1510,7 +1510,7 @@ def combine_exclusive_pending_activation(
 
     require_publisher_workspace_image(image, installed)
     require_publisher_workspace_image(tool_image, tooling_source)
-    metadata = qualified_activation_metadata(project, image, installed, cluster)
+    metadata = qualified_activation_metadata(project, image, installed, cluster, observer_image=tool_image)
     verified, version = metadata['verified'], metadata['version']
     digest = verified['enrollment_sha256']
     state = PARENT / project
@@ -1549,10 +1549,9 @@ def combine_exclusive_pending_activation(
     # No secret is printed to the terminal or mounted in the editor.
     root = f'{project}/inventory-publisher/{digest}/editor-pending-review'
     read_inputs = """
-import json, os, shutil, stat
+import json, os, stat
 from pathlib import Path
 from app.security.protected_startup_material import _unique_object
-from scripts.devcontainer.inventory_editor_reviewer_tls import _check
 root=Path('/pending')
 def read(name, uid, gid, mode):
     path=root/name
@@ -1568,9 +1567,7 @@ def read(name, uid, gid, mode):
         return json.loads(raw,object_pairs_hook=_unique_object)
 material=read('authentication-startup/authentication.json',1203,1203,0o600)['material']
 request=read('config/pending.json',0,0,0o444)
-tls=root/'authentication-startup'
-pin=_check(shutil.which('openssl'),tls/'tls.crt',tls/'tls.key')
-print(json.dumps({'request_fingerprint':request['request_fingerprint'],'tls':pin,
+print(json.dumps({'request_fingerprint':request['request_fingerprint'],
                   'budget_key':material['budget_key'],'redis_uri':material['redis_uri']}))
 """
     raw = docker(
@@ -1581,6 +1578,23 @@ print(json.dumps({'request_fingerprint':request['request_fingerprint'],'tls':pin
     )
     require(0 < len(raw) <= 4096, 'protected pending Authentication inputs unavailable')
     inputs = json.loads(raw)
+    # Reuse the existing owner-checking TLS verifier under the actual
+    # Authentication UID, not root. Mount only its own startup material.
+    tls_probe = (
+        'import shutil; from pathlib import Path; '
+        'from scripts.devcontainer.inventory_editor_reviewer_tls import _check; '
+        'root=Path("/authentication-startup"); '
+        'print(_check(shutil.which("openssl"), root/"tls.crt", root/"tls.key"))'
+    )
+    tls_pin = docker(
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+        '--user', '1203:1203', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        '--mount', f'type=volume,source={VOLUME},target=/authentication-startup,readonly,volume-nocopy,'
+                  f'volume-subpath={root}/authentication-startup',
+        '--entrypoint', 'python', tool_image, '-B', '-c', tls_probe,
+    ).decode('ascii').strip()
+    require(re.fullmatch(r'[a-f0-9]{64}', tls_pin) is not None, 'qualified Authentication TLS pin unavailable')
+    inputs['tls'] = tls_pin
     workspaces = service_ids('workspace')
     require(len(workspaces) == 1, 'exact existing editor required')
     workspace = json.loads(docker('inspect', '--type', 'container', workspaces[0]))[0]
@@ -1853,8 +1867,12 @@ if sys.argv[2]:
     return False
 
 
-def qualified_activation_metadata(project: str, image: str, installed: str, cluster: str) -> dict:
-    """Read only the installed enrollment and the exact private material binding."""
+def qualified_activation_metadata(project: str, image: str, installed: str, cluster: str, *,
+                                  observer_image: str | None = None) -> dict:
+    """Read the original enrollment using qualified source-bearing tooling when needed."""
+    execution_image = image if observer_image is None else observer_image
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', execution_image) is not None,
+            'exact prepared metadata observer image required')
     probe = """
 import hmac, json, os, stat, sys
 from datetime import UTC, datetime
@@ -1911,7 +1929,7 @@ print(json.dumps({"verified":{"schema":"kaori.inventory.publisher.local_activati
         ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
          '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
          '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
-         '--entrypoint', 'python', image, '-B', '-c', probe, project, image, installed, cluster],
+         '--entrypoint', 'python', execution_image, '-B', '-c', probe, project, image, installed, cluster],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30,
     )
     require(result.returncode == 0 and 0 < len(result.stdout) <= 4096, 'prepared publisher identity or enrollment refused')

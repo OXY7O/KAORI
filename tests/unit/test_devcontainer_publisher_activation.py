@@ -769,8 +769,11 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
     temp.mkdir()
     monkeypatch.setattr(transport, 'PARENT', tmp_path)
     monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *_: None)
-    monkeypatch.setattr(transport, 'qualified_activation_metadata',
-                        lambda *_: {'verified': _verified_activation_input(), 'version': 4})
+    def read_metadata(project, image, installed, cluster, *, observer_image):
+        assert observer_image == tool_image and image == IMAGE
+        return {'verified': _verified_activation_input(), 'version': 4}
+
+    monkeypatch.setattr(transport, 'qualified_activation_metadata', read_metadata)
     monkeypatch.setattr(transport, 'qualified_native_pending_material', lambda *_, **_kw: True)
     monkeypatch.setattr(transport, '_native_pending_service_ready', lambda *_: True)
     tool_image = 'sha256:' + '9' * 64
@@ -822,8 +825,14 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
             if kwargs.get('input'):
                 operations.append('stage-proof')
                 output = b''
+            elif args[args.index('--user') + 1] == '1203:1203':
+                assert '--network' in args and 'none' in args and '--read-only' in args
+                assert any('target=/authentication-startup,readonly' in part for part in args)
+                operations.append('tls-owner-proof')
+                output = ('d' * 64 + '\n').encode()
             else:
-                output = json.dumps({'request_fingerprint': 'c' * 64, 'tls': 'd' * 64,
+                assert args[args.index('--user') + 1] == '0:0'
+                output = json.dumps({'request_fingerprint': 'c' * 64,
                                      'budget_key': 'a' * 64, 'redis_uri': 'fixture'}).encode()
             return SimpleNamespace(stdout=output, returncode=0)
         if action == 'stop':
@@ -857,6 +866,7 @@ def test_exclusive_controller_stages_proof_then_starts_and_reconciles_grant(tmp_
         assert receipt['grant'] == grant and receipt['writer_id'] == children[transport.PENDING_DEV_SERVICES[0]]
         assert receipt['publication_authorized'] is receipt['execution_authorized'] is False
         assert running[children[transport.PENDING_DEV_SERVICES[0]]]
+    assert operations.index('tls-owner-proof') < operations.index('pause')
     assert operations.index('stage-proof') < operations.index(transport.PENDING_DEV_SERVICES[0])
     assert operations.index('stop-4') < operations.index('resume')
 
@@ -886,3 +896,21 @@ def test_pending_cli_preserves_canonical_project_name_on_writable_mount(monkeypa
                         lambda source, destination, *a, **k: captured.append((source, destination)))
     assert activation.main() == 0
     assert captured == [(Path('/kaori-state') / TARGET, Path('/kaori-publisher-target') / TARGET)]
+
+
+def test_editor_enrollment_metadata_uses_tooling_image_not_original_dependency_image(monkeypatch):
+    import json
+
+    from scripts.devcontainer import portable_docker as transport
+
+    tool_image = 'sha256:' + '9' * 64
+    def readback(args, **kwargs):
+        assert args[args.index('--entrypoint') + 2] == tool_image
+        assert args[-4:] == [TARGET, IMAGE, SOURCE, CLUSTER]
+        assert '--network' in args and 'none' in args and '--read-only' in args
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'version': 4}).encode())
+
+    monkeypatch.setattr(transport.subprocess, 'run', readback)
+    assert transport.qualified_activation_metadata(TARGET, IMAGE, SOURCE, CLUSTER, observer_image=tool_image) == {
+        'version': 4,
+    }
