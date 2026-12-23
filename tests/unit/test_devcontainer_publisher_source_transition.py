@@ -172,3 +172,44 @@ docker_local() {
             assert actual == previous
         assert (target / 'called').exists() == (mode in {'valid', 'proof_failed', 'identity_drift'})
         assert not list(target.glob('.recovery-source.*'))
+
+
+def test_canonical_inventory_transition_accepts_only_reviewed_tree_and_exact_pin():
+    import subprocess
+
+    content = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text()
+    helpers = content.split('canonical_inventory_transition_anchor() {', 1)[1].split(
+        '# This never admits runtime source', 1,
+    )[0]
+    script = r"""
+set -eu -o pipefail
+mode=$1
+root=/fixture
+fixture_installed=a678475c44fcc922bc6ededf592a6e727465bead
+fixture_anchor=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+fixture_candidate=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+git() {
+    case "$3" in
+      show) printf '%s %s\n' "$fixture_installed" "$fixture_anchor" ;;
+      merge-base) [[ "$mode" != unrelated ]] ;;
+      diff)
+        if [[ "$4" = --quiet && "$5" = "$fixture_anchor" && "$6" = "$fixture_candidate" ]]; then
+            [[ "$mode" != after_anchor_drift ]]
+        elif [[ "$4" = --quiet && "$5" = cc655e611a23b6ffda62d541a1b495192392d940 ]]; then
+            [[ "$mode" != extra_tree_change ]]
+        elif [[ "$4" = --name-only ]]; then
+            # A generic tooling allowlist must not authorize the application file.
+            printf 'app/infrastructure_automation/plan_routes.py\n'
+        else
+            return 1
+        fi ;;
+      *) return 1 ;;
+    esac
+}
+"""
+    script += '\ncanonical_inventory_transition_anchor() {' + helpers
+    script += '\nportable_editor_canonical_inventory_source "$fixture_installed" "$fixture_candidate"'
+    for mode in ('valid', 'unrelated', 'extra_tree_change', 'after_anchor_drift'):
+        result = subprocess.run(['bash', '-c', script, 'fixture', mode], capture_output=True, check=False)
+        assert (result.returncode == 0) == (mode == 'valid'), (mode, result.stderr)
+

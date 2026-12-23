@@ -106,7 +106,36 @@ portable_editor_source_compatible() {
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
   portable_editor_ordinary_diff "$installed" "$current" ||
     portable_editor_publisher_tooling_only "$installed" "$current" ||
+    portable_editor_canonical_inventory_source "$installed" "$current" ||
     portable_editor_transition_anchor "$installed" "$current" >/dev/null
+}
+
+# #5257: the exact source-qualified canonical inventory/browser candidate is
+# separately bound to the original Development installation. Only this
+# reviewed tree plus its own source-gate implementation/tests can use the
+# existing exact publisher transition pin. No general app, Dockerfile,
+# Compose, dependency, migration or native installation bypass is admitted.
+canonical_inventory_transition_anchor() {
+  local installed="$1" anchor="$2"
+  local reviewed='cc655e611a23b6ffda62d541a1b495192392d940'
+  [[ "$installed" = a678475c44fcc922bc6ededf592a6e727465bead &&
+     "$anchor" =~ ^[a-f0-9]{40}$ ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
+    git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
+      ':(exclude)scripts/devcontainer/fresh-common.sh' \
+      ':(exclude)tests/unit/test_devcontainer_publisher_source_transition.py'
+}
+
+portable_editor_canonical_inventory_source() {
+  local installed="$1" candidate="$2" policy from anchor extra
+  [[ "$installed" != "$candidate" ]] || return 1
+  policy=$(git -C "$root" show "$candidate:scripts/devcontainer/publisher-tooling-transition.tsv" 2>/dev/null) ||
+    return 1
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from anchor extra <<< "$policy"
+  [[ "$from" = "$installed" && -z "$extra" ]] || return 1
+  canonical_inventory_transition_anchor "$installed" "$anchor" &&
+    publisher_tooling_source_compatible "$installed" "$candidate"
 }
 
 # Publisher staging alone may use an exact reviewed installer-tooling revision.
@@ -124,6 +153,11 @@ publisher_tooling_source_compatible() {
     git -C "$root" merge-base --is-ancestor "$anchor" "$candidate" || return 1
   git -C "$root" diff --quiet "$anchor" "$candidate" -- . \
     ':(exclude)scripts/devcontainer/publisher-tooling-transition.tsv' || return 1
+  # The exact combined #5257 candidate includes the canonical app adapter;
+  # keep the general tooling-only allowlist below unchanged.
+  if canonical_inventory_transition_anchor "$installed" "$anchor"; then
+    return 0
+  fi
   changed=$(git -C "$root" diff --name-only --no-renames "$installed" "$anchor") || return 1
   [[ -n "$changed" ]] || return 1
   while IFS= read -r path; do
@@ -198,9 +232,11 @@ portable_editor_diff_required() {
   portable_editor_source_compatible "$installed" "$current" || return 1
   baseline=$(portable_editor_baseline "$installed" "$current") ||
     abort 'portable editor source baseline unavailable'
-  if portable_editor_publisher_tooling_only "$installed" "$current"; then
-    # Exact candidate tooling never changes application/dependency paths.
-    # Preserve the reviewed editor dependency image and live-reload checkout.
+  if portable_editor_publisher_tooling_only "$installed" "$current" ||
+     portable_editor_canonical_inventory_source "$installed" "$current"; then
+    # The exact canonical transition admits only the reviewed tree. Evaluate
+    # changed application/dependency paths against the actual prior baseline;
+    # preserve the original dependency image when dependency inputs match.
     if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
       return 1
     else
