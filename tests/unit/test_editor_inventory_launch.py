@@ -240,7 +240,8 @@ def test_installed_pending_decision_role_has_only_protected_receiver(monkeypatch
 
 
 @pytest.mark.parametrize('case', ['valid', 'wrong-uid', 'wrong-gid', 'pending-invalid', 'delivery-unavailable'])
-def test_pending_authentication_launcher_requires_separate_process_and_ipc(monkeypatch, case):
+@pytest.mark.parametrize('canonical_browser', [False, True])
+def test_pending_authentication_launcher_requires_separate_process_and_ipc(monkeypatch, case, canonical_browser):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -267,14 +268,19 @@ def test_pending_authentication_launcher_requires_separate_process_and_ipc(monke
     monkeypatch.setattr(protected_session, 'create_login_enabled_pending_reviewer_app', factory)
     if case in ('wrong-uid', 'wrong-gid', 'pending-invalid'):
         with pytest.raises(ValueError):
-            launch.create_pending_authentication_surface(database_app=auth_database, session_key=b't' * 32)
+            launch.create_pending_authentication_surface(
+                database_app=auth_database, session_key=b't' * 32, canonical_browser=canonical_browser,
+            )
         factory.assert_not_called()
         deliver.assert_not_called()
         return
-    assert launch.create_pending_authentication_surface(database_app=auth_database, session_key=b't' * 32) is app
+    assert launch.create_pending_authentication_surface(
+        database_app=auth_database, session_key=b't' * 32, canonical_browser=canonical_browser,
+    ) is app
     supplied = factory.call_args.kwargs
     assert supplied['database_app'] is auth_database and supplied['pending'] is pending
     assert supplied['session_key'] == b't' * 32
+    assert supplied['canonical_browser'] is canonical_browser
     binding = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b' * 64)
     supplied['observe_snapshot'](**binding)
     observe_snapshot.assert_called_once_with(
