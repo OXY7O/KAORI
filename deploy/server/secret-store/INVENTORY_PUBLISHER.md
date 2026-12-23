@@ -384,6 +384,10 @@ authorization:
    `python3 -m scripts.devcontainer.inventory_publisher_handoff stage-pending-material --connection ID`.
    It stages only scoped PostgreSQL/Redis material and isolated checker,
    receiver and writer custody. It does not decide or publish the inventory.
+   For local fixture QA, run the existing publisher activation and editor
+   material tests with the installer's exact capability set (DAC_OVERRIDE and
+   CHOWN only). Set final modes before handing ownership to another UID;
+   never grant FOWNER to compensate for installer ordering.
 3. Run `python3 .devcontainer/initialize-portable.py --review-pending-inventory`.
    Confirm the exact target in the private terminal. The installer precreates
    only the isolated sidecars, measures a complete 60-second exclusive

@@ -54,17 +54,18 @@ _MAXIMUM = {'binding.json': 1024, 'root.pub': 128, 'root.key': 1024, 'reviewer-c
 
 def _write(path: Path, raw: bytes, uid: int, gid: int, mode: int) -> None:
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
-        os.fchown(stream.fileno(), uid, gid)
         stream.write(raw)
         stream.flush()
+        # Apply the exact mode before transferring custody; no CAP_FOWNER.
         os.fchmod(stream.fileno(), mode)
+        os.fchown(stream.fileno(), uid, gid)
         os.fsync(stream.fileno())
 
 
 def _directory(path: Path, uid: int, gid: int, mode: int) -> None:
     path.mkdir(mode=0o700)
-    os.chown(path, uid, gid)
     path.chmod(mode)
+    os.chown(path, uid, gid)
 
 
 def _sync_directory(path: Path) -> None:

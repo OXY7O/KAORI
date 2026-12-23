@@ -154,8 +154,9 @@ def _material_file(path: Path, payload: bytes, uid: int, gid: int, mode: int, *,
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600), 'wb') as stream:
             stream.write(payload)
             stream.flush()
-            os.fchown(stream.fileno(), uid, gid)
+            # Set final mode while the installer still owns the file.
             os.fchmod(stream.fileno(), mode)
+            os.fchown(stream.fileno(), uid, gid)
             os.fsync(stream.fileno())
 
 
@@ -207,8 +208,8 @@ def stage_local_material(
             for name, (uid, gid, mode) in directories.items():
                 part = draft / name
                 part.mkdir(mode=0o700)
-                os.chown(part, uid, gid)
                 part.chmod(mode)
+                os.chown(part, uid, gid)
             for name, (data, uid, gid, mode) in files.items():
                 _material_file(draft / name, data, uid, gid, mode, verify=False)
             if os.path.lexists(final):
