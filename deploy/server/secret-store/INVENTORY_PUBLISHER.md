@@ -369,10 +369,15 @@ The canonical browser adapter renders the existing Inventory Review fragment at
 with the exact `request_event` query. It is intended for the qualified
 `https://localhost:5443` ingress only. Sign-in (when needed), Confirm Identity,
 and the explicit approval action use the existing protected Authentication
-operations. The previous transport must not serve this page. The adapter is
-not enabled by default; installer-managed endpoint ownership and independent
-TLS qualification are still required before real browser use. The source-only
-adapter is not evidence of UAT readiness or authorization to launch a checker.
+operations. The previous transport must not serve this page. The exclusive
+Authentication launcher selects the canonical adapter and
+checks its independently held localhost TLS leaf against the measured pin.
+The internal 5444 hop is private, not an operator URL. The installer must
+reserve 5443 before starting its protected controller; on WSL a random
+Windows loopback challenge must reach that same reservation. If an existing
+VS Code forward owns the address, stop before starting a checker. Current
+Windows port handoff, browser trust and clean protected browser context are
+still required UAT evidence; no trust bypass or alternate origin is allowed.
 
 The installed immutable workspace path remains unchanged. For the portable VS
 Code Development path, the editor remains a mutable submitter, never a signer
@@ -411,9 +416,12 @@ authorization:
    Confirm the exact target in the private terminal. The installer precreates
    only the isolated sidecars, measures a complete 60-second exclusive
    window and a restricted Redis ACL, and then starts the protected services.
-   Use `https://reviewer.localhost:5444` through the installer-managed loopback
-   bridge. The browser relay checks continued editor exclusion and closes on
-   drift. The independent checker confirms identity and decides the exact
+   Use only the exact canonical Inventory Review URL printed by the protected
+   bridge, including its request event. The browser relay checks continued
+   editor exclusion and closes on drift. The browser must use the independently
+   qualified protected TLS identity and a clean checker context, without
+   persisted mutable-editor service workers. The independent checker confirms
+   identity and decides the exact
    pending request once. A receipt without independent approval is insufficient.
 4. After successful committed decision and signed grant readback, temporary
    Authentication, reviewer and receiver processes are stopped before the
