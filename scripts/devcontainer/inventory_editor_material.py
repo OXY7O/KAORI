@@ -651,7 +651,7 @@ def verify_expired_pending_generation(
 
 
 def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: PendingReviewerRequest, now: datetime) -> None:
-    """Require the latest request to be expired and never independently decided."""
+    """Require expired, undecided original request; permit only qualified request-only successors."""
     denied = 'Failed launch request history is not qualified.'
     if (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id) != (
         scope.connection, scope.provider_id, scope.cluster,
@@ -661,10 +661,10 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
         SELECT id, actor_user_id, action, metadata_json
           FROM public.audit_events
          WHERE target_type = 'automation_inventory_publication_review' AND target_id = %s AND id >= %s
-         ORDER BY id LIMIT 2
+         ORDER BY id LIMIT 17
     """, (str(scope.connection), pending.request_event_id))
     rows = cursor.fetchall()
-    if len(rows) != 1:
+    if not 1 <= len(rows) <= 16:
         raise ValueError(denied)
     event, maker, action, record = rows[0]
     if (
@@ -686,6 +686,38 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
             raise ValueError()
     except (KeyError, TypeError, ValueError):
         raise ValueError(denied) from None
+    # A maker may request again after expiration while the old isolated
+    # services remain stopped. Do not consume or alter that newer request.
+    # Accept only a bounded, ordered request-only sequence with identical
+    # actors/access and network scope; any decision or overlap still denies.
+    previous_id, previous_expiry = event, expires
+    fingerprints = {pending.request_fingerprint}
+    for later_id, later_maker, later_action, later in rows[1:]:
+        if (
+            later_id <= previous_id or later_maker != pending.maker_id
+            or later_action != 'automation.inventory.publication_requested' or type(later) is not dict
+            or later.get('state') != 'pending' or later.get('requester_id') != pending.maker_id
+            or later.get('assigned_reviewer_id') != pending.checker_id
+            or later.get('requester_access') != record.get('requester_access')
+            or later.get('reviewer_access') != record.get('reviewer_access')
+            or later.get('pod_cidr') != pending.intent.pod_cidr
+            or later.get('service_cidr') != pending.intent.service_cidr
+            or later.get('publication_authorized') is not False or later.get('execution_authorized') is not False
+            or re.fullmatch(r'[a-f0-9]{64}', str(later.get('inventory_fingerprint'))) is None
+            or re.fullmatch(r'[a-f0-9]{64}', str(later.get('request_fingerprint'))) is None
+            or later['request_fingerprint'] in fingerprints
+        ):
+            raise ValueError(denied)
+        try:
+            later_requested = datetime.fromisoformat(later['requested_at'])
+            later_expires = datetime.fromisoformat(later['expires_at'])
+            if not (later_requested.utcoffset() == later_expires.utcoffset() == UTC.utcoffset(None)
+                    and previous_expiry <= later_requested <= now and later_requested < later_expires):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(denied) from None
+        fingerprints.add(later['request_fingerprint'])
+        previous_id, previous_expiry = later_id, later_expires
     cursor.execute("""
         SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
           FROM public.users WHERE id = ANY(%s) ORDER BY id
