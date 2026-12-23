@@ -160,7 +160,9 @@ FROM development AS development-editor
 COPY --from=development-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=development-node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 USER root
-RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+# Pre-create the X11 socket directory before VS Code attaches as its non-root user.
+RUN install -d -o root -g root -m 1777 /tmp/.X11-unix \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 USER vscode
 

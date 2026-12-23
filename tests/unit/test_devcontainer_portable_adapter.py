@@ -993,6 +993,15 @@ def test_issuer_authority_discovery_requires_exact_operator_volume(monkeypatch, 
             discover(PROJECT)
 
 
+def test_development_editor_prepares_x11_socket_directory_before_non_root_attach():
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / 'Dockerfile').read_text()
+    target = dockerfile.split('FROM development AS development-editor\n', 1)[1].split('\nFROM ', 1)[0]
+    setup = 'install -d -o root -g root -m 1777 /tmp/.X11-unix'
+    assert target.index('USER root') < target.index(setup) < target.index('USER vscode')
+    assert dockerfile.count(setup) == 1
+
+
 def test_bundled_automation_worker_contains_pinned_kubespray_toolchain():
     root = Path(__file__).resolve().parents[2]
     dockerfile = (root / 'Dockerfile').read_text()
