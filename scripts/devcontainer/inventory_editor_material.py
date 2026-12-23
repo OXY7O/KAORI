@@ -563,6 +563,128 @@ def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingRe
     return pending
 
 
+def verify_expired_pending_generation(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest,
+    pending: PendingReviewerRequest, now: datetime,
+) -> None:
+    """Require an expired undecided request and an independent, new pending request.
+
+    This read-only gate never issues an approval or decides that material may
+    be reused. The lifecycle caller must separately qualify custody, roles,
+    channels and provider state before any generation is archived.
+    """
+    denied = 'Expired pending generation cannot be reconciled.'
+    if (
+        now.utcoffset() != UTC.utcoffset(None)
+        or previous.intent != pending.intent
+        or (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id)
+        != (scope.connection, scope.provider_id, scope.cluster)
+        or (previous.maker_id, previous.checker_id) != (pending.maker_id, pending.checker_id)
+        or pending.maker_id == pending.checker_id
+        or not 0 < previous.request_event_id < pending.request_event_id
+        or previous.request_fingerprint == pending.request_fingerprint
+    ):
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT id, actor_user_id, action, metadata_json
+          FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review'
+           AND target_id = %s AND id >= %s
+         ORDER BY id LIMIT 3
+    """, (str(scope.connection), previous.request_event_id))
+    rows = cursor.fetchall()
+    if len(rows) != 2:
+        raise ValueError(denied)
+    moments = []
+    records = []
+    for row, expected in zip(rows, (previous, pending), strict=True):
+        event, actor, action, record = row
+        if (
+            event != expected.request_event_id or actor != expected.maker_id
+            or action != 'automation.inventory.publication_requested'
+            or type(record) is not dict or record.get('state') != 'pending'
+            or record.get('requester_id') != expected.maker_id
+            or record.get('assigned_reviewer_id') != expected.checker_id
+            or record.get('request_fingerprint') != expected.request_fingerprint
+            or record.get('publication_authorized') is not False
+            or record.get('execution_authorized') is not False
+            or record.get('pod_cidr') != expected.intent.pod_cidr
+            or record.get('service_cidr') != expected.intent.service_cidr
+            or re.fullmatch(r'[a-f0-9]{64}', str(record.get('inventory_fingerprint'))) is None
+        ):
+            raise ValueError(denied)
+        try:
+            began = datetime.fromisoformat(record['requested_at'])
+            ended = datetime.fromisoformat(record['expires_at'])
+            if began.utcoffset() != UTC.utcoffset(None) or ended.utcoffset() != UTC.utcoffset(None):
+                raise ValueError()
+            if ended <= began:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(denied) from None
+        moments.append((began, ended))
+        records.append(record)
+    if (
+        not moments[0][0] < moments[0][1] <= moments[1][0] <= now < moments[1][1]
+        or any(records[0].get(key) != records[1].get(key) for key in
+               ('inventory_fingerprint', 'requester_access', 'reviewer_access'))
+        or any(type(records[0].get(key)) is not list or len(records[0][key]) != 3
+               for key in ('requester_access', 'reviewer_access'))
+    ):
+        raise ValueError(denied)
+    # Conservatively reject any inventory decision proof for this checker
+    # since the original request began, including cancelled/consumed proofs.
+    # Do not inspect tokens or attempt to revive or delete proof evidence.
+    cursor.execute("""
+        SELECT 1 FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision'
+           AND issued_at >= %s LIMIT 1
+    """, (pending.checker_id, moments[0][0]))
+    if cursor.fetchall():
+        raise ValueError(denied)
+
+
+def archive_expired_generation(enrollment_root: Path, *, event_id: int, reservation: bytes) -> Path:
+    """Preserve all original objects behind a durable fail-closed reservation.
+
+    The protected lifecycle caller must hold the parent installer lock and
+    already have qualified the request history, custody and absence of grants.
+    An interruption leaves the reservation in place; never remove it on error
+    or proceed through partially archived state.
+    """
+    denied = 'Preserve existing pending generation for independent reconciliation.'
+    if (
+        os.geteuid() != 0 or enrollment_root.resolve(strict=True) != enrollment_root
+        or type(event_id) is not int or not 0 < event_id < 2**63
+        or type(reservation) is not bytes or not 0 < len(reservation) <= 4096
+    ):
+        raise ValueError(denied)
+    root_info = enrollment_root.lstat()
+    if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0 or root_info.st_mode & 0o022:
+        raise ValueError(denied)
+    archive = enrollment_root / f'expired-generation-{event_id}'
+    journal = enrollment_root / 'editor-pending-install.pending'
+    if os.path.lexists(archive) or os.path.lexists(journal):
+        raise ValueError(denied)
+    names = ('installer-review-custody', 'editor-pending-review', 'editor-pending-install.verified')
+    for name in names[:2]:
+        path = enrollment_root / name
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError(denied)
+    _private_installer_payload(enrollment_root, names[2], limit=4096)
+    # Persist the fail-closed marker before moving any active object.
+    _write(journal, reservation, 0, 0, 0o600)
+    _sync_directory(enrollment_root)
+    _directory(archive, 0, 0, 0o700)
+    _sync_directory(enrollment_root)
+    for name in names:
+        os.rename(enrollment_root / name, archive / name)
+        _sync_directory(archive)
+        _sync_directory(enrollment_root)
+    return archive
+
+
 def prepare_native_pending_review_installation(
     enrollment_root: Path, *, owner, project: str, scope: PublisherScope,
     pending: PendingReviewerRequest, database_version: int,

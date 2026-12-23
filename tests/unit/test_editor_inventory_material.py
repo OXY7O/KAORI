@@ -404,3 +404,103 @@ def test_installer_owned_pending_custody_is_stable_and_not_a_review_grant(tmp_pa
         material.prepare_installer_pending_custody(root, project=project, scope=scope,
                                                    pending=wrong_checker, database_version=4, budget=budget)
     assert not (root / 'editor-pending-review').exists()
+
+
+@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access', 'new_expired'])
+def test_expired_generation_reconciliation_requires_distinct_current_undecided_snapshot(case):
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    now = datetime.now(UTC)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b' * 64)
+    new = PendingReviewerRequest(intent, 10, 11, 45, 'c' * 64)
+
+    def record(pending, requested):
+        return {
+            'state': 'pending', 'requester_id': pending.maker_id, 'assigned_reviewer_id': pending.checker_id,
+            'requester_access': [1, 'database', False], 'reviewer_access': [2, 'database', True],
+            'request_fingerprint': pending.request_fingerprint, 'inventory_fingerprint': 'd' * 64,
+            'pod_cidr': intent.pod_cidr, 'service_cidr': intent.service_cidr,
+            'requested_at': requested.isoformat(), 'expires_at': (requested + timedelta(minutes=15)).isoformat(),
+            'publication_authorized': False, 'execution_authorized': False,
+        }
+
+    prior = record(old, now - timedelta(minutes=16 if case != 'unexpired' else 10))
+    current = record(new, now - timedelta(seconds=1) if case != 'new_expired' else now - timedelta(minutes=16))
+    if case == 'actor':
+        current['assigned_reviewer_id'] = 12
+    if case == 'snapshot':
+        current['inventory_fingerprint'] = 'e' * 64
+    if case == 'access':
+        current['requester_access'] = [3, 'database', False]
+    rows = [(42, 10, 'automation.inventory.publication_requested', prior)]
+    if case == 'decision':
+        rows.append((43, 11, 'automation.inventory.publication_reviewed', {}))
+    rows.append((45, 10, 'automation.inventory.publication_requested', current))
+
+    class Cursor:
+        def execute(self, query, params):
+            if 'authentication_action_proofs' in query:
+                self.result = [(1,)] if case == 'proof' else []
+            else:
+                self.result = rows
+
+        def fetchall(self):
+            return self.result
+
+    if case == 'expired':
+        material.verify_expired_pending_generation(Cursor(), scope=scope, previous=old, pending=new, now=now)
+    else:
+        with pytest.raises(ValueError):
+            material.verify_expired_pending_generation(Cursor(), scope=scope, previous=old, pending=new, now=now)
+
+
+@pytest.mark.parametrize('case', ['valid', 'pending', 'occupied', 'interrupted'])
+def test_expired_generation_archive_preserves_all_three_protected_objects(case, tmp_path, monkeypatch):
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    root = tmp_path / 'enrollment'
+    root.mkdir(mode=0o700)
+    names = ('installer-review-custody', 'editor-pending-review', 'editor-pending-install.verified')
+    for name in names[:2]:
+        (root / name).mkdir(mode=0o700)
+        (root / name / 'evidence').write_bytes(name.encode())
+    (root / names[2]).write_bytes(b'original immutable verified receipt')
+    (root / names[2]).chmod(0o600)
+    if case == 'pending':
+        (root / 'editor-pending-install.pending').write_bytes(b'unknown transaction')
+    archive = root / 'expired-generation-42'
+    if case == 'occupied':
+        archive.mkdir(mode=0o700)
+    if case == 'interrupted':
+        original = material.os.rename
+
+        def rename(source, target, *args, **kwargs):
+            if Path(source).name == names[1]:
+                raise OSError('simulated interruption')
+            return original(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(material.os, 'rename', rename)
+    if case in ('pending', 'occupied'):
+        with pytest.raises(ValueError):
+            material.archive_expired_generation(root, event_id=42, reservation=b'next generation')
+        assert all((root / name).exists() for name in names)
+        return
+    if case == 'interrupted':
+        with pytest.raises(OSError):
+            material.archive_expired_generation(root, event_id=42, reservation=b'next generation')
+        assert (root / 'editor-pending-install.pending').read_bytes() == b'next generation'
+        assert (archive / names[0] / 'evidence').read_bytes() == names[0].encode()
+        assert (root / names[1] / 'evidence').read_bytes() == names[1].encode()
+        assert (root / names[2]).read_bytes() == b'original immutable verified receipt'
+        return
+    assert material.archive_expired_generation(root, event_id=42, reservation=b'next generation') == archive
+    assert (root / 'editor-pending-install.pending').read_bytes() == b'next generation'
+    assert all(not (root / name).exists() for name in names)
+    assert (archive / names[2]).read_bytes() == b'original immutable verified receipt'
+    assert all((archive / name / 'evidence').read_bytes() == name.encode() for name in names[:2])
