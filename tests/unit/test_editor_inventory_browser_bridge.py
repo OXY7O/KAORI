@@ -298,6 +298,7 @@ def test_lifecycle_ingress_requires_existing_normal_owner(tmp_path):
 def test_normal_ingress_moves_opaque_asset_larger_than_protected_limit(monkeypatch):
     import subprocess
     import sys
+    from pathlib import Path
     from threading import Event, Thread
 
     from scripts.devcontainer import inventory_editor_ingress_owner as owner
@@ -308,6 +309,8 @@ def test_normal_ingress_moves_opaque_asset_larger_than_protected_limit(monkeypat
         assert argv[-1] == 'editor'
         assert '1000:1000' in argv
         assert 'c' * 64 in argv
+        assert argv[-3] == '-c'
+        assert argv[-2] == Path(owner.__file__).with_name('inventory_editor_browser_pipe.py').read_text(encoding='utf-8')
         return original_popen(
             [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'],
             **kwargs,
