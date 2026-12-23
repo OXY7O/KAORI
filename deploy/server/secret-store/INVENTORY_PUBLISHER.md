@@ -364,6 +364,16 @@ The accepted workflow requires the same KAORI experience, exact committed
 snapshot, same-context Confirm Identity and a single independent decision.
 No direct web approval or alternative browser origin is a substitute.
 
+The canonical browser adapter renders the existing Inventory Review fragment at
+`/platform-operations/infrastructure-automation/<connection_id>/inventory-preview`
+with the exact `request_event` query. It is intended for the qualified
+`https://localhost:5443` ingress only. Sign-in (when needed), Confirm Identity,
+and the explicit approval action use the existing protected Authentication
+operations. The previous transport must not serve this page. The adapter is
+not enabled by default; installer-managed endpoint ownership and independent
+TLS qualification are still required before real browser use. The source-only
+adapter is not evidence of UAT readiness or authorization to launch a checker.
+
 The installed immutable workspace path remains unchanged. For the portable VS
 Code Development path, the editor remains a mutable submitter, never a signer
 or provider writer. Independent checker authentication uses a bounded exclusive

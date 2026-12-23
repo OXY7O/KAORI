@@ -47,6 +47,8 @@ from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBind
 
 _HOST = 'reviewer.localhost:5444'
 _ORIGIN = 'https://' + _HOST
+_CANONICAL_HOST = 'localhost:5443'
+_CANONICAL_ORIGIN = 'https://' + _CANONICAL_HOST
 _FORM = """<!doctype html><html lang="en"><meta charset="utf-8">
 <title>KAORI inventory publication review</title>
 <h1>Confirm inventory publication</h1>
@@ -302,11 +304,13 @@ def create_pending_reviewer_app(
     admit_checker: Callable[[str], AdmittedChecker | None],
     handoff_decision: Callable[..., None] | None = None,
     confirm_identity: Callable[..., str] | None = None,
+    canonical_browser: bool = False,
 ) -> Flask:
     """Existing Authentication-owned adapter; not for the proof-only reviewer role."""
     return _create_pending_reviewer_app(
         database_app=database_app, pending=pending, admit_checker=admit_checker,
         confirm_identity=confirm_identity or confirm_inventory_approval_identity, handoff_decision=handoff_decision,
+        canonical_browser=canonical_browser,
     )
 
 
@@ -317,6 +321,7 @@ def _create_pending_reviewer_app(
     admit_checker: Callable[[str], AdmittedChecker | None],
     confirm_identity: Callable[..., str] | None,
     handoff_decision: Callable[..., None] | None = None,
+    canonical_browser: bool = False,
 ) -> Flask:
     """Construct only the pending action surface; never start it or publish.
 
@@ -328,6 +333,8 @@ def _create_pending_reviewer_app(
     """
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=4096, MAX_FORM_MEMORY_SIZE=4096)
+    host = _CANONICAL_HOST if canonical_browser else _HOST
+    origin = _CANONICAL_ORIGIN if canonical_browser else _ORIGIN
 
     @app.after_request
     def protect_pending_response(response):
@@ -337,6 +344,11 @@ def _create_pending_reviewer_app(
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
+        if canonical_browser and request.endpoint == 'canonical_inventory_review_page' and response.status_code == 200:
+            response.headers['Content-Security-Policy'] = (
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            )
         return response
 
     def admit(fields: set[str]) -> _DecisionBinding:
@@ -346,8 +358,8 @@ def _create_pending_reviewer_app(
             loopback = False
         csrf = request.headers.get('X-CSRF-Token', '')
         if (
-            not loopback or request.host != _HOST or not request.is_secure
-            or request.headers.get('Origin') != _ORIGIN
+            not loopback or request.host != host or not request.is_secure
+            or request.headers.get('Origin') != origin
             or request.mimetype != 'application/x-www-form-urlencoded'
             or any(key.lower() == 'forwarded' or key.lower().startswith('x-forwarded-') for key in request.headers.keys())
             or not 0 < len(csrf) <= 512
