@@ -105,6 +105,7 @@ portable_editor_source_compatible() {
   git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
   portable_editor_ordinary_diff "$installed" "$current" ||
+    portable_editor_publisher_tooling_only "$installed" "$current" ||
     portable_editor_transition_anchor "$installed" "$current" >/dev/null
 }
 
@@ -139,7 +140,32 @@ publisher_tooling_source_compatible() {
       tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
       tests/unit/test_devcontainer_publisher_source_transition.py|\
       app/infrastructure_automation/ssh_import_review.py|scripts/devcontainer/ssh_import_handoff.py|\
-      tests/unit/test_ssh_import_broker_handoff.py) ;;
+      tests/unit/test_ssh_import_broker_handoff.py|scripts/devcontainer/fresh-compose.sh|\
+      scripts/devcontainer/portable_docker.py|scripts/devcontainer/inventory_editor_material.py|\
+      scripts/devcontainer/inventory_editor_overlap_observation.py|scripts/devcontainer/inventory_editor_launch.py|\
+      scripts/devcontainer/inventory_editor_browser_bridge.py|scripts/devcontainer/inventory_editor_browser_pipe.py|\
+      tests/unit/test_editor_inventory_browser_bridge.py|tests/unit/test_editor_inventory_launch.py|\
+      scripts/server_database_boundary.py|tests/unit/test_native_checkpoint_contract.py|\
+      tests/unit/test_devcontainer_portable_adapter.py|tests/unit/test_editor_inventory_material.py|\
+      tests/unit/test_publisher_web_overlap_observation.py|tests/contracts/release/test_server_postgres_role_boundary_contract.py|\
+      tests/integrations/test_inventory_review_transaction_5257.py) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
+}
+
+# This never admits runtime source, migrations, Compose, Dockerfile or
+# dependency changes. The reviewed publisher tooling can reopen the existing
+# mutable editor without building the application image again.
+portable_editor_publisher_tooling_only() {
+  local installed="$1" candidate="$2" changed path
+  [[ "$installed" != "$candidate" ]] || return 1
+  publisher_tooling_source_compatible "$installed" "$candidate" || return 1
+  changed=$(git -C "$root" diff --name-only --no-renames "$installed" "$candidate") || return 1
+  [[ -n "$changed" ]] || return 1
+  while IFS= read -r path; do
+    case "$path" in
+      scripts/devcontainer/*|scripts/server_database_boundary.py|.devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/*) ;;
       *) return 1 ;;
     esac
   done <<< "$changed"
@@ -172,6 +198,16 @@ portable_editor_diff_required() {
   portable_editor_source_compatible "$installed" "$current" || return 1
   baseline=$(portable_editor_baseline "$installed" "$current") ||
     abort 'portable editor source baseline unavailable'
+  if portable_editor_publisher_tooling_only "$installed" "$current"; then
+    # Exact candidate tooling never changes application/dependency paths.
+    # Preserve the reviewed editor dependency image and live-reload checkout.
+    if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
+      return 1
+    else
+      [[ $? = 1 ]] || abort 'portable tooling source comparison failed'
+      return 0
+    fi
+  fi
   # Each newly reviewed historical anchor requires its own rebuild.
   # A receipt for an earlier anchor must not suppress that rebuild.
   if ! portable_editor_ordinary_diff "$installed" "$current"; then
@@ -289,7 +325,7 @@ docker_local() {
     KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
     KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_FRESH_FRONTEND_DIR KAORI_FRESH_NATIVE_DIR KAORI_SECRET_STORE_IMAGE \
     KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR \
-    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE
+    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE KAORI_PORTABLE_PENDING_PUBLICATION
   do
     if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
   done

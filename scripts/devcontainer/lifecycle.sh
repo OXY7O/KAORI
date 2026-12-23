@@ -579,8 +579,13 @@ verify_recovered_publication_boundary() {
   running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source") ||
     abort 'cannot verify original recovery source is stopped'
   [[ -z "$running" ]] || abort 'original recovered provider target is active'
-  # Base recovery does not restore publisher attempt markers or authorize
-  # reactivation of an optional inventory-publication overlay.
+  # Base recovery never restores or starts a publisher. Only an editor-only
+  # handoff may coexist with the independently admitted exact writer, after the
+  # protected checker shutdown is verified; all other lifecycle actions retain
+  # the original checkpoint guard.
+  if [[ "${action:-}" = editor ]] && docker_local publisher-editor-dispatch-check >/dev/null 2>&1; then
+    return 0
+  fi
   require_checkpoint_publisher_inactive
 }
 
@@ -1608,10 +1613,42 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       "$installed_sha" "$cluster_id"
     ;;
 
+  inventory-publisher-failed-launch-reconcile)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && -t 0 && -t 1 && -t 2 ]] ||
+      abort 'exact private failed launch reconciliation required'
+    tool_image="$1"
+    require_publisher_stage_source
+    [[ "$(cat "$state/install-mode")" = native && ! -e "$state/publisher-web-switch.verified" &&
+       ! -L "$state/publisher-web-switch.verified" &&
+       -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'failed launch recovery requires original Development editor'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'current independent native recovery proof required'
+    verify_native_ready >&2
+    verify_peer_inactive
+    require_checkpoint_publisher_inactive
+    observed=$(publisher_workspace_identity) || abort 'unique Development workspace required'
+    read -r workspace candidate _ <<< "$observed"
+    docker_local publisher-workspace-image-check "$candidate" "$installed_sha" ||
+      abort 'exact installed image required'
+    publisher_original_workspace_intact "$observed" || abort 'existing Development HTTPS workspace must be healthy'
+    docker_local publisher-workspace-image-check "$tool_image" "$source_sha" ||
+      abort 'exact reviewed reconciliation tooling required'
+    phrase="ARCHIVE $project"
+    read -r -p "Preserve expired failed checker evidence and remove only four exact stopped attempt containers; no volume or Publish. Type $phrase: " reply
+    [[ "$reply" = "$phrase" ]] || abort 'failed launch reconciliation confirmation refused'
+    require_clean
+    docker_local publisher-failed-launch-reconcile "$tool_image" "$candidate" "$installed_sha" "$source_sha" "$cluster_id"
+    ;;
+
   inventory-publisher-activation-plan|inventory-publisher-activate)
-    [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+    [[ ( $# = 0 || ( $# = 1 && "$action" = inventory-publisher-activate && "$1" =~ ^sha256:[a-f0-9]{64}$ ) ) && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'
     mode=plan
+    exclusive_tool_image="${1:-}"
     if [[ "$action" = inventory-publisher-activate ]]; then
       [[ -t 0 && -t 1 && -t 2 ]] || abort 'private publisher activation terminal required'
       mode=apply
@@ -1621,6 +1658,49 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     [[ "$(cat "$state/install-mode")" = native &&
        -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
       abort 'publisher activation requires exact native installer source'
+    if [[ ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]]; then
+      # The protected DEV services are separate from the mutable web. They
+      # require real pending material and independently measured Auth evidence;
+      # no editor-supplied proof or implicit immutable workspace switch.
+      require_publisher_stage_source
+      recovery="$state/native-local-recovery-verified"
+      [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+        printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+        abort 'current independent native recovery proof required'
+      verify_native_ready >&2
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      observed=$(publisher_workspace_identity) || abort 'unique Development workspace required'
+      read -r workspace candidate _ <<< "$observed"
+      docker_local publisher-workspace-image-check "$candidate" "$installed_sha" ||
+        abort 'exact installed image required for pending publisher'
+      publisher_original_workspace_intact "$observed" || abort 'existing Development HTTPS workspace must be healthy'
+      if [[ -n "$exclusive_tool_image" ]]; then
+        docker_local publisher-workspace-image-check "$exclusive_tool_image" "$source_sha" ||
+          abort 'exact reviewed exclusive tooling image required'
+        confirm 'Pause the same Development editor for one bounded independent checker window; resume after checker shutdown; no Publish or Apply'
+        [[ "$(publisher_workspace_identity)" = "$observed" &&
+           "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+        require_clean
+        "${compose[@]}" publisher-exclusive-review "$candidate" "$installed_sha" "$cluster_id" "$exclusive_tool_image" "$source_sha"
+        exit $?
+      fi
+      projected=$("${compose[@]}" publisher-pending-activation plan "$candidate" "$installed_sha" "$cluster_id") ||
+        abort 'protected pending publisher projection failed'
+      [[ "$projected" = 'PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS' ]] ||
+        abort 'pending projection did not verify'
+      if [[ "$mode" = apply ]]; then
+        confirm 'Start only independently qualified pending publication services; no workspace switch, Publish or Apply'
+        [[ "$(publisher_workspace_identity)" = "$observed" &&
+           "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+        require_clean
+        "${compose[@]}" publisher-pending-activation apply "$candidate" "$installed_sha" "$cluster_id"
+      else
+        printf '%s\n' 'PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS'
+      fi
+      exit 0
+    fi
+    [[ -z "$exclusive_tool_image" ]] || abort 'exclusive review cannot replace immutable runtime workflow'
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
     activation_receipt="$state/local-inventory-activation.verified"
@@ -1651,6 +1731,55 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       "$installed_sha" "$cluster_id" "$fingerprint"
     ;;
 
+  inventory-publisher-setup-stage)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact protected setup installer required'
+    exec 7<&0 </dev/null
+    setup_image="$1"
+    require_publisher_stage_source
+    [[ "$(cat "$state/install-mode")" = native && -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'exact native installer source required'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'current independent native recovery proof required'
+    admission="$state/local-inventory-enrollment-admission.json"
+    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending" "$state/local-inventory-setup-intake.verified"; do
+      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
+    done
+    verify_native_ready >&2
+    verify_peer_inactive
+    require_checkpoint_publisher_inactive
+    observed=$(publisher_workspace_identity) || abort 'unique existing workspace required'
+    read -r workspace image_id _ <<< "$observed"
+    docker_local publisher-workspace-image-check "$image_id" "$installed_sha" ||
+      abort 'exact installed workspace image required'
+    docker_local publisher-workspace-image-check "$setup_image" "$source_sha" ||
+      abort 'exact reviewed setup tooling image required'
+    (
+      temp=$(mktemp "$state/.publisher-setup-intake.XXXXXXXX")
+      stamp=$(mktemp "$state/.publisher-setup-stamp.XXXXXXXX")
+      setup_stamp=$(mktemp "$state/.publisher-setup-authority.XXXXXXXX")
+      trap 'rm -f -- "$temp" "$stamp" "$setup_stamp"' EXIT
+      docker_local publisher-setup-intake "$setup_image" "$image_id" "$installed_sha" "$source_sha" "$cluster_id" <&7 7<&- > "$temp"
+      [[ -s "$temp" && "$(stat -c %s "$temp")" -le 32768 &&
+         "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'pending setup intake or target identity changed'
+      require_clean
+      binding=$(sha256sum -- "$temp")
+      printf '%s %s %s %s %s\n' "$installed_sha" "$source_sha" "$cluster_id" "$image_id" "${binding%% *}" > "$stamp"
+      cp -- "$stamp" "$setup_stamp"
+      chmod 0444 "$temp" "$stamp" "$setup_stamp"
+      # Record the independent setup provenance first. A partial transaction
+      # must not fall through to the legacy mutable-workspace recovery path.
+      ln -T -- "$setup_stamp" "$state/local-inventory-setup-intake.verified" || abort 'setup provenance already exists'
+      sync -f "$state"
+      ln -T -- "$temp" "$admission" || abort 'publisher setup intake already exists'
+      ln -T -- "$stamp" "$state/local-inventory-enrollment-staged" || abort 'preserve incomplete setup intake'
+    )
+    printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_SETUP_INTAKE_STAGED=PASS; no checker decision, enrollment, or publication.'
+    ;;
+
   inventory-publisher-stage)
     [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'portable native installer required for publisher staging'
@@ -1664,7 +1793,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
       abort 'independent recovery receipt required'
     admission="$state/local-inventory-enrollment-admission.json"
-    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending"; do
+    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending" "$state/local-inventory-setup-intake.verified"; do
       [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
     done
     verify_native_ready >&2
@@ -1693,6 +1822,15 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     )
     printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_INTAKE_STAGED=PASS; no enrollment or publication performed.'
     ;;
+  inventory-publisher-requalify-recovery)
+    [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'exact portable native installer required'
+    verify_recovery_terminal() {
+      [[ -t 0 && -t 1 && -t 2 && "$(id -u)" = 1000 ]] || abort 'private custodian terminal required'
+    }
+    requalify_local_install_recovery
+    ;;
+
   inventory-publisher-recovery)
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery

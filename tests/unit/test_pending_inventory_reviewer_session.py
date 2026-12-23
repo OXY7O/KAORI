@@ -6,6 +6,7 @@ import pytest
 from flask import Flask, session
 from flask_wtf.csrf import generate_csrf
 
+from app.access.authentication.action_proof import ActionProofDenied, InventoryDecisionProofBinding
 from app.access.authentication.session_lifecycle import SessionPolicy
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 
@@ -27,12 +28,15 @@ def protected(monkeypatch):
                             auth_session_activity_at=NOW - timedelta(minutes=1))
     load = Mock(return_value=owner)
     approve = Mock(return_value={'publication_authorized': False})
+    expiry = NOW + timedelta(minutes=1)
+    observe = Mock(return_value=(InventoryDecisionProofBinding(CHECKER, 7, 'a' * 64), expiry))
     monkeypatch.setattr(verifier, '_load_checker', load)
     monkeypatch.setattr(verifier, 'read_session_policy', SessionPolicy)
     monkeypatch.setattr(verifier, '_now', lambda: NOW)
     monkeypatch.setattr(module, 'commit_inventory_approval_with_proof', approve)
-    app = verifier.create_authenticated_pending_reviewer_app(
+    app = verifier.create_login_enabled_pending_reviewer_app(
         database_app=Flask('fixture-owner'), pending=pending, session_key=b'p' * 32,
+        observe_binding=observe,
     )
 
     @app.get('/test-issue')
@@ -43,7 +47,8 @@ def protected(monkeypatch):
         session['auth_source'] = 'database'
         return {'csrf': generate_csrf()}
 
-    return SimpleNamespace(app=app, load=load, approve=approve, owner=owner)
+    return SimpleNamespace(app=app, load=load, approve=approve, owner=owner, observe=observe, expiry=expiry,
+                           pending=pending)
 
 
 def test_protected_session_and_csrf_reach_pending_approval(protected):
@@ -56,6 +61,7 @@ def test_protected_session_and_csrf_reach_pending_approval(protected):
                          headers={'Origin': ORIGIN, 'X-CSRF-Token': issue.json['csrf']}, data={'proof': 'z' * 43})
     assert result.status_code == 200
     assert result.json['publication_authorized'] is False
+    assert client.get_cookie(COOKIE, domain='reviewer.localhost') is None
     protected.approve.assert_called_once()
     assert protected.approve.call_args.kwargs['session_generation'] == 7
 
@@ -87,3 +93,74 @@ def test_protected_verifier_denies_before_deciding(protected, case):
     protected.approve.assert_not_called()
     if case in ('different-custody', 'wrong-csrf'):
         protected.load.assert_not_called()
+
+
+def test_protected_session_projects_only_current_reviewer_snapshot(protected):
+    client = protected.app.test_client()
+    response = client.get('/inventory-review/session', base_url=ORIGIN)
+    assert response.json['authenticated'] is False and 'snapshot' not in response.json
+    protected.observe.assert_not_called()
+    client.get('/test-issue', base_url=ORIGIN)
+    response = client.get('/inventory-review/session', base_url=ORIGIN)
+    assert response.status_code == 200
+    assert response.json['authenticated'] is True and response.json['review_state'] == 'current'
+    assert response.json['snapshot'] == {
+        'connection_id': 2, 'request_event_id': 19, 'request_fingerprint': 'b' * 64,
+        'pod_cidr': '10.0.0.0/16', 'service_cidr': '10.1.0.0/16',
+        'expires_at': protected.expiry.isoformat(),
+    }
+    protected.observe.assert_called_once_with(
+        checker_id=CHECKER, session_generation=7, request_event_id=19, expected_request='b' * 64,
+    )
+    assert 'proof' not in response.json
+    protected.approve.assert_not_called()
+
+
+@pytest.mark.parametrize('case', ['revoked', 'refused', 'unavailable', 'wrong-actor', 'wrong-generation', 'expired'])
+def test_protected_session_never_projects_unverified_snapshot(protected, case):
+    client = protected.app.test_client()
+    client.get('/test-issue', base_url=ORIGIN)
+    if case == 'revoked':
+        protected.owner.auth_session_version = 8
+    elif case == 'refused':
+        protected.observe.side_effect = ActionProofDenied('fixture refusal')
+    elif case == 'unavailable':
+        protected.observe.side_effect = OSError('fixture transport failure')
+    else:
+        protected.observe.return_value = (
+            InventoryDecisionProofBinding(12 if case == 'wrong-actor' else CHECKER,
+                                          8 if case == 'wrong-generation' else 7, 'a' * 64),
+            NOW if case == 'expired' else protected.expiry,
+        )
+    response = client.get('/inventory-review/session', base_url=ORIGIN)
+    assert response.status_code == 200 and 'snapshot' not in response.json
+    if case == 'revoked':
+        assert response.json['authenticated'] is False
+        protected.observe.assert_not_called()
+    else:
+        assert response.json['review_state'] == ('unavailable' if case == 'unavailable' else 'not_current')
+    protected.approve.assert_not_called()
+
+
+def test_protected_cookie_cannot_follow_the_editor_into_another_request(protected):
+    from dataclasses import replace
+
+    from scripts.devcontainer import inventory_editor_reviewer_session as verifier
+
+    original = protected.app.test_client()
+    original.get('/test-issue', base_url=ORIGIN)
+    old_cookie = original.get_cookie(COOKIE, domain='reviewer.localhost')
+    assert old_cookie is not None
+    assert original.get('/inventory-review/session', base_url=ORIGIN).json['authenticated'] is True
+    protected.observe.reset_mock()
+    replacement = verifier.create_login_enabled_pending_reviewer_app(
+        database_app=Flask('fixture-owner'), pending=replace(
+            protected.pending, request_event_id=20, request_fingerprint='c' * 64,
+        ), session_key=b'p' * 32, observe_binding=protected.observe,
+    )
+    client = replacement.test_client()
+    client.set_cookie(COOKIE, old_cookie.value, domain='reviewer.localhost')
+    state = client.get('/inventory-review/session', base_url=ORIGIN).json
+    assert state['authenticated'] is False and 'snapshot' not in state
+    protected.observe.assert_not_called()
+    protected.approve.assert_not_called()

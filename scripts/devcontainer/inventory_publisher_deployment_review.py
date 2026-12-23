@@ -55,7 +55,8 @@ def review_decision(candidate: dict, *, target: str, confirm, sign, clock) -> di
         expiry = datetime.fromisoformat(candidate['review_expires_at'])
         if (
             set(candidate) != expected
-            or candidate['schema'] != 'kaori.inventory.publisher.local_candidate.v1'
+            or candidate['schema'] not in ('kaori.inventory.publisher.local_candidate.v1',
+                                           'kaori.inventory.publisher.local_setup_candidate.v1')
             or candidate['target'] != target
             or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', target) is None
             or re.fullmatch(r'[a-f0-9]{40}', candidate['source_sha']) is None
@@ -90,10 +91,12 @@ def review_decision(candidate: dict, *, target: str, confirm, sign, clock) -> di
             raise ValueError()
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise ValueError('Not a current candidate for this local deployment.') from None
+    setup_only = candidate['schema'] == 'kaori.inventory.publisher.local_setup_candidate.v1'
     digest = sha256(raw).hexdigest()
     summary = '\n'.join(
         (
             'Publisher registration only. This does not publish inventory or run Kubespray.',
+            *(['Initial setup from a PENDING request; this is not an inventory approval.'] if setup_only else []),
             f'Target: {target}; OpenBao provider: {provider}; connection: {connection}; review: {candidate["inventory_review_event"]}',
             f'OpenBao cluster: {cluster}',
             f'Inventory fingerprint: {plan["inventory_fingerprint"]}',
@@ -110,7 +113,7 @@ def review_decision(candidate: dict, *, target: str, confirm, sign, clock) -> di
         raise ValueError('Review expired before deployment approval.')
     decision = {
         'schema': 'kaori.inventory.publisher.local_decision.v1',
-        'action': 'enroll_inventory_publisher',
+        'action': 'enroll_inventory_publisher_setup' if setup_only else 'enroll_inventory_publisher',
         'candidate_sha256': digest,
         'issued_at': issued.isoformat(),
         'expires_at': min(expiry, issued + timedelta(minutes=5)).isoformat(),
@@ -180,7 +183,9 @@ def main() -> None:
             decision=decision,
         )
         result = subprocess.run(
-            [sys.executable, str(_ROOT / '.devcontainer/initialize-portable.py'), '--stage-inventory-publisher'],
+            [sys.executable, str(_ROOT / '.devcontainer/initialize-portable.py'),
+             '--stage-inventory-publisher-setup' if candidate['schema'] == 'kaori.inventory.publisher.local_setup_candidate.v1'
+             else '--stage-inventory-publisher'],
             input=_canonical(packet),
             cwd=_ROOT,
             check=False,

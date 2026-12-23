@@ -97,3 +97,75 @@ def test_unstageable_source_is_reported_before_asking_for_inventory_review(monke
     assert handoff.local_handoff(2, review=review) == 44
     assert len(calls) == 1
     assert 'PUBLISHER_HANDOFF=BLOCKED_PUBLISHER_STAGE_SOURCE' in capsys.readouterr().err
+
+
+def test_pending_material_command_is_only_protected_one_shot(tmp_path):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    target = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    volume = 'kaori-dev-native-portable-state-v1'
+    image, installed_image = 'sha256:'+'b'*64, 'sha256:'+'c'*64
+    cluster = '12345678-1234-4234-8234-123456789abc'
+    key = tmp_path / 'publisher.pem'
+    args = handoff.pending_material_command(
+        target=target, volume=volume, tool_image=image, installed_image=installed_image,
+        installed='d'*40, tooling='e'*40, cluster=cluster, db_version=4, connection=2, key=key,
+    )
+    assert args[:3] == ['run', '--rm', '-i']
+    assert args[args.index('--network')+1] == f'{target}_default'
+    assert args[args.index('--user')+1] == '0:0'
+    assert '--read-only' in args and '--pull' in args and '--privileged' not in args and '-p' not in args
+    mounts = [args[index+1] for index, value in enumerate(args) if value == '--mount']
+    assert len(mounts) == 4
+    assert any(f'target=/kaori-publisher-target/{target},' in item and f'volume-subpath={target}' in item for item in mounts)
+    assert sum('type=bind' in item for item in mounts) == 1
+    assert f'source={key}' in mounts[-1] and mounts[-1].endswith(',readonly')
+    assert not any('docker.sock' in item or '/workspace/kaori' in item for item in mounts)
+    assert '--stage-editor-pending' in args and '--expected-connection' in args
+    assert image in args and installed_image in args
+    with pytest.raises(ValueError):
+        handoff.pending_material_command(target=target, volume='foreign', tool_image=image,
+                                         installed_image=installed_image, installed='d'*40, tooling='e'*40,
+                                         cluster=cluster, db_version=4, connection=2, key=key)
+
+
+def test_initial_setup_observation_has_no_mutable_editor_or_private_signer_mount():
+    from scripts.devcontainer.inventory_publisher_handoff import setup_observation_command
+
+    target = 'kaori-dev-fresh-vscode-' + 'a'*16
+    image = 'sha256:'+'b'*64
+    args = setup_observation_command(
+        target=target, volume='kaori-dev-native-portable-state-v1', tool_image=image,
+        installed_image='sha256:'+'c'*64, installed='d'*40, cluster='12345678-1234-4234-8234-123456789abc',
+        db_version=4, preview_connection=2,
+    )
+    assert '--setup-only' in args and '--preview-connection' in args
+    assert args[args.index('--user')+1] == '1000:1000'
+    mounts = [args[i+1] for i, value in enumerate(args) if value == '--mount']
+    assert len(mounts)==4 and all('type=volume' in mount and 'readonly' in mount for mount in mounts)
+    assert not any('docker.sock' in mount or '/workspace/kaori' in mount or 'flask-signing' in mount for mount in mounts)
+    assert all('root.key' not in mount and 'publisher.pem' not in mount for mount in mounts)
+
+
+@pytest.mark.parametrize('name', ['_RECEIPT', '_SETUP_METADATA', '_PENDING_METADATA'])
+def test_embedded_publisher_metadata_is_executable_python(name):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    # The real Docker invocation uses python -c on the resulting string, not the
+    # containing module; importing that module alone cannot detect bad escapes.
+    compile(getattr(handoff, name), name, 'exec')
+
+
+def test_recovery_handoff_uses_same_restricted_installer_and_explicit_reconcile(tmp_path):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    args = handoff.pending_material_command(
+        target='kaori-dev-fresh-vscode-' + 'a' * 16, volume='kaori-dev-native-portable-state-v1',
+        tool_image='sha256:' + 'b' * 64, installed_image='sha256:' + 'c' * 64,
+        installed='d' * 40, tooling='e' * 40, cluster='12345678-1234-4234-8234-123456789abc',
+        db_version=4, connection=2, key=tmp_path / 'publisher.pem', reconcile=True,
+    )
+    assert '--stage-editor-pending' in args and '--reconcile-expired' in args
+    assert '--prepare-authentication-budget' in args
+    assert '--read-only' in args and '--privileged' not in args
+    assert not any('docker.sock' in item for item in args)

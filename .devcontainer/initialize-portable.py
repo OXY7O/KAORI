@@ -211,12 +211,50 @@ def prepare_native_transition_image(context: str, sha: str) -> str:
     return observed.group(1)
 
 
+
+def prepare_publisher_tooling_image(context: str, sha: str) -> str:
+    """Build the existing source-bearing publisher target from exact committed bytes."""
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact publisher tooling source required')
+    tag = 'kaori-dev-publisher-tooling:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True)
+    if existing.returncode:
+        with tempfile.TemporaryFile() as archive:
+            exported = subprocess.run(['git', 'archive', sha], cwd=ROOT, stdout=archive, check=False)
+            require(exported.returncode == 0, 'exact publisher Git source unavailable')
+            archive.seek(0)
+            built = docker(context, [
+                'build', '--target', 'development-inventory-publisher',
+                '--label', 'org.opencontainers.image.revision=' + sha, '--tag', tag, '-',
+            ], stdin=archive)
+            require(built.returncode == 0, 'source-bearing publisher tooling build failed')
+        existing = docker(context, check, capture_output=True, text=True)
+    require(existing.returncode == 0, 'publisher tooling image unavailable')
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(observed is not None and observed.group(2) == sha, 'publisher tooling revision differs')
+    assert observed is not None
+    image = observed.group(1)
+    # The ordinary editor image has no installed modules. Refuse that image
+    # before opening a private recovery/checker or any protected state mount.
+    smoke = docker(context, [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'python',
+        '--workdir', '/workspace/kaori', image, '-B', '-c',
+        'from importlib.util import find_spec; '
+        'assert all(find_spec(name) is not None for name in ('
+        '"scripts.openbao_native_recovery","scripts.devcontainer.inventory_publisher_activation",'
+        '"scripts.devcontainer.inventory_editor_launch","app"))',
+    ])
+    require(smoke.returncode == 0, 'publisher tooling modules missing from isolated image')
+    return image
+
+
 def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -224,7 +262,7 @@ def operator_args(
         ), 'invalid portable issuer connection',
     )
     require(
-        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'apply-native-transition'}) == (workspace_image is not None)
+        ((action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'publisher-setup-stage', 'apply-native-transition', 'publisher-failed-launch-reconcile'}) == (workspace_image is not None) or action == 'publisher-activate')
         and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
         'exact publisher workspace image required',
     )
@@ -238,7 +276,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -247,9 +285,9 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'prepare-transition-checkpoint', 'apply-native-transition'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
-    elif action in {'publisher-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
+    elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
         args.append('--interactive')
     selector = connection or workspace_image
     return [*args, image, project, identity, action, *([selector] if selector else []), *(observation_fingerprints or ())]
@@ -587,6 +625,29 @@ if __name__ == '__main__':
             raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
         if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
             raise SystemExit(publish_approved_issuer(sys.argv[2]))
+        if sys.argv[1:] == ['--requalify-native-recovery']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'run native recovery requalification in a separate private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-requalify-recovery')
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--stage-inventory-publisher-setup']:
+            payload = sys.stdin.buffer.read(8193)
+            require(0 < len(payload) <= 8192 and payload.isascii(), 'bounded signed pending setup intake required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tooling = prepare_publisher_tooling_image(context, sha)
+            image = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, image, 'publisher-setup-stage', workspace_image=tooling)
+            raise SystemExit(docker(context, args, input=payload).returncode)
         if sys.argv[1:] in (['--stage-inventory-publisher'], ['--recover-inventory-publisher']):
             recovery = sys.argv[1] == '--recover-inventory-publisher'
             if recovery:
@@ -638,6 +699,37 @@ if __name__ == '__main__':
                       'publisher-web-repair-review' if repair_review else 'publisher-web-resume')
             args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
             raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--reconcile-failed-inventory-launch']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'private failed inventory launch recovery terminal required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tool_image = prepare_publisher_tooling_image(context, sha)
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-failed-launch-reconcile',
+                                 workspace_image=tool_image)
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--review-pending-inventory']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'private pending inventory checker terminal required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tool_image = prepare_publisher_tooling_image(context, sha)
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
+            sys.path.insert(0, str(ROOT))
+            from scripts.devcontainer.inventory_editor_browser_bridge import run_private_exclusive_checker
+
+            raise SystemExit(run_private_exclusive_checker(
+                context=context, project='kaori-dev-fresh-vscode-' + identity[:16], image=tool_image,
+                operator_command=['docker', '--context', context, *args],
+            ))
         if sys.argv[1:] in (['--plan-inventory-publisher-activation'], ['--activate-inventory-publisher']):
             apply = sys.argv[1] == '--activate-inventory-publisher'
             require(not apply or all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
@@ -665,6 +757,11 @@ if __name__ == '__main__':
             args = operator_args(socket_source, identity, operator, 'publisher-authentication-overlap-observe',
                                  observation_fingerprints=fingerprints)
             raise SystemExit(docker(context, args, input=payload).returncode)
+        if sys.argv[1:] == ['--prepare-publisher-tooling-image']:
+            context, _, _, sha = preflight()
+            candidate = prepare_publisher_tooling_image(context, sha)
+            print('PUBLISHER_TOOLING_IMAGE=' + candidate)
+            raise SystemExit(0)
         if sys.argv[1:] == ['--prepare-native-transition-image']:
             context, _, _, sha = preflight()
             existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',

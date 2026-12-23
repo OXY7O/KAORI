@@ -76,3 +76,58 @@ def test_portable_recovery_stays_interactive_and_uses_existing_scoped_runner():
     assert ('APP_BUILD_SHA=$admission_source' in section and 'admission_source="$installed_sha"' in section)
     assert section.index('qualified portable publisher intake receipt') < section.index("confirm 'Enroll")
     assert 'readonly' in section and 'recover-inventory-publisher' in section
+
+
+def test_setup_stages_only_through_immutable_installer_and_keeps_provenance():
+    import runpy
+
+    host = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+    image = 'sha256:'+'b'*64
+    args = host['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha',
+                                 'publisher-setup-stage', workspace_image=image)
+    assert args[args.index('--network')+1] == 'none'
+    assert '--interactive' in args and '--tty' not in args
+    assert args[-2:] == ['publisher-setup-stage', image]
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  inventory-publisher-setup-stage)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'publisher-setup-intake' in action
+    assert 'exec -T -u vscode workspace' not in action
+    assert action.index('ln -T -- "$setup_stamp"') < action.index('ln -T -- "$temp"')
+    assert 'local-inventory-setup-intake.verified' in action
+    recovery = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    assert 'cmp -s "$setup_origin" "$state/local-inventory-enrollment-staged"' in recovery
+    assert 'publisher_admitted_workspace_image="$image_id"' in recovery
+
+
+@pytest.mark.parametrize('query,accepted', [
+    ('', True),
+    ('?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt', True),
+    ('?sslmode=disable', False),
+    ('?sslrootcert=/untrusted/ca.crt', False),
+    ('?connect_timeout=30', False),
+])
+def test_setup_observer_enforces_pinned_tls_for_native_runtime_material(monkeypatch, query, accepted):
+    import os
+    from types import SimpleNamespace
+
+    from app.security import protected_startup_material
+    from app.security.runtime_connection_contract import DATABASE_SCHEMA
+    from scripts.devcontainer.inventory_enrollment_intake import create_setup_observation_app
+
+    monkeypatch.setenv('APP_ENV', 'development')
+    for key in ('DATABASE_URL', 'SECRET_KEY', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(os, 'statvfs', lambda _: SimpleNamespace(f_flag=os.ST_RDONLY))
+    monkeypatch.setattr(protected_startup_material, 'read_protected_material', lambda *a, **k: {
+        'schema': DATABASE_SCHEMA,
+        'DATABASE_URL': 'postgresql://kaori_runtime:fixture-only@db:5432/kaori' + query,
+    })
+    if not accepted:
+        with pytest.raises(ValueError, match='Exact local database observation transport required'):
+            create_setup_observation_app(1)
+        return
+    app = create_setup_observation_app(1)
+    url = app.config['SQLALCHEMY_DATABASE_URI']
+    assert dict(url.query) == {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
+    assert app.config['SQLALCHEMY_ENGINE_OPTIONS']['connect_args']['options'] == '-c default_transaction_read_only=on'

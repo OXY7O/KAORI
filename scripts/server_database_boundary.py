@@ -396,7 +396,43 @@ _INVENTORY_REVIEWER_UPDATE = {
 }
 
 
-def provision_editor_inventory_reviewer(cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int) -> bytes:
+def _require_native_pending_bootstrap(cursor) -> None:
+    """The existing local bootstrap administrator alone may create login roles.
+
+    The migrator remains NOCREATEROLE. It owns all views/functions and data
+    grants; no existing role is elevated or given an additional membership.
+    """
+    if cursor.connection.autocommit:
+        fail('Pending roles require the bundled native bootstrap transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND current_user = 'postgres' AND session_user = 'postgres'
+           AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper)
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database() AND r.rolname = 'kaori_migrator'
+                 AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                          OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner
+               WHERE n.nspname = 'public' AND r.rolname = 'kaori_migrator'
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_roles r WHERE r.rolname = 'kaori_runtime'
+                 AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                          OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+                 AND NOT pg_has_role(r.oid, 'kaori_migrator', 'MEMBER')
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Pending roles require the exact bundled native bootstrap administrator.')
+
+
+def provision_editor_inventory_reviewer(
+    cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int,
+    _native_bootstrap: bool = False,
+) -> bytes:
     """Issue one protected reviewer identity and its locks in an owner transaction.
 
     This is a source-only installer primitive. The caller must hold the independent
@@ -417,15 +453,18 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
         or cursor.connection.autocommit
     ):
         fail('Reviewer provisioning requires the protected installer transaction.')
-    cursor.execute("""
-        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
-           AND EXISTS (
-               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
-               WHERE d.datname = current_database() AND r.rolname = current_user
-           )
-    """)
-    if cursor.fetchone() != (True,):
-        fail('Reviewer provisioning requires the exact bundled database owner.')
+    if _native_bootstrap:
+        _require_native_pending_bootstrap(cursor)
+    else:
+        cursor.execute("""
+            SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+               AND EXISTS (
+                   SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                   WHERE d.datname = current_database() AND r.rolname = current_user
+               )
+        """)
+        if cursor.fetchone() != (True,):
+            fail('Reviewer provisioning requires the exact bundled database owner.')
     cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249525657,))
     cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (REVIEWER_ROLE,))
     if cursor.fetchone() is not None:
@@ -436,6 +475,8 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
     cursor.execute(sql.SQL(
         'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
     ).format(role), (scram_password_verifier(password),))
+    if _native_bootstrap:
+        cursor.execute('SET LOCAL ROLE kaori_migrator')
     cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
     cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
     for table in _INVENTORY_REVIEWER_READ:
@@ -461,6 +502,8 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
         ))
     install_reviewer_lock_boundary(cursor, connection_id=connection_id)
     install_reviewer_context_locks(cursor, connection_id=connection_id, maker_id=maker_id, checker_id=checker_id)
+    if _native_bootstrap:
+        cursor.execute('RESET ROLE')
     uri = URL.create('postgresql', username=REVIEWER_ROLE, password=password, host='db', port=5432, database='kaori',
                      query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
     return json.dumps({'version': database_version, 'material': {
@@ -623,7 +666,9 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
     cursor.execute(sql.SQL('GRANT EXECUTE ON FUNCTION {}() TO {}').format(lock, role))
 
 
-def provision_pending_authentication_database(cursor, *, checker_id: int, database_version: int) -> bytes:
+def provision_pending_authentication_database(
+    cursor, *, checker_id: int, database_version: int, _native_bootstrap: bool = False,
+) -> bytes:
     """Prepare the standalone checker-scoped Authentication login and envelope.
 
     The protected installer owns custody and transaction commit; the returned
@@ -637,15 +682,18 @@ def provision_pending_authentication_database(cursor, *, checker_id: int, databa
         or cursor.connection.autocommit
     ):
         fail('Pending Authentication provisioning requires the protected installer transaction.')
-    cursor.execute("""
-        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
-           AND EXISTS (
-               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
-               WHERE d.datname = current_database() AND r.rolname = current_user
-           )
-    """)
-    if cursor.fetchone() != (True,):
-        fail('Pending Authentication provisioning requires the bundled database owner.')
+    if _native_bootstrap:
+        _require_native_pending_bootstrap(cursor)
+    else:
+        cursor.execute("""
+            SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+               AND EXISTS (
+                   SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                   WHERE d.datname = current_database() AND r.rolname = current_user
+               )
+        """)
+        if cursor.fetchone() != (True,):
+            fail('Pending Authentication provisioning requires the bundled database owner.')
     cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249415554,))
     cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (_PENDING_AUTH_ROLE,))
     if cursor.fetchone() is not None:
@@ -655,8 +703,12 @@ def provision_pending_authentication_database(cursor, *, checker_id: int, databa
     cursor.execute(sql.SQL(
         'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
     ).format(role), (scram_password_verifier(password),))
+    if _native_bootstrap:
+        cursor.execute('SET LOCAL ROLE kaori_migrator')
     install_pending_authentication_checker_views(cursor, checker_id=checker_id)
     cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    if _native_bootstrap:
+        cursor.execute('RESET ROLE')
     cursor.execute(sql.SQL('ALTER ROLE {} IN DATABASE kaori SET search_path TO pg_catalog, {}, pg_temp').format(
         role, sql.Identifier(_PENDING_AUTH_SCHEMA),
     ))
@@ -668,6 +720,33 @@ def provision_pending_authentication_database(cursor, *, checker_id: int, databa
         'schema': 'kaori.inventory.editor_authentication_database.v1',
         'DATABASE_URL': uri.render_as_string(hide_password=False),
     }}, sort_keys=True).encode('ascii')
+
+
+def provision_native_pending_inventory_roles(
+    cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int,
+) -> dict[str, bytes]:
+    """Provision the three independent logins in the same protected transaction.
+
+    The caller retains rollback and protected material custody. It must not
+    commit any partial role set or use this operation from a web/worker route.
+    """
+    if (
+        any(type(value) is not int or not 0 < value < 2**31
+            for value in (database_version, maker_id, checker_id))
+        or type(connection_id) is not int or not 0 < connection_id < 2**63
+        or maker_id == checker_id
+    ):
+        fail('Native pending roles require exact independent actors and database version.')
+    _require_native_pending_bootstrap(cursor)
+    receiver = provision_editor_inventory_receiver(cursor, database_version=database_version)
+    reviewer = provision_editor_inventory_reviewer(
+        cursor, database_version=database_version, connection_id=connection_id,
+        maker_id=maker_id, checker_id=checker_id, _native_bootstrap=True,
+    )
+    authentication = provision_pending_authentication_database(
+        cursor, database_version=database_version, checker_id=checker_id, _native_bootstrap=True,
+    )
+    return {'receiver_db': receiver, 'reviewer_db': reviewer, 'authentication_db': authentication}
 
 
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:

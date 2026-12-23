@@ -7,7 +7,7 @@ import re
 import socket
 import subprocess
 from collections.abc import Callable
-from time import monotonic
+from time import monotonic, sleep, time
 
 from scripts.devcontainer.inventory_editor_browser_pipe import REVIEW_PORT, copy_tls
 
@@ -20,7 +20,9 @@ _AUTH_MOUNTS = {
 }
 
 
-def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str, pending_authentication: bool = False) -> str:
+def qualify_reviewer_endpoint(
+    metadata: object, *, project: str, image: str, pending_authentication: bool = False, exclusive: bool = False,
+) -> str:
     """Identify only the separately launched, immutable reviewer container."""
     if not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise ValueError('Unqualified reviewer bridge deployment.')
@@ -30,10 +32,11 @@ def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str, pen
     config, state, runtime = (record.get(name) for name in ('Config', 'State', 'HostConfig'))
     if not all(type(part) is dict for part in (config, state, runtime)):
         raise ValueError('Unqualified reviewer container inspection.')
-    if type(pending_authentication) is not bool:
+    if type(pending_authentication) is not bool or type(exclusive) is not bool or (exclusive and not pending_authentication):
         raise ValueError('Unqualified reviewer bridge target.')
     service, uid, role = (
-        ('editor-inventory-pending-authentication', '1203:1203', 'pending-authentication')
+        ('editor-inventory-pending-authentication', '1203:1203',
+         'pending-authentication-exclusive' if exclusive else 'pending-authentication')
         if pending_authentication else (_SERVICE, '1202:1202', 'reviewer')
     )
     labels = config.get('Labels')
@@ -44,7 +47,7 @@ def qualify_reviewer_endpoint(metadata: object, *, project: str, image: str, pen
         or labels.get('com.docker.compose.service') != service
         or type(cid) is not str or re.fullmatch(r'[a-f0-9]{64}', cid) is None
         or record.get('Image') != image
-        or state.get('Running') is not True
+        or state.get('Running') is not True or state.get('Paused', False) is not False
         or config.get('User') != uid
         or config.get('Entrypoint')
         != ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', role]
@@ -86,6 +89,7 @@ def bridge_reviewer(
     image: str,
     stop_requested: Callable[[], bool],
     pending_authentication: bool = False,
+    exclusive: bool = False,
 ) -> None:
     """Serve a short private window; use an exact container ID and no Docker-published port."""
     if (
@@ -102,12 +106,51 @@ def bridge_reviewer(
         )
         qualified = qualify_reviewer_endpoint(
             json.loads(observation.stdout), project=project, image=image,
-            pending_authentication=pending_authentication,
+            pending_authentication=pending_authentication, exclusive=exclusive,
         )
         if qualified != container_id:
             raise ValueError('Reviewer container changed.')
 
     verify()
+    guard = None
+    if exclusive:
+        from scripts.devcontainer.inventory_editor_overlap_observation import qualify_exclusive_editor_guard
+
+        # Read only the installer-owned public observation in the exact
+        # independent service. No credentials or mutable editor files are used.
+        read_proof = (
+            "import sys; from pathlib import Path; from app.security.authority_files import read_authority_file; "
+            "raw=read_authority_file(Path('/run/kaori/inventory-authentication/startup'), "
+            "'exclusive-observation.json', max_bytes=4096); assert raw; sys.stdout.buffer.write(raw)"
+        )
+        raw = subprocess.check_output(
+            [*docker, 'exec', '--user', '1203:1203', container_id, 'python', '-B', '-c', read_proof], timeout=5,
+        )
+        if not 0 < len(raw) <= 4096:
+            raise ValueError('Exclusive editor observation unavailable.')
+        proof = json.loads(raw)
+
+        def guard():
+            try:
+                ids = subprocess.check_output([*docker, 'ps', '--no-trunc', '-q'], text=True, timeout=4).splitlines()
+                if not 0 < len(ids) <= 64 or any(re.fullmatch(r'[a-f0-9]{64}', item) is None for item in ids):
+                    raise ValueError('Unqualified Docker observation.')
+                records = json.loads(subprocess.check_output(
+                    [*docker, 'inspect', '--type', 'container', *ids], timeout=4,
+                ))
+                if sorted(row.get('Id') for row in records) != sorted(ids):
+                    raise ValueError('Docker observation changed.')
+                qualify_exclusive_editor_guard(observation=proof, records=records, project=project, now=int(time()))
+                service = [row for row in records if row.get('Id') == container_id]
+                if qualify_reviewer_endpoint(service, project=project, image=image, pending_authentication=True,
+                                              exclusive=True) != container_id:
+                    raise ValueError('Exclusive Authentication service changed.')
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                # A guard failure terminates this whole bridge, not only one
+                # client connection. No fallback to the immutable endpoint.
+                raise RuntimeError('Exclusive Authentication browser window closed.') from exc
+
+        guard()
     uid = '1203:1203' if pending_authentication else '1202:1202'
     deadline = monotonic() + 300
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as browser:
@@ -115,12 +158,16 @@ def bridge_reviewer(
         browser.listen(3)
         browser.settimeout(0.5)
         while not stop_requested() and monotonic() < deadline:
+            if guard is not None:
+                guard()
             try:
                 incoming, _ = browser.accept()
             except TimeoutError:
                 continue
             with incoming:
                 verify()
+                if guard is not None:
+                    guard()
                 with subprocess.Popen(
                     [*docker, 'exec', '-i', '--user', uid, container_id, 'python', '-B', '-m',
                      'scripts.devcontainer.inventory_editor_browser_pipe',
@@ -132,7 +179,7 @@ def bridge_reviewer(
                         copy_tls(
                             pipe.stdout.fileno(), pipe.stdin.fileno(), incoming,
                             lifetime=max(0.0, min(25, deadline - monotonic())),
-                            close_local_input=pipe.stdin.close,
+                            close_local_input=pipe.stdin.close, guard=guard,
                         )
                     except (OSError, ValueError):
                         pass
@@ -140,6 +187,48 @@ def bridge_reviewer(
                         if pipe.poll() is None:
                             pipe.kill()
 
+
+
+
+def run_private_exclusive_checker(*, context: str, project: str, image: str, operator_command: list[str]) -> int:
+    """Keep the host loopback browser entrypoint coupled to the protected operator."""
+    if (re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', context) is None
+            or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
+            or re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None):
+        raise ValueError('Exact protected checker identity required.')
+    docker = ['docker', '--context', context]
+    selector = ['--filter', f'label=com.docker.compose.project={project}',
+                '--filter', 'label=com.docker.compose.service=editor-inventory-pending-authentication']
+
+    def list_ids(*, all_containers: bool) -> list[str]:
+        return subprocess.check_output(
+            [*docker, 'ps', *(['--all'] if all_containers else []), '--no-trunc', '-q', *selector],
+            text=True, timeout=5,
+        ).splitlines()
+
+    if list_ids(all_containers=True):
+        raise ValueError('Existing protected Authentication service requires reconciliation.')
+    with subprocess.Popen(operator_command) as operator:
+        # The protected operator independently bounds the actual paused window.
+        # Do not kill the Docker client or unpause on a bridge error: its
+        # controller must first stop the exact checker processes.
+        while operator.poll() is None:
+            ids = list_ids(all_containers=False)
+            if len(ids) > 1:
+                raise ValueError('Ambiguous protected Authentication service.')
+            if ids:
+                if re.fullmatch(r'[a-f0-9]{64}', ids[0]) is None:
+                    raise ValueError('Unqualified protected Authentication identity.')
+                print('Protected checker: https://reviewer.localhost:5444', flush=True)
+                try:
+                    bridge_reviewer(context=context, container_id=ids[0], project=project, image=image,
+                                    pending_authentication=True, exclusive=True,
+                                    stop_requested=lambda: operator.poll() is not None)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    print('Protected browser window closed; wait for installer reconciliation.', flush=True)
+                break
+            sleep(0.5)
+        return operator.wait()
 
 
 def main() -> None:
@@ -151,15 +240,16 @@ def main() -> None:
     parser.add_argument('--container', required=True)
     parser.add_argument('--project', required=True)
     parser.add_argument('--image', required=True)
+    parser.add_argument('--exclusive-editor', action='store_true')
     args = parser.parse_args()
     try:
         bridge_reviewer(
             context=args.context, container_id=args.container, project=args.project, image=args.image,
-            stop_requested=lambda: False, pending_authentication=True,
+            stop_requested=lambda: False, pending_authentication=True, exclusive=args.exclusive_editor,
         )
     except KeyboardInterrupt:
         return
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         raise SystemExit('Protected Authentication bridge refused; no fallback was used.') from None
 
 

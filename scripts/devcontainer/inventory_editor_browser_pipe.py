@@ -19,6 +19,7 @@ def copy_tls(
     *,
     lifetime: float = 25,
     close_local_input: Callable[[], None] | None = None,
+    guard: Callable[[], None] | None = None,
 ) -> None:
     """Nonblocking, bounded duplex copy with half-close; never parse or terminate TLS."""
     fd = upstream.fileno()
@@ -32,6 +33,8 @@ def copy_tls(
         for n in original:
             os.set_blocking(n, False)
         while response_open or to_local or (close_local_input is not None and (request_open or to_upstream)):
+            if guard is not None:
+                guard()
             if close_local_input is not None and not response_open and not to_local and local_write in original:
                 os.set_blocking(local_write, original.pop(local_write))
                 close_local_input()
@@ -45,7 +48,9 @@ def copy_tls(
                 [fd] if response_open and len(to_local) < 32768 else []
             )
             writers = ([fd] if to_upstream else []) + ([local_write] if to_local else [])
-            readable, writeable, _ = select.select(readers, writers, [], remaining)
+            readable, writeable, _ = select.select(readers, writers, [], min(remaining, 0.5) if guard is not None else remaining)
+            if guard is not None:
+                guard()
             for n in readable:
                 try:
                     part = os.read(n, 16384)

@@ -90,3 +90,27 @@ def test_exact_deployment_decision_is_required(candidate, mode):
     assert packet['schema'] == 'kaori.inventory.publisher.local_admission.v1'
     assert packet['plan'] == candidate['plan']
     assert packet['expires_at'] == signable['expires_at']
+
+
+@pytest.mark.parametrize('mode', ['exact', 'legacy_context', 'legacy_action', 'changed_request'])
+def test_pending_setup_signature_cannot_be_replayed_as_legacy_or_publication(candidate, mode):
+    from scripts.devcontainer.inventory_enrollment_decision import verify_local_enrollment_decision
+    signer = Ed25519PrivateKey.generate()
+    setup = {**candidate, 'schema': 'kaori.inventory.publisher.local_setup_candidate.v1'}
+    payload = {
+        'schema': 'kaori.inventory.publisher.local_decision.v1',
+        'action': 'enroll_inventory_publisher' if mode == 'legacy_action' else 'enroll_inventory_publisher_setup',
+        'candidate_sha256': sha256(canonical_statement(setup)).hexdigest(),
+        'issued_at': NOW.isoformat(), 'expires_at': (NOW+timedelta(minutes=5)).isoformat(),
+    }
+    signed = {**payload, 'signature': signer.sign(canonical_statement(payload)).hex()}
+    tested = {**setup, 'inventory_review_event': 10} if mode == 'changed_request' else setup
+    args = dict(verification_key=signer.public_key(), target=TARGET, source=candidate['source_sha'],
+                image=candidate['image'], cluster=CLUSTER, now=NOW, setup_only=mode!='legacy_context')
+    if mode != 'exact':
+        with pytest.raises(ValueError):
+            verify_local_enrollment_decision(tested, signed, **args)
+        return
+    result = verify_local_enrollment_decision(tested, signed, **args)
+    assert result['plan']['publication_authorized'] is False
+    assert result['plan']['execution_authorized'] is False

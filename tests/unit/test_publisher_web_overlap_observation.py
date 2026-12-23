@@ -82,3 +82,215 @@ def test_redis_readback_requires_exact_acl_and_active_positive_and_negative_chec
     else:
         with pytest.raises(ValueError, match='independently measured'):
             overlap._verify_acl_readback(raw, patterns=patterns, password_sha256=expected)
+
+
+def test_existing_native_budget_preserves_default_and_never_reissues(tmp_path):
+    import hashlib
+    import os
+
+    from redis import Redis
+
+    from scripts.devcontainer.inventory_editor_material import install_existing_authentication_budget
+
+    if os.geteuid() != 0 or os.environ.get('KAORI_QA_PENDING_REDIS') != 'loopback-56379':
+        pytest.skip('isolated test-only Redis and ownership fixture required')
+    redis = Redis(host='127.0.0.1', port=56379, password='fixture-only', decode_responses=True)
+    name = 'kaori_inventory_authentication_budget'
+    assert redis.ping()
+    assert name not in redis.acl_users()
+    original = set(redis.acl_list())
+    root = tmp_path / 'redis'
+    root.mkdir(mode=0o700)
+    os.chown(root, 1000, 1000)
+    acl = root / 'users.acl'
+    default_line = 'user default on #' + hashlib.sha256(b'fixture-only').hexdigest() + ' ~* &* +@all\n'
+    acl.write_text(default_line)
+    acl.chmod(0o600)
+    os.chown(acl, 999, 999)
+    try:
+        material = install_existing_authentication_budget(root, redis=redis, default_password='fixture-only')
+        assert material['schema'] == 'kaori.login_budget.redis_acl.v1'
+        assert material == install_existing_authentication_budget(root, redis=redis, default_password='fixture-only')
+        assert original <= set(redis.acl_list())
+        assert len(set(redis.acl_list())-original) == 1
+        assert acl.read_text().startswith(default_line)
+        assert 'user '+name in acl.read_text()
+        assert acl.stat().st_uid == 999 and acl.stat().st_mode & 0o777 == 0o600
+        scoped = Redis(host='127.0.0.1', port=56379, username=name, password=material['password'],
+                       db=2, decode_responses=True)
+        from redis.exceptions import ResponseError
+        with pytest.raises(ResponseError):
+            scoped.get('unrelated')
+        with pytest.raises(ResponseError):
+            scoped.execute_command('SELECT', 1)
+        with pytest.raises(ResponseError):
+            scoped.acl_list()
+        assert scoped.acl_whoami() == name
+        scoped.close()
+    finally:
+        redis.acl_deluser(name)
+        redis.close()
+
+
+@pytest.mark.parametrize('case', ['success', 'drift', 'operation_failure', 'prepaused', 'foreign_listener'])
+def test_exclusive_editor_window_pauses_only_exact_workspace_and_restores(case):
+    import json
+
+    project = 'kaori-dev-fresh-vscode-' + 'a'*16
+    image = 'sha256:'+'b'*64
+    cid = 'c'*64
+    clock = 0
+    paused = case == 'prepaused'
+    operations = []
+
+    def record():
+        return {'Id': cid, 'Image': image, 'RestartCount': 0,
+                'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+                'State': {'Running': True, 'Paused': paused, 'Restarting': False,
+                          'StartedAt': '2026-12-22T10:00:00Z', 'Pid': 123},
+                'HostConfig': {'Privileged': False, 'NetworkMode': project+'_default', 'PortBindings': {},
+                               'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]}}
+
+    def docker(*args):
+        nonlocal paused
+        if args[0]=='ps':
+            return cid+'\n'+('d'*64+'\n' if case=='foreign_listener' or case=='drift' and clock>30 else '')
+        if args[0]=='inspect':
+            rows=[record()]
+            if 'd'*64 in args:
+                rows.append({'Id':'d'*64, 'HostConfig': {'PortBindings': {'5000/tcp':[{'HostPort':'5443'}]}}})
+            return json.dumps(rows)
+        if args[0]=='pause':
+            assert args[1]==cid
+            paused=True
+            operations.append('pause')
+        elif args[0]=='unpause':
+            assert args[1]==cid
+            paused=False
+            operations.append('unpause')
+        return cid
+
+    def wait(seconds):
+        nonlocal clock
+        clock+=seconds
+
+    def work(evidence, guard):
+        assert paused and evidence['workspace_id']==cid and evidence['web_exclusion_verified']
+        assert evidence['finished_at']-evidence['started_at']==60
+        guard()
+        operations.append('checker')
+        if case=='operation_failure':
+            raise RuntimeError('fixture failure')
+        return 'approved-fixture'
+
+    args = dict(project=project, image=image, docker=docker, work=work,
+                inspect_redis=lambda *_: ('redis','unchanged'), clock=lambda:clock, wall=lambda:1000+clock, wait=wait)
+    if case=='success':
+        assert overlap.run_exclusive_editor_window(**args)=='approved-fixture'
+        assert operations==['pause','checker','unpause'] and not paused
+    else:
+        with pytest.raises((ValueError,RuntimeError)):
+            overlap.run_exclusive_editor_window(**args)
+        if case in ('prepaused','foreign_listener'):
+            assert not operations
+        else:
+            assert 'pause' in operations and 'unpause' in operations and not paused
+
+
+@pytest.mark.parametrize('case', ['valid', 'unpaused', 'restarted', 'other_listener', 'expired', 'wrong_project'])
+def test_exclusive_proof_requires_still_paused_exact_editor(case):
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    image = 'sha256:' + 'b' * 64
+    cid = 'c' * 64
+    observation = {
+        'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
+        'project': project, 'workspace_id': cid, 'workspace_image': image,
+        'workspace_started_at': '2026-12-22T10:00:00Z',
+        'started_at': 1000, 'finished_at': 1060, 'web_exclusion_verified': True,
+    }
+    record = {
+        'Id': cid, 'Image': image, 'RestartCount': 0,
+        'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+        'State': {'Running': True, 'Paused': True, 'Restarting': False, 'Pid': 123,
+                  'StartedAt': observation['workspace_started_at']},
+        'HostConfig': {'Privileged': False, 'NetworkMode': project + '_default', 'PortBindings': {},
+                       'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]},
+    }
+    records = [record]
+    if case == 'unpaused':
+        record['State']['Paused'] = False
+    elif case == 'restarted':
+        record['State']['StartedAt'] = '2026-12-22T10:01:00Z'
+    elif case == 'other_listener':
+        records.append({'Id': 'd' * 64, 'State': {'Running': True}, 'HostConfig': {
+            'PortBindings': {'5000/tcp': [{'HostPort': '5443'}]}}})
+    elif case == 'wrong_project':
+        observation['project'] = 'other'
+    args = dict(observation=observation, records=records, project=project, now=1361 if case == 'expired' else 1070)
+    if case == 'valid':
+        assert overlap.qualify_exclusive_editor_guard(**args) == cid
+    else:
+        with pytest.raises(ValueError):
+            overlap.qualify_exclusive_editor_guard(**args)
+
+
+@pytest.mark.parametrize('failure', [False, True, 'timeout'])
+def test_exclusive_window_stops_checker_before_resuming_editor(failure):
+    import json
+
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    image = 'sha256:' + 'b' * 64
+    cid = 'c' * 64
+    paused = False
+    clock = 0
+    operations = []
+
+    def docker(*args):
+        nonlocal paused
+        if args[0] == 'ps':
+            return cid + '\n'
+        if args[0] == 'inspect':
+            return json.dumps([{
+                'Id': cid, 'Image': image, 'RestartCount': 0,
+                'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}},
+                'State': {'Running': True, 'Paused': paused, 'Restarting': False, 'Pid': 123,
+                          'StartedAt': '2026-12-22T10:00:00Z'},
+                'HostConfig': {'Privileged': False, 'NetworkMode': project + '_default',
+                               'Mounts': [{'Type': 'bind', 'Target': '/workspace/kaori'}]},
+            }])
+        if args[0] in ('pause', 'unpause'):
+            paused = args[0] == 'pause'
+            operations.append(args[0])
+        return cid
+
+    def wait(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def work(_proof, guard):
+        assert paused
+        guard()
+        operations.append('checker')
+        if failure == 'timeout':
+            wait(300)
+            guard()
+        return 'decision'
+
+    def cleanup():
+        assert paused
+        operations.append('stop-checker')
+        return failure is not True
+
+    args = dict(project=project, image=image, docker=docker, work=work, cleanup=cleanup,
+                inspect_redis=lambda *_: (), clock=lambda: clock, wall=lambda: 1000 + clock, wait=wait)
+    if failure == 'timeout':
+        with pytest.raises(overlap.ExclusiveCheckerExpired):
+            overlap.run_exclusive_editor_window(**args)
+        assert not paused and operations == ['pause', 'checker', 'stop-checker', 'unpause']
+    elif failure:
+        with pytest.raises(ValueError, match='preserve'):
+            overlap.run_exclusive_editor_window(**args)
+        assert paused and operations == ['pause', 'checker', 'stop-checker']
+    else:
+        assert overlap.run_exclusive_editor_window(**args) == 'decision'
+        assert not paused and operations == ['pause', 'checker', 'stop-checker', 'unpause']

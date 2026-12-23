@@ -299,3 +299,486 @@ def test_pending_material_separates_signer_receiver_and_publisher(case, tmp_path
     assert (final / 'receiver-postgresql-runtime.json').stat().st_uid == 0
     assert (final / 'grant-channel').stat().st_gid == 1202
     assert (final / 'grant-channel').stat().st_mode & 0o777 == 0o710
+
+
+@pytest.mark.parametrize('case', ['commit', 'ambiguous_commit', 'request_drift', 'role_error'])
+def test_native_pending_install_receipt_waits_for_roles_and_exact_request(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    reservation = root / 'editor-pending-install.pending'
+    verified = root / 'editor-pending-install.verified'
+    observed = []
+
+    class Owner:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, *_):
+            if exc_type is None:
+                assert reservation.is_file() and not verified.exists()
+                observed.append('commit')
+                if case == 'ambiguous_commit':
+                    raise RuntimeError('ambiguous commit')
+
+        @contextmanager
+        def cursor(self):
+            yield SimpleNamespace()
+
+    def observe(cursor):
+        observed.append('request')
+        return None if case == 'request_drift' and observed.count('request') == 2 else pending
+
+    def provision(cursor, **kwargs):
+        assert reservation.is_file() and not verified.exists()
+        assert kwargs == dict(database_version=4, connection_id=2, maker_id=10, checker_id=11)
+        observed.append('roles')
+        if case == 'role_error':
+            raise RuntimeError('role error')
+        return {'receiver_db': b'receiver', 'reviewer_db': b'reviewer', 'authentication_db': b'auth'}
+
+    def stage(target, **kwargs):
+        assert target == root and kwargs['pending'] == pending
+        assert kwargs['receiver_db'] == b'receiver' and kwargs['authentication_db'] == b'auth'
+        assert reservation.is_file() and not verified.exists()
+        observed.append('stage')
+
+    monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', provision)
+    monkeypatch.setattr(material, 'stage_pending_review_material', stage)
+    args = dict(owner=Owner(), project=project, scope=scope, pending=pending, database_version=4,
+                authentication_startup={}, signer_custody={}, observe_pending=observe)
+    if case == 'commit':
+        material.prepare_native_pending_review_installation(root, **args)
+        assert verified.is_file() and not reservation.exists()
+        assert observed == ['request', 'roles', 'stage', 'request', 'commit']
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            material.prepare_native_pending_review_installation(root, **args)
+        assert reservation.is_file() and not verified.exists()
+        with pytest.raises(ValueError, match='Preserve'):
+            material.prepare_native_pending_review_installation(root, **args)
+
+
+def test_installer_owned_pending_custody_is_stable_and_not_a_review_grant(tmp_path):
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'c' * 64}
+    signer, startup = material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=pending, database_version=4, budget=budget,
+    )
+    assert set(signer) == {'binding.json', 'root.key', 'root.pub'}
+    assert set(startup) == {'authentication.json', 'tls.crt', 'tls.key'}
+    auth = json.loads(startup['authentication.json'])
+    assert auth['version'] == 4
+    assert auth['material']['budget_key'] == budget['budget_key']
+    assert auth['material']['session_key'] != budget['budget_key']
+    assert material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=pending, database_version=4, budget=budget,
+    ) == (signer, startup)
+    wrong_checker = PendingReviewerRequest(pending.intent, 10, 12, 42, 'b' * 64)
+    with pytest.raises(ValueError):
+        material.prepare_installer_pending_custody(root, project=project, scope=scope,
+                                                   pending=wrong_checker, database_version=4, budget=budget)
+    assert not (root / 'editor-pending-review').exists()
+
+
+@pytest.mark.parametrize('case', ['expired', 'unexpired', 'decision', 'proof', 'actor', 'snapshot', 'access', 'new_expired', 'receipt'])
+def test_expired_generation_reconciliation_requires_distinct_current_undecided_snapshot(case):
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    now = datetime.now(UTC)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b' * 64)
+    new = PendingReviewerRequest(intent, 10, 11, 45, 'c' * 64)
+
+    def record(pending, requested):
+        return {
+            'state': 'pending', 'requester_id': pending.maker_id, 'assigned_reviewer_id': pending.checker_id,
+            'requester_access': [1, 'database', False], 'reviewer_access': [2, 'database', True],
+            'request_fingerprint': pending.request_fingerprint, 'inventory_fingerprint': 'd' * 64,
+            'pod_cidr': intent.pod_cidr, 'service_cidr': intent.service_cidr,
+            'requested_at': requested.isoformat(), 'expires_at': (requested + timedelta(minutes=15)).isoformat(),
+            'publication_authorized': False, 'execution_authorized': False,
+        }
+
+    prior = record(old, now - timedelta(minutes=16 if case != 'unexpired' else 10))
+    current = record(new, now - timedelta(seconds=1) if case != 'new_expired' else now - timedelta(minutes=16))
+    if case == 'actor':
+        current['assigned_reviewer_id'] = 12
+    if case == 'snapshot':
+        current['inventory_fingerprint'] = 'e' * 64
+    if case == 'access':
+        current['requester_access'] = [3, 'database', False]
+    rows = [(42, 10, 'automation.inventory.publication_requested', prior)]
+    if case == 'decision':
+        rows.append((43, 11, 'automation.inventory.publication_reviewed', {}))
+    rows.append((45, 10, 'automation.inventory.publication_requested', current))
+
+    class Cursor:
+        def execute(self, query, params):
+            if 'authentication_action_proofs' in query:
+                self.result = [(1,)] if case == 'proof' else []
+            elif 'integration_instances' in query:
+                self.result = [(case != 'receipt',)]
+            else:
+                self.result = rows
+
+        def fetchall(self):
+            return self.result
+
+    if case == 'expired':
+        material.verify_expired_pending_generation(Cursor(), scope=scope, previous=old, pending=new, now=now)
+    else:
+        with pytest.raises(ValueError):
+            material.verify_expired_pending_generation(Cursor(), scope=scope, previous=old, pending=new, now=now)
+
+
+@pytest.mark.parametrize('case', ['valid', 'pending', 'occupied', 'interrupted'])
+def test_expired_generation_archive_preserves_all_three_protected_objects(case, tmp_path, monkeypatch):
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    root = tmp_path / 'enrollment'
+    root.mkdir(mode=0o700)
+    names = ('installer-review-custody', 'editor-pending-review', 'editor-pending-install.verified')
+    for name in names[:2]:
+        (root / name).mkdir(mode=0o700)
+        (root / name / 'evidence').write_bytes(name.encode())
+    (root / names[2]).write_bytes(b'original immutable verified receipt')
+    (root / names[2]).chmod(0o600)
+    if case == 'pending':
+        (root / 'editor-pending-install.pending').write_bytes(b'unknown transaction')
+    archive = root / 'expired-generation-42'
+    if case == 'occupied':
+        archive.mkdir(mode=0o700)
+    if case == 'interrupted':
+        original = material.os.rename
+
+        def rename(source, target, *args, **kwargs):
+            if Path(source).name == names[1]:
+                raise OSError('simulated interruption')
+            return original(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(material.os, 'rename', rename)
+    if case in ('pending', 'occupied'):
+        with pytest.raises(ValueError):
+            material.archive_expired_generation(root, event_id=42, reservation=b'next generation')
+        assert all((root / name).exists() for name in names)
+        return
+    if case == 'interrupted':
+        with pytest.raises(OSError):
+            material.archive_expired_generation(root, event_id=42, reservation=b'next generation')
+        assert (root / 'editor-pending-install.pending').read_bytes() == b'next generation'
+        assert (archive / names[0] / 'evidence').read_bytes() == names[0].encode()
+        assert (root / names[1] / 'evidence').read_bytes() == names[1].encode()
+        assert (root / names[2]).read_bytes() == b'original immutable verified receipt'
+        return
+    assert material.archive_expired_generation(root, event_id=42, reservation=b'next generation') == archive
+    assert (root / 'editor-pending-install.pending').read_bytes() == b'next generation'
+    assert all(not (root / name).exists() for name in names)
+    assert (archive / names[2]).read_bytes() == b'original immutable verified receipt'
+    assert all((archive / name / 'evidence').read_bytes() == name.encode() for name in names[:2])
+
+
+@pytest.mark.parametrize('case', ['success', 'grant', 'role_drift', 'changed_request', 'stage_failure'])
+def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import asdict
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    assert os.geteuid() == 0
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b' * 64)
+    new = PendingReviewerRequest(intent, 10, 11, 45, 'c' * 64)
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'c' * 64}
+    signer, startup = material.prepare_installer_pending_custody(
+        root, project=project, scope=scope, pending=old, database_version=4, budget=budget,
+    )
+
+    def db_envelope(role):
+        return json.dumps({'version': 4, 'material': {
+            'schema': f'kaori.inventory.editor_{role}_database.v1',
+            'DATABASE_URL': f'postgresql://kaori_inventory_{role}:fixture@db:5432/kaori'
+                            '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+        }}).encode()
+
+    credentials = {role + '_db': db_envelope(role) for role in ('receiver', 'reviewer', 'authentication')}
+    material.stage_pending_review_material(root, project=project, scope=scope, pending=old, database_version=4,
+                                           signer_custody=signer, authentication_startup=startup, **credentials)
+    receipt = {'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+               'enrollment_sha256': root.name, 'request_event_id': old.request_event_id,
+               'request_fingerprint': old.request_fingerprint, 'scope': asdict(scope), 'database_version': 4,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt, sort_keys=True).encode('ascii')
+    material._write(root / 'editor-pending-install.verified', raw, 0, 0, 0o600)
+    if case == 'grant':
+        (root / 'editor-pending-review/grant-channel/old-grant').touch()
+
+    class Owner:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        @contextmanager
+        def cursor(self):
+            yield SimpleNamespace()
+
+    checked = []
+
+    def observe(cursor, *, scope):
+        return new if case != 'changed_request' or not checked else old
+
+    def verify(cursor, *, scope, previous, pending, now):
+        assert previous == old and pending == new
+
+    def qualify(values):
+        assert values == credentials
+        checked.append(True)
+        if case == 'role_drift':
+            raise ValueError('role mismatch')
+
+    def never(*args, **kwargs):
+        raise AssertionError('existing signer, TLS and role identities must never be regenerated')
+
+    monkeypatch.setattr(material, 'observe_native_pending_review', observe)
+    monkeypatch.setattr(material, 'verify_expired_pending_generation', verify)
+    monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', never)
+    monkeypatch.setattr(material, 'prepare_reviewer_tls', never)
+    if case == 'stage_failure':
+        def fail(*args, **kwargs):
+            raise OSError('stage failure')
+
+        monkeypatch.setattr(material, 'stage_pending_review_material', fail)
+    args = dict(owner=Owner(), project=project, scope=scope, pending=new, database_version=4, budget=budget,
+                qualify_existing_roles=qualify)
+    if case != 'success':
+        with pytest.raises((ValueError, OSError)):
+            material.reconcile_native_pending_review_installation(root, **args)
+        assert (root / 'editor-pending-install.verified').read_bytes() == raw
+        assert not (root / 'expired-generation-42').exists()
+        return
+    material.reconcile_native_pending_review_installation(root, **args)
+    archive = root / 'expired-generation-42'
+    assert (archive / 'editor-pending-install.verified').read_bytes() == raw
+    assert (archive / 'installer-review-custody/root.key').read_bytes() == signer['root.key']
+    for path in ('root.key', 'root.pub', 'reviewer-tls/tls.crt', 'reviewer-tls/tls.key'):
+        assert (root / 'installer-review-custody' / path).read_bytes() == (
+            archive / 'installer-review-custody' / path).read_bytes()
+    for role, value in credentials.items():
+        assert (root / 'editor-pending-review' / (role.removesuffix('_db') + '-postgresql-runtime.json')).read_bytes() == value
+    assert json.loads((root / 'editor-pending-install.verified').read_bytes())['request_event_id'] == 45
+    auth = json.loads((root / 'installer-review-custody/authentication.json').read_bytes())['material']
+    prior = json.loads(startup['authentication.json'])['material']
+    assert auth['session_key'] != prior['session_key']
+    assert auth['budget_key'] == prior['budget_key'] and auth['redis_uri'] == prior['redis_uri']
+    assert not (root / 'editor-pending-install.pending').exists()
+
+
+@pytest.mark.parametrize('case', ['exact', 'extra', 'missing'])
+def test_recovery_requires_exact_effective_relation_privilege_set(case):
+    from scripts.devcontainer import inventory_publisher_activation as activation
+    from scripts.server_database_boundary import INVENTORY_RECEIVER_READ_COLUMNS
+
+    columns = {(table, column, 'SELECT') for table, names in INVENTORY_RECEIVER_READ_COLUMNS.items() for column in names}
+    actual = {('public', table, column, privilege) for table, column, privilege in columns}
+    if case == 'extra':
+        actual.add(('public', 'users', 'password_hash', 'SELECT'))
+    if case == 'missing':
+        actual.remove(next(iter(actual)))
+    all_columns = {('public', table, column) for table, column, _ in columns}
+    if case == 'exact':
+        activation.qualify_recovery_relation_grants('receiver', all_columns, actual)
+    else:
+        with pytest.raises(ValueError):
+            activation.qualify_recovery_relation_grants('receiver', all_columns, actual)
+
+
+@pytest.mark.parametrize('case', ['expired', 'current', 'decision', 'proof', 'receipt', 'request_drift'])
+def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    now = datetime.now(UTC)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b'*64)
+    record = {'state': 'pending', 'requester_id': 10, 'assigned_reviewer_id': 11,
+              'request_fingerprint': old.request_fingerprint, 'inventory_fingerprint': 'd'*64,
+              'pod_cidr': intent.pod_cidr, 'service_cidr': intent.service_cidr,
+              'requester_access': [1, 'database', False], 'reviewer_access': [2, 'database', True],
+              'requested_at': (now-timedelta(minutes=16)).isoformat(),
+              'expires_at': (now+timedelta(minutes=1) if case=='current' else now-timedelta(minutes=1)).isoformat(),
+              'publication_authorized': False, 'execution_authorized': False}
+
+    class Cursor:
+        def execute(self, query, args):
+            if 'authentication_action_proofs' in query:
+                self.rows = [(1,)] if case == 'proof' else []
+            elif 'public.users' in query:
+                self.rows = [(10, 1, 'database', False, True, None), (11, 2, 'database', True, True, None)]
+            elif 'integration_instances' in query:
+                self.rows = [(case != 'receipt',)]
+            else:
+                self.rows = [(43 if case=='request_drift' else 42, 10,
+                              'automation.inventory.publication_reviewed' if case=='decision' else
+                              'automation.inventory.publication_requested', record)]
+
+        def fetchall(self):
+            return self.rows
+
+    if case == 'expired':
+        material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
+    else:
+        with pytest.raises(ValueError):
+            material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
+
+
+@pytest.mark.parametrize('case', ['success', 'proof', 'grant', 'started_timeout', 'started_timeout_proof'])
+def test_failed_launch_archive_keeps_receipts_and_old_generation_before_container_cleanup(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import asdict
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer import inventory_publisher_activation as activation
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    assert os.geteuid() == 0
+    project = 'kaori-dev-fresh-vscode-' + 'e'*16
+    state = tmp_path / project
+    state.mkdir(mode=0o700)
+    os.chown(state, 1000, 1000)
+    root = state / 'inventory-publisher' / ('a'*64)
+    root.mkdir(parents=True, mode=0o700)
+    (root/'socket').mkdir(mode=0o750)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    old = PendingReviewerRequest(intent, 10, 11, 42, 'b'*64)
+    budget = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a'*64, 'password': 'c'*64}
+    signer, startup = material.prepare_installer_pending_custody(root, project=project, scope=scope, pending=old,
+                                                                database_version=4, budget=budget)
+    def db(role):
+        return json.dumps({'version': 4, 'material': {'schema': f'kaori.inventory.editor_{role}_database.v1',
+            'DATABASE_URL': f'postgresql://kaori_inventory_{role}:fixture@db:5432/kaori'
+                            '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt'}}).encode()
+    credentials = {role+'_db': db(role) for role in ('receiver', 'reviewer', 'authentication')}
+    material.stage_pending_review_material(root, project=project, scope=scope, pending=old, database_version=4,
+                                           signer_custody=signer, authentication_startup=startup, **credentials)
+    old_dir = root/'editor-pending-review'
+    material._write(root/'editor-pending-install.verified', json.dumps({
+        'scope': asdict(scope), 'request_event_id': 42, 'request_fingerprint': 'b'*64,
+        'publication_authorized': False, 'execution_authorized': False, 'database_version': 4,
+    }).encode(), 0, 0, 0o600)
+    receipt = json.dumps({'target': project, 'enrollment_sha256': root.name, 'exclusive_editor': True,
+        'tool_image': 'sha256:'+'c'*64, 'tooling_source': 'd'*40, 'image': 'sha256:'+'e'*64,
+        'scope': asdict(scope), 'publication_authorized': False, 'execution_authorized': False,
+        'editor_dispatch_authorized': False}).encode()
+    from hashlib import sha256
+    evidence = {'project': project, 'activation_sha256': sha256(receipt).hexdigest(), 'attempt_image': 'sha256:'+'c'*64,
+                'attempt_source': 'd'*40, 'request_event_id': 42, 'workspace_id': 'f'*64, 'workspace_started_at': 'start'}
+    started = case.startswith('started_timeout')
+    activation_name = 'local-pending-publication-activation.verified' if started else 'local-pending-publication-activation.pending'
+    if started:
+        evidence['activation_name'] = activation_name
+    material._write(state/activation_name, receipt, 1000, 1000, 0o600)
+    journal = json.dumps(evidence).encode()
+    material._write(state/'failed-launch-cleanup.pending', journal, 1000, 1000, 0o600)
+    observation = json.dumps({'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
+        'project': project, 'request_fingerprint': 'b'*64, 'workspace_id': 'f'*64, 'workspace_started_at': 'start',
+        'workspace_image': 'sha256:'+'e'*64, 'web_exclusion_verified': True, 'restricted_acl_verified': True}).encode()
+    obs = old_dir/'authentication-startup/exclusive-observation.json'
+    material._write(obs, observation, 0, 1203, 0o440)
+    if case == 'grant':
+        (old_dir/'grant-channel/grant').touch()
+
+    def read(root, name, mode, **kwargs):
+        if name == 'inventory-authentication-budget.json':
+            return json.dumps(budget).encode(), NOW
+        if name == 'redis.env':
+            return b'REDIS_PASSWORD=fixture\n', NOW
+        if name == 'postgres-bootstrap.env':
+            return b'POSTGRES_PASSWORD=fixture\n', NOW
+        return (root/name).read_bytes(), NOW
+
+    class DB:
+        def set_session(self, *, readonly):
+            assert readonly
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        @contextmanager
+        def cursor(self):
+            yield SimpleNamespace()
+
+    def verify(cursor, *, scope, pending, now):
+        if case in ('proof', 'started_timeout_proof'):
+            raise ValueError('proof exists')
+
+    monkeypatch.setattr(activation, 'read_protected', read)
+    monkeypatch.setattr(material, 'install_existing_authentication_budget', lambda *_, **_kw: budget)
+    monkeypatch.setattr(activation, 'verify_existing_pending_roles', lambda values, **kw: None if values == credentials else
+                        pytest.fail('credential drift'))
+    monkeypatch.setattr(material, 'verify_failed_request_history', verify)
+    monkeypatch.setattr('psycopg2.connect', lambda **_: DB())
+    monkeypatch.setattr('redis.Redis', lambda **_: DB())
+    archive = root/'failed-launch-42'
+    if case not in ('success', 'started_timeout'):
+        with pytest.raises(ValueError):
+            activation.archive_failed_pending_launch(state, state, evidence=evidence)
+        assert obs.exists() and not archive.exists()
+    else:
+        activation.archive_failed_pending_launch(state, state, evidence=evidence)
+        assert not obs.exists()
+        assert (archive/'exclusive-observation.json').read_bytes() == observation
+        assert (archive/'attempt.json').read_bytes() == journal
+        assert (archive/('activation.verified' if started else 'activation.pending')).read_bytes() == receipt
+    assert (state/activation_name).read_bytes() == receipt
+    assert (root/'editor-pending-install.verified').is_file()
+    assert (old_dir/'reviewer-postgresql-runtime.json').read_bytes() == credentials['reviewer_db']

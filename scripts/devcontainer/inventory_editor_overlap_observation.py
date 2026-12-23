@@ -220,6 +220,154 @@ def measure_publisher_web_overlap(
     except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError):
         raise _deny() from None
 
+
+def _exclusive_workspace_identity(record: dict, *, project: str, image: str, paused: bool) -> tuple:
+    state, host = record['State'], record['HostConfig']
+    labels = record['Config']['Labels']
+    cid = record['Id']
+    if (
+        not re.fullmatch(r'[a-f0-9]{64}', cid) or record['Image'] != image
+        or labels.get('com.docker.compose.project') != project
+        or labels.get('com.docker.compose.service') != 'workspace'
+        or state['Running'] is not True or state['Paused'] is not paused
+        or state['Restarting'] is not False or type(state['Pid']) is not int or state['Pid'] < 1
+        or host.get('Privileged') is not False or host.get('NetworkMode') != project+'_default'
+        or not any(m.get('Type') == 'bind' and m.get('Target') == '/workspace/kaori'
+                   for m in host.get('Mounts', []))
+    ):
+        raise ValueError('Exclusive editor identity or pause changed.')
+    return cid, record['Image'], state['Pid'], state['StartedAt'], record['RestartCount']
+
+
+def qualify_exclusive_editor_guard(*, observation: dict, records: list[dict], project: str, now: int) -> str:
+    """Enforce the protected receipt against live Docker state before forwarding TLS."""
+    error = 'Exclusive Authentication editor guard refused.'
+    try:
+        if (
+            type(observation) is not dict or type(records) is not list
+            or observation['schema'] != 'kaori.inventory.editor_authentication_exclusive_observation.v1'
+            or observation['project'] != project or observation['web_exclusion_verified'] is not True
+            or 'web_overlap_verified' in observation
+            or type(now) is not int or type(observation['started_at']) is not int
+            or type(observation['finished_at']) is not int
+            or observation['finished_at'] - observation['started_at'] < 60
+            or not 0 <= now - observation['finished_at'] < 300
+            or not 0 < len(records) <= 64
+        ):
+            raise ValueError(error)
+        matches = [row for row in records if (
+            row.get('Config', {}).get('Labels', {}).get('com.docker.compose.project') == project
+            and row.get('Config', {}).get('Labels', {}).get('com.docker.compose.service') == 'workspace'
+        )]
+        if len(matches) != 1:
+            raise ValueError(error)
+        identity = _exclusive_workspace_identity(matches[0], project=project,
+                                                  image=observation['workspace_image'], paused=True)
+        if identity[0] != observation['workspace_id'] or identity[3] != observation['workspace_started_at']:
+            raise ValueError(error)
+        for row in records:
+            if row['Id'] == identity[0] or row.get('State', {}).get('Running') is not True:
+                continue
+            bindings = row.get('HostConfig', {}).get('PortBindings') or {}
+            if any(port.get('HostPort') in ('5000', '5443', '5444')
+                   for group in bindings.values() if group for port in group):
+                raise ValueError(error)
+        return identity[0]
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError(error) from None
+
+
+class ExclusiveCheckerExpired(ValueError):
+    """The bounded checker window ended; existing cleanup still runs first."""
+
+
+def run_exclusive_editor_window(
+    *, project: str, image: str, docker, work, inspect_redis, cleanup=None,
+    clock=monotonic, wall=time, wait=sleep,
+):
+    """Keep the exact mutable editor paused during a bounded private checker action.
+
+    The trusted caller must hold the existing lifecycle locks. No immutable
+    overlap proof is claimed: this is a separate exclusion observation. The
+    guarded operation must verify the supplied guard before any protected
+    decision/bridge use. Never adopt a preexisting pause or a replacement PID.
+    """
+    if (re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
+            or re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None):
+        raise ValueError('Exact exclusive Development target required.')
+
+    def observe(*, paused):
+        ids = docker('ps', *(['--all'] if cleanup is not None else []), '--no-trunc', '-q').splitlines()
+        if not 0 < len(ids) <= 64 or any(re.fullmatch(r'[a-f0-9]{64}', item) is None for item in ids):
+            raise ValueError('Exclusive editor Docker observation unavailable.')
+        records = json.loads(docker('inspect', '--type', 'container', *ids))
+        if sorted(row.get('Id') for row in records) != sorted(ids):
+            raise ValueError('Exclusive editor container set changed.')
+        matches = [row for row in records if (
+            row.get('Config', {}).get('Labels', {}).get('com.docker.compose.project') == project
+            and row.get('Config', {}).get('Labels', {}).get('com.docker.compose.service') == 'workspace'
+        )]
+        if len(matches) != 1:
+            raise ValueError('Exclusive editor requires one exact workspace.')
+        selected = matches[0]
+        for row in records:
+            if row['Id'] == selected['Id']:
+                continue
+            bindings = row.get('HostConfig', {}).get('PortBindings') or {}
+            if any(port.get('HostPort') in ('5000', '5443', '5444') for group in bindings.values() if group for port in group):
+                raise ValueError('Another routable web listener prevents exclusive Authentication.')
+        return _exclusive_workspace_identity(selected, project=project, image=image, paused=paused), tuple(sorted(ids)), inspect_redis(docker, records)
+
+    original, _, _ = observe(paused=False)
+    cid = original[0]
+    attempted = False
+    work_started = False
+    try:
+        attempted = True
+        docker('pause', cid)
+        baseline = observe(paused=True)
+        if baseline[0] != original:
+            raise ValueError('Editor changed during exclusive pause.')
+
+        def snapshot():
+            observed = observe(paused=True)
+            if observed != baseline:
+                raise ValueError('Exclusive pause or restricted budget drifted.')
+            return observed
+
+        started, finished = _stable_window(snapshot, clock=clock, wall=wall, wait=wait)
+        deadline = clock() + 300
+
+        def guard():
+            if clock() >= deadline:
+                raise ExclusiveCheckerExpired('Exclusive checker window expired.')
+            snapshot()
+
+        guard()
+        work_started = True
+        result = work({'workspace_id': cid, 'workspace_image': image,
+                       'workspace_started_at': original[3], 'started_at': started, 'finished_at': finished,
+                       'web_exclusion_verified': True}, guard)
+        guard()
+        return result
+    finally:
+        if work_started and cleanup is not None and cleanup() is not True:
+            raise ValueError('Checker cleanup not verified; preserve the paused target for recovery.')
+        if attempted:
+            rows = json.loads(docker('inspect', '--type', 'container', cid))
+            if len(rows) != 1:
+                raise ValueError('Cannot reconcile the original Development workspace.')
+            state = rows[0]['State']
+            actual = _exclusive_workspace_identity(rows[0], project=project, image=image, paused=state['Paused'])
+            if actual != original:
+                raise ValueError('Workspace identity changed; preserve target for independent reconciliation.')
+            if state['Paused']:
+                docker('unpause', cid)
+                after = json.loads(docker('inspect', '--type', 'container', cid))
+                if len(after) != 1 or _exclusive_workspace_identity(after[0], project=project, image=image, paused=False) != original:
+                    raise ValueError('Original Development workspace resume was not verified.')
+
+
 _REDIS_ROLE = 'kaori_inventory_authentication_budget'
 _REDIS_COMMANDS = {'-@all', '+select|2', '+eval', '+get', '+set', '+incr', '+ttl', '+acl|whoami'}
 _REDIS_CHECK = """
@@ -269,19 +417,9 @@ def _verify_acl_readback(raw: str, *, patterns: set[str], password_sha256: str) 
         raise _deny() from None
 
 
-def collect_pending_authentication_overlap(
-    *, project: str, image: str, request_fingerprint: str, web_tls_sha256: str,
-    authentication_tls_sha256: str, input_material: object,
-) -> dict:
-    """Produce the exact protected-observation payload after actual Docker and Redis readback.
-
-    The trusted lifecycle caller owns both locks and verified workspace/peer exclusion.
-    This function never writes Redis, starts a service, or prints credential material.
-    """
+def _qualified_budget_observer(project: str, input_material: object):
     if (
-        re.fullmatch(r'[0-9a-f]{64}', request_fingerprint) is None
-        or re.fullmatch(r'[0-9a-f]{64}', authentication_tls_sha256) is None
-        or type(input_material) is not dict or set(input_material) != {'budget_key', 'redis_uri', 'origin_budget'}
+        type(input_material) is not dict or set(input_material) != {'budget_key', 'redis_uri', 'origin_budget'}
         or type(input_material['budget_key']) is not str
         or re.fullmatch(r'[a-f0-9]{64}', input_material['budget_key']) is None
         or type(input_material['redis_uri']) is not str or len(input_material['redis_uri']) > 1024
@@ -327,6 +465,22 @@ def collect_pending_authentication_overlap(
         )
         return redis['Id'], redis['Image'], state['Pid'], state['StartedAt'], redis['RestartCount']
 
+    return budget_sha256, inspect_redis
+
+
+def collect_pending_authentication_overlap(
+    *, project: str, image: str, request_fingerprint: str, web_tls_sha256: str,
+    authentication_tls_sha256: str, input_material: object,
+) -> dict:
+    """Produce the exact protected-observation payload after actual Docker and Redis readback.
+
+    The trusted lifecycle caller owns both locks and verified workspace/peer exclusion.
+    This function never writes Redis, starts a service, or prints credential material.
+    """
+    if any(type(value) is not str or re.fullmatch(r'[0-9a-f]{64}', value) is None
+           for value in (request_fingerprint, authentication_tls_sha256)):
+        raise _deny()
+    budget_sha256, inspect_redis = _qualified_budget_observer(project, input_material)
     started, finished = measure_publisher_web_overlap(
         context=None, project=project, image=image, budget_sha256=budget_sha256, web_tls_sha256=web_tls_sha256,
         inspect_redis=inspect_redis, expected_origin=input_material['origin_budget'],
@@ -340,3 +494,40 @@ def collect_pending_authentication_overlap(
         'restricted_acl_verified': True, 'tls_sha256': authentication_tls_sha256,
         'origin_budget': input_material['origin_budget'],
     }
+
+
+
+def run_pending_authentication_exclusive(
+    *, project: str, image: str, request_fingerprint: str, authentication_tls_sha256: str,
+    input_material: object, work, cleanup, docker=None,
+):
+    """Observe actual restricted Redis and deliver only a distinct exclusion receipt.
+
+    The caller already owns both lifecycle locks and precreated protected
+    service identities. It must prove checker shutdown before editor resume.
+    """
+    if not callable(cleanup) or any(type(value) is not str or re.fullmatch(r'[0-9a-f]{64}', value) is None
+                                   for value in (request_fingerprint, authentication_tls_sha256)):
+        raise _deny()
+    budget_sha256, inspect_redis = _qualified_budget_observer(project, input_material)
+
+    if docker is None:
+        def docker(*args: str) -> str:
+            return subprocess.run(['docker', *args], capture_output=True, text=True,
+                                  check=True, timeout=8).stdout
+
+    def qualified_work(observed, guard):
+        proof = {
+            **observed,
+            'schema': 'kaori.inventory.editor_authentication_exclusive_observation.v1',
+            'project': project, 'request_fingerprint': request_fingerprint,
+            'budget_sha256': budget_sha256,
+            'redis_uri_sha256': hashlib.sha256(input_material['redis_uri'].encode()).hexdigest(),
+            'restricted_acl_verified': True, 'tls_sha256': authentication_tls_sha256,
+            'origin_budget': input_material['origin_budget'],
+        }
+        guard()
+        return work(proof, guard)
+
+    return run_exclusive_editor_window(project=project, image=image, docker=docker, work=qualified_work,
+                                       cleanup=cleanup, inspect_redis=inspect_redis)

@@ -1466,3 +1466,95 @@ def test_native_transition_image_prepares_only_exact_development_candidate(monke
     monkeypatch.setitem(namespace, 'docker', docker)
     assert prepare('fixture', sha) == image
     assert [call[0] for call in calls] == (['image'] if cached else ['image', 'build', 'image'])
+
+
+def test_existing_recovery_requalification_is_private_bound_operator_action():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-requalify-recovery')
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-3:] == [PROJECT, 'a' * 64, 'publisher-requalify-recovery']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha',
+                              'publisher-requalify-recovery', workspace_image='sha256:'+'b'*64)
+    shell = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    assert 'inventory-publisher-requalify-recovery "$project"' in shell
+
+
+def test_verified_dispatch_projects_only_readonly_intent_socket_and_original_editor(model):
+    image = 'sha256:' + 'a' * 64
+    digest = 'b' * 64
+    result = TRANSPORT['workspace_model'](
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+        publisher_dispatch={'installed_image': image, 'enrollment_sha256': digest},
+    )
+    workspace = result['services']['workspace']
+    assert workspace['image'] == image and 'build' not in workspace
+    assert workspace['pull_policy'] == 'never' and workspace['group_add'] == ['1201']
+    assert workspace['volumes'][0]['source'] == WINDOWS
+    mounts = [m for m in workspace['volumes'] if m['target'].startswith('/run/kaori/inventory-publication')]
+    assert {m['target'] for m in mounts} == {
+        '/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication',
+    }
+    assert all(m['read_only'] and m['source'] == KEY for m in mounts)
+    assert {m['volume']['subpath'] for m in mounts} == {
+        f'{PROJECT}/inventory-publisher/{digest}/authority', f'{PROJECT}/inventory-publisher/{digest}/socket',
+    }
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](
+            copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+            publisher_dispatch={'installed_image': image, 'enrollment_sha256': '../custody'},
+        )
+
+
+@pytest.mark.parametrize('cached', [True, False])
+def test_publisher_tooling_uses_source_bearing_target_not_editor(monkeypatch, cached):
+    from types import SimpleNamespace
+
+    assert 'prepare_publisher_tooling_image' in HOST
+    prepare = HOST['prepare_publisher_tooling_image']
+    sha, image = 'a' * 40, 'sha256:' + 'b' * 64
+    calls = []
+
+    def archive(args, **kwargs):
+        assert args == ['git', 'archive', sha]
+        kwargs['stdout'].write(b'exact committed tree')
+        return SimpleNamespace(returncode=0)
+
+    def docker(context, args, **kwargs):
+        calls.append(args)
+        if args[0] == 'build':
+            assert args[1:3] == ['--target', 'development-inventory-publisher']
+            assert 'kaori-dev-publisher-tooling:' + sha in args
+            assert args[-1] == '-'
+            assert kwargs['stdin'].read() == b'exact committed tree'
+            return SimpleNamespace(returncode=0)
+        if args[0] == 'run':
+            assert '--network' in args and 'none' in args and '--read-only' in args
+            assert image in args
+            return SimpleNamespace(returncode=0)
+        assert args[-1] == 'kaori-dev-publisher-tooling:' + sha
+        return SimpleNamespace(returncode=0 if cached or len(calls) > 1 else 1, stdout=image + ' ' + sha)
+
+    monkeypatch.setitem(prepare.__globals__, 'docker', docker)
+    monkeypatch.setattr(subprocess, 'run', archive)
+    assert prepare('fixture', sha) == image
+    assert [call[0] for call in calls] == (['image', 'run'] if cached else ['image', 'build', 'image', 'run'])
+
+
+def test_isolated_portable_script_resolves_only_checkout_review_helpers(tmp_path):
+    import sys
+
+    # The actual operator launches the file using python -I (no cwd or
+    # PYTHONPATH). Loading it as a script must resolve its own sibling package.
+    program = (
+        'import runpy, sys; '
+        'runpy.run_path(sys.argv[1]); '
+        'from scripts.devcontainer.inventory_editor_overlap_observation import run_pending_authentication_exclusive; '
+        'from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint; '
+        'assert callable(run_pending_authentication_exclusive) and callable(qualify_reviewer_endpoint)'
+    )
+    result = subprocess.run(
+        [sys.executable, '-I', '-c', program, str(ROOT / 'scripts/devcontainer/portable_docker.py')],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr

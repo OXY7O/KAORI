@@ -28,7 +28,7 @@ if [[ "$1" = editor-config ]]; then
   set -- config --no-env-resolution --format json
 fi
 unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION
-unset KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE
+unset KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE KAORI_PORTABLE_PENDING_PUBLICATION
 if [[ "$1" = native-transition-image ]]; then
   [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
      ( "$2" = migrate || "$2" = workspace ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
@@ -63,6 +63,29 @@ if [[ "$1" = publisher-activation ]]; then
      "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
     flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher activation'
   export KAORI_PORTABLE_PUBLISHER_ACTIVATION="$2 $3 $4 $5 $6 $7"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-exclusive-review ]]; then
+  [[ $# = 6 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ ]] ||
+    abort 'exact bound exclusive publisher review required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for exclusive review'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="exclusive $2 $3 $4 $5 $6"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-pending-activation ]]; then
+  [[ $# = 5 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = plan || "$2" = apply ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'exact bound pending publisher activation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for pending activation'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="$2 $3 $4 $5"
   set -- config --quiet
 fi
 if [[ "$1" = publisher-workspace-switch ]]; then
