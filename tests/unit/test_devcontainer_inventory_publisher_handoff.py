@@ -144,3 +144,12 @@ def test_initial_setup_observation_has_no_mutable_editor_or_private_signer_mount
     assert len(mounts)==4 and all('type=volume' in mount and 'readonly' in mount for mount in mounts)
     assert not any('docker.sock' in mount or '/workspace/kaori' in mount or 'flask-signing' in mount for mount in mounts)
     assert all('root.key' not in mount and 'publisher.pem' not in mount for mount in mounts)
+
+
+@pytest.mark.parametrize('name', ['_RECEIPT', '_SETUP_METADATA', '_PENDING_METADATA'])
+def test_embedded_publisher_metadata_is_executable_python(name):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    # The real Docker invocation uses python -c on the resulting string, not the
+    # containing module; importing that module alone cannot detect bad escapes.
+    compile(getattr(handoff, name), name, 'exec')

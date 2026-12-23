@@ -300,7 +300,7 @@ def setup_observation_command(*, target: str, volume: str, tool_image: str, inst
     ]
 
 
-_SETUP_METADATA = """
+_SETUP_METADATA = r"""
 import json
 from pathlib import Path
 from scripts.devcontainer.inventory_publisher_activation import read_protected

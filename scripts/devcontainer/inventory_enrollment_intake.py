@@ -77,10 +77,13 @@ def create_setup_observation_app(version: int):
     if any(os.getenv(key) for key in ('DATABASE_URL', 'SECRET_KEY', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD')):
         raise ValueError('Unexpected setup observation credential.')
     uri = make_url(qualify_database_payload(read_protected_material(path, version=version)))
+    settings = {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
     if ((uri.username, uri.host, uri.port or 5432, uri.database) != ('kaori_runtime', 'db', 5432, 'kaori')
-            or uri.query.get('sslmode') != 'verify-full'
-            or uri.query.get('sslrootcert') != '/run/kaori/postgres-ca.crt'):
+            or any(settings.get(name) != value for name, value in uri.query.items())):
         raise ValueError('Exact local database observation transport required.')
+    # Like the local publisher, the observer pins TLS independently of the
+    # ordinary native runtime URI. Conflicting parameters remain inadmissible.
+    uri = uri.set(query=settings)
     app = Flask(__name__, static_folder=None)
     app.config.update(APP_ENV='development', SQLALCHEMY_DATABASE_URI=uri, SQLALCHEMY_TRACK_MODIFICATIONS=False,
                       SQLALCHEMY_ENGINE_OPTIONS={'isolation_level': 'REPEATABLE READ', 'connect_args': {
