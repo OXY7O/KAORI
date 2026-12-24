@@ -728,6 +728,7 @@ def render_publisher_workspace_base(
             (f'{root}/authority', '/run/kaori/inventory-publication-authority'),
             (f'{root}/editor-pending-review/config', '/run/kaori/editor-inventory-review'),
             (f'{canonical_root}/canonical-session.json', '/run/kaori/inventory-authentication/canonical-session.json'),
+            (f'{canonical_root}/canonical-proof-db.json', '/run/kaori/inventory-authentication/canonical-proof-db.json'),
             (f'{canonical_root}/decision-channel', '/run/kaori/editor-inventory-decision'),
         ):
             preserved.append({

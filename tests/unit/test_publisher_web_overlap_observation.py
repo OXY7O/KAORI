@@ -83,6 +83,8 @@ def test_immutable_role_requires_exact_process_and_material(keyring_drift):
                 ('/run/kaori/editor-inventory-review', 'editor-pending-review/config'),
                 ('/run/kaori/inventory-authentication/canonical-session.json',
                  'editor-pending-review/canonical-authority/canonical-session.json'),
+                ('/run/kaori/inventory-authentication/canonical-proof-db.json',
+                 'editor-pending-review/canonical-authority/canonical-proof-db.json'),
                 ('/run/kaori/editor-inventory-decision', 'editor-pending-review/canonical-authority/decision-channel'),
             )
         ]

@@ -254,6 +254,7 @@ class CanonicalInventoryReviewAuthority:
     request_fingerprint: str
     observe_snapshot: Callable[..., tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]]
     deliver_decision: Callable[..., None]
+    confirm_identity: Callable[..., str]
 
     def _arguments(
         self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
@@ -297,8 +298,8 @@ class CanonicalInventoryReviewAuthority:
             checker_id=checker_id, session_generation=session_generation,
             request_event_id=request_event_id, expected_request=expected_request,
         )
-        return confirm_inventory_approval_identity(
-            self.intent, checker_id=checker_id, session_generation=session_generation,
+        return self.confirm_identity(
+            checker_id=checker_id, session_generation=session_generation,
             request_event_id=request_event_id, expected_request=expected_request,
             password=password, totp_code=totp_code, expected_observation=(binding, expires),
         )

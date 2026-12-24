@@ -622,7 +622,6 @@ def test_pending_material_caller_prepares_only_current_protected_request(case, t
 
     from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
-
     from scripts.devcontainer import inventory_editor_material as material
     from scripts.devcontainer import inventory_publisher_activation as activation
     from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
@@ -1202,6 +1201,10 @@ def test_canonical_review_projection_uses_one_existing_workspace_and_separate_re
         f'{TARGET}/startup/integration-keyring.json'
     )
     assert mounts['/run/kaori/inventory-authentication/canonical-session.json']['read_only']
+    proof_db = '/run/kaori/inventory-authentication/canonical-proof-db.json'
+    assert mounts[proof_db]['read_only']
+    assert mounts[proof_db]['volume']['subpath'].endswith('/canonical-authority/canonical-proof-db.json')
+    assert all(proof_db not in [m['target'] for m in svc['volumes']] for svc in services.values())
     socket = '/run/kaori/editor-inventory-decision'
     reviewer_mount = next(m for m in reviewer['volumes'] if m['target'] == socket)
     assert mounts[socket]['volume']['subpath'] == reviewer_mount['volume']['subpath']

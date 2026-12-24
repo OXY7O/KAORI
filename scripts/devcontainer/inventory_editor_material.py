@@ -1082,6 +1082,16 @@ def stage_canonical_review_session(
             or material['session_key'] == material['budget_key']
         ):
             raise ValueError(denied)
+        from scripts.devcontainer.inventory_editor_launch import qualify_pending_authentication_database_material
+
+        proof_db = _read_generation_material(
+            root / 'authentication-postgresql-runtime.json', uid=AUTHENTICATION_UID, gid=AUTHENTICATION_UID, mode=0o600,
+        )
+        proof_envelope = json.loads(proof_db, object_pairs_hook=_unique_object)
+        if (type(proof_envelope) is not dict or set(proof_envelope) != {'version', 'material'}
+                or type(proof_envelope['version']) is not int or proof_envelope['version'] != database_version):
+            raise ValueError(denied)
+        qualify_pending_authentication_database_material(proof_envelope['material'])
         payload = json.dumps({'version': database_version, 'material': {
             'schema': 'kaori.inventory.canonical_review_session.v1', 'connection': scope.connection,
             'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
@@ -1091,6 +1101,7 @@ def stage_canonical_review_session(
             stage = Path(temporary) / 'canonical-authority'
             _directory(stage, 0, 0, 0o711)
             _write(stage / 'canonical-session.json', payload, scope.web_uid, scope.web_uid, 0o600)
+            _write(stage / 'canonical-proof-db.json', proof_db, scope.web_uid, scope.web_uid, 0o600)
             _directory(stage / 'decision-channel', REVIEWER_UID, scope.web_uid, 0o2710)
             _sync_directory(stage / 'decision-channel')
             _sync_directory(stage)

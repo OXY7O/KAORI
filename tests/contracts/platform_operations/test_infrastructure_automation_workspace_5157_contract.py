@@ -1358,7 +1358,7 @@ def test_immutable_canonical_review_route_requires_bound_session_and_explicit_de
     observation = (InventoryDecisionProofBinding(11, 7, 'a' * 64),
                    datetime.now(UTC) + timedelta(minutes=5), InventoryReviewSnapshot('e' * 64, 1, 2))
     observer, deliver = Mock(return_value=observation), Mock()
-    authority = CanonicalInventoryReviewAuthority(intent, 11, 19, token, observer, deliver)
+    authority = CanonicalInventoryReviewAuthority(intent, 11, 19, token, observer, deliver, Mock())
     application.extensions[CANONICAL_REVIEW_AUTHORITY] = authority
     monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda _: SimpleNamespace(id=3))
     monkeypatch.setattr(plan_routes, 'current_user', actor)

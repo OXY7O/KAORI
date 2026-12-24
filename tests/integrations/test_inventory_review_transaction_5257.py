@@ -1089,7 +1089,7 @@ def test_independent_binding_observation_leaves_review_and_proofs_unchanged(revi
 
 
 @pytest.mark.parametrize('case', ['commit', 'rollback', 'unqualified_owner'])
-def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case):
+def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case, monkeypatch):
     """Exercise actual native role split on the existing disposable QA server."""
     from contextlib import closing
 
@@ -1180,6 +1180,115 @@ def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case)
                         restricted.set_session(readonly=True)
                         with restricted, restricted.cursor() as cursor:
                             verify_recovery_role_catalog(cursor, role=role)
+                # Rehearse exact legacy-view compatibility against the existing role:
+                # case is production-equivalent OLD view, not a re-created role.
+                from psycopg2 import sql
+
+                from scripts.server_database_boundary import (
+                    _pending_authentication_audit_view_statement,
+                    reconcile_pending_authentication_audit_view,
+                )
+                with owner, owner.cursor() as cursor:
+                    cursor.execute(_pending_authentication_audit_view_statement(
+                        sql.Identifier('kaori_pending_inventory_auth', 'notifications'),
+                        checker_id=11, connection_id=None, operation='CREATE OR REPLACE VIEW',
+                    ))
+                    reconcile_pending_authentication_audit_view(cursor, checker_id=11, connection_id=2)
+                    reconcile_pending_authentication_audit_view(cursor, checker_id=11, connection_id=2)
+                # Canonical proof issuance must use the real checker-scoped role,
+                # not the ordinary web role or the fixture database owner.
+                from cryptography.fernet import Fernet
+
+                from app.access.authentication.action_proof import InventoryDecisionProofBinding
+                from app.access.authentication.mfa import service as mfa
+                from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+                from app.models.authentication_security import AuthenticationMfaFactor
+                from scripts.devcontainer.inventory_editor_launch import confirm_canonical_inventory_identity
+                from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+                key = Fernet.generate_key().decode('ascii')
+                fixture_owner = Flask('disposable-native-owner')
+                fixture_owner.config.update(APP_ENV='development', SQLALCHEMY_DATABASE_URI=native,
+                                            INTEGRATION_CREDENTIAL_KEY=key)
+                db.init_app(fixture_owner)
+                now = datetime.now(UTC)
+                password = 'Fixture-only-native-proof-5257!'
+                secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+                with fixture_owner.app_context():
+                    checker = User(id=11, username='native-checker', email='native-checker@test.invalid',
+                                   is_super_admin=True, auth_source='database', auth_session_version=7,
+                                   auth_session_issued_at=now, auth_session_activity_at=now)
+                    checker.set_password(password)
+                    db.session.add(checker)
+                    db.session.add(AuthenticationSecurityPolicy(id=1, mfa_mode='optional'))
+                    db.session.flush()
+                    db.session.add(AuthenticationMfaFactor(user_id=11, enabled=True, totp_secret=secret))
+                    db.session.commit()
+                    assert db.session.scalar(text(
+                        "SELECT has_column_privilege('kaori_runtime','public.authentication_action_proofs','token_digest','INSERT')"
+                    )) is False
+                    db.session.remove()
+                    db.engine.dispose()
+
+                auth_uri = make_url(json.loads(result['authentication_db'])['material']['DATABASE_URL'])
+                proof_app = Flask('disposable-scoped-authentication')
+                proof_app.config.update(APP_ENV='development', INTEGRATION_CREDENTIAL_KEY=key,
+                                        SQLALCHEMY_DATABASE_URI=auth_uri.set(host='127.0.0.1', port=55432, query={}))
+                db.init_app(proof_app)
+                pending = PendingReviewerRequest(
+                    LocalInventoryStoreIntent(2, 1, _INTENT.cluster_id, 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16'),
+                    10, 11, 19, 'b'*64,
+                )
+                binding = InventoryDecisionProofBinding(11, 7, 'a'*64)
+                expiry = now + timedelta(minutes=3)
+                snapshot = confirmation.InventoryReviewSnapshot('c'*64, 1, 2)
+                args = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b'*64)
+                monkeypatch.setattr(confirmation, 'shared_identity_budget', lambda _: False)
+                code = mfa._totp(secret).generate(int(now.timestamp())).decode()
+                def observe(**identity):
+                    assert identity == args
+                    return binding, expiry, snapshot
+                try:
+                    from sqlalchemy.exc import ProgrammingError
+
+                    with proof_app.test_request_context(
+                        '/platform-operations/infrastructure-automation/3/inventory-publication-decision', method='POST',
+                    ), pytest.raises(ProgrammingError, match='check option') as denied:
+                        confirm_canonical_inventory_identity(
+                            proof_app, pending, observe, expected_observation=(binding, expiry),
+                            password=password, totp_code=code, **args,
+                        )
+                    assert denied.value.orig.pgcode == '44000'
+                    with proof_app.test_request_context(
+                        '/platform-operations/infrastructure-automation/2/inventory-publication-decision', method='POST',
+                    ):
+                        with pytest.raises(mfa.MfaVerificationError):
+                            confirm_canonical_inventory_identity(
+                                proof_app, pending, observe, expected_observation=(binding, expiry),
+                                password='incorrect-fixture', totp_code=code, **args,
+                            )
+                        proof = confirm_canonical_inventory_identity(
+                            proof_app, pending, observe, expected_observation=(binding, expiry),
+                            password=password, totp_code=code, **args,
+                        )
+                        assert len(proof) == 43
+                        with pytest.raises(mfa.MfaVerificationError):
+                            confirm_canonical_inventory_identity(
+                                proof_app, pending, observe, expected_observation=(binding, expiry),
+                                password=password, totp_code=code, **args,
+                            )
+                finally:
+                    with proof_app.app_context():
+                        db.session.remove()
+                        db.engine.dispose()
+                with fixture_owner.app_context():
+                    row = AuthenticationActionProof.query.one()
+                    assert row.user_id == 11 and row.intent_digest == binding.intent_digest
+                    assert row.consumed_at is None and row.cancelled_at is None
+                    assert AuditEvent.query.count() == 0
+                    db.session.remove()
+                    db.engine.dispose()
+
                 # Actual privilege drift in the disposable database must fail.
                 with owner, owner.cursor() as cursor:
                     cursor.execute('GRANT UPDATE ON public.users TO kaori_inventory_receiver')
@@ -1291,6 +1400,7 @@ def test_canonical_keyring_owner_issues_proof_without_reviewer_keyring(review_st
         authority = confirmation.CanonicalInventoryReviewAuthority(
             intent=_INTENT, checker_id=1, request_event_id=request_id,
             request_fingerprint=request_fingerprint, observe_snapshot=observe, deliver_decision=deliver,
+            confirm_identity=lambda **kw: confirmation.confirm_inventory_approval_identity(_INTENT, **kw),
         )
         observed, expiry, _ = authority.observe(**args)
         assert observed.actor_id == 1 and expiry > datetime.now(UTC)

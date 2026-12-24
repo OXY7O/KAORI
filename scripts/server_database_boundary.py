@@ -516,13 +516,100 @@ _PENDING_AUTH_SCHEMA = 'kaori_pending_inventory_auth'
 _PENDING_AUTH_ROLE = 'kaori_inventory_authentication'
 
 
-def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> None:
+def _pending_authentication_audit_view_statement(view, *, checker_id: int, connection_id: int | None,
+                                                operation: str = 'CREATE VIEW'):
+    if operation not in ('CREATE VIEW', 'CREATE OR REPLACE VIEW', 'CREATE TEMP VIEW'):
+        fail('Unsupported Authentication audit projection.')
+    confirm_path = sql.SQL("metadata_json->>'request_path' = '/inventory-review/confirm-identity'")
+    if connection_id is not None:
+        confirm_path = sql.SQL("metadata_json->>'request_path' IN ('/inventory-review/confirm-identity', {})").format(
+            sql.Literal(f'/platform-operations/infrastructure-automation/{connection_id}/inventory-publication-decision'),
+        )
+    return sql.SQL("""
+        {} {} WITH (security_barrier = true) AS
+        SELECT id, user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
+               status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
+        FROM public.notifications
+        WHERE user_id = {}
+          AND event_type = 'authentication' AND category_key = 'access'
+          AND status = 'success' AND NOT deck_visible AND read_at IS NOT NULL AND action_url IS NULL
+          AND metadata_json->>'target_user_id' = {}
+          AND metadata_json->>'request_method' = 'POST'
+          AND metadata_json->>'result' = 'success'
+          AND (
+              (metadata_json->>'request_path' = '/inventory-review/session'
+                AND metadata_json->>'audit_schema' = 'authentication.v2'
+                AND metadata_json->>'access_action' = 'login'
+                AND metadata_json->>'auth_source' = 'database' AND actor_key = {})
+              OR
+              (metadata_json->>'audit_schema' = 'authentication.security.v1'
+                AND metadata_json->>'access_action' = 'mfa_challenge_verified'
+                AND ((metadata_json->>'request_path' = '/inventory-review/session'
+                       AND actor_key = 'unauthenticated')
+                     OR ({}
+                         AND actor_key = {})))
+          )
+        WITH LOCAL CHECK OPTION
+    """).format(
+        sql.SQL(operation), view, sql.Literal(checker_id), sql.Literal(str(checker_id)),
+        sql.Literal(f'user:{checker_id}'), confirm_path, sql.Literal(f'user:{checker_id}'),
+    )
+
+
+def reconcile_pending_authentication_audit_view(cursor, *, checker_id: int, connection_id: int) -> None:
+    """Reconcile the already-installed exact audit view; preserve all grants and other views."""
+    if (type(checker_id) is not int or not 0 < checker_id < 2**31
+            or type(connection_id) is not int or not 0 < connection_id < 2**63):
+        fail('Exact checker and connection required for canonical audit projection.')
+    _require_native_pending_bootstrap(cursor)
+    cursor.execute("""
+        SELECT pg_get_viewdef(c.oid, false), c.reloptions, r.rolname, c.relacl::text
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+        WHERE n.nspname='kaori_pending_inventory_auth' AND c.relname='notifications' AND c.relkind='v'
+    """)
+    row = cursor.fetchone()
+    if (row is None or row[2] != 'kaori_migrator'
+            or set(row[1] or ()) != {'security_barrier=true', 'check_option=local'}):
+        fail('Existing Authentication audit projection is not qualified.')
+    definition, _, _, acl = row
+    # Compare PostgreSQL-normalized definitions, not a substring or inferred
+    # grant. Temp views are connection-local and disappear on rollback.
+    from uuid import uuid4
+
+    names = ['kaori_audit_probe_' + uuid4().hex for _ in range(2)]
+    definitions = []
+    for name, scope in zip(names, (None, connection_id), strict=True):
+        cursor.execute(_pending_authentication_audit_view_statement(
+            sql.Identifier(name), checker_id=checker_id, connection_id=scope, operation='CREATE TEMP VIEW',
+        ))
+        cursor.execute('SELECT pg_get_viewdef(to_regclass(%s), false)', ('pg_temp.' + name,))
+        definitions.append(cursor.fetchone()[0])
+        cursor.execute(sql.SQL('DROP VIEW {}').format(sql.Identifier('pg_temp', name)))
+    if definition == definitions[1]:
+        return
+    if definition != definitions[0]:
+        fail('Existing Authentication audit projection has drifted; preserve target.')
+    cursor.execute(_pending_authentication_audit_view_statement(
+        sql.Identifier(_PENDING_AUTH_SCHEMA, 'notifications'), checker_id=checker_id,
+        connection_id=connection_id, operation='CREATE OR REPLACE VIEW',
+    ))
+    cursor.execute("""
+        SELECT pg_get_viewdef(c.oid, false), c.reloptions, r.rolname, c.relacl::text
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+        WHERE n.nspname='kaori_pending_inventory_auth' AND c.relname='notifications' AND c.relkind='v'
+    """)
+    if cursor.fetchone() != (definitions[1], row[1], row[2], acl):
+        fail('Canonical Authentication audit projection was not preserved.')
+
+
+def install_pending_authentication_checker_views(cursor, *, checker_id: int, connection_id: int | None = None) -> None:
     """Attach only checker-scoped Auth views to the new installer-owned role.
 
     The caller must be the bundled database owner in the protected installer
     transaction. No active installer or application caller uses this primitive.
     """
-    if type(checker_id) is not int or not 0 < checker_id < 2**31 or cursor.connection.autocommit:
+    if (type(checker_id) is not int or not 0 < checker_id < 2**31 or cursor.connection.autocommit
+            or (connection_id is not None and (type(connection_id) is not int or not 0 < connection_id < 2**63))):
         fail('Pending Authentication views require the protected checker and owner transaction.')
     cursor.execute("""
         SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
@@ -593,34 +680,8 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
     # the checker session generation. Returning the ID does not grant access
     # to audit payloads, and the view cannot record another actor or decision.
     activity = sql.Identifier(_PENDING_AUTH_SCHEMA, 'notifications')
-    cursor.execute(sql.SQL('''
-        CREATE VIEW {} WITH (security_barrier = true) AS
-        SELECT id, user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
-               status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
-        FROM public.notifications
-        WHERE user_id = {}
-          AND event_type = 'authentication' AND category_key = 'access'
-          AND status = 'success' AND NOT deck_visible AND read_at IS NOT NULL AND action_url IS NULL
-          AND metadata_json->>'target_user_id' = {}
-          AND metadata_json->>'request_method' = 'POST'
-          AND metadata_json->>'result' = 'success'
-          AND (
-              (metadata_json->>'request_path' = '/inventory-review/session'
-                AND metadata_json->>'audit_schema' = 'authentication.v2'
-                AND metadata_json->>'access_action' = 'login'
-                AND metadata_json->>'auth_source' = 'database' AND actor_key = {})
-              OR
-              (metadata_json->>'audit_schema' = 'authentication.security.v1'
-                AND metadata_json->>'access_action' = 'mfa_challenge_verified'
-                AND ((metadata_json->>'request_path' = '/inventory-review/session'
-                       AND actor_key = 'unauthenticated')
-                     OR (metadata_json->>'request_path' = '/inventory-review/confirm-identity'
-                         AND actor_key = {})))
-          )
-        WITH LOCAL CHECK OPTION
-    ''').format(
-        activity, sql.Literal(checker_id), sql.Literal(str(checker_id)),
-        sql.Literal(f'user:{checker_id}'), sql.Literal(f'user:{checker_id}'),
+    cursor.execute(_pending_authentication_audit_view_statement(
+        activity, checker_id=checker_id, connection_id=connection_id,
     ))
     cursor.execute(sql.SQL('''
         GRANT SELECT (id), INSERT (
@@ -667,7 +728,8 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
 
 
 def provision_pending_authentication_database(
-    cursor, *, checker_id: int, database_version: int, _native_bootstrap: bool = False,
+    cursor, *, checker_id: int, database_version: int, connection_id: int | None = None,
+    _native_bootstrap: bool = False,
 ) -> bytes:
     """Prepare the standalone checker-scoped Authentication login and envelope.
 
@@ -705,7 +767,7 @@ def provision_pending_authentication_database(
     ).format(role), (scram_password_verifier(password),))
     if _native_bootstrap:
         cursor.execute('SET LOCAL ROLE kaori_migrator')
-    install_pending_authentication_checker_views(cursor, checker_id=checker_id)
+    install_pending_authentication_checker_views(cursor, checker_id=checker_id, connection_id=connection_id)
     cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
     if _native_bootstrap:
         cursor.execute('RESET ROLE')
@@ -744,7 +806,7 @@ def provision_native_pending_inventory_roles(
         maker_id=maker_id, checker_id=checker_id, _native_bootstrap=True,
     )
     authentication = provision_pending_authentication_database(
-        cursor, database_version=database_version, checker_id=checker_id, _native_bootstrap=True,
+        cursor, database_version=database_version, checker_id=checker_id, connection_id=connection_id, _native_bootstrap=True,
     )
     return {'receiver_db': receiver, 'reviewer_db': reviewer, 'authentication_db': authentication}
 

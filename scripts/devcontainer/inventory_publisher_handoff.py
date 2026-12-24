@@ -549,7 +549,7 @@ def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) 
                                     key=custody / 'publisher.pem', reconcile=reconcile)
     phrase = f'{"RECONCILE" if reconcile else "STAGE"} {target} {connection}'
     if reconcile:
-        print(f'Preserve expired request evidence and rebind only existing protected identities for {target}, connection {connection}.')
+        print(f'Preserve expired request evidence, rebind only existing protected identities, and reconcile the exact canonical Authentication audit route for {target}, connection {connection}.')
         print('No new signer, roles, enrollment, provider grant, Publish, workspace switch, or Apply.')
     else:
         print(f'Prepare only isolated inventory publisher and pending checker material for {target}, connection {connection}.')

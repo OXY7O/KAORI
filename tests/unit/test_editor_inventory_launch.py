@@ -590,9 +590,16 @@ def test_canonical_inventory_application_reuses_existing_pending_session_and_ipc
         'checker_id': 11, 'request_event_id': 20 if case == 'wrong-request' else 19,
         'request_fingerprint': 'b' * 64, 'session_key': ('p' if case == 'wrong-key' else 'a') * 64,
     }
-    protected = Mock(return_value=payload, side_effect=ValueError('missing') if case == 'missing-file' else None)
+    db_material = {'schema': 'kaori.inventory.editor_authentication_database.v1',
+                   'DATABASE_URL': 'postgresql://kaori_inventory_authentication:fixture@db:5432/kaori?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt'}
+    protected = Mock(side_effect=ValueError('missing') if case == 'missing-file' else [payload, db_material])
     monkeypatch.setattr(launch, 'read_protected_material', protected)
-    create = Mock(return_value=object())
+    from flask import Flask
+    canonical_app = Flask('fixture-canonical')
+    canonical_app.extensions['kaori_integration_keyring'] = object()
+    proof_app = Flask('fixture-restricted-proof')
+    monkeypatch.setattr(launch, '_create_qualified_authentication_database_app', Mock(return_value=proof_app))
+    create = Mock(return_value=canonical_app)
     monkeypatch.setattr(canonical, 'create_app', create)
     observe, deliver = Mock(), Mock()
     monkeypatch.setattr(launch, 'observe_pending_inventory_snapshot', observe)
@@ -611,6 +618,8 @@ def test_canonical_inventory_application_reuses_existing_pending_session_and_ipc
     assert authority.intent == pending.intent
     assert authority.observe_snapshot.keywords['authentication_uid'] == 1000
     assert authority.deliver_decision.keywords['reviewer_uid'] == 1202
+    assert authority.confirm_identity.args[0] is proof_app
+    assert proof_app.extensions['kaori_integration_keyring'] is canonical_app.extensions['kaori_integration_keyring']
     observe.assert_not_called()
     deliver.assert_not_called()
 

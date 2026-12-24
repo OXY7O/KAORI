@@ -63,6 +63,7 @@ AUTHENTICATION_UID = 1203
 AUTHENTICATION_STARTUP = Path('/run/kaori/inventory-authentication/startup')
 AUTHENTICATION_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/postgresql-runtime.json'
 CANONICAL_AUTHENTICATION_SESSION = '/run/kaori/inventory-authentication/canonical-session.json'
+CANONICAL_PROOF_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/canonical-proof-db.json'
 DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
 PENDING_SIGNER_CUSTODY = Path('/run/kaori/editor-pending-signer')
 PENDING_GRANT_SOCKET = Path('/run/kaori/editor-pending-grant/grant.sock')
@@ -353,7 +354,17 @@ def create_canonical_inventory_review_app() -> Flask:
         or type(material['session_key']) is not str or re.fullmatch(r'[a-f0-9]{64}', material['session_key']) is None
     ):
         raise ValueError('Immutable canonical Authentication session binding is not qualified.')
-    return create_app(
+    if not os.statvfs(CANONICAL_PROOF_DATABASE_MATERIAL).f_flag & os.ST_RDONLY:
+        raise ValueError('Immutable canonical proof database material is required.')
+    proof_db = _create_qualified_authentication_database_app(qualify_pending_authentication_database_material(
+        read_protected_material(CANONICAL_PROOF_DATABASE_MATERIAL,
+                                version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))),
+    ))
+    observe = partial(
+        observe_pending_inventory_snapshot, DECISION_CHANNEL,
+        reviewer_uid=REVIEWER_UID, authentication_uid=scope.web_uid,
+    )
+    application = create_app(
         _protected_inventory_session=ProtectedInventoryReviewSession(
             session_key=bytes.fromhex(material['session_key']), connection_id=pending.intent.connection_id,
             checker_id=pending.checker_id, request_event_id=pending.request_event_id,
@@ -362,16 +373,44 @@ def create_canonical_inventory_review_app() -> Flask:
         _protected_inventory_authority=CanonicalInventoryReviewAuthority(
             intent=pending.intent, checker_id=pending.checker_id, request_event_id=pending.request_event_id,
             request_fingerprint=pending.request_fingerprint,
-            observe_snapshot=partial(
-                observe_pending_inventory_snapshot, DECISION_CHANNEL,
-                reviewer_uid=REVIEWER_UID, authentication_uid=scope.web_uid,
-            ),
+            observe_snapshot=observe,
+            confirm_identity=partial(confirm_canonical_inventory_identity, proof_db, pending, observe),
             deliver_decision=partial(
                 deliver_inventory_decision, DECISION_CHANNEL,
                 reviewer_uid=REVIEWER_UID, authentication_uid=scope.web_uid,
             ),
         ),
     )
+    # The canonical application is still the sole credential/keyring owner.
+    # Share its loaded keyring and login budget only with the internal,
+    # HTTP-less context for the existing restricted DB role.
+    for name in ('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'SECRET_KEY', 'AUTH_LOGIN_BUDGET_PHASE',
+                 'AUTH_LOGIN_BUDGET_KEY', 'RATELIMIT_STORAGE_URI', 'RATELIMIT_ENABLED',
+                 'RATELIMIT_SWALLOW_ERRORS', 'RATELIMIT_IN_MEMORY_FALLBACK_ENABLED',
+                 'RATELIMIT_IN_MEMORY_FALLBACK', 'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED'):
+        proof_db.config[name] = application.config.get(name)
+    proof_db.extensions['kaori_integration_keyring'] = application.extensions['kaori_integration_keyring']
+    return application
+
+
+def confirm_canonical_inventory_identity(database_app, pending, observe_snapshot, *, expected_observation, **arguments):
+    """Issue only a request-bound proof using the already-restricted Authentication role."""
+    from app.access.authentication.action_proof import ActionProofDenied
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        confirm_inventory_approval_identity,
+    )
+    from app.security.inventory_reviewer_locks import uses_authentication_lock_boundary
+
+    def observe_binding(**identity):
+        binding, expiry, _ = observe_snapshot(**identity)
+        if (binding, expiry) != expected_observation:
+            raise ActionProofDenied('Protected canonical reviewer observation changed.')
+        return binding, expiry
+
+    with database_app.app_context():
+        if not uses_authentication_lock_boundary():
+            raise ActionProofDenied('Protected Authentication database is required.')
+        return confirm_inventory_approval_identity(pending.intent, **arguments, observe_binding=observe_binding)
 
 
 def qualify_pending_authentication_database_material(payload: object) -> URL:
@@ -418,7 +457,10 @@ def read_pending_authentication_database_url() -> URL:
 
 def create_pending_authentication_database_app() -> Flask:
     """Build only the scoped database context, without exposing an HTTP service."""
-    uri = read_pending_authentication_database_url()
+    return _create_qualified_authentication_database_app(read_pending_authentication_database_url())
+
+
+def _create_qualified_authentication_database_app(uri: URL) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config.update(
         APP_ENV='development', SQLALCHEMY_DATABASE_URI=uri, SQLALCHEMY_TRACK_MODIFICATIONS=False,

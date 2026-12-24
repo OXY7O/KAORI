@@ -917,6 +917,12 @@ def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
     }}
     original_path = root / 'authentication-startup/authentication.json'
     material._write(original_path, json.dumps(original).encode(), 1203, 1203, 0o600)
+    db_envelope = {'version': 4, 'material': {
+        'schema': 'kaori.inventory.editor_authentication_database.v1',
+        'DATABASE_URL': 'postgresql://kaori_inventory_authentication:fixture@db:5432/kaori?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+    }}
+    db_file = root / 'authentication-postgresql-runtime.json'
+    material._write(db_file, json.dumps(db_envelope).encode(), 1203, 1203, 0o600)
     target = root / 'canonical-authority'
     if case == 'existing':
         target.mkdir()
@@ -940,6 +946,9 @@ def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
     socket = (target / 'decision-channel').stat()
     assert (socket.st_uid, socket.st_gid, socket.st_mode & 0o7777) == (1202, 1000, 0o2710)
     assert json.loads(original_path.read_bytes()) == original
-    assert {path.name for path in target.iterdir()} == {'canonical-session.json', 'decision-channel'}
+    assert {path.name for path in target.iterdir()} == {'canonical-session.json', 'canonical-proof-db.json', 'decision-channel'}
+    proof_file = target / 'canonical-proof-db.json'
+    assert proof_file.read_bytes() == db_file.read_bytes()
+    assert (proof_file.stat().st_uid, proof_file.stat().st_gid, proof_file.stat().st_mode & 0o777) == (1000, 1000, 0o600)
     with pytest.raises(ValueError):
         material.stage_canonical_review_session(enrollment, **args)

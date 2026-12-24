@@ -627,13 +627,22 @@ def stage_existing_pending_material(
             if budget is None:
                 raise ValueError('Protected Authentication budget unavailable.')
             if reconcile:
+                from scripts.server_database_boundary import reconcile_pending_authentication_audit_view
+
+                def qualify_roles(credentials):
+                    verify_existing_pending_roles(
+                        credentials, ca=source_state / 'ca' / 'ca.crt', version=db_version,
+                        checker=pending.checker_id,
+                    )
+                    with owner.cursor() as cursor:
+                        reconcile_pending_authentication_audit_view(
+                            cursor, checker_id=pending.checker_id, connection_id=scope.connection,
+                        )
+
                 reconcile_native_pending_review_installation(
                     enrollment_root, owner=owner, project=expected_target, scope=scope, pending=pending,
                     database_version=db_version, budget=budget,
-                    qualify_existing_roles=lambda credentials: verify_existing_pending_roles(
-                        credentials, ca=source_state / 'ca' / 'ca.crt', version=db_version,
-                        checker=pending.checker_id,
-                    ),
+                    qualify_existing_roles=qualify_roles,
                 )
                 return
             signer, startup = prepare_installer_pending_custody(

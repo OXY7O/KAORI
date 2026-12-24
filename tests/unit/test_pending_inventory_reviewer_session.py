@@ -384,7 +384,7 @@ def test_canonical_factory_selects_protected_session_before_extensions(monkeypat
     intent = LocalInventoryStoreIntent(2, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
     authority = CanonicalInventoryReviewAuthority(
         intent=intent, checker_id=11, request_event_id=20 if case == 'mismatched-authority' else 19,
-        request_fingerprint='b' * 64, observe_snapshot=Mock(), deliver_decision=Mock(),
+        request_fingerprint='b' * 64, observe_snapshot=Mock(), deliver_decision=Mock(), confirm_identity=Mock(),
     )
     if case == 'missing-authority':
         authority = None
@@ -438,3 +438,29 @@ def test_immutable_canonical_session_disallows_other_mutations_and_wrong_checker
                       domain='localhost', secure=True)
     assert client.get('/dashboard', base_url=origin).status_code == 403
     assert client.post('/review', base_url=origin).status_code == 403
+
+
+def test_canonical_confirm_requires_scoped_proof_writer():
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    from app.access.authentication.action_proof import InventoryDecisionProofBinding
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        CanonicalInventoryReviewAuthority,
+        InventoryReviewSnapshot,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    intent = LocalInventoryStoreIntent(2, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+    args = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b'*64)
+    binding = InventoryDecisionProofBinding(11, 7, 'a'*64)
+    expiry = datetime.now(UTC) + timedelta(minutes=3)
+    observation = Mock(return_value=(binding, expiry, InventoryReviewSnapshot('c'*64, 1, 2)))
+    issuer = Mock(return_value='q'*43)
+    deliver = Mock()
+    authority = CanonicalInventoryReviewAuthority(
+        intent, 11, 19, 'b'*64, observation, deliver, confirm_identity=issuer,
+    )
+    assert authority.confirm(**args, password='fixture', totp_code='123456') == 'q'*43
+    issuer.assert_called_once_with(**args, password='fixture', totp_code='123456',
+                                   expected_observation=(binding, expiry))
+    deliver.assert_not_called()

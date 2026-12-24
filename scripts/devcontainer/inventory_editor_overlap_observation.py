@@ -135,6 +135,8 @@ def _qualify_workspace(
         '/run/kaori/editor-inventory-review': 'editor-pending-review/config',
         '/run/kaori/inventory-authentication/canonical-session.json':
             'editor-pending-review/canonical-authority/canonical-session.json',
+        '/run/kaori/inventory-authentication/canonical-proof-db.json':
+            'editor-pending-review/canonical-authority/canonical-proof-db.json',
         '/run/kaori/editor-inventory-decision': 'editor-pending-review/canonical-authority/decision-channel',
     }
     if canonical_enrollment is not None:
