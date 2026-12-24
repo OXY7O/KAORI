@@ -1048,12 +1048,12 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
 def test_independent_binding_observation_leaves_review_and_proofs_unchanged(review_store, monkeypatch):
     from cryptography.fernet import Fernet
 
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
     from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
     from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
         observe_inventory_approval_binding,
         observe_inventory_approval_snapshot,
     )
-    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
 
     app, fingerprint, request_id = review_store
     reference = service.reference_for_inventory_review(_INTENT)
@@ -1196,3 +1196,113 @@ def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case)
             for role in (*names, 'kaori_runtime', 'kaori_migrator'):
                 connection.execute(text(f'DROP ROLE IF EXISTS {role}'))
         admin.dispose()
+
+
+def test_canonical_keyring_owner_issues_proof_without_reviewer_keyring(review_store, monkeypatch, tmp_path):
+    """Feasibility: only canonical Authentication decrypts MFA; Reviewer consumes proof."""
+    import json
+
+    from cryptography.fernet import Fernet
+
+    from app.access.authentication.action_proof import ActionProofDenied
+    from app.access.authentication.local_database import DatabaseAuthProvider
+    from app.access.authentication.lockout_policy import LockoutMode
+    from app.access.authentication.login_protection import LoginRequestProtection
+    from app.access.authentication.mfa import service as mfa
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+    from app.models.authentication_security import AuthenticationMfaFactor
+    from app.security.credentials import init_integration_keyring
+    from app.security.integration_keyring_material import SCHEMA
+
+    owner, request_fingerprint, request_id = review_store
+    key = Fernet.generate_key().decode("ascii")
+    owner.config["INTEGRATION_CREDENTIAL_KEY"] = key
+    monkeypatch.setattr(service, "_read_actor", service._current_actor)
+    reference = service.reference_for_inventory_review(_INTENT)
+    monkeypatch.setattr(confirmation, "reference_and_topology_for_inventory_review", lambda _: (reference, 1, 2))
+    monkeypatch.setattr(confirmation, "shared_identity_budget", lambda _: False)
+    db.session.rollback()
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    checker = db.session.get(User, 1)
+    password = "Fixture-only-checker-5257!"
+    checker.set_password(password)
+    policy = db.session.get(AuthenticationSecurityPolicy, 1)
+    if policy is None:
+        policy = AuthenticationSecurityPolicy(id=1)
+        db.session.add(policy)
+    policy.mfa_mode = "optional"
+    secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    db.session.add(AuthenticationMfaFactor(user_id=1, enabled=True, totp_secret=secret))
+    db.session.commit()
+    material = tmp_path / "integration-keyring.json"
+    material.write_text(json.dumps({"version": 1, "material": {
+        "schema": SCHEMA, "current": key, "previous": [],
+    }}), encoding="utf-8")
+    material.chmod(0o600)
+    with _scoped_reviewer_login_app(owner, with_login=True) as independent:
+        # No copy of the fixture's canonical keyring is retained by the Reviewer.
+        independent.config.pop("INTEGRATION_CREDENTIAL_KEY")
+        owner.config.pop("INTEGRATION_CREDENTIAL_KEY")
+        owner.config.update(
+            INTEGRATION_CREDENTIAL_KEY_SOURCE="protected-file",
+            INTEGRATION_KEYRING_FILE=str(material),
+            INTEGRATION_OPENBAO_VERSION="1",
+        )
+        init_integration_keyring(owner)
+        now = datetime.now(UTC)
+        primary = DatabaseAuthProvider().authenticate(
+            "checker-fixture", password, protection=LoginRequestProtection(LockoutMode.DISABLED, 1),
+        )
+        assert primary.success and primary.local_credential_proof is not None
+        assert primary.user is not None
+        window = mfa.PendingMfaWindow(
+            expected_generation=primary.local_credential_proof.generation,
+            expires_at=now.timestamp() + 60,
+        )
+        expired_code = mfa._totp(secret).generate(int((now - timedelta(hours=1)).timestamp())).decode()
+        with pytest.raises(mfa.MfaVerificationError):
+            mfa.complete_pending_mfa_login(
+                primary.user, expired_code, source="database", window=window, enrollment=False,
+                remember_requested=False, client_ip="127.0.0.1",
+            )
+        assert db.session.get(User, 1).auth_session_version == 8
+        db.session.rollback()
+        valid = mfa._totp(secret).generate(int(now.timestamp())).decode()
+        with owner.test_request_context("/auth/login", method="POST"):
+            admission = mfa.complete_pending_mfa_login(
+                primary.user, valid, source="database", window=window, enrollment=False,
+                remember_requested=False, client_ip="127.0.0.1",
+            )
+        assert admission.generation == 9
+        db.session.rollback()
+        args = dict(checker_id=1, session_generation=9, request_event_id=request_id,
+                    expected_request=request_fingerprint)
+        with independent.app_context():
+            observed, expiry, _ = confirmation.observe_inventory_approval_snapshot(_INTENT, **args)
+            assert observed.actor_id == 1 and expiry > datetime.now(UTC)
+        next_step = now + timedelta(seconds=31)
+
+        class StepClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return next_step if tz is not None else next_step.replace(tzinfo=None)
+
+        monkeypatch.setattr(mfa, "datetime", StepClock)
+        code = mfa._totp(secret).generate(int(next_step.timestamp())).decode()
+        proof = confirmation.confirm_inventory_approval_identity(
+            _INTENT, **args, password=password, totp_code=code,
+        )
+        assert AuthenticationActionProof.query.one().consumed_at is None
+        assert AuditEvent.query.count() == 1
+        db.session.rollback()
+        with independent.app_context():
+            decision = confirmation.commit_inventory_approval_with_proof(
+                _INTENT, **args, proof_handle=proof,
+            )
+            assert decision["review_event_id"] > request_id
+            with pytest.raises((ActionProofDenied, service.InventoryPublicationReviewDenied)):
+                confirmation.commit_inventory_approval_with_proof(_INTENT, **args, proof_handle=proof)
+        assert AuthenticationActionProof.query.one().consumed_at is not None
+        assert AuditEvent.query.count() == 2
+        assert db.session.get(User, 1).auth_session_version == 9
+        db.session.rollback()
