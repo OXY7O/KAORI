@@ -183,7 +183,8 @@ read_verified_publisher_runtime_source() {
           .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py|\
           scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/fresh-common.sh|scripts/devcontainer/inventory_publisher_activation.py|\
           tests/unit/test_devcontainer_publisher_activation.py|scripts/devcontainer/portable_worker_refresh.py|\
-          tests/unit/test_portable_worker_refresh.py) ;;
+          tests/unit/test_portable_worker_refresh.py|scripts/devcontainer/inventory_publisher_handoff.py|\
+          tests/unit/test_devcontainer_inventory_publisher_handoff.py) ;;
           .devcontainer/compose.fresh-native.yml)
             # Admit only the one local review flag, not generic Compose changes.
             git -C "$root" show "$recorded:$path" |
@@ -1733,14 +1734,13 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
     if [[ -n "$exclusive_tool_image" ]]; then
-      [[ "$mode" = apply && "$exclusive_tool_image" = "$candidate" &&
-         "$source_sha" = "$publisher_verified_runtime_source" ]] || abort 'exact signed canonical candidate required'
+      [[ "$mode" = apply && "$exclusive_tool_image" = "$candidate" ]] || abort 'exact signed canonical candidate required'
       verify_peer_inactive
       require_checkpoint_publisher_inactive
       verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'signed immutable web is unavailable'
       enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
       docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
-        "$source_sha" "$cluster_id" || abort 'existing completed enrollment not qualified'
+        "$publisher_verified_runtime_source" "$cluster_id" || abort 'existing completed enrollment not qualified'
       observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
       confirm 'Open one bounded independent review in the signed KAORI workspace; restore normal KAORI after checker shutdown; no Publish or Apply'
       [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
@@ -1748,7 +1748,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       require_clean
       read_verified_publisher_runtime_source || abort 'signed workspace evidence changed during confirmation'
       "${compose[@]}" publisher-canonical-review "$enrollment_image" "$installed_sha" "$cluster_id" \
-        "$candidate" "$source_sha" "$fingerprint"
+        "$candidate" "$publisher_verified_runtime_source" "$fingerprint"
       exit $?
     fi
     activation_receipt="$state/local-inventory-activation.verified"
