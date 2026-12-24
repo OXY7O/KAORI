@@ -1206,3 +1206,262 @@ def test_canonical_review_projection_uses_one_existing_workspace_and_separate_re
     assert '/run/kaori/editor-pending-signer' not in mounts
     assert '/run/kaori/inventory-publication-identity/publisher.pem' not in mounts
     assert plan['publication_authorized'] is plan['execution_authorized'] is False
+
+@pytest.mark.parametrize('case', ['approved', 'timeout', 'start-failure', 'guard-drift', 'restore-failure'])
+def test_canonical_review_transition_preserves_rollback_and_never_publishes(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'pending'
+    verified = tmp_path / 'verified'
+    events = []
+
+    def step(name):
+        events.append(name)
+        if case == 'start-failure' and name == 'start':
+            raise transport.TransportRefusal('startup failed')
+        if case == 'guard-drift' and name == 'guard':
+            raise transport.TransportRefusal('listener changed')
+        return True
+
+    def await_decision():
+        step('decision')
+        if case == 'timeout':
+            raise transport.TransportRefusal('window expired')
+        return {'review_event': 42}
+
+    def restore(grant):
+        events.append(('restore', grant))
+        return case != 'restore-failure'
+
+    args = dict(
+        pending=pending, verified=verified, receipt={'target': TARGET, 'publication_authorized': False},
+        stage=lambda: step('stage'), switch=lambda: step('switch'), guard=lambda: step('guard'),
+        start=lambda: step('start'), await_decision=await_decision,
+        shutdown=lambda keep_writer: step(('shutdown', keep_writer)),
+        restore=restore, verify_restored=lambda grant: step(('verify', grant)),
+    )
+    if case == 'approved':
+        assert transport.run_canonical_inventory_review_transaction(**args) == {'review_event': 42}
+        assert not pending.exists() and verified.exists()
+        assert events == ['stage', 'switch', 'guard', 'start', 'guard', 'decision', 'guard',
+                          ('shutdown', True), ('restore', {'review_event': 42}), ('verify', {'review_event': 42})]
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.run_canonical_inventory_review_transaction(**args)
+        assert pending.exists() and not verified.exists()
+        if case == 'restore-failure':
+            assert ('shutdown', True) in events
+        else:
+            assert ('shutdown', False) in events and ('restore', None) in events
+
+
+@pytest.mark.parametrize('case', ['valid', 'unsigned', 'pending', 'wrong-image', 'decision-drift', 'symlink'])
+def test_canonical_transport_requires_existing_signed_workspace_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    decision = tmp_path / 'publisher-workspace-switch-decision.json'
+    decision.write_bytes(b'fixture-signed-decision')
+    decision.chmod(0o444)
+    receipt = tmp_path / 'publisher-web-switch.verified'
+    digest = sha256(decision.read_bytes()).hexdigest()
+    fingerprint = 'c' * 64
+    candidate = 'sha256:' + 'd' * 64
+    payload = f'{SOURCE} {TOOL} {CLUSTER} {candidate} {fingerprint} signed-v1:{digest}'
+    if case == 'unsigned':
+        payload = payload.split(' signed-v1:')[0]
+    if case == 'wrong-image':
+        candidate = IMAGE
+    receipt.write_text(payload + chr(10))
+    receipt.chmod(0o600)
+    if case == 'pending':
+        (tmp_path / 'publisher-web-switch.pending').touch()
+    if case == 'decision-drift':
+        decision.chmod(0o600)
+        decision.write_bytes(b'different-decision')
+        decision.chmod(0o444)
+    if case == 'symlink':
+        receipt.rename(tmp_path / 'elsewhere')
+        receipt.symlink_to(tmp_path / 'elsewhere')
+    assert transport.qualified_canonical_switch_receipt(
+        tmp_path, installed=SOURCE, revision=TOOL, cluster=CLUSTER, image=candidate, fingerprint=fingerprint,
+    ) is (case == 'valid')
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-command', 'wrong-image', 'foreign-mount', 'extra-bind', 'foreign-port'])
+def test_canonical_failed_workspace_restore_requires_exact_projection(case):
+    from scripts.devcontainer import inventory_editor_overlap_observation as observer
+    from scripts.devcontainer import portable_docker as transport
+
+    volume_names = {'private': {'name': transport.VOLUME}}
+    mounts = [{'source': 'private', 'target': '/run/kaori/editor-inventory-decision',
+               'read_only': True, 'volume': {'subpath': f'{TARGET}/fixture'}}]
+    command = list(observer._COMMAND)
+    command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
+    record = {
+        'Image': IMAGE, 'Config': {'Cmd': command, 'User': '1000:1000', 'Labels': {
+            'com.docker.compose.project': TARGET, 'com.docker.compose.service': 'workspace',
+        }},
+        'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False, 'PortBindings': observer._PORT,
+                       'NetworkMode': f'{TARGET}_default', 'Mounts': [
+                           {'Type': 'volume', 'Target': mounts[0]['target'], 'Source': transport.VOLUME,
+                            'ReadOnly': True, 'VolumeOptions': {'Subpath': f'{TARGET}/fixture'}},
+                       ]},
+    }
+    if case == 'wrong-command':
+        record['Config']['Cmd'] = observer._COMMAND
+    elif case == 'wrong-image':
+        record['Image'] = 'sha256:' + 'a' * 64
+    elif case == 'foreign-mount':
+        record['HostConfig']['Mounts'][0]['VolumeOptions']['Subpath'] = 'other/fixture'
+    elif case == 'extra-bind':
+        record['HostConfig']['Mounts'].append({'Type': 'bind', 'Target': '/workspace/kaori'})
+    elif case == 'foreign-port':
+        record['HostConfig']['PortBindings'] = {'5000/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '5443'}]}
+    assert transport.qualified_canonical_workspace_restore(
+        record, project=TARGET, image=IMAGE, mounts=mounts, volume_names=volume_names,
+    ) is (case == 'valid')
+
+
+def test_existing_signed_lifecycle_is_canonical_review_entry_not_legacy_authentication():
+    root = Path(__file__).resolve().parents[2]
+    lifecycle = (root / 'scripts/devcontainer/lifecycle.sh').read_text()
+    transport = (root / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    activation = lifecycle.split('  inventory-publisher-activation-plan|inventory-publisher-activate)', 1)[1]
+    canonical = activation.split('read_verified_publisher_runtime_source || abort', 1)[1].split('activation_receipt=', 1)[0]
+    assert 'publisher-canonical-enrollment-check' in canonical
+    assert 'publisher-canonical-review "$enrollment_image"' in canonical
+    assert '"$exclusive_tool_image" = "$candidate"' in canonical
+    assert 'read_verified_publisher_runtime_source' in canonical
+    assert 'publisher-exclusive-review' not in canonical
+    selected = transport.split('if [[ "$1" = publisher-canonical-review ]]; then', 1)[1].split(
+        'if [[ "$1" = publisher-exclusive-review ]]; then', 1
+    )[0]
+    assert 'flock -n 8 && flock -n 9' in selected
+    assert 'KAORI_PORTABLE_PENDING_PUBLICATION="canonical ' in selected
+
+
+def test_existing_canonical_installer_drives_one_review_and_restores_publisher(tmp_path, monkeypatch):
+    from scripts.devcontainer import inventory_editor_overlap_observation as observer
+    from scripts.devcontainer import portable_docker as transport
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import CHECKOUT, _workspace
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import TARGET as OVERLAY_TARGET
+
+    state = tmp_path / TARGET
+    state.mkdir()
+    temporary = tmp_path / 'compose'
+    temporary.mkdir()
+    candidate = 'sha256:' + '9' * 64
+    verified = _verified_activation_input()
+    workspace = _workspace()
+    for mount in workspace['volumes']:
+        if mount.get('volume', {}).get('subpath'):
+            mount['volume']['subpath'] = mount['volume']['subpath'].replace(OVERLAY_TARGET, TARGET)
+    workspace['volumes'].append(transport.web_login_budget_overlap_fragment(TARGET)['services']['workspace']['volumes'][0])
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    monkeypatch.setattr(transport, 'qualified_activation_metadata', lambda *a, **k: {'verified': verified, 'version': 4})
+    monkeypatch.setattr(transport, 'qualified_canonical_switch_receipt', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *a: None)
+    monkeypatch.setattr(transport, 'web_login_budget_overlap_available', lambda *a: True)
+    monkeypatch.setattr(transport, 'workspace_model', lambda *a, **k: {
+        'services': {'workspace': workspace}, 'volumes': {},
+    })
+    monkeypatch.setattr(transport, 'qualified_native_pending_material', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'qualified_pending_service_projection', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'qualified_canonical_workspace_restore', lambda *a, **k: True)
+    monkeypatch.setattr(transport, '_native_pending_service_ready', lambda *a, **k: True)
+    monkeypatch.setattr(transport, '_activation_service_ready', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'verify_pending_writer_grant', lambda *a, **k: {'review_event': 42})
+    monkeypatch.setattr(transport.time, 'sleep', lambda _: None)
+
+    events = []
+    services = {}
+    original_id, canonical_id, restored_id = ('1' * 64, '2' * 64, '3' * 64)
+    services['workspace'] = [original_id, True]
+    phase = 'normal'
+
+    def record(name):
+        cid, running = services[name]
+        return {'Id': cid, 'Config': {}, 'HostConfig': {'PortBindings': observer._PORT if name == 'workspace' else {}},
+                'State': {'Running': running, 'ExitCode': 0}}
+
+    def checked(argv, **kwargs):
+        if argv[-4:] == ['config', '--no-env-resolution', '--format', 'json']:
+            return b'{}'
+        if argv[:2] == ['docker', 'ps']:
+            if '--filter' in argv:
+                name = argv[-1].split('=')[-1]
+                return services[name][0] + chr(10) if name in services else ''
+            return chr(10).join(cid for cid, running in services.values() if running)
+        if argv[:2] == ['docker', 'inspect']:
+            return json.dumps([record(name) for name in services if services[name][0] in argv])
+        if argv[:2] == ['docker', 'top']:
+            return 'fixture process'
+        if argv[:2] == ['docker', 'exec']:
+            if argv[-1] == observer._KEYRING_STAT:
+                return '1 2 3 4'
+            if observer._MATERIAL_STAT in argv:
+                return 'a' * 64 + ' 1 2 3 4'
+            return ''
+        if argv[:2] == ['docker', 'stop']:
+            for name, item in services.items():
+                if item[0] == argv[-1]:
+                    item[1] = False
+                    events.append(('stop', name))
+                    return ''
+        raise AssertionError(argv)
+
+    def call(argv, **kwargs):
+        nonlocal phase
+        if 'config' in argv:
+            return 0
+        if argv[:2] == ['docker', 'run']:
+            events.append('stage')
+            return 0
+        if argv[-1] == 'workspace':
+            if phase == 'normal':
+                services['workspace'] = [canonical_id, True]
+                phase = 'canonical'
+                events.append('switch')
+            else:
+                services['workspace'] = [restored_id, True]
+                phase = 'restored'
+                events.append('restore')
+            return 0
+        if 'create' in argv:
+            name = argv[-1]
+            services[name] = [str(len(services) + 3) * 64, False]
+            events.append(('create', name))
+            return 0
+        if 'up' in argv:
+            name = argv[-1]
+            services[name][1] = True
+            events.append(('start', name))
+            if name == transport.PENDING_DEV_SERVICES[2]:
+                # Reviewer and receiver terminate only after their one decision.
+                for svc in transport.PENDING_DEV_SERVICES[1:3]:
+                    services[svc][1] = False
+            return 0
+        raise AssertionError(argv)
+
+    def qualify(row, *, canonical_enrollment=None, **kwargs):
+        if (canonical_enrollment is not None) != (phase == 'canonical'):
+            raise ValueError('wrong fixture phase')
+        return (row['Id'], 'start', 0, 123, False, 1000, '4')
+
+    monkeypatch.setattr(observer, '_qualify_workspace', qualify)
+    monkeypatch.setattr(transport.subprocess, 'check_output', checked)
+    monkeypatch.setattr(transport.subprocess, 'call', call)
+    assert transport.combine_canonical_pending_activation(
+        ['docker', 'compose'], TARGET, CHECKOUT, CHECKOUT, image=IMAGE, installed=SOURCE,
+        cluster=CLUSTER, canonical_image=candidate, revision=TOOL, fingerprint='c' * 64,
+        issuer_authority=False, temporary=temporary,
+    ) == 0
+    assert events[:2] == ['stage', 'switch']
+    assert [event[1] for event in events if isinstance(event, tuple) and event[0] == 'start'] == list(
+        transport.PENDING_DEV_SERVICES[:3]
+    )
+    assert events[-1] == 'restore'
+    assert transport.PENDING_DEV_SERVICES[-1] not in services
+    assert services[transport.PENDING_DEV_SERVICES[0]][1] is True
+    receipt = json.loads((state / 'local-pending-publication-activation.verified').read_text())
+    assert receipt['grant'] == {'review_event': 42} and receipt['publication_authorized'] is False

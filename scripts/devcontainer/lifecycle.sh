@@ -436,6 +436,17 @@ read_publisher_workspace_receipt() {
   publisher_workspace_approval="$approval"
 }
 
+completed_publisher_enrollment_image() {
+  local staged="$state/local-inventory-enrollment-staged" original tooling cluster enrollment digest extra
+  [[ -f "$staged" && ! -L "$staged" && "$(stat -c %u:%a:%h "$staged")" = 1000:444:1 &&
+     "$(stat -c %s "$staged")" -le 512 ]] || return 1
+  read -r original tooling cluster enrollment digest extra < "$staged" || return 1
+  [[ "$original" = "$installed_sha" && "$cluster" = "$cluster_id" && -z "$extra" &&
+     "$tooling" =~ ^[a-f0-9]{40}$ && "$enrollment" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+  printf '%s\n' "$enrollment"
+}
+
 verify_native_ready() {
   local status rc
   status=$("${compose[@]}" exec -T secret-store env \
@@ -1416,10 +1427,20 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       abort 'independent recovery receipt required'
     require_checkpoint_publisher_inactive
     verify_native_ready >&2
-    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
-      "$state/local-inventory-enrollment.pending"; do
-      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
-    done
+    # A signed source transition may preserve one already-completed enrollment.
+    # Never allow the unsigned legacy path or an incomplete enrollment to do so.
+    if [[ -e "$state/local-inventory-enrollment-admission.json" || -L "$state/local-inventory-enrollment-admission.json" ||
+          -e "$state/local-inventory-enrollment-staged" || -L "$state/local-inventory-enrollment-staged" ||
+          -e "$state/local-inventory-enrollment.pending" || -L "$state/local-inventory-enrollment.pending" ]]; then
+      [[ -f "$decision" && ! -L "$decision" && ! -e "$state/local-inventory-enrollment.pending" &&
+         ! -L "$state/local-inventory-enrollment.pending" ]] || abort 'preserve existing publisher enrollment state'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      original=$(publisher_workspace_identity) || abort 'exact original workspace required'
+      read -r _ original_image _ <<< "$original"
+      [[ "$enrollment_image" = "$original_image" ]] || abort 'existing enrollment image differs'
+      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
+        "$source_sha" "$cluster_id" || abort 'existing completed enrollment not qualified'
+    fi
     docker_local publisher-workspace-image-check "$candidate" "$source_sha" ||
       abort 'candidate image is not admitted for the publisher workspace'
     previous=$("${compose[@]}" exec -T -u vscode workspace openssl x509 -in \
@@ -1700,9 +1721,27 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       fi
       exit 0
     fi
-    [[ -z "$exclusive_tool_image" ]] || abort 'exclusive review cannot replace immutable runtime workflow'
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
+    if [[ -n "$exclusive_tool_image" ]]; then
+      [[ "$mode" = apply && "$exclusive_tool_image" = "$candidate" &&
+         "$source_sha" = "$publisher_verified_runtime_source" ]] || abort 'exact signed canonical candidate required'
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'signed immutable web is unavailable'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
+        "$source_sha" "$cluster_id" || abort 'existing completed enrollment not qualified'
+      observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
+      confirm 'Open one bounded independent review in the signed KAORI workspace; restore normal KAORI after checker shutdown; no Publish or Apply'
+      [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'workspace or source changed during confirmation'
+      require_clean
+      read_verified_publisher_runtime_source || abort 'signed workspace evidence changed during confirmation'
+      "${compose[@]}" publisher-canonical-review "$enrollment_image" "$installed_sha" "$cluster_id" \
+        "$candidate" "$source_sha" "$fingerprint"
+      exit $?
+    fi
     activation_receipt="$state/local-inventory-activation.verified"
     if [[ ! -e "$activation_receipt" && ! -L "$activation_receipt" ]]; then
       require_checkpoint_publisher_inactive
