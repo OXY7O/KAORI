@@ -477,3 +477,34 @@ def test_exclusive_guard_failure_closes_all_parallel_browser_streams(monkeypatch
         finally:
             stop.set()
             server.join(5)
+
+
+def test_ingress_lease_accepts_only_a_committed_workspace_retirement(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    record = {'workspace': 'a' * 64}
+    retired = False
+    ready = record
+    locked = True
+
+    @contextmanager
+    def lock(path):
+        nonlocal ready, locked
+        if path.name == 'review.lock':
+            ready = None
+            try:
+                yield True
+            finally:
+                locked = not retired
+                ready = None if retired else record
+        else:
+            yield True
+
+    monkeypatch.setattr(owner, '_read_ready', lambda _: ready)
+    monkeypatch.setattr(owner, '_busy', lambda _: locked)
+    monkeypatch.setattr(owner, '_lock', lock)
+    with owner.exclusive_ingress_lease(tmp_path, workspace_switch_committed=lambda: retired):
+        retired = True
+    assert ready is None and not locked

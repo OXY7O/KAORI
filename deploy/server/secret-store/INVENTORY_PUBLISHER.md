@@ -295,8 +295,16 @@ The separate switch command verifies the decision both before and after
 local confirmation, then records its digest with the exact source and
 image. Reconcile/resume may only use the recorded workspace and matching
 installer decision; the five-minute approval is needed to begin a switch,
-not to reopen an already recorded workspace. Without a staged decision,
-the existing tooling-only policy is unchanged.
+not to reopen an already recorded workspace. The existing canonical
+Development ingress lease drains the original localhost relay before the
+switch and restores it on refusal; a committed installer switch retires
+the old relay instead. The signed immutable workspace owns localhost 5443
+directly. Its independent review uses the existing
+`--review-pending-inventory IMAGE_ID` installer route, which verifies the
+running immutable image and lets the installer check the signed receipt
+before starting the canonical reviewer. It does not reserve a second
+browser bridge. Without a staged decision, the existing tooling-only
+policy is unchanged.
 
 On an existing portable install, publisher staging may use its exact
 reviewed tooling transition or its verified signed workspace switch.

@@ -15,7 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -263,7 +263,9 @@ def serve_editor_ingress(context: str, project: str, workspace: str, directory: 
 
 
 @contextmanager
-def exclusive_ingress_lease(directory: Path) -> Iterator[None]:
+def exclusive_ingress_lease(
+    directory: Path, *, workspace_switch_committed: Callable[[], bool] | None = None,
+) -> Iterator[None]:
     original = _read_ready(directory)
     if original is None or not _busy(directory / 'instance.lock'):
         raise ValueError('Canonical Development ingress owner is not ready; reopen the DevContainer.')
@@ -289,13 +291,20 @@ def exclusive_ingress_lease(directory: Path) -> Iterator[None]:
         # original normal relay to regain 5443; never start a replacement editor.
         if owns_review:
             deadline = monotonic() + 15
+            retired = workspace_switch_committed is not None and workspace_switch_committed()
             while monotonic() < deadline:
-                if _read_ready(directory) == original:
-                    break
-                if not _busy(directory / 'instance.lock'):
+                ready = _read_ready(directory)
+                running = _busy(directory / 'instance.lock')
+                if retired:
+                    if ready is None and not running:
+                        break
+                elif ready == original or not running:
                     break
                 sleep(0.2)
-            if _read_ready(directory) != original or not _busy(directory / 'instance.lock'):
+            if retired:
+                if _read_ready(directory) is not None or _busy(directory / 'instance.lock'):
+                    raise ValueError('Committed workspace switch did not retire the original ingress owner.')
+            elif _read_ready(directory) != original or not _busy(directory / 'instance.lock'):
                 raise ValueError('Canonical normal ingress restoration was not verified.')
 
 
