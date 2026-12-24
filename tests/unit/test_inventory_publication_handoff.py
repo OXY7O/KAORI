@@ -190,6 +190,7 @@ def test_publication_modal_only_renders_form_for_admitted_review():
             'connection_id': 4,
             'review_status': 'reviewed',
             'receipt_state': 'not_recorded',
+            'reviewed_snapshot_needs_publish': True,
             'parser_verified': False,
         }
         blocked = render_template('infrastructure_automation/_inventory_publication_status.html', **fields)
@@ -197,7 +198,8 @@ def test_publication_modal_only_renders_form_for_admitted_review():
             'infrastructure_automation/_inventory_publication_status.html', **fields, publish_review_id=5
         )
     assert '<form' not in blocked
-    assert 'Separate publication authority required' in blocked
+    assert 'Publisher setup required' in blocked
+    assert 'Waiting for publication' in blocked
     assert 'name="review_event" value="5"' in admitted
     assert 'name="csrf_token"' in admitted and 'Publish Inventory' in admitted
     assert 'name="token"' not in admitted and 'name="provider_id"' not in admitted
@@ -219,10 +221,10 @@ def test_publication_status_distinguishes_stored_inventory_from_parser_verificat
             parser_verified=False,
             publish_review_id=None,
         )
-    assert 'Inventory receipt recorded' in pending
-    assert 'Ansible parser check pending' in pending
+    assert 'The inventory was stored and read back from OpenBao.' in pending
+    assert 'Ansible has not yet verified the stored inventory.' in pending
     assert 'Publish Inventory' not in pending
-    assert 'Separate publication authority required' not in pending
+    assert 'Publisher setup required' not in pending
 
 
 @pytest.mark.parametrize('old', [True, False])
@@ -250,4 +252,5 @@ def test_publish_status_checks_exact_review_even_with_a_prior_receipt(monkeypatc
     with app.test_request_context():
         html = unwrap(plan_routes.inventory_publication_status)(4)
     assert ('>Publish Inventory<' in html) is old
-    assert 'Ansible parser check pending' in html
+    assert ('Waiting for publication' in html) is old
+    assert ('Ansible has not yet verified the stored inventory.' in html) is not old
