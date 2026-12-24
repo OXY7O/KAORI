@@ -1440,3 +1440,64 @@ def test_canonical_keyring_owner_issues_proof_without_reviewer_keyring(review_st
         assert AuditEvent.query.count() == 2
         assert db.session.get(User, 1).auth_session_version == 9
         db.session.rollback()
+
+
+def test_pending_service_deadline_reads_exact_committed_event_without_writes(review_store):
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
+        PendingReviewerRequest,
+        observe_pending_review_expiry,
+    )
+
+    app, fingerprint, request_id = review_store
+    record = AuditEvent.query.one().metadata_json
+    expires = datetime.fromisoformat(record['expires_at'])
+    db.session.rollback()
+    pending = PendingReviewerRequest(_INTENT, 2, 1, request_id, fingerprint)
+    now = datetime.now(UTC)
+    assert observe_pending_review_expiry(app, pending, now=now) == expires
+    from dataclasses import replace
+
+    with pytest.raises(ValueError):
+        observe_pending_review_expiry(app, replace(pending, request_event_id=request_id + 1), now=now)
+    with pytest.raises(ValueError):
+        observe_pending_review_expiry(app, pending, now=expires)
+    assert AuditEvent.query.count() == 1 and AuthenticationActionProof.query.count() == 0
+
+
+@pytest.mark.parametrize('case', ['expired_unused', 'live_unused', 'expired_consumed'])
+def test_recovery_keeps_proof_evidence_in_disposable_postgresql(review_store, case):
+    from psycopg2 import sql
+
+    from scripts.devcontainer.inventory_editor_material import _require_no_usable_or_consumed_review_proof
+
+    _, _, _ = review_store
+    now = datetime.now(UTC)
+    issued = now - timedelta(minutes=4)
+    expiry = now + timedelta(minutes=1) if case == 'live_unused' else now - timedelta(minutes=2)
+    consumed = now - timedelta(minutes=3) if case == 'expired_consumed' else None
+    db.session.rollback()
+    # Public relation name is the installed recovery contract. Project the
+    # disposable fixture schema as a transactional view, then roll back all
+    # fixture proof/view writes. No runtime connection or real proof material.
+    with db.engine.connect() as conn:
+        transaction = conn.begin()
+        try:
+            schema = conn.scalar(text('SELECT current_schema()'))
+            assert schema.startswith('qa_review_5257_')
+            assert conn.scalar(text('SELECT current_database()')) == 'kaori_test'
+            cursor = conn.connection.cursor()
+            cursor.execute(sql.SQL('CREATE VIEW public.authentication_action_proofs AS SELECT * FROM {}.authentication_action_proofs').format(sql.Identifier(schema)))
+            cursor.execute('''INSERT INTO authentication_action_proofs
+                (token_digest,user_id,session_generation,purpose,intent_digest,issued_at,expires_at,consumed_at)
+                VALUES (%s,1,8,'inventory_review_decision',%s,%s,%s,%s)''',
+                ('a'*64, 'b'*64, issued, expiry, consumed))
+            args = dict(checker_id=1, requested=now-timedelta(minutes=15), now=now, denied='recovery denied')
+            if case == 'expired_unused':
+                _require_no_usable_or_consumed_review_proof(cursor, **args)
+            else:
+                with pytest.raises(ValueError, match='recovery denied'):
+                    _require_no_usable_or_consumed_review_proof(cursor, **args)
+            cursor.execute('SELECT issued_at, expires_at, consumed_at FROM authentication_action_proofs')
+            assert cursor.fetchall() == [(issued, expiry, consumed)]
+        finally:
+            transaction.rollback()

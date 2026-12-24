@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
@@ -2222,6 +2223,8 @@ def combine_canonical_pending_activation(
             'canonical Compose projection refused')
     children: dict[str, str] = {}
     observed: tuple | None = None
+    expires: datetime | None = None
+    monotonic_deadline: float | None = None
     canonical_mounts = json.loads(plan['workspace_fragment'].split('volumes: !override ', 1)[1])
     attempted = False
     receipt = {
@@ -2381,6 +2384,7 @@ stage_canonical_review_session(root,project=sys.argv[2],scope=scope,pending=pend
         return observed is not None and listener(canonical=True) == observed
 
     def start() -> bool:
+        nonlocal expires, monotonic_deadline
         require(guard(), 'canonical listener drift')
         for service in services:
             result = subprocess.call([*review_argv, 'create', '--no-build', '--pull', 'never', '--no-recreate', service])
@@ -2398,12 +2402,28 @@ stage_canonical_review_session(root,project=sys.argv[2],scope=scope,pending=pend
                                                  '--pull', 'never', '--no-recreate', service]) == 0,
                     'canonical sidecar startup refused')
             require(_native_pending_service_ready(project, canonical_image, service, plan), 'canonical sidecar not ready')
+            if service == services[1]:
+                # Read the committed deadline using only the qualified receiver
+                # identity before the reviewer starts accepting decisions.
+                probe = """from datetime import UTC, datetime
+from scripts.devcontainer.inventory_editor_launch import create_receiver_app, read_pending_decision
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import observe_pending_review_expiry
+print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision(), now=datetime.now(UTC)).isoformat())"""
+                expires = datetime.fromisoformat(docker('exec', children[service], 'python', '-B', '-c', probe).strip())
+                require(expires.utcoffset() == UTC.utcoffset(None), 'exact canonical request deadline unavailable')
+                remaining = (expires - datetime.now(UTC)).total_seconds()
+                require(0 < remaining <= 15 * 60, 'exact canonical request deadline unavailable')
+                monotonic_deadline = time.monotonic() + remaining
         return True
 
     def await_decision() -> dict:
-        print('CANONICAL_CHECKER_READY: open https://localhost:5443 in KAORI; no publication authorized.', flush=True)
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline:
+        require(expires is not None and monotonic_deadline is not None, 'canonical request deadline unavailable')
+        assert expires is not None and monotonic_deadline is not None
+        require(time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires,
+                'canonical checker window expired; preserve attempt')
+        print(f'CANONICAL_CHECKER_READY: open https://localhost:5443 in KAORI; expires {expires.isoformat()}; '
+              'no publication authorized.', flush=True)
+        while time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires:
             require(guard(), 'canonical listener drift')
             states = [inspect(children[service])['State'] for service in services[1:]]
             require(all(row['Running'] or row['ExitCode'] == 0 for row in states), 'review decision or delivery unconfirmed')

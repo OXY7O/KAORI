@@ -568,6 +568,27 @@ def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingRe
     return pending
 
 
+def _require_no_usable_or_consumed_review_proof(cursor, *, checker_id: int, requested: datetime,
+                                                now: datetime, denied: str) -> None:
+    """Preserve expired, unused proof rows; any usable or consumed proof denies recovery."""
+    cursor.execute("""
+        SELECT issued_at, expires_at, consumed_at FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s
+         ORDER BY issued_at LIMIT 17
+    """, (checker_id, requested))
+    rows = cursor.fetchall()
+    if len(rows) > 16:
+        raise ValueError(denied)
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            raise ValueError(denied)
+        issued, expires, consumed = row
+        if (not isinstance(issued, datetime) or not isinstance(expires, datetime)
+                or issued.utcoffset() != UTC.utcoffset(None) or expires.utcoffset() != UTC.utcoffset(None)
+                or not requested <= issued < expires <= now or consumed is not None):
+            raise ValueError(denied)
+
+
 def verify_expired_pending_generation(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest,
     pending: PendingReviewerRequest, now: datetime,
@@ -647,16 +668,8 @@ def verify_expired_pending_generation(
                for key in ('requester_access', 'reviewer_access'))
     ):
         raise ValueError(denied)
-    # Conservatively reject any inventory decision proof for this checker
-    # since the original request began, including cancelled/consumed proofs.
-    # Do not inspect tokens or attempt to revive or delete proof evidence.
-    cursor.execute("""
-        SELECT 1 FROM public.authentication_action_proofs
-         WHERE user_id = %s AND purpose = 'inventory_review_decision'
-           AND issued_at >= %s LIMIT 1
-    """, (pending.checker_id, moments[0][0]))
-    if cursor.fetchall():
-        raise ValueError(denied)
+    _require_no_usable_or_consumed_review_proof(cursor, checker_id=pending.checker_id,
+                                                requested=moments[0][0], now=now, denied=denied)
     cursor.execute("""
         SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
           FROM public.integration_instances WHERE id = %s
@@ -746,12 +759,8 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
         or list(actors[pending.checker_id][:3]) != record.get('reviewer_access')
     ):
         raise ValueError(denied)
-    cursor.execute("""
-        SELECT 1 FROM public.authentication_action_proofs
-         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s LIMIT 1
-    """, (pending.checker_id, requested))
-    if cursor.fetchall():
-        raise ValueError(denied)
+    _require_no_usable_or_consumed_review_proof(cursor, checker_id=pending.checker_id,
+                                                requested=requested, now=now, denied=denied)
     cursor.execute("""
         SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
           FROM public.integration_instances WHERE id = %s

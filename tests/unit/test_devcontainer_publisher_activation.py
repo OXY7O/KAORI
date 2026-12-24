@@ -1557,6 +1557,13 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
         if argv[:2] == ['docker', 'top']:
             return 'fixture process'
         if argv[:2] == ['docker', 'exec']:
+            if 'observe_pending_review_expiry' in argv[-1]:
+                from datetime import UTC, datetime, timedelta
+
+                assert argv[2] == services[transport.PENDING_DEV_SERVICES[1]][0]
+                assert services[transport.PENDING_DEV_SERVICES[2]][1] is False
+                events.append('read_deadline')
+                return (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
             if argv[-1] == observer._KEYRING_STAT:
                 return '1 2 3 4'
             if observer._MATERIAL_STAT in argv:
@@ -1620,6 +1627,7 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
     assert [event[1] for event in events if isinstance(event, tuple) and event[0] == 'start'] == list(
         transport.PENDING_DEV_SERVICES[:3]
     )
+    assert events.index('read_deadline') < events.index(('start', transport.PENDING_DEV_SERVICES[2]))
     assert events[-1] == 'restore'
     assert transport.PENDING_DEV_SERVICES[-1] not in services
     assert services[transport.PENDING_DEV_SERVICES[0]][1] is True

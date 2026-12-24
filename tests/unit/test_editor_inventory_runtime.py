@@ -209,6 +209,7 @@ def test_pending_receiver_listens_before_review_and_rechecks_exact_decision(case
         state.set()
 
     monkeypatch.setattr(runtime, 'installer_listener', open_socket)
+    monkeypatch.setattr(runtime, 'observe_pending_review_expiry', lambda *_a, **_kw: INTENT.expires)
     monkeypatch.setattr(runtime, 'observe_committed_pending_dispatch', observe, raising=False)
     monkeypatch.setattr(runtime, 'receive_grant', receive, raising=False)
     monkeypatch.setattr(runtime, 'peer_uid', lambda _: 1203 if case == 'wrong_peer' else 1202, raising=False)
@@ -257,6 +258,7 @@ def test_pending_receiver_delivers_signed_grant_over_real_distinct_uid_socket(mo
         observed.append(True)
         return INTENT, 11
 
+    monkeypatch.setattr(runtime, 'observe_pending_review_expiry', lambda *_a, **_kw: INTENT.expires)
     monkeypatch.setattr(runtime, 'observe_committed_pending_dispatch', find)
     with TemporaryDirectory(prefix='kaori-pending-peer-fixture-') as folder:
         root = Path(folder)
@@ -295,3 +297,90 @@ def test_pending_receiver_delivers_signed_grant_over_real_distinct_uid_socket(mo
         assert observed == [True, True]
         assert (inbox / editor_publication_grant_name(INTENT)).read_bytes() == grant
         assert not endpoint.exists()
+
+
+@pytest.mark.parametrize('age,expected', [(301, False), (899, False), (900, True)])
+def test_pending_review_cutoff_uses_original_request_expiry(age, expected):
+    from datetime import timedelta
+
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import pending_review_cutoff
+
+    wall = [NOW]
+    tick = [0.0]
+    stop = pending_review_cutoff(NOW + timedelta(minutes=15), clock=lambda: wall[0], ticks=lambda: tick[0])
+    wall[0] = NOW + timedelta(seconds=age)
+    tick[0] = float(age)
+    assert stop() is expected
+
+
+def test_pending_review_cutoff_does_not_extend_on_clock_rollback():
+    from datetime import timedelta
+
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import pending_review_cutoff
+
+    wall = [NOW + timedelta(minutes=10)]
+    tick = [0.0]
+    stop = pending_review_cutoff(NOW + timedelta(minutes=15), clock=lambda: wall[0], ticks=lambda: tick[0])
+    wall[0] = NOW
+    tick[0] = 300.0
+    assert stop()
+
+
+@pytest.mark.parametrize('offset', [-1, 0, 901])
+def test_pending_review_cutoff_denies_expired_or_beyond_canonical_request(offset):
+    from datetime import timedelta
+
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import pending_review_cutoff
+
+    with pytest.raises(ValueError):
+        pending_review_cutoff(NOW + timedelta(seconds=offset), clock=lambda: NOW, ticks=lambda: 0.0)
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong_event', 'wrong_maker', 'wrong_checker', 'wrong_fingerprint',
+                                  'wrong_network', 'decision', 'expired', 'extended', 'future', 'authorized'])
+def test_pending_window_is_bound_to_exact_committed_request(case):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
+        PendingReviewerRequest,
+        qualified_pending_review_expiry,
+    )
+
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(2, 1, 'fixture', 'kaori-automation',
+                                     '10.233.64.0/18', '10.233.0.0/18'), 10, 11, 42, 'b'*64)
+    start = NOW - timedelta(minutes=3)
+    expires = start + timedelta(minutes=15)
+    record = dict(state='pending', requester_id=10, assigned_reviewer_id=11, request_fingerprint='b'*64,
+                  pod_cidr=pending.intent.pod_cidr, service_cidr=pending.intent.service_cidr,
+                  requested_at=start.isoformat(), expires_at=expires.isoformat(),
+                  publication_authorized=False, execution_authorized=False)
+    event = SimpleNamespace(id=42, actor_user_id=10, action='automation.inventory.publication_requested',
+                            target_type='automation_inventory_publication_review', target_id='2', metadata_json=record)
+    if case == 'wrong_event':
+        event.id = 43
+    elif case == 'wrong_maker':
+        event.actor_user_id = 12
+    elif case == 'wrong_checker':
+        record['assigned_reviewer_id'] = 12
+    elif case == 'wrong_fingerprint':
+        record['request_fingerprint'] = 'c'*64
+    elif case == 'wrong_network':
+        record['pod_cidr'] = '10.234.0.0/18'
+    elif case == 'decision':
+        record['state'] = 'reviewed'
+    elif case == 'expired':
+        record.update(requested_at=(NOW-timedelta(minutes=15)).isoformat(), expires_at=NOW.isoformat())
+    elif case == 'extended':
+        record['expires_at'] = (expires+timedelta(seconds=1)).isoformat()
+    elif case == 'future':
+        record.update(requested_at=(NOW+timedelta(seconds=1)).isoformat(),
+                      expires_at=(NOW+timedelta(minutes=15,seconds=1)).isoformat())
+    elif case == 'authorized':
+        record['publication_authorized'] = True
+    if case == 'valid':
+        assert qualified_pending_review_expiry(event, pending=pending, now=NOW) == expires
+    else:
+        with pytest.raises(ValueError):
+            qualified_pending_review_expiry(event, pending=pending, now=NOW)

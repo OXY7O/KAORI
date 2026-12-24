@@ -648,7 +648,9 @@ def test_recovery_requires_exact_effective_relation_privilege_set(case):
 
 @pytest.mark.parametrize('case', ['expired', 'current', 'decision', 'proof', 'receipt', 'request_drift',
                                   'successor', 'successor_decision', 'successor_overlap', 'successor_actor',
-                                  'successor_proof', 'successor_receipt', 'successor_replay', 'successor_scope'])
+                                  'successor_proof', 'successor_receipt', 'successor_replay', 'successor_scope',
+                                  'expired_unused_proof', 'live_unused_proof', 'expired_consumed_proof',
+                                  'malformed_proof'])
 def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
     from datetime import UTC, datetime
 
@@ -671,7 +673,12 @@ def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
     class Cursor:
         def execute(self, query, args):
             if 'authentication_action_proofs' in query:
-                self.rows = [(1,)] if case in ('proof', 'successor_proof') else []
+                self.rows = [(1,)] if case in ('proof', 'successor_proof', 'malformed_proof') else []
+                if case in ('expired_unused_proof', 'live_unused_proof', 'expired_consumed_proof'):
+                    issued = now - timedelta(minutes=4)
+                    expiry = now + timedelta(minutes=1) if case == 'live_unused_proof' else now - timedelta(minutes=2)
+                    consumed = now - timedelta(minutes=3) if case == 'expired_consumed_proof' else None
+                    self.rows = [(issued, expiry, consumed)]
             elif 'public.users' in query:
                 self.rows = [(10, 1, 'database', False, True, None), (11, 2, 'database', True, True, None)]
             elif 'integration_instances' in query:
@@ -697,7 +704,7 @@ def test_failed_launch_history_denies_any_decision_proof_or_receipt(case):
         def fetchall(self):
             return self.rows
 
-    if case in ('expired', 'successor'):
+    if case in ('expired', 'successor', 'expired_unused_proof'):
         material.verify_failed_request_history(Cursor(), scope=scope, pending=old, now=now)
     else:
         with pytest.raises(ValueError):

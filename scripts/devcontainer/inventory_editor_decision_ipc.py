@@ -10,7 +10,6 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from time import monotonic
 
 from flask import Flask
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,7 +22,11 @@ from app.infrastructure_automation.kubernetes.inventory_review_confirmation impo
     observe_inventory_approval_snapshot,
 )
 from app.security.local_publication_ipc import peer_uid, read_frame, send_frame
-from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
+    PendingReviewerRequest,
+    observe_pending_review_expiry,
+    pending_review_cutoff,
+)
 
 _BINDING_KEYS = {'checker_id', 'session_generation', 'request_event_id', 'expected_request'}
 _FIELDS = _BINDING_KEYS | {'proof_handle'}
@@ -261,16 +264,16 @@ def serve_pending_decision(
     """Serve one committed decision, for at most one short installer-owned window."""
     if not _identity(authentication_uid) or authentication_uid == reviewer_uid:
         raise ValueError('Distinct Authentication process identity required.')
-    deadline = monotonic() + 300
+    cutoff = pending_review_cutoff(observe_pending_review_expiry(database_app, pending, now=datetime.now(UTC)))
     with reviewer_decision_listener(directory, reviewer_uid=reviewer_uid, authentication_gid=authentication_gid) as listener:
         listener.settimeout(0.5)
-        while not stop_requested() and monotonic() < deadline:
+        while not stop_requested() and not cutoff():
             try:
                 connection, _ = listener.accept()
             except TimeoutError:
                 continue
             with connection:
-                if stop_requested() or monotonic() >= deadline:
+                if stop_requested() or cutoff():
                     break
                 if receive_inventory_decision(
                     connection, authentication_uid=authentication_uid, database_app=database_app, pending=pending,
