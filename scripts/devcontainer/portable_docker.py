@@ -1237,6 +1237,9 @@ def plan_canonical_inventory_review(
     services = plan['compose']['services']
     reviewer = services['editor-inventory-pending-reviewer']
     reviewer['entrypoint'][-1] = 'pending-decision-canonical-publication'
+    # The existing transaction gate is required in this independently
+    # qualified Reviewer process, not in the writer or grant receiver.
+    reviewer['environment']['KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW'] = '1'
     root = f"inventory-publisher/{plan['enrollment_sha256']}/editor-pending-review/canonical-authority"
     channel = next(mount for mount in reviewer['volumes']
                    if mount['target'] == '/run/kaori/editor-inventory-decision')
@@ -2063,6 +2066,15 @@ def recover_expired_canonical_review(
     return 0
 
 
+
+def canonical_recovery_listener(listener: Callable[..., tuple]) -> tuple[bool, tuple]:
+    """Recover either exact already-restored normal or still-canonical ingress."""
+    try:
+        return False, listener(canonical=False)
+    except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+        return True, listener(canonical=True)
+
+
 def combine_canonical_pending_activation(
     command: list[str], project: str, source: str, host_root: str, *,
     image: str, installed: str, cluster: str, canonical_image: str, revision: str,
@@ -2149,7 +2161,7 @@ def combine_canonical_pending_activation(
         docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _TLS_PROBE, fingerprint)
         return (*found, *budget, *keyring)
 
-    original = listener(canonical=recovering)
+    needs_restore, original = canonical_recovery_listener(listener) if recovering else (False, listener(canonical=False))
     immutable = temporary / 'canonical-review-workspace.yml'
     ordinary = temporary / 'canonical-normal-workspace.yml'
     projected = temporary / 'canonical-review-services.json'
@@ -2240,6 +2252,13 @@ print(pending.request_event_id)'''
 
         def restore_expired() -> bool:
             values = ids('workspace')
+            if not needs_restore:
+                normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+                return (listener(canonical=False) == original and len(values) == 1
+                        and qualified_canonical_workspace_restore(
+                            inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
+                            volume_names=normalized['volumes'], review=False,
+                        ))
             require(listener(canonical=True) == original and len(values) == 1
                     and qualified_canonical_workspace_restore(
                         inspect(values[0]), project=project, image=canonical_image, mounts=canonical_mounts,

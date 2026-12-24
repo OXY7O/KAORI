@@ -1192,6 +1192,9 @@ def test_canonical_review_projection_uses_one_existing_workspace_and_separate_re
                              'editor-inventory-pending-grant-receiver'}
     reviewer = services['editor-inventory-pending-reviewer']
     assert reviewer['entrypoint'][-1] == 'pending-decision-canonical-publication'
+    assert reviewer['environment']['KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW'] == '1'
+    assert all('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW' not in svc['environment']
+               for name, svc in services.items() if name != 'editor-inventory-pending-reviewer')
     assert 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app' in fragment
     assert CHECKOUT not in fragment
     assert mounts['/run/kaori/startup/integration-keyring.json']['volume']['subpath'] == (
@@ -1345,6 +1348,23 @@ def test_canonical_failed_workspace_restore_requires_exact_projection(case):
         record, project=TARGET, image=IMAGE, mounts=mounts, volume_names=volume_names,
     ) is (case in ('valid', 'compose-short-volumes'))
 
+
+
+
+@pytest.mark.parametrize('mode', ['normal', 'canonical', 'foreign'])
+def test_canonical_recovery_accepts_only_a_qualified_listener(mode):
+    from scripts.devcontainer import portable_docker as transport
+
+    def listener(*, canonical):
+        if mode == ('canonical' if canonical else 'normal'):
+            return ('exact-listener',)
+        raise ValueError('unqualified listener')
+
+    if mode == 'foreign':
+        with pytest.raises(ValueError):
+            transport.canonical_recovery_listener(listener)
+    else:
+        assert transport.canonical_recovery_listener(listener) == (mode == 'canonical', ('exact-listener',))
 
 
 @pytest.mark.parametrize('case', ['valid', 'history-denied', 'restore-denied', 'wrong-receipt', 'changed-container'])
