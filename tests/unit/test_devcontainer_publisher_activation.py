@@ -1640,3 +1640,30 @@ def test_existing_budget_projection_never_rotates_or_exposes_redis_password(tmp_
         assert json.loads(dest.read_text()) == expected
         assert dest.stat().st_mode & 0o777 == 0o600
     assert json.loads((state / 'redis/inventory-authentication-budget.json').read_text()) == auth
+
+
+@pytest.mark.parametrize('case', ['successor', 'wrong-digest', 'pending', 'symlink'])
+def test_canonical_transport_resolves_exact_successor_decision_without_replacing_original(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    original = tmp_path / 'publisher-workspace-switch-decision.json'
+    original.write_bytes(b'original-signed-decision')
+    original.chmod(0o444)
+    raw = b'successor-signed-decision'
+    digest = sha256(raw).hexdigest()
+    decision = tmp_path / f'publisher-workspace-switch-decision.{digest}.json'
+    decision.write_bytes(raw if case != 'wrong-digest' else b'wrong')
+    decision.chmod(0o444)
+    receipt = tmp_path / 'publisher-web-switch.verified'
+    fingerprint = 'e' * 64
+    receipt.write_text(f'{SOURCE} {TOOL} {CLUSTER} {IMAGE} {fingerprint} signed-v1:{digest}\n')
+    receipt.chmod(0o600)
+    if case == 'pending':
+        (tmp_path / 'publisher-web-switch.pending').touch()
+    if case == 'symlink':
+        decision.rename(tmp_path / 'elsewhere')
+        decision.symlink_to(tmp_path / 'elsewhere')
+    assert transport.qualified_canonical_switch_receipt(
+        tmp_path, installed=SOURCE, revision=TOOL, cluster=CLUSTER, image=IMAGE, fingerprint=fingerprint,
+    ) is (case == 'successor')
+    assert original.read_bytes() == b'original-signed-decision'

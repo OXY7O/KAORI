@@ -1944,10 +1944,15 @@ def qualified_canonical_switch_receipt(
 
     try:
         require(not os.path.lexists(state / 'publisher-web-switch.pending'), 'incomplete signed workspace switch')
-        decision = read('publisher-workspace-switch-decision.json', 0o444, 4096)
-        digest = hashlib.sha256(decision).hexdigest()
-        identity = f'{installed} {revision} {cluster} {image} {fingerprint} signed-v1:{digest}' + chr(10)
-        return read('publisher-web-switch.verified', 0o600, 512) == identity.encode('ascii')
+        receipt = read('publisher-web-switch.verified', 0o600, 512)
+        prefix = f'{installed} {revision} {cluster} {image} {fingerprint} signed-v1:'.encode('ascii')
+        require(receipt.startswith(prefix) and re.fullmatch(rb'[a-f0-9]{64}\n', receipt[len(prefix):]) is not None,
+                'unqualified signed workspace receipt')
+        digest = receipt[len(prefix):-1].decode('ascii')
+        successor = f'publisher-workspace-switch-decision.{digest}.json'
+        decision = read(successor if os.path.lexists(state / successor) else
+                        'publisher-workspace-switch-decision.json', 0o444, 4096)
+        return hashlib.sha256(decision).hexdigest() == digest
     except (OSError, ValueError, TransportRefusal):
         return False
 

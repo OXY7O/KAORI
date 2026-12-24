@@ -496,3 +496,63 @@ def test_ordinary_devcontainer_reopen_stops_before_projecting_editor_runtime():
     check = native.split('\ncheck_installed() {', 1)[1].split('\nif [[ ! -e "$state"', 1)[0]
     assert 'publisher-web-switch.pending' in check and '--reconcile-inventory-publisher-workspace' in check
     assert 'publisher-web-switch.verified' in check and '--resume-inventory-publisher-workspace' in check
+
+
+@pytest.mark.parametrize('case', ['successor', 'missing-archive', 'archive-drift', 'archive-symlink', 'decision-drift'])
+def test_signed_successor_preserves_predecessor_and_never_finalizes_conflicting_receipt(tmp_path, case):
+    import hashlib
+    import os
+
+    if os.getuid() != 1000:
+        pytest.skip('signed successor fixture requires actual installer UID')
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helpers = lifecycle[lifecycle.index('\npublisher_successor_archive()'):lifecycle.index('\npublisher_original_workspace_intact()')]
+    finalize = lifecycle[lifecycle.index('\nfinalize_publisher_workspace_receipt()'):lifecycle.index('\npublisher_resume_recorded_workspace()')]
+    original = tmp_path / 'publisher-web-switch.verified'
+    old_decision = tmp_path / 'publisher-workspace-switch-decision.json'
+    old_decision.write_bytes(b'original signed packet')
+    old_decision.chmod(0o444)
+    old_digest = hashlib.sha256(old_decision.read_bytes()).hexdigest()
+    old = f'{"a"*40} {"b"*40} 00000000-0000-0000-0000-000000000000 sha256:{"c"*64} {"d"*64} signed-v1:{old_digest}\n'
+    original.write_text(old)
+    original.chmod(0o600)
+    next_decision = tmp_path / 'publisher-workspace-switch-next.json'
+    next_decision.write_bytes(b'successor signed packet')
+    next_decision.chmod(0o444)
+    digest = hashlib.sha256(next_decision.read_bytes()).hexdigest()
+    archive = tmp_path / f'publisher-web-switch.pre-{digest}.verified'
+    new = f'{"a"*40} {"e"*40} 00000000-0000-0000-0000-000000000000 sha256:{"f"*64} {"d"*64} signed-v1:{digest}\n'
+    pending = tmp_path / 'publisher-web-switch.pending'
+    pinned = tmp_path / f'publisher-workspace-switch-decision.{digest}.json'
+    script = r"""
+set -eu -o pipefail
+state=$1; digest=$2; case=$3
+if [[ "$case" != missing-archive ]]; then
+    publisher_successor_archive "$digest" "$state/publisher-workspace-switch-next.json"
+fi
+if [[ "$case" = archive-drift ]]; then
+    printf 'changed\n' > "$state/publisher-web-switch.pre-$digest.verified"
+elif [[ "$case" = archive-symlink ]]; then
+    mv "$state/publisher-web-switch.pre-$digest.verified" "$state/elsewhere"
+    ln -s "$state/elsewhere" "$state/publisher-web-switch.pre-$digest.verified"
+fi
+if [[ "$case" = decision-drift ]]; then
+    chmod 600 "$state/publisher-workspace-switch-decision.$digest.json"
+    printf 'changed\n' > "$state/publisher-workspace-switch-decision.$digest.json"
+fi
+finalize_publisher_workspace_receipt
+"""
+    pending.write_text(new)
+    pending.chmod(0o600)
+    result = subprocess.run(
+        ['bash', '-c', helpers + finalize + script, 'fixture', str(tmp_path), digest, case],
+        capture_output=True, text=True, check=False,
+    )
+    assert (result.returncode == 0) is (case == 'successor'), result.stderr
+    assert old_decision.read_bytes() == b'original signed packet'
+    if case == 'successor':
+        assert archive.read_text() == old
+        assert pinned.read_bytes() == next_decision.read_bytes()
+        assert original.read_text() == new and not pending.exists()
+    else:
+        assert original.read_text() == old and pending.read_text() == new
