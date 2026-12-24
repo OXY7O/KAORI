@@ -119,6 +119,9 @@ require_installed() {
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
       doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-review-decision|inventory-publisher-workspace-stage-decision|inventory-publisher-workspace-switch|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
+      inventory-publisher-failed-launch-reconcile)
+        [[ -f "$state/local-pending-publication-activation.pending" &&
+           ! -L "$state/local-pending-publication-activation.pending" ]] || abort 'exact failed canonical attempt required' ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
