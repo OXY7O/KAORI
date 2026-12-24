@@ -30,7 +30,8 @@ def test_full_window_rejects_changed_identity_or_observation_gap(case):
 
 @pytest.mark.parametrize('keyring_drift', [None, 'missing', 'writable', 'foreign-source', 'foreign-subpath',
                                          'wrong-selector', 'legacy-key', 'bad-version',
-                                         'asset-writable', 'asset-foreign', 'budget-alias'])
+                                         'asset-writable', 'asset-foreign', 'budget-alias', 'canonical-valid',
+                                         'canonical-writable', 'canonical-foreign', 'canonical-missing'])
 def test_immutable_role_requires_exact_process_and_material(keyring_drift):
     project = 'kaori-dev-fresh-vscode-' + '1' * 16
     image = 'sha256:' + '2' * 64
@@ -63,8 +64,45 @@ def test_immutable_role_requires_exact_process_and_material(keyring_drift):
                        'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS=',
                    ]},
     }
-    command = ' '.join(overlap._COMMAND)
+    canonical = keyring_drift is not None and keyring_drift.startswith('canonical-')
+    enrollment = 'c' * 64 if canonical else None
+    cmd = list(overlap._COMMAND)
+    if canonical:
+        cmd[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
+        record['Config']['Cmd'] = cmd
+        record['Config']['Env'].extend([
+            f'KAORI_LOCAL_INVENTORY_WRITER_TARGET={project}',
+            'KAORI_LOCAL_INVENTORY_PROVIDER_ID=1', 'KAORI_LOCAL_INVENTORY_KV_MOUNT=kaori-automation',
+        ])
+        root = f'inventory-publisher/{enrollment}'
+        canonical_mounts = [
+            {'Type': 'volume', 'Target': target, 'ReadOnly': True, 'Source': 'kaori-dev-native-portable-state-v1',
+             'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/{root}/{relative}'}}
+            for target, relative in (
+                ('/run/kaori/inventory-publication-authority', 'authority'),
+                ('/run/kaori/editor-inventory-review', 'editor-pending-review/config'),
+                ('/run/kaori/inventory-authentication/canonical-session.json',
+                 'editor-pending-review/canonical-authority/canonical-session.json'),
+                ('/run/kaori/editor-inventory-decision', 'editor-pending-review/canonical-authority/decision-channel'),
+            )
+        ]
+        record['HostConfig']['Mounts'].extend(canonical_mounts)
+        if keyring_drift == 'canonical-writable':
+            canonical_mounts[-1]['ReadOnly'] = False
+        elif keyring_drift == 'canonical-foreign':
+            canonical_mounts[-1]['VolumeOptions']['Subpath'] = 'foreign/request'
+        elif keyring_drift == 'canonical-missing':
+            record['HostConfig']['Mounts'].remove(canonical_mounts[-1])
+    command = ' '.join(cmd)
     top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- {command}\n2101 2100 {command}'
+    if canonical:
+        if keyring_drift == 'canonical-valid':
+            assert overlap._qualify_workspace(record, project=project, image=image, top=top,
+                                             canonical_enrollment=enrollment)[0] == record['Id']
+        else:
+            with pytest.raises(ValueError, match='independently measured'):
+                overlap._qualify_workspace(record, project=project, image=image, top=top, canonical_enrollment=enrollment)
+        return
     if keyring_drift:
         if keyring_drift == 'missing':
             record['HostConfig']['Mounts'].remove(keyring)

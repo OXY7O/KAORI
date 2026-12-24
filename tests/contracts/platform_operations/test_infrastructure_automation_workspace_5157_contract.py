@@ -1331,3 +1331,79 @@ def test_reviewed_inventory_opens_read_only_publication_status():
     assert 'hx-get=' in reviewed
     assert '>Publish Inventory<' not in reviewed
     assert 'Open Publication Status' not in pending
+
+
+def test_immutable_canonical_review_route_requires_bound_session_and_explicit_decision(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from inspect import unwrap
+    from unittest.mock import Mock
+
+    import pytest
+    from flask import session
+    from werkzeug.exceptions import HTTPException
+
+    from app.access.authentication.action_proof import InventoryDecisionProofBinding
+    from app.infrastructure_automation import plan_routes
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        CANONICAL_REVIEW_AUTHORITY,
+        CanonicalInventoryReviewAuthority,
+        InventoryReviewSnapshot,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+
+    application = create_app('testing')
+    token = 'b' * 64
+    actor = SimpleNamespace(id=11, auth_source='database', is_super_admin=True, auth_session_version=7)
+    intent = LocalInventoryStoreIntent(3, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+    observation = (InventoryDecisionProofBinding(11, 7, 'a' * 64),
+                   datetime.now(UTC) + timedelta(minutes=5), InventoryReviewSnapshot('e' * 64, 1, 2))
+    observer, deliver = Mock(return_value=observation), Mock()
+    authority = CanonicalInventoryReviewAuthority(intent, 11, 19, token, observer, deliver)
+    application.extensions[CANONICAL_REVIEW_AUTHORITY] = authority
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda _: SimpleNamespace(id=3))
+    monkeypatch.setattr(plan_routes, 'current_user', actor)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(plan_routes, 'validate_csrf', lambda _: None)
+    confirm = Mock(return_value='q' * 43)
+    monkeypatch.setattr(CanonicalInventoryReviewAuthority, 'confirm', confirm)
+    monkeypatch.setattr(plan_routes, 'render_template', lambda template, **fields: {'template': template, **fields})
+    invoke = unwrap(plan_routes.inventory_publication_decision)
+    fields = {'csrf_token': 'fixture-csrf', 'review_request': token, 'request_event': '19'}
+    conf = {**fields, 'action': 'confirm', 'password': 'fixture', 'totp_code': '123456'}
+    approval = {**fields, 'action': 'approve', 'proof': 'q' * 43}
+
+    def request_data(data, *, generation=7, origin='https://localhost:5443'):
+        with application.test_request_context(method='POST', data=data, base_url='https://localhost:5443',
+                                              headers={'Origin': origin}):
+            session.update(_user_id=f'11:{generation}', _fresh=True, auth_source='database')
+            return invoke(3)
+
+    with pytest.raises(HTTPException) as denied:
+        request_data(conf, generation=6)
+    assert denied.value.code == 403
+    with pytest.raises(HTTPException) as denied:
+        request_data(conf, origin='https://foreign.invalid')
+    assert denied.value.code == 403
+    with pytest.raises(HTTPException) as denied:
+        request_data({**conf, 'checker_id': '11'})
+    assert denied.value.code == 400
+    confirm.assert_not_called()
+    deliver.assert_not_called()
+
+    with application.test_request_context():
+        result = request_data(conf)
+    assert result['canonical_review'] is True and result['canonical_proof'] == 'q' * 43
+    confirm.assert_called_once()
+    deliver.assert_not_called()
+    from flask import render_template as render
+
+    with application.test_request_context():
+        before = render(result['template'], **(result | {'canonical_proof': None}))
+        after = render(result['template'], **result)
+        assert 'Confirm Identity' in before and 'Approve Inventory Review' not in before
+        assert 'Approve Inventory Review' in after and 'name="password"' not in after
+        assert 'name="proof"' in after and 'name="proof"' not in before
+    result = request_data(approval)
+    assert result['canonical_outcome'] == 'Review approved. Inventory has not been published.'
+    deliver.assert_called_once_with(checker_id=11, session_generation=7, request_event_id=19,
+                                    expected_request=token, proof_handle='q' * 43)

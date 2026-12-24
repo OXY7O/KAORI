@@ -998,6 +998,108 @@ def _read_generation_material(path: Path, *, uid: int, gid: int, mode: int, limi
         return raw
 
 
+def stage_canonical_review_session(
+    enrollment_root: Path, *, project: str, scope: PublisherScope,
+    pending: PendingReviewerRequest, database_version: int,
+) -> None:
+    """Stage the existing scoped session only for an immutable application window.
+
+    Caller owns lifecycle exclusion, exact workload admission and channel
+    shutdown checks. Never reissue credentials, change a role, or copy the
+    integration keyring, signer, password or Redis URI to the application.
+    """
+    denied = 'Canonical review session material is not qualified.'
+    if (
+        os.geteuid() != 0 or enrollment_root.resolve(strict=True) != enrollment_root
+        or enrollment_root.parent.parent.name != project or enrollment_root.parent.name != 'inventory-publisher'
+        or re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name) is None
+        or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
+        or scope.web_uid != 1000 or scope.web_uid in (scope.writer_uid, REVIEWER_UID, AUTHENTICATION_UID)
+        or type(database_version) is not int or not 0 < database_version < 2**31
+        or (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id)
+        != (scope.connection, scope.provider_id, scope.cluster)
+    ):
+        raise ValueError(denied)
+    fd = os.open(enrollment_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        entry = os.fstat(fd)
+        if (entry.st_uid, entry.st_gid, stat.S_IMODE(entry.st_mode)) != (0, 0, 0o700):
+            raise ValueError(denied)
+        root = enrollment_root / 'editor-pending-review'
+        destination = root / 'canonical-authority'
+        if os.path.lexists(destination) or os.path.lexists(enrollment_root / 'editor-pending-install.pending'):
+            raise ValueError(denied)
+        for relative, uid, gid, mode in (
+            ('', 0, 0, 0o711), ('config', 0, 0, 0o755),
+            ('authentication-startup', 0, AUTHENTICATION_UID, 0o750),
+            ('decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710),
+            ('grant-channel', 0, REVIEWER_GID, 0o710),
+        ):
+            path = root / relative
+            info = path.lstat()
+            if (
+                path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
+            ):
+                raise ValueError(denied)
+        if any(list((root / channel).iterdir()) for channel in ('decision-channel', 'grant-channel')):
+            raise ValueError(denied)
+        config = json.loads(_read_generation_material(
+            root / 'config/pending.json', uid=0, gid=0, mode=0o444,
+        ), object_pairs_hook=_unique_object)
+        receipt = json.loads(_read_generation_material(
+            enrollment_root / 'editor-pending-install.verified', uid=0, gid=0, mode=0o600,
+        ), object_pairs_hook=_unique_object)
+        if config != {
+            'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
+            'connection': scope.connection, 'provider_id': scope.provider_id, 'maker_id': pending.maker_id,
+            'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'pod_cidr': pending.intent.pod_cidr,
+            'service_cidr': pending.intent.service_cidr,
+        } or receipt != {
+            'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+            'enrollment_sha256': enrollment_root.name, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'scope': asdict(scope),
+            'database_version': database_version, 'publication_authorized': False, 'execution_authorized': False,
+        }:
+            raise ValueError(denied)
+        envelope = json.loads(_read_generation_material(
+            root / 'authentication-startup/authentication.json',
+            uid=AUTHENTICATION_UID, gid=AUTHENTICATION_UID, mode=0o600,
+        ), object_pairs_hook=_unique_object)
+        if (
+            type(envelope) is not dict or set(envelope) != {'version', 'material'}
+            or type(envelope['version']) is not int or envelope['version'] != database_version
+            or type(envelope['material']) is not dict
+        ):
+            raise ValueError(denied)
+        material = envelope['material']
+        if (
+            set(material) != {'schema', 'session_key', 'budget_key', 'redis_uri'}
+            or material['schema'] != 'kaori.inventory.editor_authentication_startup.v1'
+            or type(material['session_key']) is not str or re.fullmatch(r'[a-f0-9]{64}', material['session_key']) is None
+            or material['session_key'] == material['budget_key']
+        ):
+            raise ValueError(denied)
+        payload = json.dumps({'version': database_version, 'material': {
+            'schema': 'kaori.inventory.canonical_review_session.v1', 'connection': scope.connection,
+            'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'session_key': material['session_key'],
+        }}, sort_keys=True).encode('ascii')
+        with TemporaryDirectory(prefix='.canonical-review-stage-', dir=root) as temporary:
+            stage = Path(temporary) / 'canonical-authority'
+            _directory(stage, 0, 0, 0o711)
+            _write(stage / 'canonical-session.json', payload, scope.web_uid, scope.web_uid, 0o600)
+            _directory(stage / 'decision-channel', REVIEWER_UID, scope.web_uid, 0o2710)
+            _sync_directory(stage / 'decision-channel')
+            _sync_directory(stage)
+            os.rename(stage, destination)
+            _sync_directory(root)
+    finally:
+        os.close(fd)
+
+
 def reconcile_native_pending_review_installation(
     enrollment_root: Path, *, owner, project: str, scope: PublisherScope,
     pending: PendingReviewerRequest, database_version: int, budget: dict,
@@ -1046,6 +1148,12 @@ def reconcile_native_pending_review_installation(
         directory(old / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
         if any(list((old / part).iterdir()) for part in ('grant-channel', 'decision-channel')):
             raise ValueError(denied)
+        canonical = old / 'canonical-authority'
+        if os.path.lexists(canonical):
+            directory(canonical, 0, 0, 0o711)
+            directory(canonical / 'decision-channel', REVIEWER_UID, scope.web_uid, 0o2710)
+            if list((canonical / 'decision-channel').iterdir()):
+                raise ValueError(denied)
         if {p.name for p in (old / 'authentication-startup').iterdir()} != {'authentication.json', 'tls.crt', 'tls.key'}:
             raise ValueError(denied)
         config = json.loads(_read_generation_material(old / 'config/pending.json', uid=0, gid=0, mode=0o444),

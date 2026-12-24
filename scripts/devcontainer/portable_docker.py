@@ -622,6 +622,7 @@ def workspace_model(
 def render_publisher_workspace_base(
     workspace: dict, *, checkout: str, target: str, image: str, https_runtime: bool = False,
     budget_overlap: bool = False,
+    canonical_pending: tuple[dict, str, int] | None = None,
 ) -> str:
     """Render only the immutable workspace delta, before the writer overlay."""
     if not PROJECT.fullmatch(target) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
@@ -667,6 +668,32 @@ def render_publisher_workspace_base(
     if not required <= seen:
         raise ValueError('Workspace is missing required mounts.')
     runtime = ''
+    canonical_env = ''
+    if canonical_pending is not None:
+        if not https_runtime or not budget_overlap:
+            raise ValueError('Canonical Authentication requires existing immutable HTTPS and protected login material.')
+        verified, enrolled_image, version = canonical_pending
+        review_plan = render_local_activation(
+            verified, expected_target=target, expected_image=enrolled_image, db_version=version,
+        )
+        root = f"inventory-publisher/{review_plan['enrollment_sha256']}"
+        canonical_root = f'{root}/editor-pending-review/canonical-authority'
+        for relative, destination in (
+            (f'{root}/authority', '/run/kaori/inventory-publication-authority'),
+            (f'{root}/editor-pending-review/config', '/run/kaori/editor-inventory-review'),
+            (f'{canonical_root}/canonical-session.json', '/run/kaori/inventory-authentication/canonical-session.json'),
+            (f'{canonical_root}/decision-channel', '/run/kaori/editor-inventory-decision'),
+        ):
+            preserved.append({
+                'type': 'volume', 'source': VOLUME_KEY, 'target': destination, 'read_only': True,
+                'volume': {'nocopy': True, 'subpath': private_subpath(target, relative)},
+            })
+        scope = review_plan['scope']
+        canonical_env = (
+            f'      KAORI_LOCAL_INVENTORY_WRITER_TARGET: {json.dumps(target)}\n'
+            f'      KAORI_LOCAL_INVENTORY_PROVIDER_ID: {json.dumps(str(scope["provider_id"]))}\n'
+            '      KAORI_LOCAL_INVENTORY_KV_MOUNT: "kaori-automation"\n'
+        )
     if https_runtime:
         review_dir = '/run/kaori/local-review'
         preserved.append({
@@ -678,6 +705,8 @@ def render_publisher_workspace_base(
             '--host=0.0.0.0', '--port=5000', '--no-reload', '--no-debugger',
             f'--cert={review_dir}/localhost.crt', f'--key={review_dir}/localhost.key',
         ]
+        if canonical_pending is not None:
+            command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
         runtime = (
             '    user: "1000:1000"\n'
             '    read_only: true\n'
@@ -694,6 +723,7 @@ def render_publisher_workspace_base(
             '      KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"\n'
             '      KAORI_LOCAL_DEV_RELOAD: "0"\n'
             '      FLASK_DEBUG: "0"\n'
+            f'{canonical_env}'
             f'    command: !override {json.dumps(command)}\n'
         )
     return (
@@ -1138,6 +1168,37 @@ def plan_pending_inventory_publication(
     services.update({'editor-inventory-pending-grant-receiver': receiver, 'native-inventory-publisher': writer})
     return {**plan, 'schema': 'kaori.inventory.publisher.pending_publication_preview.v1'}
 
+
+
+def plan_canonical_inventory_review(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+    workspace: dict, checkout: str, canonical_image: str,
+) -> dict:
+    """Reuse the exact canonical workspace and existing writer/Reviewer projection.
+
+    Source-only plan: the lifecycle caller must independently admit the
+    canonical image and workspace transition and verify the protected
+    request/session/socket before any container creation or start.
+    """
+    plan = plan_pending_inventory_publication(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    fragment = render_publisher_workspace_base(
+        workspace, checkout=checkout, target=expected_target, image=canonical_image,
+        https_runtime=True, budget_overlap=True,
+        canonical_pending=(verified, expected_image, db_version),
+    )
+    services = plan['compose']['services']
+    reviewer = services['editor-inventory-pending-reviewer']
+    reviewer['entrypoint'][-1] = 'pending-decision-canonical-publication'
+    root = f"inventory-publisher/{plan['enrollment_sha256']}/editor-pending-review/canonical-authority"
+    channel = next(mount for mount in reviewer['volumes']
+                   if mount['target'] == '/run/kaori/editor-inventory-decision')
+    channel['volume']['subpath'] = private_subpath(expected_target, f'{root}/decision-channel')
+    for service in services.values():
+        service['image'] = canonical_image
+    return {**plan, 'schema': 'kaori.inventory.publisher.canonical_review_preview.v1',
+            'workspace_fragment': fragment}
 
 
 PENDING_DEV_SERVICES = (

@@ -869,3 +869,77 @@ def test_failed_launch_private_log_evidence_is_bounded_and_digest_only():
     for invalid in (b'', b'x' * (FAILED_LAUNCH_AUTH_LOG_LIMIT + 1)):
         with pytest.raises(TransportRefusal):
             failed_launch_authentication_log_evidence(invalid)
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-request', 'wrong-receipt', 'existing', 'bad-key', 'channel-busy'])
+def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
+    from dataclasses import asdict
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    enrollment = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    enrollment.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    root = enrollment / 'editor-pending-review'
+    material._directory(root, 0, 0, 0o711)
+    material._directory(root / 'config', 0, 0, 0o755)
+    material._directory(root / 'authentication-startup', 0, 1203, 0o750)
+    material._directory(root / 'decision-channel', 1202, 1203, 0o2710)
+    material._directory(root / 'grant-channel', 0, 1202, 0o710)
+    request = {
+        'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
+        'connection': scope.connection, 'provider_id': scope.provider_id, 'maker_id': pending.maker_id,
+        'checker_id': pending.checker_id, 'request_event_id': 43 if case == 'wrong-request' else pending.request_event_id,
+        'request_fingerprint': pending.request_fingerprint, 'pod_cidr': pending.intent.pod_cidr,
+        'service_cidr': pending.intent.service_cidr,
+    }
+    material._write(root / 'config/pending.json', json.dumps(request).encode(), 0, 0, 0o444)
+    receipt = {
+        'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+        'enrollment_sha256': enrollment.name, 'request_event_id': pending.request_event_id,
+        'request_fingerprint': pending.request_fingerprint, 'scope': asdict(scope),
+        'database_version': 5 if case == 'wrong-receipt' else 4,
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+    material._write(enrollment / 'editor-pending-install.verified', json.dumps(receipt).encode(), 0, 0, 0o600)
+    original = {'version': 4, 'material': {
+        'schema': 'kaori.inventory.editor_authentication_startup.v1',
+        'session_key': ('z' if case == 'bad-key' else 'c') * 64,
+        'budget_key': 'd' * 64, 'redis_uri': 'redis://fixture-do-not-copy',
+    }}
+    original_path = root / 'authentication-startup/authentication.json'
+    material._write(original_path, json.dumps(original).encode(), 1203, 1203, 0o600)
+    target = root / 'canonical-authority'
+    if case == 'existing':
+        target.mkdir()
+        (target / 'preserve').touch()
+    if case == 'channel-busy':
+        (root / 'decision-channel/foreign').touch()
+    args = dict(project=project, scope=scope, pending=pending, database_version=4)
+    if case != 'valid':
+        with pytest.raises(ValueError):
+            material.stage_canonical_review_session(enrollment, **args)
+        assert target.exists() is (case == 'existing')
+        return
+    material.stage_canonical_review_session(enrollment, **args)
+    value = json.loads((target / 'canonical-session.json').read_bytes())
+    assert value == {'version': 4, 'material': {
+        'schema': 'kaori.inventory.canonical_review_session.v1', 'connection': 2, 'checker_id': 11,
+        'request_event_id': 42, 'request_fingerprint': 'b' * 64, 'session_key': 'c' * 64,
+    }}
+    file = (target / 'canonical-session.json').stat()
+    assert (file.st_uid, file.st_gid, file.st_mode & 0o777) == (1000, 1000, 0o600)
+    socket = (target / 'decision-channel').stat()
+    assert (socket.st_uid, socket.st_gid, socket.st_mode & 0o7777) == (1202, 1000, 0o2710)
+    assert json.loads(original_path.read_bytes()) == original
+    assert {path.name for path in target.iterdir()} == {'canonical-session.json', 'decision-channel'}
+    with pytest.raises(ValueError):
+        material.stage_canonical_review_session(enrollment, **args)

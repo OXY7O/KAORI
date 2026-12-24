@@ -1157,3 +1157,52 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
             archived = json.loads((state/'failed-launch-receipts-42/cleanup.verified').read_text())
             lines = archived['sanitized_logs'][transport.PENDING_DEV_SERVICES[-1]]
             assert any('SSLV3_ALERT_CERTIFICATE_UNKNOWN' in line for line in lines)
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing-budget', 'wrong-target'])
+def test_canonical_review_projection_uses_one_existing_workspace_and_separate_reviewer(case):
+    from scripts.devcontainer import portable_docker as transport
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import CHECKOUT, _workspace
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import TARGET as OVERLAY_TARGET
+
+    workspace = _workspace()
+    for mount in workspace['volumes']:
+        if mount.get('volume', {}).get('subpath'):
+            mount['volume']['subpath'] = mount['volume']['subpath'].replace(OVERLAY_TARGET, TARGET)
+    if case != 'missing-budget':
+        workspace['volumes'].append(transport.web_login_budget_overlap_fragment(TARGET)['services']['workspace']['volumes'][0])
+    verified = _verified_activation_input()
+    if case == 'wrong-target':
+        verified['target'] = OVERLAY_TARGET
+    if case != 'valid':
+        with pytest.raises(ValueError):
+            transport.plan_canonical_inventory_review(
+                verified, expected_target=TARGET, expected_image=IMAGE, db_version=4,
+                workspace=workspace, checkout=CHECKOUT, canonical_image=IMAGE,
+            )
+        return
+    plan = transport.plan_canonical_inventory_review(
+        verified, expected_target=TARGET, expected_image=IMAGE, db_version=4,
+        workspace=workspace, checkout=CHECKOUT, canonical_image=IMAGE,
+    )
+    fragment = plan['workspace_fragment']
+    mounts = {m['target']: m for m in json.loads(fragment.split('volumes: !override ', 1)[1])}
+    services = plan['compose']['services']
+    assert set(services) == {'native-inventory-publisher', 'editor-inventory-pending-reviewer',
+                             'editor-inventory-pending-grant-receiver'}
+    reviewer = services['editor-inventory-pending-reviewer']
+    assert reviewer['entrypoint'][-1] == 'pending-decision-canonical-publication'
+    assert 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app' in fragment
+    assert CHECKOUT not in fragment
+    assert mounts['/run/kaori/startup/integration-keyring.json']['volume']['subpath'] == (
+        f'{TARGET}/startup/integration-keyring.json'
+    )
+    assert mounts['/run/kaori/inventory-authentication/canonical-session.json']['read_only']
+    socket = '/run/kaori/editor-inventory-decision'
+    reviewer_mount = next(m for m in reviewer['volumes'] if m['target'] == socket)
+    assert mounts[socket]['volume']['subpath'] == reviewer_mount['volume']['subpath']
+    assert mounts[socket]['read_only'] and not reviewer_mount['read_only']
+    assert all('integration-keyring.json' not in m['target'] for svc in services.values() for m in svc['volumes'])
+    assert '/run/kaori/editor-pending-signer' not in mounts
+    assert '/run/kaori/inventory-publication-identity/publisher.pem' not in mounts
+    assert plan['publication_authorized'] is plan['execution_authorized'] is False

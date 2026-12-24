@@ -1277,9 +1277,26 @@ def test_canonical_keyring_owner_issues_proof_without_reviewer_keyring(review_st
         db.session.rollback()
         args = dict(checker_id=1, session_generation=9, request_event_id=request_id,
                     expected_request=request_fingerprint)
-        with independent.app_context():
-            observed, expiry, _ = confirmation.observe_inventory_approval_snapshot(_INTENT, **args)
-            assert observed.actor_id == 1 and expiry > datetime.now(UTC)
+        def observe(**identity):
+            with independent.app_context():
+                return confirmation.observe_inventory_approval_snapshot(_INTENT, **identity)
+
+        delivered = []
+
+        def deliver(**identity):
+            with independent.app_context():
+                decision = confirmation.commit_inventory_approval_with_proof(_INTENT, **identity)
+                delivered.append(decision["review_event_id"])
+
+        authority = confirmation.CanonicalInventoryReviewAuthority(
+            intent=_INTENT, checker_id=1, request_event_id=request_id,
+            request_fingerprint=request_fingerprint, observe_snapshot=observe, deliver_decision=deliver,
+        )
+        observed, expiry, _ = authority.observe(**args)
+        assert observed.actor_id == 1 and expiry > datetime.now(UTC)
+        with pytest.raises(ActionProofDenied):
+            authority.observe(**(args | {"checker_id": 2}))
+        assert not delivered
         next_step = now + timedelta(seconds=31)
 
         class StepClock(datetime):
@@ -1289,19 +1306,26 @@ def test_canonical_keyring_owner_issues_proof_without_reviewer_keyring(review_st
 
         monkeypatch.setattr(mfa, "datetime", StepClock)
         code = mfa._totp(secret).generate(int(next_step.timestamp())).decode()
-        proof = confirmation.confirm_inventory_approval_identity(
-            _INTENT, **args, password=password, totp_code=code,
-        )
+        from dataclasses import replace
+
+        def drifted(**identity):
+            binding, expiry, snapshot = observe(**identity)
+            return replace(binding, intent_digest="0" * 64), expiry, snapshot
+
+        with pytest.raises(ActionProofDenied):
+            replace(authority, observe_snapshot=drifted).confirm(**args, password=password, totp_code=code)
+        assert AuthenticationActionProof.query.count() == 0
+        db.session.rollback()
+        proof = authority.confirm(**args, password=password, totp_code=code)
         assert AuthenticationActionProof.query.one().consumed_at is None
         assert AuditEvent.query.count() == 1
         db.session.rollback()
-        with independent.app_context():
-            decision = confirmation.commit_inventory_approval_with_proof(
-                _INTENT, **args, proof_handle=proof,
-            )
-            assert decision["review_event_id"] > request_id
-            with pytest.raises((ActionProofDenied, service.InventoryPublicationReviewDenied)):
-                confirmation.commit_inventory_approval_with_proof(_INTENT, **args, proof_handle=proof)
+        assert not delivered
+        authority.approve(**args, proof_handle=proof)
+        assert len(delivered) == 1 and delivered[0] > request_id
+        with pytest.raises((ActionProofDenied, service.InventoryPublicationReviewDenied)):
+            authority.approve(**args, proof_handle=proof)
+        assert len(delivered) == 1
         assert AuthenticationActionProof.query.one().consumed_at is not None
         assert AuditEvent.query.count() == 2
         assert db.session.get(User, 1).auth_session_version == 9

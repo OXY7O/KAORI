@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 from flask import Flask, render_template
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.config import CONFIG_MAP
 from app.extensions import db, init_celery, limiter, login_manager, migrate, register_rate_limit_handlers
+
+if TYPE_CHECKING:
+    from app.access.authentication.protected_review_session import ProtectedInventoryReviewSession
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import CanonicalInventoryReviewAuthority
 
 
 def _apply_proxy_fix(app: Flask) -> None:
@@ -186,6 +191,8 @@ def create_app(
     _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None = None,
     _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None = None,
     _external_registration_readonly: bool = False,
+    _protected_inventory_session: ProtectedInventoryReviewSession | None = None,
+    _protected_inventory_authority: CanonicalInventoryReviewAuthority | None = None,
 ) -> Flask:
     """Create one fully initialized KAORI Flask application."""
     app = Flask(__name__)
@@ -193,6 +200,34 @@ def create_app(
     if environment not in CONFIG_MAP:
         choices = ', '.join(CONFIG_MAP)
         raise ValueError(f'Invalid APP_ENV: {environment}. Must be one of: {choices}')
+
+    if _protected_inventory_session is not None or _protected_inventory_authority is not None:
+        from app.access.authentication.protected_review_session import ProtectedInventoryReviewSession
+        from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+            CanonicalInventoryReviewAuthority,
+        )
+
+        if (
+            type(_protected_inventory_session) is not ProtectedInventoryReviewSession
+            or type(_protected_inventory_authority) is not CanonicalInventoryReviewAuthority
+            or not callable(_protected_inventory_authority.observe_snapshot)
+            or not callable(_protected_inventory_authority.deliver_decision)
+            or (
+                _protected_inventory_authority.intent.connection_id,
+                _protected_inventory_authority.checker_id,
+                _protected_inventory_authority.request_event_id,
+                _protected_inventory_authority.request_fingerprint,
+            ) != (
+                _protected_inventory_session.connection_id,
+                _protected_inventory_session.checker_id,
+                _protected_inventory_session.request_event_id,
+                _protected_inventory_session.request_fingerprint,
+            )
+            or environment != 'development' or any(value is not None for value in (
+                _migration_database_url, _external_migration, _external_first_admin, _external_registration,
+            )) or _external_registration_readonly
+        ):
+            raise ValueError('Immutable canonical Authentication requires an isolated application review runtime.')
 
     _validate_operator_authority(
         environment,
@@ -241,6 +276,12 @@ def create_app(
         from app.security.flask_signing_key import select_startup_signing_key
 
         app.config['SECRET_KEY'] = select_startup_signing_key(app.config)
+
+    if _protected_inventory_session is not None:
+        from app.infrastructure_automation.kubernetes.inventory_review_confirmation import CANONICAL_REVIEW_AUTHORITY
+
+        _protected_inventory_session.install(app)
+        app.extensions[CANONICAL_REVIEW_AUTHORITY] = _protected_inventory_authority
 
     from app.security.credentials import init_integration_keyring
 

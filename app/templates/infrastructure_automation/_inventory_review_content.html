@@ -50,7 +50,41 @@
                         </dd>
                     </div>
                 </dl>
-                {% if protected_review|default(false) %}
+                {% if canonical_review|default(false) %}
+                    <dl class="mt-4 space-y-2 border-t border-outline-subtle pt-3">
+                        <dt class="text-xs font-medium text-content-secondary">Inventory fingerprint</dt>
+                        <dd class="break-all font-mono text-xs text-content-primary">{{ preview.inventory_fingerprint }}</dd>
+                        <dt class="text-xs font-medium text-content-secondary">Review expires</dt>
+                        <dd class="text-xs text-content-primary">{{ preview.expires_at }}</dd>
+                    </dl>
+                    {% if error %}
+                        <p role="alert" class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 text-sm text-content-primary">{{ error }}</p>
+                    {% endif %}
+                    {% if canonical_proof %}
+                        <p role="status" class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 text-sm text-content-primary">
+                            Identity confirmed. Review the snapshot and explicitly approve if correct.
+                        </p>
+                    {% else %}
+                        {% set decision_url = url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) %}
+                        <form id="canonical-inventory-confirm-{{ connection_id }}" class="mt-4 space-y-3" method="post"
+                              action="{{ decision_url }}" hx-post="{{ decision_url }}"
+                              hx-target="#automation-inventory-review-content-{{ connection_id }}" hx-swap="outerHTML">
+                            <h3 class="text-sm font-semibold text-content-primary">Confirm Identity</h3>
+                            <p class="text-xs text-content-secondary">Confirm the current identity for this snapshot. This does not approve it.</p>
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                            <input type="hidden" name="action" value="confirm" />
+                            <input type="hidden" name="request_event" value="{{ canonical_event }}" />
+                            <input type="hidden" name="review_request" value="{{ decision_request }}" />
+                            <label for="canonical-confirm-password" class="block text-sm text-content-primary">Password</label>
+                            <input id="canonical-confirm-password" name="password" type="password" autocomplete="current-password"
+                                   required maxlength="512" class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                            <label for="canonical-confirm-code" class="block text-sm text-content-primary">Verification Code</label>
+                            <input id="canonical-confirm-code" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                                   required pattern="[0-9]{6}" maxlength="6" class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                            <button type="submit" class="{{ action_button.classes('primary') }}">Confirm Identity</button>
+                        </form>
+                    {% endif %}
+                {% elif protected_review|default(false) %}
                     <dl class="mt-4 space-y-2 border-t border-outline-subtle pt-3">
                         <dt class="text-xs font-medium text-content-secondary">Inventory fingerprint</dt>
                         <dd class="break-all font-mono text-xs text-content-primary">{{ preview.inventory_fingerprint }}</dd>
@@ -79,6 +113,9 @@
                     </div>
                 {% endif %}
             </section>
+        {% elif canonical_outcome %}
+            <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
+               role="status">{{ canonical_outcome }}</p>
         {% else %}
             <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
                role="alert">{{ error or 'This inventory review is no longer available.' }}</p>
@@ -87,7 +124,23 @@
     <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
             aria-label="Inventory Review Actions">
         <p class="min-w-0 text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
-        {% if protected_review|default(false) %}
+        {% if canonical_review|default(false) %}
+            <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+                {% if preview and decision_request and canonical_proof %}
+                    {% set decision_url = url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) %}
+                    <form method="post" action="{{ decision_url }}" hx-post="{{ decision_url }}"
+                          hx-target="#automation-inventory-review-content-{{ connection_id }}" hx-swap="outerHTML">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                        <input type="hidden" name="action" value="approve" />
+                        <input type="hidden" name="request_event" value="{{ canonical_event }}" />
+                        <input type="hidden" name="review_request" value="{{ decision_request }}" />
+                        <input type="hidden" name="proof" value="{{ canonical_proof }}" />
+                        <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
+                    </form>
+                {% endif %}
+            </div>
+        {% elif protected_review|default(false) %}
             {% if preview and decision_request %}
                 <button id="protected-inventory-approve" type="button" disabled
                         class="{{ action_button.classes('primary') }} shrink-0">Approve Inventory Review</button>
