@@ -1051,7 +1051,7 @@ def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(cas
 @pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure', 'started_timeout',
                                   'started_timeout_archive_failure', 'started_timeout_unexpected_log',
                                   'started_timeout_tls_unknown', 'started_timeout_other_tls',
-                                  'started_timeout_http_request'])
+                                  'started_timeout_http_request', 'started_timeout_decision_exists'])
 def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_path, monkeypatch, case):
     import os
     import subprocess
@@ -1090,6 +1090,7 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(observe, '_exclusive_workspace_identity', lambda *_, **_kw: ('7'*64, IMAGE, 1, 'start', 0))
     seen = []
     removed = set()
+    observed_log = []
 
     def run(args, **kwargs):
         if args[:2] == ['git', 'merge-base']:
@@ -1114,12 +1115,25 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
                     logged += b'127.0.0.1 - - "POST /inventory-review/session HTTP/1.1" 200 4\n'
                 if case == 'started_timeout_unexpected_log':
                     logged += b'unqualified output\n'
+                observed_log.append(logged)
             return SimpleNamespace(stdout=b'', stderr=logged)
         elif args[1] == 'run':
             if kwargs.get('input'):
                 seen.append('archive')
                 assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
-                if case in ('archive_failure', 'started_timeout_archive_failure'):
+                # Current contract: independent protected archive/DB proof is authority,
+                # not interpretation of Authentication log text. Raw bytes stay private.
+                if started:
+                    import base64
+
+                    private = json.loads(kwargs['input'])
+                    assert base64.b64decode(private['authentication_log']) == observed_log[-1]
+                    journal = json.loads((state/'failed-launch-cleanup.pending').read_text())
+                    assert journal['authentication_log'] == {
+                        'sha256': sha256(observed_log[-1]).hexdigest(), 'bytes': len(observed_log[-1]),
+                    }
+                    assert journal['sanitized_logs'] == {}
+                if case in ('archive_failure', 'started_timeout_archive_failure', 'started_timeout_decision_exists'):
                     raise subprocess.CalledProcessError(42, args)
                 output = ''
             else:
@@ -1138,11 +1152,8 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(transport.subprocess, 'run', run)
     monkeypatch.setattr(transport.subprocess, 'call', lambda *_, **_kw: 0)
     kwargs = dict(image=IMAGE, installed=SOURCE, cluster=CLUSTER, tool_image=candidate, tooling_source='a'*40)
-    if case in ('started_timeout_unexpected_log', 'started_timeout_other_tls', 'started_timeout_http_request'):
-        with pytest.raises(transport.TransportRefusal):
-            transport.reconcile_failed_pending_launch(TARGET, **kwargs)
-        assert pending.exists() and not removed
-    elif case not in ('success', 'started_timeout', 'started_timeout_tls_unknown'):
+    if case in ('archive_failure', 'remove_failure', 'started_timeout_archive_failure',
+                'started_timeout_decision_exists'):
         with pytest.raises(subprocess.CalledProcessError):
             transport.reconcile_failed_pending_launch(TARGET, **kwargs)
         assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
@@ -1153,10 +1164,12 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
         assert not pending.exists()
         assert (state/'failed-launch-receipts-42/cleanup.verified').exists()
         assert (state/'failed-launch-receipts-42'/pending.name).exists()
-        if case == 'started_timeout_tls_unknown':
+        if started:
             archived = json.loads((state/'failed-launch-receipts-42/cleanup.verified').read_text())
-            lines = archived['sanitized_logs'][transport.PENDING_DEV_SERVICES[-1]]
-            assert any('SSLV3_ALERT_CERTIFICATE_UNKNOWN' in line for line in lines)
+            assert archived['authentication_log'] == {
+                'sha256': sha256(observed_log[-1]).hexdigest(), 'bytes': len(observed_log[-1]),
+            }
+            assert archived['sanitized_logs'] == {}
 
 
 @pytest.mark.parametrize('case', ['valid', 'missing-budget', 'wrong-target'])
