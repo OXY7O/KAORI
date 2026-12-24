@@ -622,6 +622,7 @@ def test_pending_material_caller_prepares_only_current_protected_request(case, t
 
     from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+
     from scripts.devcontainer import inventory_editor_material as material
     from scripts.devcontainer import inventory_publisher_activation as activation
     from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
@@ -1413,6 +1414,54 @@ def test_recover_expired_canonical_review_preserves_receipt(tmp_path, case):
         assert pending.read_bytes() == raw
         assert 'remove' not in calls
 
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing-archive', 'wrong-archive', 'unverified-archive', 'changed-container'])
+def test_canonical_recovery_archives_preswitch_orphan_only_after_prior_verified_cleanup(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    archive = tmp_path / 'failed-launch-receipts-2218'
+    if case != 'missing-archive':
+        archive.mkdir(mode=0o700)
+        archived = archive / pending.name
+        archived.write_bytes(raw if case != 'wrong-archive' else b'{}')
+        archived.chmod(0o600)
+        if case != 'unverified-archive':
+            checked = archive / 'cleanup.verified'
+            checked.write_text(json.dumps({
+                'schema': 'kaori.inventory.canonical_failed_launch.v1', 'request_event': 2218,
+                'activation_sha256': transport.hashlib.sha256(raw).hexdigest(),
+                'containers': {'native-inventory-publisher': {'id': '1'*64, 'exit': 0}},
+            }))
+            checked.chmod(0o600)
+    calls = []
+    def qualify():
+        calls.append('qualify')
+        if case == 'changed-container' and len(calls) > 1:
+            return {'foreign': {}}
+        return {}
+    def remove(evidence):
+        assert evidence == {}
+        calls.append('remove')
+        return True
+    args = dict(state=tmp_path, receipt=receipt, qualify=qualify, history=lambda: 2218,
+                restore=lambda: True, remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        assert not pending.exists()
+        assert (archive / pending.name).read_bytes() == raw
+        assert (tmp_path / 'failed-launch-receipts-2218-prestart' / pending.name).read_bytes() == raw
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls
 
 def test_existing_signed_lifecycle_is_canonical_review_entry_not_legacy_authentication():
     root = Path(__file__).resolve().parents[2]

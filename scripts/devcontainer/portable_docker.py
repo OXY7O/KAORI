@@ -2033,6 +2033,31 @@ def recover_expired_canonical_review(
     event = history()
     require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
     archive = state / f'failed-launch-receipts-{event}'
+    if not evidence:
+        # A staging refusal before workspace switch can leave one extra
+        # receipt for a generation whose launched attempt was already archived.
+        # Never infer that absence of containers alone is proof of no decision.
+        info = archive.lstat() if os.path.lexists(archive) else None
+        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700, denied)
+
+        def prior_receipt(path: Path) -> bytes:
+            require(os.path.lexists(path), denied)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                record = os.fstat(stream.fileno())
+                require(stat.S_ISREG(record.st_mode) and record.st_uid == os.getuid()
+                        and record.st_nlink == 1 and stat.S_IMODE(record.st_mode) == 0o600
+                        and 0 < record.st_size <= 16384, denied)
+                return stream.read(16385)
+
+        require(prior_receipt(archive / pending.name) == raw, denied)
+        prior = json.loads(prior_receipt(archive / 'cleanup.verified'))
+        require(type(prior) is dict and prior.get('schema') == 'kaori.inventory.canonical_failed_launch.v1'
+                and prior.get('request_event') == event
+                and prior.get('activation_sha256') == hashlib.sha256(raw).hexdigest()
+                and type(prior.get('containers')) is dict and bool(prior['containers']), denied)
+        archive = state / f'failed-launch-receipts-{event}-prestart'
     require(not os.path.lexists(archive), denied)
     def sync(path: Path) -> None:
         descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -2192,8 +2217,13 @@ def combine_canonical_pending_activation(
     if recovering:
         def qualify_expired_children() -> dict:
             found = {}
+            existing = {service: ids(service) for service in services}
+            if not any(existing.values()):
+                require(not needs_restore and listener(canonical=False) == original,
+                        'prestart orphan requires unchanged normal workspace')
+                return found
             for index, service in enumerate(services):
-                values = ids(service)
+                values = existing[service]
                 require(len(values) == 1, 'ambiguous canonical failed sidecar')
                 row = inspect(values[0])
                 status = row['State']
@@ -2278,7 +2308,8 @@ print(pending.request_event_id)'''
             require(qualify_expired_children() == evidence, 'canonical attempt changed')
             listener(canonical=False)
             for service in reversed(services):
-                docker('rm', evidence[service]['id'])
+                if service in evidence:
+                    docker('rm', evidence[service]['id'])
             return not any(ids(service) for service in services)
 
         return recover_expired_canonical_review(
