@@ -11,7 +11,7 @@ from datetime import datetime
 from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
-from scripts.devcontainer.portable_docker import VOLUME_KEY, WEB_BUDGET_OVERLAP_SUBPATH, WEB_BUDGET_OVERLAP_TARGET
+from scripts.devcontainer.portable_docker import VOLUME, WEB_BUDGET_OVERLAP_SUBPATH, WEB_BUDGET_OVERLAP_TARGET
 
 _PORT = {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '5443'}]}
 _COMMAND = [
@@ -24,6 +24,24 @@ _REQUIRED_ENV = {
     'FLASK_DEBUG': '0', 'KAORI_LOCAL_DEV_RELOAD': '0', 'REDIS_CONNECTION_SOURCE': 'protected-file',
     'AUTH_LOGIN_BUDGET_MATERIAL_FILE': WEB_BUDGET_OVERLAP_TARGET,
 }
+_KEYRING_TARGET = '/run/kaori/startup/integration-keyring.json'
+_KEYRING_SUBPATH = 'startup/integration-keyring.json'
+_ASSETS = {
+    '/workspace/kaori/app/static/fonts': 'frontend/fonts',
+    '/workspace/kaori/app/static/vendor': 'frontend/vendor',
+}
+_KEYRING_STAT = """
+import os
+from app.security.integration_keyring_material import select_protected_keyring
+path = '/run/kaori/startup/integration-keyring.json'
+if os.environ.get('INTEGRATION_KEYRING_FILE') != path or not os.statvfs(path).f_flag & os.ST_RDONLY:
+    raise SystemExit(2)
+before = os.stat(path, follow_symlinks=False)
+select_protected_keyring(os.environ)
+if before != os.stat(path, follow_symlinks=False):
+    raise SystemExit(2)
+print(before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
+"""
 _MATERIAL_STAT = """
 import os, sys
 from hashlib import sha256
@@ -57,6 +75,16 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
         raise _deny()
     environment = dict(v.split('=', 1) for v in entries)
     labels = config.get('Labels')
+    keyring_version = environment.get('INTEGRATION_OPENBAO_VERSION', '')
+    if (
+        environment.get('INTEGRATION_CREDENTIAL_KEY_SOURCE') != 'protected-file'
+        or environment.get('INTEGRATION_KEYRING_FILE') != _KEYRING_TARGET
+        or environment.get('INTEGRATION_CREDENTIAL_KEY') not in (None, '')
+        or environment.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') not in (None, '')
+        or re.fullmatch(r'[1-9][0-9]{0,9}', keyring_version) is None
+        or int(keyring_version) > 2_147_483_647
+    ):
+        raise _deny()
     pid, started, restart = state.get('Pid'), state.get('StartedAt'), record.get('RestartCount')
     container = record.get('Id')
     if (
@@ -89,20 +117,31 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
     ):
         raise _deny()
     by_target = {m.get('Target'): m for m in mounts}
-    match = by_target.get(WEB_BUDGET_OVERLAP_TARGET)
+    protected = {
+        WEB_BUDGET_OVERLAP_TARGET: WEB_BUDGET_OVERLAP_SUBPATH,
+        _KEYRING_TARGET: _KEYRING_SUBPATH,
+        **_ASSETS,
+    }
+
+    def exact_protected_mount(target: str, subpath: str) -> bool:
+        mount = by_target.get(target)
+        return (
+            type(mount) is dict and mount.get('Type') == 'volume' and mount.get('Source') == VOLUME
+            and mount.get('ReadOnly') is True and type(mount.get('VolumeOptions')) is dict
+            and mount['VolumeOptions'].get('NoCopy') is True
+            and mount['VolumeOptions'].get('Subpath') == f'{project}/{subpath}'
+        )
+
     if (
         len(by_target) != len(mounts)
         or any(
             type(target) is not str or target in ('/', '/workspace', '/workspace/kaori')
             or target.startswith('/workspace/kaori/') and target not in (
-                '/workspace/kaori/instance', '/workspace/kaori/node_modules',
+                '/workspace/kaori/instance', '/workspace/kaori/node_modules', *_ASSETS,
             )
             for target in by_target
         )
-        or type(match) is not dict or match.get('Type') != 'volume' or match.get('Source') != VOLUME_KEY
-        or match.get('ReadOnly') is not True
-        or type(match.get('VolumeOptions')) is not dict
-        or match['VolumeOptions'].get('Subpath') != f'{project}/{WEB_BUDGET_OVERLAP_SUBPATH}'
+        or not all(exact_protected_mount(target, relative) for target, relative in protected.items())
     ):
         raise _deny()
     processes = top.strip().splitlines()
@@ -211,9 +250,14 @@ def measure_publisher_web_overlap(
             raise _deny()
         if max(map(int, observed[-2:])) >= identity[-2]:
             raise _deny()
+        keyring = docker('exec', '-u', '1000:1000', web['Id'], 'python', '-B', '-c', _KEYRING_STAT).split()
+        if len(keyring) != 4 or not all(value.isdecimal() for value in keyring):
+            raise _deny()
+        if max(map(int, keyring[-2:])) >= identity[-2]:
+            raise _deny()
         docker('exec', '-u', '1000:1000', web['Id'], 'python', '-B', '-c', _TLS_PROBE, web_tls_sha256)
         redis_identity = inspect_redis(docker, records) if inspect_redis is not None else ()
-        return (*identity, *observed, tuple(sorted(ids)), *redis_identity)
+        return (*identity, *observed, *keyring, tuple(sorted(ids)), *redis_identity)
 
     try:
         return _stable_window(snapshot)

@@ -28,25 +28,70 @@ def test_full_window_rejects_changed_identity_or_observation_gap(case):
             overlap._stable_window(read, clock=lambda: time, wall=wall, wait=wait)
 
 
-def test_immutable_role_requires_exact_process_and_material():
+@pytest.mark.parametrize('keyring_drift', [None, 'missing', 'writable', 'foreign-source', 'foreign-subpath',
+                                         'wrong-selector', 'legacy-key', 'bad-version',
+                                         'asset-writable', 'asset-foreign', 'budget-alias'])
+def test_immutable_role_requires_exact_process_and_material(keyring_drift):
     project = 'kaori-dev-fresh-vscode-' + '1' * 16
     image = 'sha256:' + '2' * 64
     mount = {
-        'Type': 'volume', 'Target': overlap.WEB_BUDGET_OVERLAP_TARGET, 'Source': overlap.VOLUME_KEY,
-        'ReadOnly': True, 'VolumeOptions': {'Subpath': f'{project}/{overlap.WEB_BUDGET_OVERLAP_SUBPATH}'},
+        'Type': 'volume', 'Target': overlap.WEB_BUDGET_OVERLAP_TARGET, 'Source': 'kaori-dev-native-portable-state-v1',
+        'ReadOnly': True, 'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/{overlap.WEB_BUDGET_OVERLAP_SUBPATH}'},
     }
+    keyring = {
+        'Type': 'volume', 'Target': '/run/kaori/startup/integration-keyring.json', 'Source': 'kaori-dev-native-portable-state-v1',
+        'ReadOnly': True, 'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/startup/integration-keyring.json'},
+    }
+    assets = [
+        {'Type': 'volume', 'Target': f'/workspace/kaori/app/static/{name}',
+         'Source': 'kaori-dev-native-portable-state-v1', 'ReadOnly': True,
+         'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/frontend/{name}'}}
+        for name in ('fonts', 'vendor')
+    ]
     record = {
         'Id': '3' * 64, 'Image': image, 'RestartCount': 0,
         'State': {'Pid': 2100, 'StartedAt': '2026-12-22T10:00:01Z', 'Running': True,
                   'Paused': False, 'Restarting': False},
         'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False, 'PortBindings': overlap._PORT,
-                       'PublishAllPorts': False, 'Init': True, 'NetworkMode': f'{project}_default', 'Mounts': [mount]},
+                       'PublishAllPorts': False, 'Init': True, 'NetworkMode': f'{project}_default', 'Mounts': [mount, keyring, *assets]},
         'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'},
                    'User': '1000:1000', 'WorkingDir': '/workspace/kaori', 'Cmd': overlap._COMMAND,
-                   'Env': [f'{k}={v}' for k, v in overlap._REQUIRED_ENV.items()] + ['REDIS_OPENBAO_VERSION=1']},
+                   'Env': [f'{k}={v}' for k, v in overlap._REQUIRED_ENV.items()] + [
+                       'REDIS_OPENBAO_VERSION=1', 'INTEGRATION_CREDENTIAL_KEY_SOURCE=protected-file',
+                       'INTEGRATION_KEYRING_FILE=/run/kaori/startup/integration-keyring.json',
+                       'INTEGRATION_OPENBAO_VERSION=1', 'INTEGRATION_CREDENTIAL_KEY=',
+                       'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS=',
+                   ]},
     }
     command = ' '.join(overlap._COMMAND)
     top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- {command}\n2101 2100 {command}'
+    if keyring_drift:
+        if keyring_drift == 'missing':
+            record['HostConfig']['Mounts'].remove(keyring)
+        elif keyring_drift == 'writable':
+            keyring['ReadOnly'] = False
+        elif keyring_drift == 'foreign-source':
+            keyring['Source'] = 'other-volume'
+        elif keyring_drift == 'foreign-subpath':
+            keyring['VolumeOptions']['Subpath'] = 'foreign-project/startup/integration-keyring.json'
+        elif keyring_drift == 'asset-writable':
+            assets[0]['ReadOnly'] = False
+        elif keyring_drift == 'asset-foreign':
+            assets[1]['VolumeOptions']['Subpath'] = 'foreign-project/frontend/vendor'
+        elif keyring_drift == 'budget-alias':
+            mount['Source'] = 'kaori_portable_state'
+        else:
+            name, value = {
+                'wrong-selector': ('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env'),
+                'legacy-key': ('INTEGRATION_CREDENTIAL_KEY', 'fixture-not-canonical'),
+                'bad-version': ('INTEGRATION_OPENBAO_VERSION', '0'),
+            }[keyring_drift]
+            record['Config']['Env'] = [
+                f'{name}={value}' if entry.startswith(f'{name}=') else entry for entry in record['Config']['Env']
+            ]
+        with pytest.raises(ValueError, match='independently measured'):
+            overlap._qualify_workspace(record, project=project, image=image, top=top)
+        return
     assert overlap._qualify_workspace(record, project=project, image=image, top=top)[0] == record['Id']
     with pytest.raises(ValueError):
         overlap._qualify_workspace(record, project=project, image=image, top=top + '\n2101 stray-process')
