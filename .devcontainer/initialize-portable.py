@@ -714,13 +714,15 @@ if __name__ == '__main__':
                 # any refusal restores the original normal ingress.
                 sys.path.insert(0, str(ROOT))
                 from scripts.devcontainer.inventory_editor_ingress_owner import (
-                    exclusive_ingress_lease,
                     ingress_state_directory,
+                    publisher_switch_ingress_lease,
                 )
                 project = 'kaori-dev-fresh-vscode-' + identity[:16]
                 directory = ingress_state_directory(project)
                 committed = False
-                with exclusive_ingress_lease(directory, workspace_switch_committed=lambda: committed):
+                assert candidate is not None
+                with publisher_switch_ingress_lease(directory, context=context, project=project, candidate=candidate,
+                                                    workspace_switch_committed=lambda: committed):
                     result = docker(context, args)
                     committed = result.returncode == 0
                 raise SystemExit(result.returncode)

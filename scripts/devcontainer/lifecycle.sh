@@ -352,7 +352,7 @@ publisher_successor_archive() {
     temporary=$(mktemp "$state/.publisher-successor-decision.XXXXXXXX") || return 1
     cp -- "$decision" "$temporary" && chmod 0444 "$temporary" &&
       ln -T -- "$temporary" "$path" || { rm -f -- "$temporary"; return 1; }
-    rm -- "$temporary"
+    rm -f -- "$temporary"
   fi
   [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:444:1 &&
      "$(sha256sum <"$path")" = "$digest  -" ]] || return 1
@@ -361,7 +361,7 @@ publisher_successor_archive() {
     temporary=$(mktemp "$state/.publisher-successor-receipt.XXXXXXXX") || return 1
     cp -- "$verified" "$temporary" && chmod 0600 "$temporary" &&
       ln -T -- "$temporary" "$path" || { rm -f -- "$temporary"; return 1; }
-    rm -- "$temporary"
+    rm -f -- "$temporary"
   fi
   [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:600:1 ]] &&
     cmp -s "$verified" "$path" && sync -f "$state"
