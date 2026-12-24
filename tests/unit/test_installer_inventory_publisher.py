@@ -224,7 +224,7 @@ def test_publisher_runtime_transition_keeps_source_and_recovery_gates_before_wor
         'native-local-recovery-verified',
         'require_checkpoint_publisher_inactive',
         'verify_native_ready',
-        'load_immutable_review_bundle',
+        'publisher_workspace_review_prerequisites',
         'confirm ',
         'publisher-web-switch.pending',
     ):
@@ -232,6 +232,14 @@ def test_publisher_runtime_transition_keeps_source_and_recovery_gates_before_wor
     assert 'verify_ready_publisher_workspace' in transition.split('publisher-workspace-switch "$candidate"', 1)[1]
     assert 'verified; no enrollment or publication' in transition
     assert 'native-inventory-publisher' not in transition
+    helper = lifecycle.split('publisher_workspace_review_prerequisites() {', 1)[1].split(
+        'get_pending_publisher_workspace()', 1)[0]
+    assert 'publisher-web-review-material' in helper
+    transport = (ROOT / 'scripts/devcontainer/portable_docker.py').read_text()
+    verify = transport.split('def verify_protected_publisher_review_material(', 1)[1].split(
+        'def prepare_publisher_review_material(', 1)[0]
+    assert 'load_immutable_review_bundle' in verify
+    assert 'volume-subpath=' in verify and 'readonly' in verify
 
 
 def test_failed_cutover_only_clears_pending_when_original_workspace_is_still_healthy():

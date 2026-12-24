@@ -264,3 +264,58 @@ def test_native_transition_image_fragment_pins_only_migrator_and_application():
         portable_docker.render_native_transition_image_fragment(IMAGE, 'secret-store')
     with pytest.raises(portable_docker.TransportRefusal):
         portable_docker.render_native_transition_image_fragment('latest', 'migrate')
+
+
+@pytest.mark.parametrize('case', ['missing', 'existing', 'invalid', 'scope_drift'])
+def test_workspace_review_bundle_is_prepared_before_signing_and_never_overwritten(tmp_path, monkeypatch, case):
+    state = tmp_path / TARGET
+    state.mkdir(mode=0o700)
+    material = {'localhost.crt': b'cert', 'localhost.key': b'key', 'inventory.env': b'scope'}
+    path = state / 'publisher-web-review'
+    collected = []
+    verified = []
+    if case == 'existing':
+        path.mkdir(mode=0o700)
+        for name, data in material.items():
+            (path / name).write_bytes(data)
+            (path / name).chmod(0o600)
+
+    def collect(workspace):
+        assert workspace == 'a' * 64
+        collected.append(workspace)
+        return material
+
+    def verify(project, image, relative, fingerprint, provider):
+        assert (project, image, fingerprint, provider) == (TARGET, IMAGE, 'b' * 64, 1)
+        candidate = state / relative
+        assert all((candidate / name).read_bytes() == data for name, data in material.items())
+        assert all((candidate / name).stat().st_mode & 0o777 == 0o600 for name in material)
+        verified.append(relative)
+        if case in ('invalid', 'scope_drift'):
+            raise portable_docker.TransportRefusal('protected bundle refused')
+
+    monkeypatch.setattr(portable_docker, 'PARENT', tmp_path)
+    monkeypatch.setattr(portable_docker, 'collect_existing_publisher_review_material', collect)
+    monkeypatch.setattr(portable_docker, 'verify_protected_publisher_review_material', verify)
+    if case in ('invalid', 'scope_drift'):
+        with pytest.raises(portable_docker.TransportRefusal):
+            portable_docker.prepare_publisher_review_material(TARGET, IMAGE, 'a' * 64, 'b' * 64, 1)
+        assert not path.exists()
+        assert not list(state.iterdir())
+    else:
+        portable_docker.prepare_publisher_review_material(TARGET, IMAGE, 'a' * 64, 'b' * 64, 1)
+        assert path.is_dir()
+        assert len(collected) == (0 if case == 'existing' else 1)
+        assert verified[-1] == 'publisher-web-review'
+
+
+def test_signed_decision_qualification_prepares_all_switch_prerequisites():
+    from pathlib import Path
+
+    lifecycle = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/lifecycle.sh').read_text()
+    review = lifecycle.split('\n  inventory-publisher-workspace-review-decision)', 1)[1].split(
+        '\n  inventory-publisher-workspace-stage-decision)', 1
+    )[0]
+    for check in ('publisher_workspace_review_prerequisites', 'publisher-workspace-plan'):
+        assert check in review
+        assert review.index(check) < review.index("printf '%s %s %s %s %s %s")

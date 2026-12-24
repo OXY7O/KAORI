@@ -2575,6 +2575,98 @@ if sys.argv[2]:
     return False
 
 
+def collect_existing_publisher_review_material(workspace: str) -> dict[str, bytes]:
+    """Transfer only the existing local HTTPS pair and nonsecret inventory scope."""
+    require(re.fullmatch(r'[a-f0-9]{64}', workspace) is not None, 'exact workspace required')
+    probe = """
+import base64, json, os, stat
+from pathlib import Path
+paths = {
+    "localhost.crt": Path("/home/vscode/.config/kaori/dev-tls/localhost.crt"),
+    "localhost.key": Path("/home/vscode/.config/kaori/dev-tls/localhost.key"),
+    "inventory.env": Path("/workspace/kaori/.vscode/automation-inventory-review.local.env"),
+}
+result = {}
+for name, path in paths.items():
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        limit = 1024 if name == "inventory.env" else 16384
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == 1000 and info.st_nlink == 1
+        assert stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit
+        content = stream.read(limit + 1)
+        assert len(content) == info.st_size
+        result[name] = base64.b64encode(content).decode("ascii")
+print(json.dumps(result))
+"""
+    result = subprocess.run(
+        ['docker', 'exec', '-u', '1000:1000', workspace, 'python', '-B', '-c', probe],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=15,
+    )
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 48000, 'existing HTTPS and scope unavailable')
+    try:
+        data = json.loads(result.stdout)
+        require(set(data) == {'localhost.crt', 'localhost.key', 'inventory.env'}, 'unexpected review material')
+        return {name: base64.b64decode(value, validate=True) for name, value in data.items()}
+    except (ValueError, TypeError) as exc:
+        raise TransportRefusal('existing review material refused') from exc
+
+
+def verify_protected_publisher_review_material(
+    project: str, image: str, relative: str, fingerprint: str, provider: int,
+) -> None:
+    """Use exactly the same read-only volume and candidate launcher as the switched web service."""
+    probe = """
+import hashlib, runpy, ssl, sys
+from pathlib import Path
+loader = runpy.run_path(".vscode/automation-review.py")
+cert, _, scope = loader["load_immutable_review_bundle"](Path("/run/kaori/local-review"))
+assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest() == sys.argv[1]
+if sys.argv[2] != "0":
+    assert scope["KAORI_LOCAL_INVENTORY_PROVIDER_ID"] == sys.argv[2]
+    assert scope["KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID"] == sys.argv[2]
+"""
+    call = subprocess.run(
+        ['docker', 'run', '--rm', '--network', 'none', '--pull', 'never', '--read-only', '--user', '1000:1000',
+         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+         '--mount', f'type=volume,source={VOLUME},target=/run/kaori/local-review,readonly,volume-nocopy,'
+                    f'volume-subpath={private_subpath(project, relative)}',
+         '--entrypoint', 'python', image, '-B', '-c', probe, fingerprint, str(provider)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=30,
+    )
+    require(call.returncode == 0, 'protected HTTPS and enrolled OpenBao scope could not be verified')
+
+
+def prepare_publisher_review_material(
+    project: str, image: str, workspace: str, fingerprint: str, provider: int, *, allow_stage: bool = True,
+) -> None:
+    """Stage existing material once under installer locks; never replace any prior bundle."""
+    require(PROJECT.fullmatch(project) is not None and re.fullmatch(r'[a-f0-9]{64}', fingerprint) is not None,
+            'exact target and TLS fingerprint required')
+    state = PARENT / project
+    info = state.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            'protected target state required')
+    dest = state / 'publisher-web-review'
+    if os.path.lexists(dest):
+        verify_protected_publisher_review_material(project, image, dest.name, fingerprint, provider)
+        return
+    require(allow_stage and provider > 0, 'existing enrolled publisher web review bundle required')
+    material = collect_existing_publisher_review_material(workspace)
+    with tempfile.TemporaryDirectory(prefix='publisher-web-review-stage-', dir=state) as staging:
+        temporary = Path(staging)
+        for name, content in material.items():
+            limit = 1024 if name == 'inventory.env' else 16384
+            require(name in {'localhost.crt', 'localhost.key', 'inventory.env'} and 0 < len(content) <= limit,
+                    'invalid review material')
+            fd = os.open(temporary / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(content)
+        verify_protected_publisher_review_material(project, image, temporary.name, fingerprint, provider)
+        require(not os.path.lexists(dest), 'existing review bundle changed')
+        temporary.rename(dest)
+    verify_protected_publisher_review_material(project, image, dest.name, fingerprint, provider)
+
+
 def qualified_activation_metadata(project: str, image: str, installed: str, cluster: str, *,
                                   observer_image: str | None = None) -> dict:
     """Read the original enrollment using qualified source-bearing tooling when needed."""
@@ -3035,6 +3127,28 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-web-review-material':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 9 and args[8] in ('prepare', 'verify')
+                and NATIVE_CLUSTER.fullmatch(args[5]) is not None, 'exact review material target required')
+        candidate, original, installed, revision, cluster, workspace, fingerprint, mode = args[1:]
+        require_publisher_workspace_image(candidate, revision)
+        provider = 0
+        if original != '-':
+            require_publisher_workspace_image(original, installed)
+            metadata = qualified_activation_metadata(project, original, installed, cluster, observer_image=candidate)
+            require(metadata['verified']['publication_authorized'] is False
+                    and metadata['verified']['execution_authorized'] is False, 'unexpected enrollment authority')
+            provider = metadata['verified']['scope']['provider_id']
+        prepare_publisher_review_material(project, candidate, workspace, fingerprint, provider,
+                                          allow_stage=mode == 'prepare')
+        print('PROTECTED_PUBLISHER_WEB_REVIEW=PASS')
+        return 0
     if args[0] == 'publisher-canonical-enrollment-check':
         import fcntl
 

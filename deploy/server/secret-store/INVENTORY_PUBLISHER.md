@@ -279,7 +279,16 @@ custodian runs `python3 -B -m scripts.devcontainer.publisher_workspace_decision
 manifest from the installer, displays the exact target and images, and
 only after confirmation signs with the existing deployment signer. It
 passes the result directly to the installer for staging without printing
-or exporting the packet. No SSH credential or OpenBao operator token is
+or exporting the packet. Before the timed confirmation, the installer
+qualifies the running original HTTPS endpoint, exact candidate and Compose
+plan, existing completed publisher enrollment, and the protected review
+bundle. For an already-enrolled local development workspace with no bundle,
+it stages only the existing localhost TLS pair and complete inventory scope
+in the target-owned named volume, verifies the leaf fingerprint and both
+provider IDs against the enrolled provider, and refuses to replace existing
+material. The switch re-verifies the bundle using the same read-only named
+volume mount that the immutable web service uses; it does not prepare or
+rotate material within the decision window. No SSH credential or OpenBao operator token is
 needed. A newly verified decision can replace an unused staged decision
 without a reinstall or manual marker cleanup.
 The separate switch command verifies the decision both before and after

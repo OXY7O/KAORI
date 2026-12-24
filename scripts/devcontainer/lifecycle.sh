@@ -336,6 +336,37 @@ else:
   [[ "$observed" = "$before" ]]
 }
 
+# Qualify all source/target-specific review prerequisites before opening the
+# expiring decision window. The switch repeats verification, not staging.
+publisher_workspace_review_prerequisites() {
+  local observed="$1" mode="$2" workspace original_image enrollment_image='-' previous fingerprint marker
+  read -r workspace original_image _ <<< "$observed"
+  publisher_original_workspace_intact "$observed" || abort 'original HTTPS workspace unavailable'
+  for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
+    "$state/local-inventory-enrollment.pending"; do
+    if [[ -e "$marker" || -L "$marker" ]]; then
+      [[ ! -e "$state/local-inventory-enrollment.pending" && ! -L "$state/local-inventory-enrollment.pending" ]] ||
+        abort 'preserve existing publisher enrollment state'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      [[ "$enrollment_image" = "$original_image" ]] || abort 'existing enrollment image differs'
+      break
+    fi
+  done
+  previous=$(docker_local exec -u 1000 "$workspace" openssl x509 -in \
+    /home/vscode/.config/kaori/dev-tls/localhost.crt -noout -fingerprint -sha256) ||
+    abort 'existing HTTPS certificate unavailable'
+  [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
+    abort 'cannot identify existing HTTPS certificate'
+  fingerprint="${previous#*=}"
+  fingerprint="${fingerprint//:/}"
+  fingerprint="${fingerprint,,}"
+  docker_local publisher-web-review-material "$candidate" "$enrollment_image" "$installed_sha" \
+    "$source_sha" "$cluster_id" "$workspace" "$fingerprint" "$mode" >&2 ||
+    abort 'protected HTTPS and OpenBao scope could not be verified'
+  [[ "$(publisher_workspace_identity)" = "$observed" ]] || abort 'original workspace changed during review qualification'
+  printf '%s\n' "$fingerprint"
+}
+
 get_pending_publisher_workspace() {
   local expected="$1" id info status mounts
   id=$(docker_local ps -a --no-trunc -q --filter "label=com.docker.compose.project=$project" \
@@ -1343,6 +1374,8 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     original=$(publisher_workspace_identity) || abort 'exact original workspace required'
     read -r _ original_image _ <<< "$original"
     [[ "$original_image" != "$candidate" ]] || abort 'candidate is already the active workspace image'
+    publisher_workspace_review_prerequisites "$original" prepare >/dev/null
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     printf '%s %s %s %s %s %s\n' \
       "$project" "$cluster_id" "$installed_sha" "$source_sha" "$original_image" "$candidate"
     ;;
@@ -1434,33 +1467,12 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
           -e "$state/local-inventory-enrollment.pending" || -L "$state/local-inventory-enrollment.pending" ]]; then
       [[ -f "$decision" && ! -L "$decision" && ! -e "$state/local-inventory-enrollment.pending" &&
          ! -L "$state/local-inventory-enrollment.pending" ]] || abort 'preserve existing publisher enrollment state'
-      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
-      original=$(publisher_workspace_identity) || abort 'exact original workspace required'
-      read -r _ original_image _ <<< "$original"
-      [[ "$enrollment_image" = "$original_image" ]] || abort 'existing enrollment image differs'
-      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
-        "$source_sha" "$cluster_id" || abort 'existing completed enrollment not qualified'
     fi
     docker_local publisher-workspace-image-check "$candidate" "$source_sha" ||
       abort 'candidate image is not admitted for the publisher workspace'
-    previous=$("${compose[@]}" exec -T -u vscode workspace openssl x509 -in \
-      /home/vscode/.config/kaori/dev-tls/localhost.crt -noout -fingerprint -sha256) ||
-      abort 'existing HTTPS certificate unavailable'
-    [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
-      abort 'cannot identify existing HTTPS certificate'
-    staged=$(docker_local run --rm --network none --pull never --read-only --user 1000:1000 \
-      --cap-drop ALL --security-opt no-new-privileges --entrypoint python \
-      --mount "type=bind,source=$state/publisher-web-review,destination=/run/kaori/local-review,readonly" \
-      "$candidate" -B -c '
-import runpy, subprocess
-from pathlib import Path
-loader = runpy.run_path(".vscode/automation-review.py")
-cert, _, _ = loader["load_immutable_review_bundle"](Path("/run/kaori/local-review"))
-print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-fingerprint","-sha256"],text=True).strip())
-') || abort 'protected HTTPS and OpenBao scope could not be verified'
-    [[ "$previous" = "$staged" ]] || abort 'protected HTTPS certificate differs from current workspace'
-    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     before=$(publisher_workspace_identity) || abort 'cannot verify the original running workspace'
+    fingerprint=$(publisher_workspace_review_prerequisites "$before" verify)
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     if [[ -e "$decision" || -L "$decision" ]]; then
       decision_digest=$(verify_staged_publisher_workspace_decision "$decision" "$before") ||
         abort 'no usable signed decision for the current workspace; no switch attempted'
@@ -1468,9 +1480,6 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     confirm 'Switch only the local web workspace to the admitted image; preserve existing volumes'
     publisher_original_workspace_intact "$before" || abort 'original workspace changed or HTTPS is unavailable'
     pending="$state/publisher-web-switch.pending"
-    fingerprint="${previous#*=}"
-    fingerprint="${fingerprint//:/}"
-    fingerprint="${fingerprint,,}"
     [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || abort 'cannot bind publisher HTTPS certificate'
     authority=''
     if [[ -n "$decision_digest" || -e "$decision" || -L "$decision" ]]; then
