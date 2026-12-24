@@ -1218,6 +1218,9 @@ def test_canonical_review_projection_uses_one_existing_workspace_and_separate_re
     assert mounts[proof_db]['read_only']
     assert mounts[proof_db]['volume']['subpath'].endswith('/canonical-authority/canonical-proof-db.json')
     assert all(proof_db not in [m['target'] for m in svc['volumes']] for svc in services.values())
+    ca = mounts['/run/kaori/postgres-ca.crt']
+    assert ca['read_only'] is True
+    assert ca['volume']['subpath'] == f"{TARGET}/inventory-publisher/{verified['enrollment_sha256']}/trust/postgres-ca.crt"
     socket = '/run/kaori/editor-inventory-decision'
     reviewer_mount = next(m for m in reviewer['volumes'] if m['target'] == socket)
     assert mounts[socket]['volume']['subpath'] == reviewer_mount['volume']['subpath']
