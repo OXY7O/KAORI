@@ -1465,3 +1465,34 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
     assert services[transport.PENDING_DEV_SERVICES[0]][1] is True
     receipt = json.loads((state / 'local-pending-publication-activation.verified').read_text())
     assert receipt['grant'] == {'review_event': 42} and receipt['publication_authorized'] is False
+
+
+@pytest.mark.parametrize('case', ['missing', 'existing', 'drift'])
+def test_existing_budget_projection_never_rotates_or_exposes_redis_password(tmp_path, monkeypatch, case):
+    import json
+
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path / TARGET
+    for directory in (state, state / 'startup', state / 'redis'):
+        directory.mkdir(mode=0o700)
+    auth = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'b' * 64}
+    for path, data in ((state / 'redis/inventory-authentication-budget.json', auth),
+                       (state / 'startup/redis-clients.json', {'version': 4})):
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+    expected = {'version': 4, 'material': {'schema': 'kaori.login_budget.overlap.v1', 'budget_key': 'a' * 64}}
+    dest = state / 'startup/login-budget-overlap.json'
+    if case != 'missing':
+        dest.write_text(json.dumps(expected if case == 'existing' else {'version': 5}))
+        dest.chmod(0o600)
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    if case == 'drift':
+        with pytest.raises(transport.TransportRefusal):
+            transport.prepare_existing_web_budget_overlap(TARGET)
+        assert json.loads(dest.read_text()) == {'version': 5}
+    else:
+        transport.prepare_existing_web_budget_overlap(TARGET)
+        assert json.loads(dest.read_text()) == expected
+        assert dest.stat().st_mode & 0o777 == 0o600
+    assert json.loads((state / 'redis/inventory-authentication-budget.json').read_text()) == auth

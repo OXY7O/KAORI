@@ -184,7 +184,8 @@ read_verified_publisher_runtime_source() {
           scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/fresh-common.sh|scripts/devcontainer/inventory_publisher_activation.py|\
           tests/unit/test_devcontainer_publisher_activation.py|scripts/devcontainer/portable_worker_refresh.py|\
           tests/unit/test_portable_worker_refresh.py|scripts/devcontainer/inventory_publisher_handoff.py|\
-          tests/unit/test_devcontainer_inventory_publisher_handoff.py) ;;
+          tests/unit/test_devcontainer_inventory_publisher_handoff.py|scripts/devcontainer/inventory_editor_overlap_observation.py|\
+          tests/unit/test_publisher_web_overlap_observation.py) ;;
           .devcontainer/compose.fresh-native.yml)
             # Admit only the one local review flag, not generic Compose changes.
             git -C "$root" show "$recorded:$path" |
@@ -1580,10 +1581,15 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     read_verified_publisher_runtime_source || abort 'exact signed and verified workspace required'
     require_checkpoint_publisher_inactive
     verify_native_ready >&2
-    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
-      "$state/local-inventory-enrollment.pending"; do
-      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
-    done
+    enrollment_image=''
+    if [[ -e "$state/local-inventory-enrollment-admission.json" || -L "$state/local-inventory-enrollment-admission.json" ||
+          -e "$state/local-inventory-enrollment-staged" || -L "$state/local-inventory-enrollment-staged" ]]; then
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment required'
+      [[ ! -e "$state/local-inventory-enrollment.pending" && ! -L "$state/local-inventory-enrollment.pending" ]] ||
+        abort 'preserve existing publisher enrollment state'
+    elif [[ -e "$state/local-inventory-enrollment.pending" || -L "$state/local-inventory-enrollment.pending" ]]; then
+      abort 'preserve pending publisher enrollment'
+    fi
     verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
       abort 'existing verified web workspace is not healthy'
     observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
@@ -1591,13 +1597,20 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     profile=$(docker_local exec -u 1000 "$workspace" python -B -c \
       'import os; print("enabled" if os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1" else "disabled")') ||
       abort 'cannot read the local review setting from the recorded workspace'
-    case "$profile" in
-      enabled) printf '%s\n' 'Local inventory review is already enabled; no recreation performed.'; exit 0 ;;
-      disabled) ;;
-      *) abort 'unexpected local review setting response' ;;
-    esac
+    [[ "$profile" = enabled || "$profile" = disabled ]] || abort 'unexpected local review setting response'
+    budget=not-required
+    if [[ -n "$enrollment_image" ]]; then
+      docker_local publisher-web-budget-prepare "$candidate" "$enrollment_image" "$installed_sha" \
+        "$publisher_verified_runtime_source" "$cluster_id" "$fingerprint" || abort 'existing web budget projection unavailable'
+      budget=$(docker_local exec -u 1000 "$workspace" python -B -c \
+        'import os; print("enabled" if os.getenv("AUTH_LOGIN_BUDGET_MATERIAL_FILE") == "/run/kaori/startup/login-budget-overlap.json" else "missing")')
+    fi
+    if [[ "$profile" = enabled && "$budget" != missing ]]; then
+      printf '%s\n' 'Local inventory review is already enabled; no recreation performed.'
+      exit 0
+    fi
     "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
-    confirm 'Restore local inventory review by restarting only the existing web image; no worker or enrollment'
+    confirm 'Restore existing local review and protected login budget by restarting only the signed web image; no worker or enrollment'
     [[ "$(publisher_workspace_identity)" = "$observed" ]] || abort 'web workspace changed during confirmation'
     [[ "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'installer checkout changed during confirmation'
     require_clean
@@ -1615,6 +1628,20 @@ assert os.getenv("APP_ENV") == "development"
 assert os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1"
 assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
 ' || abort 'local review configuration did not match the fixed scope'
+    if [[ -n "$enrollment_image" ]]; then
+      docker_local exec -u 1000 "$workspace" python -B -c '
+import os
+from pathlib import Path
+from app.security.protected_startup_material import read_protected_material, parse_version
+path="/run/kaori/startup/login-budget-overlap.json"
+assert os.getenv("AUTH_LOGIN_BUDGET_MATERIAL_FILE")==path
+assert os.statvfs(path).f_flag & os.ST_RDONLY
+value=read_protected_material(path,version=parse_version(os.environ["REDIS_OPENBAO_VERSION"]))
+assert value["schema"]=="kaori.login_budget.overlap.v1"
+assert len(bytes.fromhex(value["budget_key"]))==32
+print("WEB_LOGIN_BUDGET_READBACK=PASS")
+' || abort 'signed web login budget readback failed'
+    fi
     printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
     ;;
 

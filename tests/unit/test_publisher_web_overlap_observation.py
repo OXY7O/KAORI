@@ -31,7 +31,7 @@ def test_full_window_rejects_changed_identity_or_observation_gap(case):
 @pytest.mark.parametrize('keyring_drift', [None, 'missing', 'writable', 'foreign-source', 'foreign-subpath',
                                          'wrong-selector', 'legacy-key', 'bad-version',
                                          'asset-writable', 'asset-foreign', 'budget-alias', 'canonical-valid',
-                                         'canonical-writable', 'canonical-foreign', 'canonical-missing'])
+                                         'canonical-writable', 'canonical-foreign', 'canonical-missing', 'entrypoint-valid'])
 def test_immutable_role_requires_exact_process_and_material(keyring_drift):
     project = 'kaori-dev-fresh-vscode-' + '1' * 16
     image = 'sha256:' + '2' * 64
@@ -94,6 +94,12 @@ def test_immutable_role_requires_exact_process_and_material(keyring_drift):
         elif keyring_drift == 'canonical-missing':
             record['HostConfig']['Mounts'].remove(canonical_mounts[-1])
     command = ' '.join(cmd)
+    if keyring_drift == 'entrypoint-valid':
+        record['Config']['Entrypoint'] = ['kaori-entrypoint']
+        record['Config']['Env'].append('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=false')
+        top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- kaori-entrypoint {command}\n2101 2100 {command}'
+        assert overlap._qualify_workspace(record, project=project, image=image, top=top)[0] == record['Id']
+        return
     top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- {command}\n2101 2100 {command}'
     if canonical:
         if keyring_drift == 'canonical-valid':

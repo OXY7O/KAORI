@@ -178,8 +178,11 @@ def _qualify_workspace(
     rows = [line.split() for line in processes[1:]]
     parent = [row for row in rows if row and row[0] == str(pid)]
     children = [row for row in rows if row and row[0] != str(pid)]
+    entrypoint = config.get('Entrypoint') or []
+    if entrypoint not in ([], ['kaori-entrypoint']):
+        raise _deny()
     if (
-        len(parent) != 1 or parent[0][2:] != ['/sbin/docker-init', '--', *command]
+        len(parent) != 1 or parent[0][2:] != ['/sbin/docker-init', '--', *entrypoint, *command]
         or len(children) != 1 or children[0][1:] != [str(pid), *command]
         or not children[0][0].isdecimal()
     ):
@@ -189,9 +192,9 @@ def _qualify_workspace(
     if re.fullmatch(r'[1-9][0-9]{0,9}', version) is None or int(version) > 2_147_483_647:
         raise _deny()
     origin = environment.get('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED', '0')
-    if origin not in ('0', '1'):
+    if origin not in ('0', '1', 'false', 'true'):
         raise _deny()
-    return container, started, restart, web_pid, origin == '1', started_ns, version
+    return container, started, restart, web_pid, origin in ('1', 'true'), started_ns, version
 
 
 def _has_port(record: dict) -> bool:

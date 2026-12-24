@@ -479,6 +479,52 @@ def web_login_budget_overlap_available(project: str) -> bool:
     return True
 
 
+def prepare_existing_web_budget_overlap(project: str) -> None:
+    """Project only the already-provisioned budget key, never Redis credentials."""
+    require(PROJECT.fullmatch(project) is not None, 'invalid web budget project')
+    state = PARENT / project
+
+    def protected(path: Path, limit: int) -> dict:
+        parent = path.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+                and stat.S_IMODE(parent.st_mode) == 0o700 and path.parent.resolve() == path.parent,
+                'protected budget input directory required')
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit,
+                    'protected budget input required')
+            raw = stream.read(limit + 1)
+            require(len(raw) == info.st_size, 'protected budget input changed')
+        value = json.loads(raw)
+        require(type(value) is dict, 'invalid protected budget input')
+        return value
+
+    budget = protected(state / 'redis/inventory-authentication-budget.json', 4096)
+    version = protected(state / 'startup/redis-clients.json', 32768).get('version')
+    require(set(budget) == {'schema', 'budget_key', 'password'}
+            and budget['schema'] == 'kaori.login_budget.redis_acl.v1'
+            and all(isinstance(budget[key], str) and re.fullmatch(r'[a-f0-9]{64}', budget[key]) is not None
+                    for key in ('budget_key', 'password'))
+            and budget['budget_key'] != budget['password']
+            and type(version) is int and 0 < version < 2**31,
+            'existing protected budget or Redis version refused')
+    expected = {'version': version, 'material': {
+        'schema': 'kaori.login_budget.overlap.v1', 'budget_key': budget['budget_key'],
+    }}
+    dest = state / WEB_BUDGET_OVERLAP_SUBPATH
+    if os.path.lexists(dest):
+        require(protected(dest, 4096) == expected, 'existing overlap projection differs; preserve material')
+        return
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix='.web-budget-', mode='w', encoding='ascii') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(expected, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name, dest, follow_symlinks=False)
+    require(protected(dest, 4096) == expected, 'protected overlap projection readback failed')
+
+
 def web_login_budget_overlap_fragment(project: str) -> dict:
     return {'services': {'workspace': {
         'environment': {'AUTH_LOGIN_BUDGET_MATERIAL_FILE': WEB_BUDGET_OVERLAP_TARGET},
@@ -3148,6 +3194,27 @@ def main(args: list[str]) -> int:
         prepare_publisher_review_material(project, candidate, workspace, fingerprint, provider,
                                           allow_stage=mode == 'prepare')
         print('PROTECTED_PUBLISHER_WEB_REVIEW=PASS')
+        return 0
+    if args[0] == 'publisher-web-budget-prepare':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 7 and NATIVE_CLUSTER.fullmatch(args[5]) is not None,
+                'exact signed enrolled budget target required')
+        candidate, original, installed, revision, cluster, fingerprint = args[1:]
+        require_publisher_workspace_image(candidate, revision)
+        require_publisher_workspace_image(original, installed)
+        require(qualified_canonical_switch_receipt(PARENT / project, installed=installed, revision=revision,
+                                                    cluster=cluster, image=candidate, fingerprint=fingerprint),
+                'exact signed workspace receipt required')
+        metadata = qualified_activation_metadata(project, original, installed, cluster, observer_image=candidate)
+        require(metadata['verified']['publication_authorized'] is False
+                and metadata['verified']['execution_authorized'] is False, 'unexpected enrollment authority')
+        prepare_existing_web_budget_overlap(project)
+        print('EXISTING_WEB_BUDGET_PROJECTION=PASS')
         return 0
     if args[0] == 'publisher-canonical-enrollment-check':
         import fcntl
