@@ -1683,3 +1683,41 @@ def test_canonical_transport_resolves_exact_successor_decision_without_replacing
         tmp_path, installed=SOURCE, revision=TOOL, cluster=CLUSTER, image=IMAGE, fingerprint=fingerprint,
     ) is (case == 'successor')
     assert original.read_bytes() == b'original-signed-decision'
+
+
+@pytest.mark.parametrize('case', ['qualified', 'history-denied', 'unqualified', 'restore-denied', 'changed-container'])
+def test_first_canonical_failure_before_sidecars_preserves_undecided_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    calls = []
+
+    def qualify():
+        calls.append('qualify')
+        return {'foreign': {}} if case == 'changed-container' and calls.count('qualify') > 1 else {}
+
+    def remove(evidence):
+        assert evidence == {}
+        calls.append('remove')
+        return True
+
+    args = dict(state=tmp_path, receipt=receipt, qualify=qualify,
+                history=lambda: None if case == 'history-denied' else 2273,
+                restore=lambda: case != 'restore-denied', remove=remove,
+                qualify_first_pre_sidecar=lambda: case != 'unqualified')
+    if case == 'qualified':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        archive = tmp_path / 'failed-launch-receipts-2273'
+        assert (archive / pending.name).read_bytes() == raw
+        assert json.loads((archive / 'cleanup.verified').read_text())['containers'] == {}
+        assert not pending.exists()
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls

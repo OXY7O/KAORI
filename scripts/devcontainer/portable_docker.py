@@ -2020,6 +2020,7 @@ def qualified_canonical_workspace_restore(
 def recover_expired_canonical_review(
     *, state: Path, receipt: dict, qualify: Callable[[], dict], history: Callable[[], int | None],
     restore: Callable[[], bool], remove: Callable[[dict], bool],
+    qualify_first_pre_sidecar: Callable[[], bool] | None = None,
 ) -> int:
     """Restore only an expired, undecided signed attempt; keep its exact evidence."""
     pending = state / 'local-pending-publication-activation.pending'
@@ -2040,7 +2041,13 @@ def recover_expired_canonical_review(
     event = history()
     require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
     archive = state / f'failed-launch-receipts-{event}'
-    if not evidence:
+    first_pre_sidecar = not evidence and not os.path.lexists(archive)
+    if first_pre_sidecar:
+        # A review web workspace can fail and be restored before a single
+        # sidecar is created. Independently proved expired undecided history,
+        # empty protected channels and exact restored listener are mandatory.
+        require(qualify_first_pre_sidecar is not None and qualify_first_pre_sidecar(), denied)
+    elif not evidence:
         # A staging refusal before workspace switch can leave one extra
         # receipt for a generation whose launched attempt was already archived.
         # Never infer that absence of containers alone is proof of no decision.
@@ -2085,6 +2092,8 @@ def recover_expired_canonical_review(
                               'containers': evidence}, sort_keys=True).encode('ascii'))
     sync(state)
     require(restore() is True and qualify() == evidence and pending.read_bytes() == raw, denied)
+    if first_pre_sidecar:
+        require(qualify_first_pre_sidecar is not None and qualify_first_pre_sidecar(), denied)
     archive.mkdir(mode=0o700)
     write(archive / pending.name, raw)
     sync(archive)
@@ -2322,6 +2331,8 @@ print(pending.request_event_id)'''
         return recover_expired_canonical_review(
             state=state, receipt=receipt, qualify=qualify_expired_children, history=expired_history,
             restore=restore_expired, remove=remove_expired,
+            qualify_first_pre_sidecar=lambda: not needs_restore and not qualify_expired_children()
+            and restore_expired(),
         )
 
     def stage() -> bool:
