@@ -2117,10 +2117,24 @@ def canonical_recovery_listener(listener: Callable[..., tuple]) -> tuple[bool, t
         return True, listener(canonical=True)
 
 
+def qualified_canonical_recovery_tool(pending: Path, *, original: str, image: str, revision: str) -> str:
+    """A separate exact checkout tool may only observe an existing failed attempt."""
+    require(pending.is_file() and not pending.is_symlink(), 'existing canonical pending attempt required')
+    require(re.fullmatch(r'[a-f0-9]{40}', original) is not None
+            and re.fullmatch(r'[a-f0-9]{40}', revision) is not None
+            and subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == revision
+            and subprocess.call(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', original, revision],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0,
+            'recovery tooling must identify the exact descendant source')
+    require_publisher_workspace_image(image, revision)
+    return image
+
+
 def combine_canonical_pending_activation(
     command: list[str], project: str, source: str, host_root: str, *,
     image: str, installed: str, cluster: str, canonical_image: str, revision: str,
     fingerprint: str, issuer_authority: bool, temporary: Path,
+    recovery_tool: tuple[str, str] | None = None,
 ) -> int:
     """Run the pending review only on the already signed immutable workspace.
 
@@ -2144,6 +2158,11 @@ def combine_canonical_pending_activation(
         state, installed=installed, revision=revision, cluster=cluster, image=canonical_image, fingerprint=fingerprint,
     ), 'exact completed signed canonical workspace required')
     recovering = os.path.lexists(state / 'local-pending-publication-activation.pending')
+    recovery_image = canonical_image
+    if recovery_tool is not None:
+        require(recovering, 'recovery tooling cannot launch a new canonical review')
+        recovery_image = qualified_canonical_recovery_tool(state / 'local-pending-publication-activation.pending',
+            original=revision, image=recovery_tool[0], revision=recovery_tool[1])
     require(not any(os.path.lexists(state / name) for name in (
         'local-pending-publication-dispatch.verified',
         'local-pending-publication-activation.verified', 'failed-launch-cleanup.pending',
@@ -2295,7 +2314,7 @@ print(pending.request_event_id)'''
                            '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
                            '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
                            '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
-                           '--entrypoint', 'python', canonical_image, '-B', '-c', probe, digest, json.dumps(scope)).strip()
+                           '--entrypoint', 'python', recovery_image, '-B', '-c', probe, digest, json.dumps(scope)).strip()
             require(value.isdecimal(), 'expired request history could not be verified')
             return int(value)
 
@@ -3316,8 +3335,15 @@ def compose(args: list[str], project: str, source: str) -> int:
                         'KAORI_PORTABLE_PUBLISHER_PLAN', 'KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE',
                     )), 'invalid pending publisher activation transport')
             parts = pending.split()
-            if len(parts) == 7 and parts[0] == 'canonical':
-                _, image, installed, cluster, canonical_image, revision, fingerprint = parts
+            if ((len(parts) == 7 and parts[0] == 'canonical')
+                    or (len(parts) == 9 and parts[0] == 'canonical-recovery')):
+                _, image, installed, cluster, canonical_image, revision, fingerprint, *recovery = parts
+                recovery_tool = None
+                if recovery:
+                    require(re.fullmatch(r'sha256:[a-f0-9]{64}', recovery[0]) is not None
+                            and re.fullmatch(r'[a-f0-9]{40}', recovery[1]) is not None,
+                            'invalid canonical recovery tooling bindings')
+                    recovery_tool = (recovery[0], recovery[1])
                 require(NATIVE_CLUSTER.fullmatch(cluster) is not None
                         and all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) is not None
                                 for value in (image, canonical_image))
@@ -3328,6 +3354,7 @@ def compose(args: list[str], project: str, source: str) -> int:
                     command, project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'],
                     image=image, installed=installed, cluster=cluster, canonical_image=canonical_image,
                     revision=revision, fingerprint=fingerprint, issuer_authority=issuer_authority, temporary=tmp,
+                    recovery_tool=recovery_tool,
                 )
             if len(parts) == 6 and parts[0] == 'exclusive':
                 _, image, installed, cluster, tool_image, tooling_source = parts

@@ -1729,3 +1729,32 @@ def test_first_canonical_failure_before_sidecars_preserves_undecided_receipt(tmp
             transport.recover_expired_canonical_review(**args)
         assert pending.read_bytes() == raw
         assert 'remove' not in calls
+
+
+@pytest.mark.parametrize('case', ['exact', 'no_pending', 'wrong_checkout', 'non_descendant', 'bad_image'])
+def test_expired_canonical_recovery_qualifies_only_exact_descendant_tooling(case, tmp_path, monkeypatch):
+    from scripts.devcontainer import portable_docker as transport
+
+    original, revision = '1'*40, '2'*40
+    image = 'sha256:' + '3'*64
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    if case != 'no_pending':
+        pending.write_text('{}')
+    calls = []
+
+    def verify(candidate, source):
+        calls.append((candidate, source))
+        if case == 'bad_image':
+            raise ValueError('unqualified image')
+
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', verify)
+    monkeypatch.setattr(transport.subprocess, 'check_output', lambda *a, **kw: (
+        '4'*40 if case == 'wrong_checkout' else revision))
+    monkeypatch.setattr(transport.subprocess, 'call', lambda *a, **kw: int(case == 'non_descendant'))
+    if case == 'exact':
+        assert transport.qualified_canonical_recovery_tool(pending, original=original,
+                                                          image=image, revision=revision) == image
+        assert calls == [(image, revision)]
+    else:
+        with pytest.raises(ValueError):
+            transport.qualified_canonical_recovery_tool(pending, original=original, image=image, revision=revision)

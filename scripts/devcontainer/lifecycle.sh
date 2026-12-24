@@ -1773,6 +1773,41 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && -t 0 && -t 1 && -t 2 ]] ||
       abort 'exact private failed launch reconciliation required'
     tool_image="$1"
+    require_installed
+    require_clean
+    if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+      # Recovery only: preserve the already signed predecessor and use exact
+      # descendant tooling for the read-only history probe, never to start web.
+      [[ "$(cat "$state/install-mode")" = native && -f "$state/local-pending-publication-activation.pending" &&
+         ! -L "$state/local-pending-publication-activation.pending" &&
+         ! -e "$state/local-pending-publication-activation.verified" &&
+         ! -L "$state/local-pending-publication-activation.verified" &&
+         ! -e "$state/local-pending-publication-dispatch.verified" &&
+         ! -L "$state/local-pending-publication-dispatch.verified" ]] || abort 'exact failed canonical attempt required'
+      read -r _ recorded _ < "$state/publisher-web-switch.verified" || abort 'signed predecessor unavailable'
+      [[ "$recorded" =~ ^[a-f0-9]{40}$ ]] && git -C "$root" merge-base --is-ancestor "$recorded" "$source_sha" ||
+        abort 'canonical recovery tooling must descend from signed predecessor'
+      read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] ||
+        abort 'exact signed predecessor receipt required'
+      docker_local publisher-workspace-image-check "$tool_image" "$source_sha" || abort 'exact recovery tooling required'
+      verify_native_ready >&2
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'same signed predecessor must be healthy'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
+        "$recorded" "$cluster_id" || abort 'existing completed enrollment not qualified'
+      observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
+      confirm 'Recover only the expired undecided canonical review with exact descendant read-only tooling; preserve proof and same signed workspace; no Publish or Apply'
+      [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'workspace or source changed during confirmation'
+      require_clean
+      read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] ||
+        abort 'signed predecessor evidence changed during confirmation'
+      "${compose[@]}" publisher-canonical-recovery "$enrollment_image" "$installed_sha" "$cluster_id" \
+        "$candidate" "$recorded" "$fingerprint" "$tool_image" "$source_sha"
+      exit $?
+    fi
     require_publisher_stage_source
     [[ "$(cat "$state/install-mode")" = native && ! -e "$state/publisher-web-switch.verified" &&
        ! -L "$state/publisher-web-switch.verified" &&
