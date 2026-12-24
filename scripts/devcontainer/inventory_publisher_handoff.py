@@ -444,6 +444,10 @@ def _signed_pending_host_compatible(recorded: str, current: str) -> bool:
     return set(changed) <= {
         'scripts/devcontainer/inventory_publisher_handoff.py',
         'scripts/devcontainer/lifecycle.sh',
+        'scripts/devcontainer/portable_docker.py',
+        'scripts/devcontainer/inventory_editor_overlap_observation.py',
+        'tests/unit/test_devcontainer_publisher_activation.py',
+        'tests/unit/test_publisher_web_overlap_observation.py',
         'tests/unit/test_devcontainer_inventory_publisher_handoff.py',
         'deploy/server/secret-store/INVENTORY_PUBLISHER.md',
     }

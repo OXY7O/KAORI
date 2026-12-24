@@ -1970,17 +1970,97 @@ def qualified_canonical_workspace_restore(
         volumes = [m for m in actual if m.get('Type') == 'volume']
         observed = {(m['Target'], m['Source'], m.get('ReadOnly', False),
                      (m.get('VolumeOptions') or {}).get('Subpath')) for m in volumes}
+        # Compose emits short-syntax named data volumes as HostConfig.Binds,
+        # not Mounts. Accept only the two exact project-owned writable data
+        # volumes, independently confirmed by Docker's resolved mount readback.
+        data_volumes = {
+            '/workspace/kaori/instance': f'{project}_kaori_instance_data',
+            '/workspace/kaori/node_modules': f'{project}_kaori_node_modules',
+        }
+        binds = host.get('Binds') or []
+        if not isinstance(binds, list) or len(binds) != len(set(binds)):
+            return False
+        for bind in binds:
+            matches = [(target, name) for target, name in data_volumes.items()
+                       if bind == f'{name}:{target}:rw']
+            if len(matches) != 1:
+                return False
+            target, name = matches[0]
+            identity = (target, name, False, None)
+            resolved = [m for m in record.get('Mounts', []) if m.get('Destination') == target]
+            if (identity not in expected or identity in observed or len(resolved) != 1
+                    or resolved[0].get('Type') != 'volume' or resolved[0].get('Name') != name
+                    or resolved[0].get('RW') is not True):
+                return False
+            observed.add(identity)
         return (
             record['Image'] == image and config['Cmd'] == command and config['User'] == '1000:1000'
             and config['Labels']['com.docker.compose.project'] == project
             and config['Labels']['com.docker.compose.service'] == 'workspace'
             and host['ReadonlyRootfs'] is True and host['Privileged'] is False and not host.get('CapAdd')
             and host['PortBindings'] == _PORT and host['NetworkMode'] == f'{project}_default'
-            and len(expected) == len(mounts) == len(volumes) and observed == expected
+            and len(expected) == len(mounts) == len(volumes) + len(binds) and observed == expected
             and all(m.get('Type') in ('volume', 'tmpfs') for m in actual)
         )
     except (KeyError, TypeError, AttributeError, ValueError):
         return False
+
+
+
+def recover_expired_canonical_review(
+    *, state: Path, receipt: dict, qualify: Callable[[], dict], history: Callable[[], int | None],
+    restore: Callable[[], bool], remove: Callable[[dict], bool],
+) -> int:
+    """Restore only an expired, undecided signed attempt; keep its exact evidence."""
+    pending = state / 'local-pending-publication-activation.pending'
+    journal = state / 'failed-launch-cleanup.pending'
+    denied = 'Unqualified expired canonical review; preserve target'
+    require(not any(os.path.lexists(state / name) for name in (
+        journal.name, 'local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified',
+    )), denied)
+    fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096, denied)
+        raw = stream.read(4097)
+    require(json.loads(raw) == receipt and receipt['publication_authorized'] is False
+            and receipt['execution_authorized'] is False, denied)
+    evidence = qualify()
+    event = history()
+    require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
+    archive = state / f'failed-launch-receipts-{event}'
+    require(not os.path.lexists(archive), denied)
+    def sync(path: Path) -> None:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def write(path: Path, data: bytes) -> None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    write(journal, json.dumps({'schema': 'kaori.inventory.canonical_failed_launch.v1',
+                              'request_event': event, 'activation_sha256': hashlib.sha256(raw).hexdigest(),
+                              'containers': evidence}, sort_keys=True).encode('ascii'))
+    sync(state)
+    require(restore() is True and qualify() == evidence and pending.read_bytes() == raw, denied)
+    archive.mkdir(mode=0o700)
+    write(archive / pending.name, raw)
+    sync(archive)
+    sync(state)
+    require(remove(evidence) is True, denied)
+    pending.unlink()
+    journal.rename(archive / 'cleanup.verified')
+    sync(archive)
+    sync(state)
+    print('CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; no decision or publication authorized.', flush=True)
+    return 0
 
 
 def combine_canonical_pending_activation(
@@ -2009,8 +2089,9 @@ def combine_canonical_pending_activation(
     require(qualified_canonical_switch_receipt(
         state, installed=installed, revision=revision, cluster=cluster, image=canonical_image, fingerprint=fingerprint,
     ), 'exact completed signed canonical workspace required')
+    recovering = os.path.lexists(state / 'local-pending-publication-activation.pending')
     require(not any(os.path.lexists(state / name) for name in (
-        'local-pending-publication-dispatch.verified', 'local-pending-publication-activation.pending',
+        'local-pending-publication-dispatch.verified',
         'local-pending-publication-activation.verified', 'failed-launch-cleanup.pending',
     )), 'preserve prior pending publication evidence')
     raw = subprocess.check_output([*command, 'config', '--no-env-resolution', '--format', 'json'], timeout=30)
@@ -2044,7 +2125,8 @@ def combine_canonical_pending_activation(
         return rows[0]
 
     for service in PENDING_DEV_SERVICES:
-        require(not ids(service), 'preserve existing pending service')
+        if not recovering or service not in services:
+            require(not ids(service), 'preserve existing pending service')
 
     def listener(*, canonical: bool) -> tuple:
         running = docker('ps', '--no-trunc', '-q').splitlines()
@@ -2067,7 +2149,7 @@ def combine_canonical_pending_activation(
         docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _TLS_PROBE, fingerprint)
         return (*found, *budget, *keyring)
 
-    original = listener(canonical=False)
+    original = listener(canonical=recovering)
     immutable = temporary / 'canonical-review-workspace.yml'
     ordinary = temporary / 'canonical-normal-workspace.yml'
     projected = temporary / 'canonical-review-services.json'
@@ -2089,6 +2171,101 @@ def combine_canonical_pending_activation(
     observed: tuple | None = None
     canonical_mounts = json.loads(plan['workspace_fragment'].split('volumes: !override ', 1)[1])
     attempted = False
+    receipt = {
+        'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': project,
+        'installed_source': installed, 'installed_image': image, 'tooling_source': revision,
+        'tool_image': canonical_image, 'enrollment_sha256': digest, 'scope': scope,
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+    if recovering:
+        def qualify_expired_children() -> dict:
+            found = {}
+            for index, service in enumerate(services):
+                values = ids(service)
+                require(len(values) == 1, 'ambiguous canonical failed sidecar')
+                row = inspect(values[0])
+                status = row['State']
+                require(qualified_pending_service_projection(
+                    row, project=project, image=canonical_image, expected=plan['compose']['services'][service],
+                ) and row['Config']['Labels']['com.docker.compose.project'] == project
+                    and row['Config']['Labels']['com.docker.compose.service'] == service
+                    and row['RestartCount'] == 0 and status['Status'] == 'exited'
+                    and status['ExitCode'] == (0, 2, 2)[index]
+                    and all(status[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')),
+                    'canonical failed sidecar identity or exit changed')
+                found[service] = {'id': row['Id'], 'image': row['Image'], 'exit': status['ExitCode'],
+                                  'started': status['StartedAt'], 'finished': status['FinishedAt']}
+            return found
+
+        def expired_history() -> int:
+            # Reuse the existing installer custody in a read-only DB session,
+            # with the protected target mounted read-only and no daemon socket.
+            probe = '''import json, sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+import psycopg2
+from scripts.devcontainer.inventory_publisher_activation import read_protected
+from scripts.devcontainer.inventory_editor_material import _read_generation_material, verify_failed_request_history
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+state=Path('/state'); root=state/'inventory-publisher'/sys.argv[1]
+old=root/'editor-pending-review'
+scope=PublisherScope(**json.loads(sys.argv[2]))
+config=json.loads(_read_generation_material(old/'config/pending.json',uid=0,gid=0,mode=0o444))
+pending=PendingReviewerRequest(LocalInventoryStoreIntent(scope.connection,scope.provider_id,scope.cluster,
+    'kaori-automation',config['pod_cidr'],config['service_cidr']),config['maker_id'],config['checker_id'],
+    config['request_event_id'],config['request_fingerprint'])
+assert not any(list(path.iterdir()) for path in (root/'socket',old/'decision-channel',old/'grant-channel',
+    old/'canonical-authority/decision-channel'))
+assert {path.name for path in (old/'publish-authority').iterdir()}=={'editor-publish-reviewer.pub'}
+raw,_=read_protected(state/'postgres-credentials','postgres-bootstrap.env',0o600)
+fields=dict(line.split('=',1) for line in raw.decode('ascii').splitlines())
+assert set(fields)=={'POSTGRES_PASSWORD','KAORI_RUNTIME_PASSWORD'}
+with closing(psycopg2.connect(host='db',port=5432,dbname='kaori',user='postgres',
+    password=fields['POSTGRES_PASSWORD'],sslmode='verify-full',sslrootcert=str(state/'ca/ca.crt'),
+    connect_timeout=5)) as owner:
+    owner.set_session(readonly=True)
+    with owner, owner.cursor() as cursor:
+        verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
+print(pending.request_event_id)'''
+            value = docker('run', '--rm', '--pull', 'never', '--network', f'{project}_default', '--read-only',
+                           '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
+                           '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
+                           '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
+                           '--entrypoint', 'python', canonical_image, '-B', '-c', probe, digest, json.dumps(scope)).strip()
+            require(value.isdecimal(), 'expired request history could not be verified')
+            return int(value)
+
+        def restore_expired() -> bool:
+            values = ids('workspace')
+            require(listener(canonical=True) == original and len(values) == 1
+                    and qualified_canonical_workspace_restore(
+                        inspect(values[0]), project=project, image=canonical_image, mounts=canonical_mounts,
+                        volume_names=normalized['volumes'],
+                    ), 'unknown canonical workspace; preserve attempt')
+            if subprocess.call([*normal_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
+                return False
+            for _ in range(20):
+                try:
+                    listener(canonical=False)
+                    return True
+                except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                    time.sleep(1)
+            return False
+
+        def remove_expired(evidence: dict) -> bool:
+            require(qualify_expired_children() == evidence, 'canonical attempt changed')
+            listener(canonical=False)
+            for service in reversed(services):
+                docker('rm', evidence[service]['id'])
+            return not any(ids(service) for service in services)
+
+        return recover_expired_canonical_review(
+            state=state, receipt=receipt, qualify=qualify_expired_children, history=expired_history,
+            restore=restore_expired, remove=remove_expired,
+        )
 
     def stage() -> bool:
         root = f'/state/{project}/inventory-publisher/{digest}'
@@ -2234,12 +2411,7 @@ stage_canonical_review_session(root,project=sys.argv[2],scope=scope,pending=pend
     run_canonical_inventory_review_transaction(
         pending=state / 'local-pending-publication-activation.pending',
         verified=state / 'local-pending-publication-activation.verified',
-        receipt={
-            'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': project,
-            'installed_source': installed, 'installed_image': image, 'tooling_source': revision,
-            'tool_image': canonical_image, 'enrollment_sha256': digest, 'scope': scope,
-            'publication_authorized': False, 'execution_authorized': False,
-        },
+        receipt=receipt,
         stage=stage, switch=switch, guard=guard, start=start, await_decision=await_decision, shutdown=shutdown,
         restore=restore, verify_restored=verify_restored,
     )

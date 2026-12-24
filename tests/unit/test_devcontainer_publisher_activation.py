@@ -1287,7 +1287,10 @@ def test_canonical_transport_requires_existing_signed_workspace_receipt(tmp_path
     ) is (case == 'valid')
 
 
-@pytest.mark.parametrize('case', ['valid', 'wrong-command', 'wrong-image', 'foreign-mount', 'extra-bind', 'foreign-port'])
+@pytest.mark.parametrize('case', [
+    'valid', 'compose-short-volumes', 'foreign-short-volume', 'duplicate-short-volume',
+    'wrong-command', 'wrong-image', 'foreign-mount', 'extra-bind', 'foreign-port',
+])
 def test_canonical_failed_workspace_restore_requires_exact_projection(case):
     from scripts.devcontainer import inventory_editor_overlap_observation as observer
     from scripts.devcontainer import portable_docker as transport
@@ -1307,7 +1310,28 @@ def test_canonical_failed_workspace_restore_requires_exact_projection(case):
                             'ReadOnly': True, 'VolumeOptions': {'Subpath': f'{TARGET}/fixture'}},
                        ]},
     }
-    if case == 'wrong-command':
+    if case in ('compose-short-volumes', 'foreign-short-volume', 'duplicate-short-volume'):
+        for key, target in (
+            ('kaori_instance_data', '/workspace/kaori/instance'),
+            ('kaori_node_modules', '/workspace/kaori/node_modules'),
+        ):
+            volume_names[key] = {'name': f'{TARGET}_{key}'}
+            mounts.append({'type': 'volume', 'source': key, 'target': target})
+        record['HostConfig']['Binds'] = [
+            f'{TARGET}_kaori_instance_data:/workspace/kaori/instance:rw',
+            f'{TARGET}_kaori_node_modules:/workspace/kaori/node_modules:rw',
+        ]
+        record['Mounts'] = [
+            {'Type': 'volume', 'Name': f'{TARGET}_kaori_instance_data',
+             'Destination': '/workspace/kaori/instance', 'RW': True},
+            {'Type': 'volume', 'Name': f'{TARGET}_kaori_node_modules',
+             'Destination': '/workspace/kaori/node_modules', 'RW': True},
+        ]
+        if case == 'foreign-short-volume':
+            record['HostConfig']['Binds'][0] = '/foreign:/workspace/kaori/instance:rw'
+        elif case == 'duplicate-short-volume':
+            record['HostConfig']['Binds'].append(record['HostConfig']['Binds'][0])
+    elif case == 'wrong-command':
         record['Config']['Cmd'] = observer._COMMAND
     elif case == 'wrong-image':
         record['Image'] = 'sha256:' + 'a' * 64
@@ -1319,7 +1343,55 @@ def test_canonical_failed_workspace_restore_requires_exact_projection(case):
         record['HostConfig']['PortBindings'] = {'5000/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '5443'}]}
     assert transport.qualified_canonical_workspace_restore(
         record, project=TARGET, image=IMAGE, mounts=mounts, volume_names=volume_names,
-    ) is (case == 'valid')
+    ) is (case in ('valid', 'compose-short-volumes'))
+
+
+
+@pytest.mark.parametrize('case', ['valid', 'history-denied', 'restore-denied', 'wrong-receipt', 'changed-container'])
+def test_recover_expired_canonical_review_preserves_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path
+    pending = state / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    stored = {**receipt, 'target': 'foreign'} if case == 'wrong-receipt' else receipt
+    raw = json.dumps(stored).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    snapshot = {'native-inventory-publisher': {'id': '1' * 64, 'exit': 0}}
+    calls = []
+    def qualify():
+        calls.append('qualify')
+        if case == 'changed-container' and calls.count('qualify') >= 2:
+            return {'changed': {}}
+        return snapshot
+
+    def history():
+        calls.append('history')
+        return None if case == 'history-denied' else 2181
+
+    def restore():
+        calls.append('restore')
+        return case != 'restore-denied'
+
+    def remove(evidence):
+        assert evidence == snapshot
+        calls.append('remove')
+        return True
+
+    args = dict(state=state, receipt=receipt, qualify=qualify, history=history, restore=restore,
+                remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        assert calls == ['qualify', 'history', 'qualify', 'restore', 'qualify', 'remove']
+        assert not pending.exists()
+        assert (state / 'failed-launch-receipts-2181' / pending.name).read_bytes() == raw
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls
 
 
 def test_existing_signed_lifecycle_is_canonical_review_entry_not_legacy_authentication():

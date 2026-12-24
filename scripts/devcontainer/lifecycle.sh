@@ -1769,7 +1769,11 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
       docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
         "$publisher_verified_runtime_source" "$cluster_id" || abort 'existing completed enrollment not qualified'
       observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
-      confirm 'Open one bounded independent review in the signed KAORI workspace; restore normal KAORI after checker shutdown; no Publish or Apply'
+      if [[ -e "$state/local-pending-publication-activation.pending" || -L "$state/local-pending-publication-activation.pending" ]]; then
+        confirm 'Recover only the expired undecided canonical review, preserving its receipt and restoring the same signed workspace; no Publish or Apply'
+      else
+        confirm 'Open one bounded independent review in the signed KAORI workspace; restore normal KAORI after checker shutdown; no Publish or Apply'
+      fi
       [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
         abort 'workspace or source changed during confirmation'
       require_clean
