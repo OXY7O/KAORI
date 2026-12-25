@@ -1595,6 +1595,9 @@ def test_lifecycle_review_sections_share_readiness_card_layout_and_contextual_ac
     assert 'data-kaori-readiness-evidence-card' in source
     assert "operational_callout.render('Preflight Prerequisites'" in source
     assert "tone='warning', variant='semantic'" in source
+    assert 'data-kaori-preflight-heading' in source
+    assert 'Check committed evidence without connecting to hosts.' in source
+    assert 'data-lucide="clipboard-check"' in source
     assert 'Access Checker' in pilot and 'Runtime Preparation' in pilot
     assert 'data-kaori-host-access-reference-action' in pilot
     assert 'table_ui.action_classes()' in pilot
