@@ -46,6 +46,8 @@ def index() -> ResponseReturnValue:
         # Preserve old inventory pagination and connection deep links.
         if any(key in request.args for key in ('asset_page', 'asset_per_page', 'asset_q', 'asset_role', 'asset_ssh')):
             tab = 'inventory'
+        elif any(key in request.args for key in ('access_page', 'access_per_page', 'access_q', 'access_role', 'access_reference')):
+            tab = 'lifecycle'
         elif 'connection_id' in request.args:
             tab = 'lifecycle'
         elif 'q' in request.args or 'page' in request.args:
@@ -117,6 +119,11 @@ def index() -> ResponseReturnValue:
                 asset_query=request.args.get('asset_q', '').strip(),
                 asset_role=request.args.get('asset_role', ''),
                 asset_ssh=request.args.get('asset_ssh', ''),
+                access_page=request.args.get('access_page', 1, type=int) or 1,
+                access_per_page=request.args.get('access_per_page', 5, type=int) or 5,
+                access_query=request.args.get('access_q', '').strip(),
+                access_role=request.args.get('access_role', ''),
+                access_reference=request.args.get('access_reference', ''),
                 can_jobs=can_jobs,
                 can_inventory=can_inventory,
                 can_generate_plan=tab == 'lifecycle' and bool(current_user.has_permission('jobs.execute')),

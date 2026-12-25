@@ -1586,3 +1586,44 @@ def test_readiness_gate_and_evidence_use_single_panel_detail_modals():
     assert 'id="kubespray-plan-review"' in source
     assert "window.location.hash === '#kubespray-plan-review'" in controller
     assert 'dialog#automation-evidence-plan[data-kaori-native-dialog]' in controller
+
+
+def test_access_registry_paginates_and_filters_without_changing_pilot_totals():
+    from app.infrastructure_automation.pilot_access_progress import project_pilot_access_registry
+
+    rows = [
+        {
+            'name': f'node-{i:02d}',
+            'role': 'control_plane' if i == 0 else 'worker',
+            'reference': 'Recorded' if i % 2 == 0 else 'Not Recorded',
+            'local_grant': 'Reference Required',
+            'remote_grant': 'Reference Required',
+            'trust': 'Reference Required',
+        }
+        for i in range(37)
+    ]
+    original = {'rows': rows, 'reference_count': 19, 'execution_authorized': False}
+    projection = project_pilot_access_registry(original, page=2, per_page=10, query='node', role_filter='worker')
+    assert len(projection['rows']) == 10
+    assert projection['pagination']['total_items'] == 36
+    assert projection['pagination']['start_item'] == 11
+    assert projection['host_count'] == 37
+    assert projection['reference_count'] == 19
+    assert projection['execution_authorized'] is False
+    assert 'link_host_id' not in projection['rows'][0]
+    assert original['rows'] == rows
+    filtered = project_pilot_access_registry(original, reference_filter='not_recorded')
+    assert filtered['pagination']['total_items'] == 18
+    assert all(row['reference'] == 'Not Recorded' for row in filtered['rows'])
+
+
+def test_pilot_access_registry_uses_canonical_filter_page_and_manage_column():
+    source = (ROOT / 'app/templates/infrastructure_automation/_pilot_access_progress.html').read_text()
+    assert 'registry_ui.filter_form' in source
+    assert 'registry_ui.footer' in source
+    assert 'registry_ui.clear_filters_link' in source
+    assert 'name="access_role"' in source
+    assert 'name="access_reference"' in source
+    assert 'access_q' in source
+    assert '>Manage</th>' in source
+    assert 'data-kaori-dialog-open' in source

@@ -1,13 +1,22 @@
 {# Record presence is not execution admission. #}
 {% import "components/table.html" as table_ui %}
-{% import "components/action_button.html" as action_button %}
+{% import "components/table_registry.html" as registry_ui %}
+{% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 <section class="{{ table_ui.block_classes() }}"
          aria-label="Pilot Access Evidence"
          data-kaori-pilot-access-progress>
     {% set pilot_access = details.pilot_access %}
+    {% set registry = details.pilot_access_registry|default(none) %}
+    {% set visible_hosts = registry.rows if registry else pilot_access.rows %}
+    {% set access_endpoint = "platform_operations.infrastructure_automation.index" %}
+    {% set access_params = {'tab': 'plans', 'connection_id': details.connection.id} if registry else {} %}
     {% set pilot_actions %}
         <div class="flex flex-wrap items-center justify-end gap-2">
+            {% if registry and (registry.query or registry.role_filter or registry.reference_filter) %}
+                {{ registry_ui.clear_filters_link(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading', registry.pagination.per_page, table_ui.action_classes() , query_params=access_params, page_param='access_page', per_page_param='access_per_page') }}
+            {% endif %}
             {{ integration_status("warning", "Execution Not Admitted", display="text") }}
             {% if details.checker_available is defined and details.checker_available %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) }}"
@@ -22,7 +31,7 @@
     {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',
         'Records alone do not authorize execution.',
         'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
-        result_count=pilot_access.rows|length) }}
+        result_count=registry.pagination.total_items if registry else pilot_access.rows|length) }}
     {% set host_count = pilot_access.rows|length %}
     {% set local_count = pilot_access.rows|selectattr('local_grant', 'equalto', 'Active Record')|list|length %}
     {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'equalto', 'Draft Recorded')|list|length %}
@@ -61,29 +70,85 @@
             <p class="mt-1 text-sm text-content-secondary">Check the remaining Readiness Gates.</p>
         {% endif %}
     </div>
+    {% if registry %}
+        <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+            {% call registry_ui.filter_form(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading',
+                registry.pagination.per_page, page_param='access_page', per_page_param='access_per_page', aria_label='Filter host access records') %}
+                <input type="hidden" name="tab" value="plans">
+                <input type="hidden"
+                       name="connection_id"
+                       value="{{ details.connection.id }}">
+                <div>
+                    <label for="automation-access-role"
+                           class="{{ table_ui.filter_label_classes() }}">Role</label>
+                    <select id="automation-access-role"
+                            name="access_role"
+                            class="{{ table_ui.filter_select_classes() }}">
+                        {% for value, label in [('', 'All Roles'), ('control_plane', 'Control Plane'), ('worker', 'Worker')] %}
+                            <option value="{{ value }}"
+                                    {% if registry.role_filter == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label for="automation-access-reference"
+                           class="{{ table_ui.filter_label_classes() }}">Access Reference</label>
+                    <select id="automation-access-reference"
+                            name="access_reference"
+                            class="{{ table_ui.filter_select_classes() }}">
+                        {% for value, label in [('', 'All References'), ('recorded', 'Recorded'), ('not_recorded', 'Not Recorded'), ('review_required', 'Review Required')] %}
+                            <option value="{{ value }}"
+                                    {% if registry.reference_filter == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label for="automation-access-search"
+                           class="{{ table_ui.filter_label_classes() }}">Search Host</label>
+                    {{ table_ui.search_field('access_q', registry.query, 'Search host or role...', id='automation-access-search') }}
+                </div>
+            {% endcall %}
+        </div>
+    {% endif %}
     <div class="overflow-x-auto">
-        <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+        <table class="{{ table_ui.table_classes('min-w-[800px]') }}">
             <thead class="{{ table_ui.head_classes() }}">
                 <tr>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Host</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Role</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Access Reference</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Local Credential</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Remote Credential</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">SSH Trust Record</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Manage</th>
                 </tr>
             </thead>
             <tbody class="{{ table_ui.body_classes() }}">
-                {% for host in pilot_access.rows %}
+                {% for host in visible_hosts %}
                     <tr class="{{ table_ui.row_classes() }}">
                         <th scope="row" class="{{ table_ui.cell_classes() }}">
-                            {{ table_ui.title_cell(host.name, host.role|replace('_', ' ') |title, 'server') }}
+                            {{ table_ui.title_cell(host.name, 'Registered Host', 'server') }}
                         </th>
                         <td class="{{ table_ui.cell_classes() }}">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
+                            {{ table_label.metadata_label(host.role|replace('_', ' ') |title, 'network' if host.role == 'control_plane' else 'server') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.remote_grant == 'Draft Recorded' else ('warning' if host.remote_grant in ['Review Required', 'Active Record'] else 'unknown') , host.remote_grant, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes(true) }}">
+                            <div class="flex flex-wrap items-center justify-end gap-2">
                                 {% if host.link_host_id is defined %}
                                     <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                       class="{{ table_ui.action_classes() }} shrink-0"
+                                       class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
                                        data-kaori-host-access-reference-action
                                        data-kaori-dialog-open
                                        data-dialog-target="automation-ssh-reference-dialog"
@@ -93,47 +158,45 @@
                                        hx-select="[data-kaori-ssh-reference-content]"
                                        hx-sync="#automation-ssh-reference-slot:replace"><i data-lucide="link" class="h-3.5 w-3.5" aria-hidden="true"></i>Choose Reference</a>
                                 {% endif %}
+                                {% if host.draft_guard is defined %}
+                                    {% for operation, state, label in [('local', host.local_grant, 'Local Draft'), ('remote', host.remote_grant, 'Remote Draft')] %}
+                                        {% if state == 'No Current Record' %}
+                                            <form method="post"
+                                                  action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <input type="hidden" name="operation" value="{{ operation }}">
+                                                <input type="hidden" name="guard" value="{{ host.draft_guard }}">
+                                                <button type="submit"
+                                                        class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                        aria-label="Request {{ operation }} credential draft for {{ host.name }} (60 minutes)"><i data-lucide="clipboard-check" class="h-3.5 w-3.5" aria-hidden="true"></i>{{ label }} (60m)</button>
+                                            </form>
+                                        {% endif %}
+                                    {% endfor %}
+                                {% elif host.link_host_id is not defined %}
+                                    <span class="text-xs text-content-muted">No actions</span>
+                                {% endif %}
                             </div>
                         </td>
-                        <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
-                            {% if host.draft_guard is defined and host.local_grant == 'No Current Record' %}
-                                <form method="post"
-                                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
-                                      class="mt-2">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <input type="hidden" name="operation" value="local">
-                                    <input type="hidden" name="guard" value="{{ host.draft_guard }}">
-                                    <button type="submit"
-                                            class="{{ action_button.classes('secondary') }}"
-                                            aria-label="Request local credential draft for {{ host.name }} (60 minutes)">Request 60m Draft</button>
-                                </form>
-                            {% endif %}
-                        </td>
-                        <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.remote_grant == 'Draft Recorded' else ('warning' if host.remote_grant in ['Review Required', 'Active Record'] else 'unknown') , host.remote_grant, display='indicator') }}
-                            {% if host.draft_guard is defined and host.remote_grant == 'No Current Record' %}
-                                <form method="post"
-                                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
-                                      class="mt-2">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <input type="hidden" name="operation" value="remote">
-                                    <input type="hidden" name="guard" value="{{ host.draft_guard }}">
-                                    <button type="submit"
-                                            class="{{ action_button.classes('secondary') }}"
-                                            aria-label="Request remote credential draft for {{ host.name }} (60 minutes)">Request 60m Draft</button>
-                                </form>
-                            {% endif %}
-                        </td>
-                        <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
+                    </tr>
+                {% else %}
+                    <tr>
+                        <td colspan="7" class="p-0">
+                            {% with empty_state_icon='search', empty_state_label='No Results', empty_state_title='No Matching Hosts', empty_state_description='Change or clear filters to find host access records.' %}
+                                {% include "components/states/_empty_state.html" %}
+                            {% endwith %}
                         </td>
                     </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
+    {% if registry %}
+        {{ registry_ui.footer(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading', registry.pagination,
+                {'tab': 'plans', 'connection_id': details.connection.id, 'access_q': registry.query, 'access_role': registry.role_filter,
+                'access_reference': registry.reference_filter}, registry.pagination.allowed_per_page,
+                resource_label='Hosts', rows_aria_label='Host access rows per page', control_name='pilot-access', page_param='access_page', per_page_param='access_per_page') }}
+    {% endif %}
 </section>
-{% if pilot_access.rows|selectattr("link_host_id", "defined")|list %}
+{% if visible_hosts|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
