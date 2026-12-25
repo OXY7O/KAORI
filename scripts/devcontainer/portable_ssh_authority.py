@@ -82,6 +82,26 @@ def verify_authority(
         raise _deny() from None
 
 
+def rebind_authority_payload(
+    envelope: bytes, *, target: str, cluster: str, now: datetime,
+    root_pin: bytes, custodian_pin: bytes, reviewer_pin: bytes,
+) -> bytes:
+    """Rebind only the old verified assignment to the same target's current native cluster."""
+    try:
+        packet = json.loads(envelope, object_pairs_hook=_unique)
+        old = json.loads(base64.b64decode(packet['authority'], validate=True), object_pairs_hook=_unique)
+        old_cluster = old['cluster']
+        if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', cluster) or old_cluster == cluster:
+            raise _deny()
+        verify_authority(
+            envelope, target=target, cluster=old_cluster, now=now,
+            root_pin=root_pin, custodian_pin=custodian_pin, reviewer_pin=reviewer_pin,
+        )
+        return canonical_statement({**old, 'cluster': cluster})
+    except Exception:
+        raise _deny() from None
+
+
 def _read_public(name: str, limit: int) -> bytes:
     fd = os.open(_BASE / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
@@ -123,15 +143,28 @@ def stage_public_files(envelope: bytes, owner: bytes, checker: bytes, directory:
                 os.fsync(stream.fileno())
 
 
-def stage(target: str, cluster: str) -> None:
+def _public_packet() -> tuple[bytes, bytes, bytes]:
     raw = sys.stdin.buffer.read(12289)
     if not 0 < len(raw) <= 12288:
         raise _deny()
     data = json.loads(raw, object_pairs_hook=_unique)
     if not isinstance(data, dict) or set(data) != {'authority', 'custodian', 'reviewer'}:
         raise _deny()
-    manifest, owner, checker = (base64.b64decode(data[name], validate=True)
-                                 for name in ('authority', 'custodian', 'reviewer'))
+    return (base64.b64decode(data['authority'], validate=True),
+            base64.b64decode(data['custodian'], validate=True),
+            base64.b64decode(data['reviewer'], validate=True))
+
+
+def prepare_rebind(target: str, cluster: str) -> None:
+    manifest, owner, checker = _public_packet()
+    sys.stdout.buffer.write(rebind_authority_payload(
+        manifest, target=target, cluster=cluster, now=datetime.now(UTC),
+        root_pin=_read_public('root.pub', 65), custodian_pin=owner, reviewer_pin=checker,
+    ))
+
+
+def stage(target: str, cluster: str) -> None:
+    manifest, owner, checker = _public_packet()
     verify_authority(manifest, target=target, cluster=cluster, now=datetime.now(UTC),
                      root_pin=_read_public('root.pub', 65), custodian_pin=owner, reviewer_pin=checker)
     stage_public_files(manifest, owner, checker, Path('/stage'))
@@ -174,6 +207,9 @@ def main() -> None:
             stage_packet(*sys.argv[2:])
             return
         if len(sys.argv) == 4:
+            if sys.argv[1] == 'prepare-rebind':
+                prepare_rebind(*sys.argv[2:])
+                return
             if sys.argv[1] != 'stage':
                 raise _deny()
             stage(*sys.argv[2:])

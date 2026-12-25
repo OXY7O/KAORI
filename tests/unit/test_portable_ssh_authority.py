@@ -49,3 +49,30 @@ def test_local_role_authority_requires_root_signature_and_two_distinct_role_pins
     else:
         with pytest.raises(SecretProviderError):
             authority.verify_authority(envelope, **args)
+
+
+def test_rebind_preserves_existing_signer_pins_participants_and_expiry():
+    root, owner, checker = (Ed25519PrivateKey.generate() for _ in range(3))
+    old = {
+        'schema': authority.SCHEMA, 'target': TARGET, 'cluster': CLUSTER,
+        'requester': 'lethisa', 'checker': 'super',
+        'custodian_pin': pub(owner).decode(), 'reviewer_pin': pub(checker).decode(),
+        'valid_until': (NOW + timedelta(hours=1)).isoformat(),
+    }
+    payload = canonical_statement(old)
+    envelope = canonical_statement({
+        'authority': base64.b64encode(payload).decode(),
+        'signature': base64.b64encode(root.sign(authority.PURPOSE + payload)).decode(),
+    })
+    pin = root.public_key().public_bytes_raw().hex().encode()
+    changed = 'ddafd673-38ac-4ac8-be89-4817d109261e'
+    args = dict(target=TARGET, cluster=changed, now=NOW, root_pin=pin,
+                custodian_pin=pub(owner), reviewer_pin=pub(checker))
+    new = authority.rebind_authority_payload(envelope, **args)
+    assert json.loads(new) == {**old, 'cluster': changed}
+    with pytest.raises(SecretProviderError):
+        authority.rebind_authority_payload(envelope, **{**args, 'target': 'kaori-dev-fresh-vscode-0000000000000000'})
+    with pytest.raises(SecretProviderError):
+        authority.rebind_authority_payload(envelope, **{**args, 'root_pin': b'0' * 64})
+    with pytest.raises(SecretProviderError):
+        authority.rebind_authority_payload(envelope, **{**args, 'now': NOW+timedelta(hours=2)})
