@@ -34,3 +34,9 @@
         </div>
     </footer>
 </form>
+
+{% if toast_fragment and load_operational_feedback is defined %}
+    {% with operation_feedback=load_operational_feedback() %}
+        {% include "components/operation_feedback_oob.html" %}
+    {% endwith %}
+{% endif %}

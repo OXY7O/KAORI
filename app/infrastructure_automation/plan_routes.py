@@ -151,13 +151,23 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
         queue_transient_feedback(
             status='warning',
             title='Plan decision not recorded',
-            message='Review the current Plan, checker permissions, and change window. No Run was admitted.',
+            message='Review the current Plan, checker permissions, and change window.',
+            detail='No Run was admitted.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Plan acknowledged' if operation == 'acknowledge' else 'Plan acknowledgement withdrawn',
-            message='This decision does not authorize or start cluster execution.',
+            message='The Plan review decision was recorded.',
+            detail='This decision does not authorize or start cluster execution.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
@@ -263,7 +273,9 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
                 )
                 if dispatch is not None:
                     # Do not hold the web session transaction across writer IPC.
-                    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+                    fresh = login_fresh() and has_recent_kaori_admission(
+                        cast(User, current_user), now=datetime.now(UTC)
+                    )
                     db.session.rollback()
                     if not inventory_publication_handoff.publication_ready(dispatch):
                         publisher_status = 'unavailable'
@@ -320,7 +332,12 @@ def inventory_parser_review(connection_id: int) -> ResponseReturnValue:
         queue_transient_feedback(
             status='info',
             title='Inventory parser review queued' if created else 'Matching inventory parser review already exists',
-            message='Open Publication Status to check the result. No hosts will be contacted.',
+            message='Open Publication Status to check the result.',
+            detail='No hosts will be contacted.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+            ),
+            action_label='Open Inventory',
         )
     except (JobWorkerUnavailable, SQLAlchemyError, ValueError, Conflict):
         db.session.rollback()
@@ -328,6 +345,11 @@ def inventory_parser_review(connection_id: int) -> ResponseReturnValue:
             status='warning',
             title='Inventory parser review unavailable',
             message='Check the inventory receipt and dedicated automation worker before retrying.',
+            detail='No parser review was confirmed.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+            ),
+            action_label='Open Inventory',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
@@ -388,13 +410,23 @@ def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
         queue_transient_feedback(
             status='success',
             title='Inventory published',
-            message='The exact OpenBao readback was recorded. No cluster execution was authorized.',
+            message='The exact OpenBao readback was recorded.',
+            detail='No cluster execution was authorized.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+            ),
+            action_label='Open Inventory',
         )
     else:
         queue_transient_feedback(
             status='warning',
             title='Inventory publication not confirmed',
-            message='Check Publication Status before retrying. No cluster execution was authorized.',
+            message='Check Publication Status before retrying.',
+            detail='No cluster execution was authorized.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+            ),
+            action_label='Open Inventory',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
@@ -442,6 +474,16 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         recorded = True
         title = 'Inventory review requested'
         message = 'Waiting for a Super Admin to review this snapshot. Nothing was written to OpenBao.'
+    queue_transient_feedback(
+        status='success' if recorded else 'warning',
+        title=title,
+        message=message,
+        detail='Publication and Ansible verification remain separate.',
+        action_url=url_for(
+            'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+        ),
+        action_label='Open Inventory',
+    )
     if is_htmx_request() and htmx_target() == f'automation-inventory-request-{connection_id}':
         return render_template(
             'infrastructure_automation/_inventory_request_feedback.html',
@@ -450,7 +492,6 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
             title=title,
             message=message,
         )
-    queue_transient_feedback(status='success' if recorded else 'warning', title=title, message=message)
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
         code=303,
@@ -463,17 +504,25 @@ def _canonical_review_authority() -> CanonicalInventoryReviewAuthority | None:
 
 
 def _canonical_review_identity(
-    authority: CanonicalInventoryReviewAuthority, connection_id: int, request_event_id: int,
+    authority: CanonicalInventoryReviewAuthority,
+    connection_id: int,
+    request_event_id: int,
     expected_request: str,
 ) -> CanonicalReviewIdentity:
     # Application session was issued using the independent installer-bound
     # material. The Reviewer still controls the actual proof-consuming decision.
     if (
-        request.host != 'localhost:5443' or not request.is_secure
-        or any(name.lower() == 'forwarded' or name.lower().startswith('x-forwarded-') for name in request.headers.keys())
-        or not login_fresh() or session.get('_fresh') is not True
-        or session.get('auth_source') != 'database' or not is_local_break_glass(cast(User, current_user))
-        or connection_id != authority.intent.connection_id or request_event_id != authority.request_event_id
+        request.host != 'localhost:5443'
+        or not request.is_secure
+        or any(
+            name.lower() == 'forwarded' or name.lower().startswith('x-forwarded-') for name in request.headers.keys()
+        )
+        or not login_fresh()
+        or session.get('_fresh') is not True
+        or session.get('auth_source') != 'database'
+        or not is_local_break_glass(cast(User, current_user))
+        or connection_id != authority.intent.connection_id
+        or request_event_id != authority.request_event_id
         or expected_request != authority.request_fingerprint
     ):
         abort(403)
@@ -482,39 +531,59 @@ def _canonical_review_identity(
     except ValueError:
         abort(403)
     if (
-        checker != current_user.id or checker != authority.checker_id or generation is None
+        checker != current_user.id
+        or checker != authority.checker_id
+        or generation is None
         or generation != current_user.auth_session_version
     ):
         abort(403)
-    return CanonicalReviewIdentity(checker_id=checker, session_generation=generation, request_event_id=request_event_id,
-                                   expected_request=expected_request)
+    return CanonicalReviewIdentity(
+        checker_id=checker,
+        session_generation=generation,
+        request_event_id=request_event_id,
+        expected_request=expected_request,
+    )
 
 
 def _render_canonical_inventory_review(
-    authority: CanonicalInventoryReviewAuthority, arguments: CanonicalReviewIdentity, *,
-    proof: str | None = None, outcome: str | None = None, error: str | None = None,
+    authority: CanonicalInventoryReviewAuthority,
+    arguments: CanonicalReviewIdentity,
+    *,
+    proof: str | None = None,
+    outcome: str | None = None,
+    error: str | None = None,
 ) -> ResponseReturnValue:
     snapshot = None
     if outcome is None:
         try:
             _, expiry, observation = authority.observe(**arguments)
-            snapshot = dict(control_planes=observation.control_planes, workers=observation.workers,
-                            inventory_fingerprint=observation.fingerprint, expires_at=expiry.isoformat())
+            snapshot = dict(
+                control_planes=observation.control_planes,
+                workers=observation.workers,
+                inventory_fingerprint=observation.fingerprint,
+                expires_at=expiry.isoformat(),
+            )
         except (ActionProofDenied, InventoryPublicationReviewDenied, OSError, SQLAlchemyError):
             proof = None
             error = 'The requested snapshot is no longer current or the independent Reviewer is unavailable.'
     return render_template(
         'infrastructure_automation/_inventory_review_content.html',
-        connection_id=authority.intent.connection_id, preview=snapshot, error=error,
-        pod_cidr=authority.intent.pod_cidr, service_cidr=authority.intent.service_cidr,
+        connection_id=authority.intent.connection_id,
+        preview=snapshot,
+        error=error,
+        pod_cidr=authority.intent.pod_cidr,
+        service_cidr=authority.intent.service_cidr,
         decision_request=authority.request_fingerprint if snapshot is not None else None,
-        canonical_review=True, canonical_event=authority.request_event_id,
-        canonical_proof=proof, canonical_outcome=outcome,
+        canonical_review=True,
+        canonical_event=authority.request_event_id,
+        canonical_proof=proof,
+        canonical_outcome=outcome,
     )
 
 
 def _canonical_inventory_decision(
-    authority: CanonicalInventoryReviewAuthority, connection_id: int,
+    authority: CanonicalInventoryReviewAuthority,
+    connection_id: int,
 ) -> ResponseReturnValue:
     data = request.form
     action = data.get('action')
@@ -528,13 +597,17 @@ def _canonical_inventory_decision(
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
         or not 0 < (request.content_length or 0) <= 4096
-        or set(data) != fields or any(len(data.getlist(key)) != 1 for key in fields)
+        or set(data) != fields
+        or any(len(data.getlist(key)) != 1 for key in fields)
         or re.fullmatch(r'[1-9][0-9]{0,17}', data['request_event']) is None
         or re.fullmatch(r'[a-f0-9]{64}', data['review_request']) is None
-        or (action == 'confirm' and (
-            not 0 < len(data['password']) <= LOCAL_PASSWORD_MAX_LENGTH
-            or re.fullmatch(r'[0-9]{6}', data['totp_code']) is None
-        ))
+        or (
+            action == 'confirm'
+            and (
+                not 0 < len(data['password']) <= LOCAL_PASSWORD_MAX_LENGTH
+                or re.fullmatch(r'[0-9]{6}', data['totp_code']) is None
+            )
+        )
         or (action == 'approve' and re.fullmatch(r'[A-Za-z0-9_-]{43}', data['proof']) is None)
     ):
         abort(400)
@@ -545,30 +618,46 @@ def _canonical_inventory_decision(
     except ValidationError:
         abort(403)
     arguments = _canonical_review_identity(
-        authority, connection_id, int(data['request_event']), data['review_request'],
+        authority,
+        connection_id,
+        int(data['request_event']),
+        data['review_request'],
     )
     db.session.rollback()
     if action == 'confirm':
         try:
             proof = authority.confirm(**arguments, password=data['password'], totp_code=data['totp_code'])
-        except (MfaVerificationError, AuthSessionError, MfaPolicyError, ActionProofDenied,
-                InventoryPublicationReviewDenied):
+        except (
+            MfaVerificationError,
+            AuthSessionError,
+            MfaPolicyError,
+            ActionProofDenied,
+            InventoryPublicationReviewDenied,
+        ):
             return _render_canonical_inventory_review(
-                authority, arguments, error='Identity or snapshot could not be confirmed. Check the current request and verification code.',
+                authority,
+                arguments,
+                error='Identity or snapshot could not be confirmed. Check the current request and verification code.',
             )
         except (CredentialEncryptionError, LoginProtectionUnavailable, OSError, SQLAlchemyError):
             return _render_canonical_inventory_review(
-                authority, arguments, error='Authentication is unavailable. Contact the administrator before trying again.',
+                authority,
+                arguments,
+                error='Authentication is unavailable. Contact the administrator before trying again.',
             )
         return _render_canonical_inventory_review(authority, arguments, proof=proof)
     try:
         authority.approve(**arguments, proof_handle=data['proof'])
     except (ActionProofDenied, InventoryPublicationReviewDenied, OSError, SQLAlchemyError):
         return _render_canonical_inventory_review(
-            authority, arguments, outcome='Review outcome not confirmed. Check Publication Status before retrying.',
+            authority,
+            arguments,
+            outcome='Review outcome not confirmed. Check Publication Status before retrying.',
         )
     return _render_canonical_inventory_review(
-        authority, arguments, outcome='Review approved. Inventory has not been published.',
+        authority,
+        arguments,
+        outcome='Review approved. Inventory has not been published.',
     )
 
 
@@ -610,8 +699,10 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     if not local_security_review_enabled():
         abort(404)
     canonical_authority = _canonical_review_authority()
-    review_sign_in_required = not login_fresh() if canonical_authority is not None else not (
-        login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    review_sign_in_required = (
+        not login_fresh()
+        if canonical_authority is not None
+        else not (login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)))
     )
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -638,7 +729,10 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             )
     if review_modal and canonical_authority is not None and event_arg is not None:
         arguments = _canonical_review_identity(
-            canonical_authority, connection_id, int(event_arg), canonical_authority.request_fingerprint,
+            canonical_authority,
+            connection_id,
+            int(event_arg),
+            canonical_authority.request_fingerprint,
         )
         db.session.rollback()
         return _render_canonical_inventory_review(canonical_authority, arguments)
@@ -897,7 +991,19 @@ def preflight_review(connection_id: int) -> ResponseReturnValue:
         db.session.rollback()
         status, title = 'warning', 'Preflight review unavailable'
         message = 'Review current committed evidence and the dedicated worker. This action does not open SSH.'
-    queue_transient_feedback(status=status, title=title, message=message)
+    queue_transient_feedback(
+        status=status,
+        title=title,
+        message=message,
+        detail='Prerequisite and evidence review do not authorize cluster execution.',
+        action_url=url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=connection_id,
+            _anchor=anchor,
+        ),
+        action_label='Open Plans',
+    )
     return redirect(
         url_for(
             'platform_operations.infrastructure_automation.index',

@@ -41,6 +41,7 @@ from app.infrastructure_automation.credential_grants import (
     approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
+    source_only_credential_approval_ready,
 )
 from app.infrastructure_automation.host_access_binding import (
     HostAccessBindingDenied,
@@ -494,12 +495,23 @@ def request_metadata_review(connection_id: int, host_id) -> ResponseReturnValue:
             status='warning',
             title='Metadata review not submitted',
             message='Check the current OpenBao collection or an existing request.',
+            detail='The visibility request was not recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Metadata review requested',
             message='An independent Super Admin can review it.',
+            detail='Metadata visibility only; credential use and SSH trust remain unchanged.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
         )
     return redirect(
         url_for(
@@ -543,7 +555,13 @@ def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValu
     queue_transient_feedback(
         status='success',
         title='Metadata visibility approved',
-        message='Credential use and SSH trust are unchanged.',
+        message='The metadata visibility review was approved.',
+        detail='Credential use and SSH trust are unchanged.',
+        action_url=url_for(
+            'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+        ),
+        action_label='Open Access Checker',
+        committed_audit=True,
     )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id),
@@ -594,8 +612,16 @@ def ssh_import_request(connection_id: int, host_id) -> ResponseReturnValue:
         title = 'SSH import review requested'
         status = 'success'
         message = 'The request is in Super Admin Work Inbox. No key was imported.'
-    queue_transient_feedback(status=status, title=title, message=message)
     plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    queue_transient_feedback(
+        status=status,
+        title=title,
+        message=message,
+        detail='SSH import, trust and execution remain separate.',
+        action_url=plans,
+        action_label='Open Plans',
+        committed_audit=status == 'success',
+    )
     if _is_ssh_reference_fragment():
         return '', 204, {'HX-Redirect': plans}
     return redirect(plans, code=303)
@@ -616,12 +642,19 @@ def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue
     fragment = is_htmx_request() and htmx_target() == f'automation-ssh-import-review-content-{connection_id}'
     plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     if not approve and not fragment:
-        response = redirect(url_for(
-            'platform_operations.infrastructure_automation.index', tab='plans',
-            connection_id=connection_id, ssh_import_event=review_id,
-        ), code=303)
+        response = redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=connection_id,
+                ssh_import_event=review_id,
+            ),
+            code=303,
+        )
     else:
-        response = _ssh_import_review_response(connection_id, review_id, approve=approve, fragment=fragment, plans=plans)
+        response = _ssh_import_review_response(
+            connection_id, review_id, approve=approve, fragment=fragment, plans=plans
+        )
     response.cache_control.no_store = True
     response.vary.update(('HX-Request', 'HX-Target'))
     return response
@@ -645,12 +678,21 @@ def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: 
     except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
         db.session.rollback()
         return make_response(render_template(template, unavailable=True, **context), 200 if fragment else 409)
-    if approve and not fragment:
+    if approve:
         queue_transient_feedback(
-            status='success', title='SSH import review approved', message='The credential has not been imported.',
+            status='success',
+            title='SSH Import Review Approved',
+            message='The public key fingerprint was reviewed.',
+            detail='The credential has not been imported. SSH access remains blocked.',
+            action_url=plans,
+            action_label='Open Plans',
+            committed_audit=True,
         )
-        return redirect(plans, code=303)
-    return make_response(render_template(template, review=review, approved=approve, **context))
+        if not fragment:
+            return redirect(plans, code=303)
+    return make_response(
+        render_template(template, review=review, approved=approve, toast_fragment=approve and fragment, **context)
+    )
 
 
 @bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')
@@ -684,7 +726,8 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
         metadata_pending=pending_metadata,
         ssh_import_status=(
             ssh_import_review_status(connection_id, actor_id=int(current_user.id))
-            if not choices and not metadata_ready and not pending_metadata else None
+            if not choices and not metadata_ready and not pending_metadata
+            else None
         ),
         connection_id=connection_id,
         host_id=host_id,
@@ -738,12 +781,23 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
             status='warning',
             title='Host access reference not recorded',
             message='Review the approved provider scope and the current host and credential versions.',
+            detail='No new reference was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Host access reference recorded',
-            message='Credential-use approval and independent SSH trust are still required. No Run was admitted.',
+            message='The approved SSH reference is linked to the selected host.',
+            detail='Credential-use approval and independent SSH trust are still required. No Run was admitted.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
         )
     plans_url = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     if _is_ssh_reference_fragment():
@@ -811,16 +865,27 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             status='warning',
             title='Credential draft not recorded',
             message='Review current scope, credential references and existing grant records.',
+            detail='No credential draft was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Credential draft recorded',
             message=(
-                'Local draft awaits independent Super Admin review in Work Inbox. Credential proof remains required.'
+                'Local draft awaits independent Super Admin review in Work Inbox.'
                 if form.operation.data == 'local'
-                else 'Remote draft recorded. It must remain inactive until independent runtime admission.'
+                else 'Remote draft recorded.',
             ),
+            detail='Credential proof and independent runtime admission remain required.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
@@ -850,13 +915,20 @@ def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> di
         return soon if filter_value == 'soon' else not soon
 
     matching = [
-        row for row in rows
+        row
+        for row in rows
         if matches_filter(row) and (not needle or any(needle in str(row[field]).casefold() for field in fields))
     ]
     visible, pagination = paginate_sequence(
         matching, page=args.get(prefix + '_page', 1), per_page=args.get(prefix + '_per_page', 5)
     )
-    return {'rows': visible, 'pagination': pagination, 'query': query, 'filter_value': filter_value, 'total_count': len(rows)}
+    return {
+        'rows': visible,
+        'pagination': pagination,
+        'query': query,
+        'filter_value': filter_value,
+        'total_count': len(rows),
+    }
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
@@ -898,6 +970,23 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         )
     fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     if request.method == 'GET':
+        # Offer a decision only when the writer's exact current proof can qualify.
+        # Never perform an approval during rendering, or retain the read locks.
+        for row in rows:
+            row['approval_ready'] = False
+            if row['state'] != 'draft':
+                continue
+            try:
+                row['approval_ready'] = source_only_credential_approval_ready(
+                    policy_id=row['policy_id'],
+                    approver_user_id=checker_id,
+                    expected_revision=row['revision'],
+                    now=datetime.now(UTC),
+                )
+            except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+                row['approval_ready'] = False
+            finally:
+                db.session.rollback()
         instance_id = (
             _metadata_provider_id() if current_user.is_super_admin and current_user.auth_source == 'database' else None
         )
@@ -908,7 +997,9 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
             'infrastructure_automation/access_checker.html',
             metadata_rows=metadata_rows,
             metadata_registry=_checker_registry(metadata_rows, 'metadata', ('username',), args=request.args),
-            credential_registry=_checker_registry(rows, 'credential', ('host', 'principal', 'state'), args=request.args),
+            credential_registry=_checker_registry(
+                rows, 'credential', ('host', 'principal', 'state'), args=request.args
+            ),
             connection=connection,
             rows=rows,
             form=form,
@@ -957,12 +1048,23 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
             status='warning',
             title='Access preparation not recorded',
             message='Independent evidence, current scope and checker authority must all qualify.',
+            detail='No credential approval or SSH trust revision was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+            ),
+            action_label='Open Access Checker',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Access preparation recorded',
-            message='The connection remains disabled. Independent runtime admission is still required.',
+            message='The independent access preparation review was recorded.',
+            detail='The connection remains disabled. Independent runtime admission is still required.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+            ),
+            action_label='Open Access Checker',
+            committed_audit=True,
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
@@ -1044,6 +1146,11 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             status='warning',
             title='Runtime preparation not recorded',
             message='Current access evidence, actor permissions and request revision must qualify.',
+            detail='No runtime preparation decision was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
+            ),
+            action_label='Open Runtime Preparation',
         )
     else:
         queue_transient_feedback(
@@ -1052,8 +1159,13 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             message=(
                 'Runtime review requested. An independent Super Admin can open the request in Work Inbox.'
                 if action == 'request'
-                else 'Decision recorded. Independent runtime admission remains required; no worker dispatch is authorized.'
+                else 'Decision recorded.',
             ),
+            detail='Independent runtime admission remains required; no worker dispatch is authorized.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
+            ),
+            action_label='Open Runtime Preparation',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
