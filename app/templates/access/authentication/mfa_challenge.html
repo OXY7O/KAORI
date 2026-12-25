@@ -1,7 +1,7 @@
 {% extends "layouts/auth.html" %}
 {% import "components/auth_flow_heading.html" as auth_flow_heading %}
 {% import "components/table_label.html" as table_label %}
-{% block title %}Verify Sign In · KAORI{% endblock title %}
+{% block title %}{{ "Verify Identity" if confirm_issuer else "Verify Sign In" }} · KAORI{% endblock title %}
 {% block content %}
     <main class="flex min-h-screen items-center justify-center bg-surface-page px-4 py-8 sm:py-12">
         <section class="w-full max-w-lg rounded-2xl border border-outline-default bg-surface-card px-6 py-8 shadow-xl sm:px-10 sm:py-10"
@@ -13,9 +13,9 @@
                     <i data-lucide="shield-check" class="h-7 w-7"></i>
                 </span>
                 <p class="mt-4 text-xs font-semibold tracking-wider text-kaori-primary">Multi-Factor Authentication</p>
-                {{ auth_flow_heading.title('mfa-challenge-title', 'Verify Your Sign In', 'challenge') }}
+                {{ auth_flow_heading.title('mfa-challenge-title', 'Verify Your Identity' if confirm_issuer else 'Verify Your Sign In', 'challenge') }}
                 <p class="mx-auto mt-3 max-w-sm text-sm leading-6 text-content-secondary">Use your authenticator app or a recovery code.</p>
-                <p class="mx-auto mt-1 max-w-sm text-xs leading-5 text-content-muted">Access continues after successful verification.</p>
+                <p class="mx-auto mt-1 max-w-sm text-xs leading-5 text-content-muted">{{ "Return to issuer review after verification; the request is not approved automatically." if confirm_issuer else "Access continues after successful verification." }}</p>
             </header>
             {% if error %}
                 <p class="mt-5 rounded-lg border {{ table_label.tone_border_classes('critical') }} bg-status-critical-soft p-3 text-sm text-status-critical-text"
