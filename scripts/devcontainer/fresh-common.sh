@@ -122,7 +122,7 @@ canonical_inventory_transition_anchor() {
      "$anchor" =~ ^[a-f0-9]{40}$ ]] || return 1
   # Preserve the previous source-qualified reopen and admit only the exact
   # reviewed recovery tree, not future arbitrary runtime changes.
-  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5 bbeafd5c9b304e12729c6633e5382769d4be6e68 887022927ea41844902fdde05527fb6cd8a94fa6 17fc2ce0fb197025958bab927bd971335d05b61b 08eca50b38aa555e6ec6fb3ff411228e605260e0 93b84531d4a75f5ec447bef140b89dcf58e4d06e 4a5b8e36667bd4cb1126665a757ed0f5b6ba3d1e; do
+  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5 bbeafd5c9b304e12729c6633e5382769d4be6e68 887022927ea41844902fdde05527fb6cd8a94fa6 17fc2ce0fb197025958bab927bd971335d05b61b 08eca50b38aa555e6ec6fb3ff411228e605260e0 93b84531d4a75f5ec447bef140b89dcf58e4d06e 4a5b8e36667bd4cb1126665a757ed0f5b6ba3d1e 36e98f38d8a7005d84bd216385c21d463a8ee5b5; do
     if git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
        git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
          ':(exclude)scripts/devcontainer/fresh-common.sh' \
