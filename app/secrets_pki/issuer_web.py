@@ -23,6 +23,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
+from app.platform_operations.notifications.service import queue_transient_feedback
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
 from app.secrets_pki.issuer_authority import (
     DeploymentAuthority,
@@ -473,11 +474,30 @@ def issuer_preparation_response() -> ResponseReturnValue:
         current_authority = resolve_deployment_reference(authority.scope.deployment_ref, now=datetime.now(UTC))
         if current_authority is None or current_authority.scope != authority.scope:
             abort(409, description='The deployment receipt is no longer current. Review the existing setup.')
+        queue_transient_feedback(
+            status='warning',
+            title='Issuer action denied',
+            message='Review independent authority, exact scoped grants and current challenge.',
+        )
         return _page(
             deployment_ref=current_authority.scope.deployment_ref,
             projection=_current_projection(current_authority, actor_id),
             message='Issuer action denied. Review independent authority, exact scoped grants and current challenge.',
         ), 409
+    # The canonical writer has committed before we queue non-persistent feedback.
+    title, message = {
+        'grant_owner': ('Owner grant requested', 'Draft recorded. Independent approval is required.'),
+        'grant_checker': ('Checker grant requested', 'Draft recorded. Independent approval is required.'),
+        'grant_revoker': ('Revoker grant requested', 'Draft recorded. Independent approval is required.'),
+        'grant_approve': ('Scoped grant approved', 'The selected issuer grant is now active.'),
+        'enroll': (
+            'Enrollment challenge requested',
+            'Challenge recorded. Independent custody verification is required.',
+        ),
+        'approve': ('Issuer enrollment approved', 'Issuer revision recorded. Run remains separate.'),
+        'revoke': ('Issuer revision revoked', 'The selected issuer revision was revoked.'),
+    }[operation]
+    queue_transient_feedback(status='success', title=title, message=message)
     response = redirect(
         url_for(
             'platform_operations.infrastructure_automation.issuer_setup', deployment_ref=authority.scope.deployment_ref
