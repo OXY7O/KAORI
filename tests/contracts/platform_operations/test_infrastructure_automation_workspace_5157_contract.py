@@ -1453,7 +1453,8 @@ def test_inventory_receipt_details_keep_summary_compact_and_permission_scoped(
     )
     with app.test_request_context():
         html = render_template('infrastructure_automation/_inventory_receipt_evidence.html', details=details)
-    assert ('View Details' in html) is expected_details
+    assert ('aria-label="View provider inventory receipt details"' in html) is expected_details
+    assert 'View Details' not in html
     assert ('<dialog' in html) is expected_details
     if expected_details:
         summary, modal = html.split('<dialog', 1)
@@ -1462,10 +1463,17 @@ def test_inventory_receipt_details_keep_summary_compact_and_permission_scoped(
         assert fingerprint not in summary
         assert 'data-dialog-target="automation-inventory-receipt-11"' in summary
         assert 'id="automation-inventory-receipt-11"' in modal
-        assert 'Historical fixture description' in modal
-        assert fingerprint[:12] in modal
+        if state == 'historical_aligned':
+            assert 'Provider readback and Ansible parser matched the saved inventory.' in modal
+            assert 'Historical fixture description' not in modal
+        else:
+            assert 'Historical fixture description' in modal
+        assert fingerprint in modal
+        assert 'Readback SHA-256' in modal
+        assert 'data-kaori-dialog-open' in summary
+        assert 'chevron-right' in summary
         assert '2026-12-25T09:35:00Z' in modal
-        assert 'Historical evidence does not establish SSH trust or execution authority.' in modal
+        assert 'Remote currentness, SSH trust and execution authority remain unverified.' in modal
         assert 'data-kaori-dialog-close' in modal
     else:
         assert 'Historical fixture description' not in html

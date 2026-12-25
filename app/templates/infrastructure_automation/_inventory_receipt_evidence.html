@@ -1,4 +1,3 @@
-{% import "components/table.html" as table_ui %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/details/_detail_content.html" as detail_ui %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
@@ -17,27 +16,33 @@
         {% endif %}
     {% endset %}
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 pt-4">
-        <h3 class="flex items-center gap-2 text-sm font-semibold text-content-primary">
+        <h3 class="flex min-w-0 items-center gap-2 text-sm font-semibold text-content-primary">
             <i data-lucide="database"
-               class="h-4 w-4 text-kaori-primary"
+               class="h-4 w-4 shrink-0 text-kaori-primary"
                aria-hidden="true"></i>
-            Provider inventory receipt
+            {% if receipt and receipt.state != 'not_recorded' %}
+                <button type="button"
+                        class="inline-flex min-w-0 items-center gap-1 rounded text-left text-kaori-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus"
+                        data-kaori-dialog-open
+                        data-dialog-target="{{ dialog_id }}"
+                        aria-label="View provider inventory receipt details"
+                        aria-haspopup="dialog">
+                    <span>Provider inventory receipt</span>
+                    <i data-lucide="chevron-right"
+                       class="h-3.5 w-3.5 shrink-0"
+                       aria-hidden="true"></i>
+                </button>
+            {% else %}
+                Provider inventory receipt
+            {% endif %}
         </h3>
         {{ inventory_store_status }}
     </div>
-    <div class="flex flex-wrap items-center justify-between gap-2 pb-4 pl-11 pr-5 pt-1">
+    <div class="pb-4 pl-11 pr-5 pt-1">
         {% if not details.can_inventory %}
             <p class="text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
         {% elif receipt and receipt.state != 'not_recorded' %}
             <p class="text-xs leading-5 text-content-secondary">Historical evidence only; SSH trust and execution remain unverified.</p>
-            <button type="button"
-                    class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
-                    data-kaori-dialog-open
-                    data-dialog-target="{{ dialog_id }}"
-                    aria-haspopup="dialog">
-                <i data-lucide="file-search" class="h-4 w-4" aria-hidden="true"></i>
-                View Details
-            </button>
         {% else %}
             <p class="text-xs leading-5 text-content-secondary">No Provider Inventory Receipt</p>
         {% endif %}
@@ -47,7 +52,7 @@
                 data-kaori-native-dialog
                 aria-labelledby="{{ dialog_id }}-title"
                 aria-describedby="{{ dialog_id }}-description"
-                class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+                class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
             <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
                 <header class="flex shrink-0 items-start gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
                     <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary"
@@ -75,21 +80,31 @@
                         <div class="flex flex-wrap items-center justify-between gap-2 p-4">
                             <h3 class="text-sm font-semibold text-content-primary">Receipt status</h3>
                             {{ inventory_store_status }}
-                            <p class="basis-full text-xs leading-5 text-content-secondary">{{ receipt.description }}</p>
+                            <p class="basis-full text-xs leading-5 text-content-secondary">
+                                {{ 'Provider readback and Ansible parser matched the saved inventory.' if receipt.state == 'historical_aligned' else receipt.description }}
+                            </p>
                         </div>
                         {% if receipt.fingerprint %}
-                            <div class="space-y-3 p-4">
-                                {{ detail_ui.detail_row('Provider', receipt.provider_label) }}
-                                {{ detail_ui.detail_row('Readback SHA256', receipt.fingerprint[:12] ~ '...') }}
-                                {{ detail_ui.detail_row('Ansible parser', 'Verified' if receipt.parser_verified else 'Not checked') }}
-                                {{ detail_ui.detail_row('Observed', receipt.observed_at) }}
+                            <div class="grid min-w-0 gap-x-5 gap-y-3 p-4 sm:grid-cols-3">
+                                {{ detail_ui.stacked_detail_row('Provider', receipt.provider_label) }}
+                                {{ detail_ui.stacked_detail_row('Ansible parser', 'Verified' if receipt.parser_verified else 'Not checked') }}
+                                <div class="min-w-0">
+                                    <span class="block text-xs font-medium leading-5 text-content-muted">Observed</span>
+                                    <time datetime="{{ receipt.observed_at }}"
+                                          title="{{ receipt.observed_at }}"
+                                          class="mt-1 block break-words text-sm font-semibold leading-5 text-content-primary">{{ receipt.observed_at|user_datetime(include_seconds=true) }}</time>
+                                </div>
+                                <div class="min-w-0 sm:col-span-3">
+                                    <span class="block text-xs font-medium leading-5 text-content-muted">Readback SHA-256</span>
+                                    <code class="mt-1 block min-w-0 select-all break-all font-mono text-xs leading-5 text-content-primary">{{ receipt.fingerprint }}</code>
+                                </div>
                             </div>
                         {% endif %}
                         <div class="flex items-start gap-2.5 p-4">
                             <i data-lucide="shield-alert"
                                class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
                                aria-hidden="true"></i>
-                            <p class="text-xs leading-5 text-content-secondary">Historical evidence does not establish SSH trust or execution authority.</p>
+                            <p class="text-xs leading-5 text-content-secondary">Remote currentness, SSH trust and execution authority remain unverified.</p>
                         </div>
                     </section>
                 </div>
