@@ -118,6 +118,7 @@ launch_private() {
 
 check_installed() {
   require_native_target
+  [[ ! -e "$state/publisher-editor-return.pending" && ! -L "$state/publisher-editor-return.pending" ]] || abort 'editor return pending; reconcile through same private installer action'
   if [[ -e "$state/publisher-web-switch.pending" || -L "$state/publisher-web-switch.pending" ]]; then
     abort 'publisher web transition pending; use the private --reconcile-inventory-publisher-workspace action'
   fi

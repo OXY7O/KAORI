@@ -254,7 +254,7 @@ def operator_args(
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -276,7 +276,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -285,7 +285,7 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
     elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
         args.append('--interactive')
@@ -692,7 +692,8 @@ if __name__ == '__main__':
         reconcile = sys.argv[1:] == ['--reconcile-inventory-publisher-workspace']
         resume = sys.argv[1:] == ['--resume-inventory-publisher-workspace']
         repair_review = sys.argv[1:] == ['--repair-inventory-publisher-web-review']
-        if switch or reconcile or resume or repair_review:
+        return_editor = sys.argv[1:] == ['--return-inventory-publisher-to-editor']
+        if switch or reconcile or resume or repair_review or return_editor:
             candidate = sys.argv[2] if switch else None
             require(candidate is None or re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None,
                     'exact publisher workspace image required')
@@ -705,6 +706,7 @@ if __name__ == '__main__':
                     'existing portable state volume is required')
             operator = prepare_operator(context, sha)
             action = ('publisher-web-switch' if switch else 'publisher-web-reconcile' if reconcile else
+                      'publisher-web-return-editor' if return_editor else
                       'publisher-web-repair-review' if repair_review else 'publisher-web-resume')
             args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
             if switch:

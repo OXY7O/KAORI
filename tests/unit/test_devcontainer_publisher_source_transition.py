@@ -244,3 +244,58 @@ def test_installed_signed_guard_admits_only_pending_failed_launch_recovery(tmp_p
                              'start' if case == 'other_action' else 'inventory-publisher-failed-launch-reconcile'],
                             check=False)
     assert (result.returncode == 0) is (case == 'exact')
+
+
+@pytest.mark.parametrize('case', ['clean', 'active_attempt', 'dispatch', 'enrollment_pending', 'cleanup_pending',
+                                  'foreign_marker', 'running_writer', 'stopped_reviewer'])
+def test_editor_return_requires_no_live_or_unresolved_publication(tmp_path, case):
+    import subprocess
+
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'require_editor_return_inactive() {' in script
+    helper = script.split('require_editor_return_inactive() {', 1)[1].split('\n}', 1)[0]
+    marker = {
+        'active_attempt': 'local-pending-publication-activation.verified',
+        'dispatch': 'local-pending-publication-dispatch.verified',
+        'enrollment_pending': 'local-inventory-enrollment.pending',
+        'cleanup_pending': 'failed-launch-cleanup.pending',
+        'foreign_marker': 'local-pending-publication-activation.pending',
+    }.get(case)
+    if marker:
+        path = tmp_path / marker
+        if case == 'foreign_marker':
+            path.symlink_to(tmp_path / 'missing')
+        else:
+            path.write_text('fixture')
+    prefix = r"""
+set -eu
+state=$1; mode=$2; project=kaori-dev-fresh-vscode-1111111111111111
+abort() { echo "$*" >&2; exit 1; }
+docker_local() {
+  case "$mode $*" in
+    'running_writer '*native-inventory-publisher*) printf 'running\n' ;;
+    'stopped_reviewer '*editor-inventory-pending-reviewer*) printf 'stopped\n' ;;
+  esac
+  return 0
+}
+"""
+    result = subprocess.run(['bash', '-c', prefix + '\nrequire_editor_return_inactive() {' + helper
+                             + '\n}\nrequire_editor_return_inactive', 'fixture', str(tmp_path), case],
+                            capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) == (case == 'clean'), (case, result.stderr)
+
+
+def test_return_action_reuses_existing_editor_start_instead_of_flask_or_provider_reset():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = lifecycle.split('  inventory-publisher-workspace-return-editor)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'read_verified_publisher_runtime_source' in action
+    assert 'require_editor_return_inactive' in action
+    assert 'verify_native_ready' in action
+    assert 'require_same_source' not in action
+    assert 'editor-build' in action
+    assert 'publisher-editor-return.pending' in action
+    assert 'publisher-web-switch.returned-' in action
+    assert '--force-recreate workspace' in action
+    assert 'verify_app' in action
+    assert 'flask --app' not in action
+    assert 'rm -v' not in action and 'down -v' not in action
