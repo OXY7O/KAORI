@@ -234,7 +234,7 @@
                      x-show="userOpen"
                      @click.outside="userOpen = false"
                      x-transition.origin.top.right
-                     class="absolute right-0 mt-3 w-[min(16rem,calc(100vw-1rem))] overflow-hidden rounded-xl border border-outline-default bg-surface-elevated shadow-xl shadow-black/10">
+                     class="absolute right-0 mt-3 w-[min(18rem,calc(100vw-1rem))] overflow-hidden rounded-xl border border-outline-default bg-surface-elevated shadow-xl shadow-black/10">
                     <div class="border-b border-outline-subtle px-4 py-3 ">
                         <div class="flex items-start gap-3">
                             <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-kaori-primary text-white">
@@ -242,7 +242,7 @@
                             </span>
                             <div class="min-w-0 flex-1">
                                 <p class="truncate text-xs font-semibold text-content-primary">{{ current_user.username }}</p>
-                                <p class="text-xs font-medium text-content-muted">Access role: {{ current_user_role }}</p>
+                                <p data-kaori-account-role class="truncate text-xs font-medium text-content-muted" title="{{ current_user_role }}">Role: {{ current_user_role }}</p>
                             </div>
                         </div>
                     </div>
