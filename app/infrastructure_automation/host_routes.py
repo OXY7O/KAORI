@@ -814,7 +814,7 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
 @permission_required('roles.manage')
 @permission_required('users.manage')
 def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
-    """Request one 60-minute self-scoped draft; no approval or material access."""
+    """Request one bounded self-scoped draft; no approval or material access."""
     if not local_security_review_enabled():
         abort(404)
     form = AutomationCredentialDraftForm()
@@ -855,7 +855,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             actor_user_id=actor_id,
             principal_user_id=actor_id,
             intent=intent,
-            validity=ScopeGrantValidity(now, now + timedelta(minutes=60)),
+            validity=ScopeGrantValidity(now, now + timedelta(minutes=form.validity_minutes.data)),
             reason_code='operational_access',
             allow_source_only_preparation=True,
         )

@@ -143,6 +143,8 @@ def test_finish_resume_after_installer_failure_does_not_sign_again(tmp_path, mon
     monkeypatch.setattr(publisher, 'require_installed_pin', lambda *args: None)
     def workspace(*args):
         calls.append(args[3])
+        if args[3] == 'finalize':
+            return b'{"artifact":"fixture","name":"fixture"}'
         return b'VERIFIED=6/6' if args[3] == 'readback' else b'QUALIFIED'
     monkeypatch.setattr(publisher, 'workspace', workspace)
     def sign(*args):
@@ -163,3 +165,19 @@ def test_finish_resume_after_installer_failure_does_not_sign_again(tmp_path, mon
     assert calls.count('sign') == 1
     assert 'readback' in calls and 'native' not in calls and 'retire' not in calls
     assert not store.exists(COHORT)
+
+
+def test_rebind_preserves_signed_proof_and_changes_only_cohort():
+    import portable_ssh_evidence as publisher
+    now = datetime.now(UTC)
+    old = _packet(now) | {'signature': 'c' * 128}
+    bundle = json.loads(base64.b64decode(old['bundle']))
+    new = old | {'bundle': _encode(bundle | {'cohort_ref': 'a' * 64})}
+    assert publisher.validate_rebound_packet(old, new, connection=2, now=now) == 'a' * 64
+    for altered in (
+        new | {'signature': 'd' * 128},
+        new | {'bundle': _encode(bundle | {'cohort_ref': 'a' * 64, 'path': 'different'})},
+        old, new | {'record': 'different'},
+    ):
+        with pytest.raises(ValueError):
+            publisher.validate_rebound_packet(old, altered, connection=2, now=now)

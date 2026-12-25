@@ -1326,7 +1326,8 @@ def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_sto
 
 @pytest.mark.parametrize('remote', [False, True])
 @pytest.mark.parametrize('store_fixture', ['binding_store', 'activation_store'])
-def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, monkeypatch, remote, store_fixture):
+@pytest.mark.parametrize('duration', [None, 15, 30, 60])
+def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, monkeypatch, remote, store_fixture, duration):
     from inspect import unwrap
     from types import SimpleNamespace
     from uuid import UUID
@@ -1357,7 +1358,10 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
     handler = unwrap(host_routes.credential_draft)
     data = {'operation': 'remote' if remote else 'local', 'guard': guard}
+    if duration is not None:
+        data['validity_minutes'] = str(duration)
     for rejected, status in (
+        ({**data, 'validity_minutes': '120'}, 400),
         ({**data, 'operation': 'provision'}, 400),
         ({**data, 'guard': '0' * 64}, 409),
     ):
@@ -1389,6 +1393,7 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     assert policy.revisions[0].requested_by_user_id == actor
     assert policy.revisions[0].lifecycle_status == 'draft'
     assert policy.revisions[0].approved_by_user_id is None
+    assert policy.revisions[0].effective_until - policy.revisions[0].effective_from == timedelta(minutes=duration or 60)
     assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
     assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
     assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1

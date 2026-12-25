@@ -209,7 +209,18 @@ def qualify_current_publication_selection(*, connection_id: int, now: datetime) 
     ):
         raise _deny()
     qualified = prepare_publication_selection(cohort, selection, path=representation.path, now=now)
-    cohort_ref = sha256(
+    cohort_ref = cohort_reference(rows, connection_id=connection_id)
+    return replace(
+        qualified,
+        cohort_ref=cohort_ref,
+        issuer_evidence_ref=selection.issuer_evidence_ref,
+        verification_key_hex=selection.verification_key.public_bytes_raw().hex(),
+    )
+
+
+def cohort_reference(rows, *, connection_id: int) -> str:
+    """Recalculate the exact existing draft cohort digest, including its original lifetime."""
+    return sha256(
         canonical_statement(
             {
                 'drafts': [
@@ -225,18 +236,68 @@ def qualify_current_publication_selection(*, connection_id: int, now: datetime) 
                         'effective_from': r.effective_from.isoformat(),
                         'effective_until': r.effective_until.isoformat(),
                     }
-                    for p, t, r in rows
+                    for p, t, r in sorted(rows, key=lambda row: row[0].id)
                 ],
                 'connection_id': connection_id,
             }
         )
     ).hexdigest()
-    return replace(
-        qualified,
-        cohort_ref=cohort_ref,
-        issuer_evidence_ref=selection.issuer_evidence_ref,
-        verification_key_hex=selection.verification_key.public_bytes_raw().hex(),
+
+
+def _semantic_scope(rows) -> list[bytes]:
+    return sorted(
+        canonical_statement({
+            'principal': p.principal_user_id, 'permission': p.permission_key,
+            'scope_level': p.scope_level, 'instance': p.integration_instance_id,
+            'namespace': p.provider_namespace, 'mount': p.mount,
+            'connection': t.ansible_connection_id, 'host': t.host_id,
+            'assignment': t.assignment_id, 'host_revision': t.host_revision,
+            'reference': t.reference_fingerprint, 'profile': t.profile_key,
+            'operation': t.operation_key, 'source': t.source_revision,
+            'secret': t.secret_identity_id, 'representation': t.secret_representation_id,
+            'version': t.secret_version, 'requester': r.requested_by_user_id,
+        })
+        for p, t, r in rows
     )
+
+
+def historical_draft_rows(*, connection_id: int, at: datetime, now: datetime):
+    """Evidence for the old digest only; never admit an expired grant."""
+    if not local_security_review_enabled() or not at < now:
+        raise _deny()
+    policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
+    rows = db.session.execute(
+        select(policy, target, revision)
+        .join(target, target.policy_id == policy.id)
+        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
+        .where(
+            target.ansible_connection_id == connection_id,
+            revision.lifecycle_status == 'draft',
+            revision.effective_from <= at,
+            revision.effective_until > at,
+            revision.effective_until <= now,
+        )
+        .order_by(policy.id).limit(7)
+        .with_for_update(of=(policy, target, revision))
+        .execution_options(populate_existing=True)
+    ).all()
+    return rows
+
+
+def qualify_equivalent_replacement(original: PublicationSelection, old_rows, new_rows, *, connection_id: int, now: datetime) -> str:
+    """Prove identical semantic scope with distinct, expired and fresh draft records."""
+    original_cohort = qualify_draft_cohort(old_rows, connection_id=connection_id, now=original.issued_at)
+    current = qualify_draft_cohort(new_rows, connection_id=connection_id, now=now)
+    if (
+        not original_cohort.latest_draft_expiry <= now < original.expires_at
+        or min(r.effective_from for _, _, r in new_rows) < original_cohort.latest_draft_expiry
+        or current.latest_draft_expiry > original.expires_at
+        or set(p.id for p, _, _ in old_rows) & set(p.id for p, _, _ in new_rows)
+        or cohort_reference(old_rows, connection_id=connection_id) != original.cohort_ref
+        or _semantic_scope(old_rows) != _semantic_scope(new_rows)
+    ):
+        raise _deny()
+    return cohort_reference(new_rows, connection_id=connection_id)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
