@@ -41,6 +41,7 @@ from app.infrastructure_automation.credential_grants import (
     approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
+    source_only_credential_approval_ready,
 )
 from app.infrastructure_automation.host_access_binding import (
     HostAccessBindingDenied,
@@ -969,6 +970,23 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         )
     fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     if request.method == 'GET':
+        # Offer a decision only when the writer's exact current proof can qualify.
+        # Never perform an approval during rendering, or retain the read locks.
+        for row in rows:
+            row['approval_ready'] = False
+            if row['state'] != 'draft':
+                continue
+            try:
+                row['approval_ready'] = source_only_credential_approval_ready(
+                    policy_id=row['policy_id'],
+                    approver_user_id=checker_id,
+                    expected_revision=row['revision'],
+                    now=datetime.now(UTC),
+                )
+            except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+                row['approval_ready'] = False
+            finally:
+                db.session.rollback()
         instance_id = (
             _metadata_provider_id() if current_user.is_super_admin and current_user.auth_source == 'database' else None
         )

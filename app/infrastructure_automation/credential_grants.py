@@ -328,7 +328,9 @@ def _review_credential_grant_approval(
     ):
         return None
     if source_only:
-        if not lock_explicit_permissions(approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}):
+        if not lock_explicit_permissions(
+            approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
+        ):
             return None
         reviewer = db.session.get(User, approver_user_id, populate_existing=True, with_for_update={'of': User})
         if not is_local_super_checker(reviewer):
@@ -403,6 +405,27 @@ def _latest_revision(policy_id: str) -> ScopeAccessPolicyRevision | None:
 def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int, expected_revision: int) -> int:
     return _approve_automation_credential_grant(
         policy_id=policy_id, approver_user_id=approver_user_id, expected_revision=expected_revision, source_only=False
+    )
+
+
+def source_only_credential_approval_ready(
+    *, policy_id: str, approver_user_id: int, expected_revision: int, now: datetime
+) -> bool:
+    """Presentation-only check using the exact approval preconditions; no decision or audit write.
+
+    The caller owns rollback. A successful read never substitutes for the writer's independent recheck.
+    """
+    if not local_security_review_enabled():
+        return False
+    return (
+        _review_credential_grant_approval(
+            policy_id=policy_id,
+            approver_user_id=approver_user_id,
+            expected_revision=expected_revision,
+            now=now,
+            source_only=True,
+        )
+        is not None
     )
 
 

@@ -161,7 +161,7 @@
                                     <td class="{{ table_ui.cell_classes() }}">
                                         <div class="space-y-1">
                                             {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
-                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ 'Awaiting Approval' if row.state == 'draft' else 'Local Record' }}</p>
+                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ ('Awaiting Approval' if row.approval_ready else 'Evidence Required') if row.state == 'draft' else 'Local Record' }}</p>
                                         </div>
                                     </td>
                                     <td class="{{ table_ui.cell_classes() }}">
@@ -183,7 +183,7 @@
                                         </div>
                                     </td>
                                     <td class="{{ table_ui.cell_classes(true) }}">
-                                        {% if fresh and (row.state == 'draft' or row.trust_available) %}
+                                        {% if fresh and ((row.state == 'draft' and row.approval_ready) or (row.state == 'active' and row.trust_available)) %}
                                             <form method="post"
                                                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection.id) }}">
                                                 {{ form.csrf_token }}
@@ -200,7 +200,7 @@
                                                 </button>
                                             </form>
                                         {% else %}
-                                            <span class="text-xs text-content-muted">{{ 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' }}</span>
+                                            <span class="text-xs text-content-muted">{{ 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' }}</span>
                                         {% endif %}
                                     </td>
                                 </tr>
