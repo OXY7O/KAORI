@@ -8,12 +8,13 @@ selection under their own separately authorized custody boundaries.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 
 from sqlalchemy import select
 
-from app.common.credential_version_proof import provider_credential_version_statement
+from app.common.credential_version_proof import canonical_statement, provider_credential_version_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import (
     QualifiedCredentialEvidenceSelection,
@@ -143,6 +144,9 @@ class PublicationSelection:
     native: NativeCredentialSelection
     issued_at: datetime
     expires_at: datetime
+    cohort_ref: str = ''
+    issuer_evidence_ref: str = ''
+    verification_key_hex: str = ''
 
 
 def prepare_publication_selection(
@@ -204,7 +208,35 @@ def qualify_current_publication_selection(*, connection_id: int, now: datetime) 
         or version.provider_deletion_time not in (None, '')
     ):
         raise _deny()
-    return prepare_publication_selection(cohort, selection, path=representation.path, now=now)
+    qualified = prepare_publication_selection(cohort, selection, path=representation.path, now=now)
+    cohort_ref = sha256(
+        canonical_statement(
+            {
+                'drafts': [
+                    {
+                        'policy': p.id,
+                        'principal': p.principal_user_id,
+                        'revision': r.revision_number,
+                        'assignment': t.assignment_id,
+                        'host_revision': t.host_revision,
+                        'reference': t.reference_fingerprint,
+                        'operation': t.operation_key,
+                        'source_revision': t.source_revision,
+                        'effective_from': r.effective_from.isoformat(),
+                        'effective_until': r.effective_until.isoformat(),
+                    }
+                    for p, t, r in rows
+                ],
+                'connection_id': connection_id,
+            }
+        )
+    ).hexdigest()
+    return replace(
+        qualified,
+        cohort_ref=cohort_ref,
+        issuer_evidence_ref=selection.issuer_evidence_ref,
+        verification_key_hex=selection.verification_key.public_bytes_raw().hex(),
+    )
 
 
 @dataclass(frozen=True, slots=True, repr=False)

@@ -388,6 +388,66 @@ def install_openbao_credential_evidence(
             now=now,
         )
 
+    return _install_current_credential_artifact(directory, deployment=deployment, finalize=finalize, clock=lambda: now)
+
+
+def install_credential_evidence_with_validator(
+    directory: Path,
+    *,
+    selector: ProviderCredentialVersionSelector,
+    deployment: issuer_authority.DeploymentAuthority,
+    verification_key: Ed25519PublicKey,
+    issuer_evidence_ref: str,
+    payload: bytes,
+    independent_signature: bytes,
+    issued_at: datetime,
+    expires_at: datetime,
+    clock: Callable[[], datetime],
+    live_validator: Callable[[], tuple[str, bytes] | None],
+) -> str:
+    """Isolated installer: verify independently signed bytes and require live exact DB validation.
+
+    The trusted operator bridges the current canonical workspace validator to
+    the network-disconnected root installer. The application never gains a
+    writable authority mount; the installer never receives database credentials.
+    """
+    from app.secrets_pki.credential_evidence_publication import assemble_credential_evidence
+
+    def finalize() -> tuple[str, bytes] | None:
+        try:
+            value = json.loads(payload)
+            if canonical_statement(value) != payload or value.get('issuer_evidence_ref') != issuer_evidence_ref:
+                return None
+            signature = bytes.fromhex(value['issuer_signature'])
+            expected = assemble_credential_evidence(
+                selector,
+                deployment=deployment,
+                issuer_evidence_ref=issuer_evidence_ref,
+                verification_key=verification_key,
+                issuer_signature=signature,
+                independent_signature=independent_signature,
+                issued_at=issued_at,
+                expires_at=expires_at,
+                now=clock(),
+            )
+            if expected is None or canonical_statement(json.loads(expected[1])['payload']) != payload:
+                return None
+            return expected if live_validator() == expected else None
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return None
+
+    return _install_current_credential_artifact(directory, deployment=deployment, finalize=finalize, clock=clock)
+
+
+def _install_current_credential_artifact(
+    directory: Path,
+    *,
+    deployment: issuer_authority.DeploymentAuthority,
+    finalize: Callable[[], tuple[str, bytes] | None],
+    clock: Callable[[], datetime],
+) -> str:
+    if os.geteuid() != 0:
+        raise ValueError('The isolated installer must own authority files.')
     artifact = finalize()
     if artifact is None:
         raise ValueError('Signed credential evidence is unavailable or unqualified.')
@@ -410,7 +470,7 @@ def install_openbao_credential_evidence(
                     signed,
                     pin,
                     schema='kaori.secrets.typed_credential_evidence.v1',
-                    now=now,
+                    now=clock(),
                 )
                 is None
                 or finalize() != artifact
