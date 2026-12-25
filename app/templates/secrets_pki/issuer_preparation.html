@@ -2,7 +2,6 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
-{% import "components/section_intro.html" as section_intro %}
 {% import "components/info_flow.html" as info_flow %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% block title %}OpenBao Issuer Setup · KAORI{% endblock title %}
@@ -20,10 +19,9 @@
                 {{ page_hero.context_card('Issuer enrollment context', 'Issuer Enrollment', 'Deployment Authority', issuer_state|replace('_', ' ') |title, 'normal' if issuer_state == 'active' else ('warning' if issuer_state in ('draft', 'revoked') else 'unknown'), [('key-round', 'Issuer Revision', projection.revision if projection else 'Not recorded', 'Current issuer lifecycle revision'), ('shield-check', 'Execution', 'Not Admitted', 'Enrollment is not Run authority')], 'Back to Kubespray', url_for('platform_operations.infrastructure_automation.index', tab='lifecycle'), action_icon='arrow-left') }}
             </div>
         </section>
-        {{ section_intro.render('Issuer enrollment', 'Manage independently reviewed access grants and deployment evidence.', 'automation-issuer-enrollment-heading') }}
         <section class="{{ table_ui.block_classes() }} overflow-hidden"
                  data-kaori-issuer-enrollment-panel
-                 aria-labelledby="automation-issuer-enrollment-heading">
+                 aria-label="Enrollment &amp; Access">
             {{ info_flow.card_header('Enrollment & Access', 'Review the required roles before enrolling this issuer.', icon='key-round') }}
             <div class="space-y-4 border-t border-outline-subtle p-4 sm:p-5">
                 {% if not projection and not draft_only %}
