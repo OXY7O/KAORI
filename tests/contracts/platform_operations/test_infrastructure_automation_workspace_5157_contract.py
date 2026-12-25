@@ -856,6 +856,20 @@ def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
     assert 'View Setup Status' not in dialog
 
 
+def test_receipt_checked_feedback_is_integrated_into_callout():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_receipt_status.html'
+    with app.test_request_context():
+        for verified in (True, False):
+            before = render_template(template, receipt_verified=verified, receipt_checked=False)
+            after = render_template(template, receipt_verified=verified, receipt_checked=True)
+            assert 'Checked just now' not in before
+            assert 'data-kaori-callout-metadata' not in before
+            assert 'data-kaori-callout-metadata' in after
+            assert after.index('data-kaori-callout-metadata') < after.index('</article>')
+            assert after.count('Checked just now') == 1
+
+
 def test_issuer_review_explains_the_out_of_band_deployment_step():
     source = (ROOT / 'app/templates/infrastructure_automation/_issuer_setup_review.html').read_text()
     assert 'does not sign a receipt' in source
