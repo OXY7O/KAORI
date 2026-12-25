@@ -3,6 +3,7 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_registry.html" as registry_ui %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/section_intro.html" as section_intro %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
@@ -35,23 +36,33 @@
         {% endif %}
         {% set checker_endpoint = 'platform_operations.infrastructure_automation_hosts.access_checker' %}
         {% set path_params = {'connection_id': connection.id} %}
-        {% set metadata_params = {'connection_id': connection.id, 'metadata_q': metadata_registry.query,
-            'credential_q': credential_registry.query, 'credential_page': credential_registry.pagination.page,
+        {% set metadata_params = {'connection_id': connection.id, 'metadata_q': metadata_registry.query, 'metadata_expiry': metadata_registry.filter_value,
+            'credential_q': credential_registry.query, 'credential_state': credential_registry.filter_value, 'credential_page': credential_registry.pagination.page,
             'credential_per_page': credential_registry.pagination.per_page} %}
-        {% set credential_params = {'connection_id': connection.id, 'credential_q': credential_registry.query,
-            'metadata_q': metadata_registry.query, 'metadata_page': metadata_registry.pagination.page,
+        {% set credential_params = {'connection_id': connection.id, 'credential_q': credential_registry.query, 'credential_state': credential_registry.filter_value,
+            'metadata_q': metadata_registry.query, 'metadata_expiry': metadata_registry.filter_value, 'metadata_page': metadata_registry.pagination.page,
             'metadata_per_page': metadata_registry.pagination.per_page} %}
         <div class="space-y-3">
-        {{ section_intro.render('OpenBao Metadata Review', 'Review reference visibility without granting key access or SSH.') }}
         <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
             {% set metadata_actions %}{{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}{% endset %}
             {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Pending 15-minute visibility requests.',
-                'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions) }}
+                'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions,
+                guide=info_tip.render('checker-metadata-guide', 'OpenBao Metadata Review', 'Review reference visibility only.',
+                ['Review the requester and expiry before approving.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination.per_page, page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params, aria_label='Filter metadata reviews') %}
                     <input type="hidden" name="credential_q" value="{{ credential_registry.query }}">
+                    <input type="hidden" name="credential_state" value="{{ credential_registry.filter_value }}">
                     <input type="hidden" name="credential_page" value="{{ credential_registry.pagination.page }}">
                     <input type="hidden" name="credential_per_page" value="{{ credential_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="metadata-review-expiry">Expiry</label>
+                        <select id="metadata-review-expiry" name="metadata_expiry" class="{{ table_ui.filter_select_classes() }}">
+                            {% for value, label in [('', 'All Expiry Windows'), ('soon', 'Within 5 Minutes'), ('later', 'Over 5 Minutes')] %}
+                                <option value="{{ value }}" {% if metadata_registry.filter_value == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                     <div>
                         <label class="{{ table_ui.filter_label_classes() }}" for="metadata-review-search">Search Requester</label>
                         {{ table_ui.search_field('metadata_q', metadata_registry.query, 'Search requester...', id='metadata-review-search') }}
@@ -106,12 +117,23 @@
         {{ section_intro.render('Local Credential & SSH Trust', 'Review host credential drafts and independently verified console trust.') }}
         <section id="checker-credential-registry" class="{{ table_ui.block_classes() }}" aria-label="Independent access preparation">
             {{ table_ui.inventory_block_header('shield-check', 'Credential Review Records', 'Independent local records; your own requests are excluded.',
-                'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items) }}
+                'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items,
+                guide=info_tip.render('checker-credential-guide', 'Local Credential & SSH Trust', 'Review independent local records.',
+                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Neither action admits cluster execution.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination.per_page, page_param='credential_page', per_page_param='credential_per_page', path_params=path_params, aria_label='Filter credential reviews') %}
                     <input type="hidden" name="metadata_q" value="{{ metadata_registry.query }}">
+                    <input type="hidden" name="metadata_expiry" value="{{ metadata_registry.filter_value }}">
                     <input type="hidden" name="metadata_page" value="{{ metadata_registry.pagination.page }}">
                     <input type="hidden" name="metadata_per_page" value="{{ metadata_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-state">Credential State</label>
+                        <select id="credential-review-state" name="credential_state" class="{{ table_ui.filter_select_classes() }}">
+                            {% for value, label in [('', 'All States'), ('draft', 'Draft'), ('active', 'Active')] %}
+                                <option value="{{ value }}" {% if credential_registry.filter_value == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                     <div>
                         <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-search">Search Host or Principal</label>
                         {{ table_ui.search_field('credential_q', credential_registry.query, 'Search host, principal or state...', id='credential-review-search') }}

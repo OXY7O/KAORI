@@ -881,14 +881,32 @@ def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> di
     """Filter only already-authorized presentation rows, never checker authority."""
     query = str(args.get(prefix + '_q', '') or '').strip()[:80]
     needle = query.casefold()
+    filter_name = 'expiry' if prefix == 'metadata' else 'state'
+    filter_value = str(args.get(prefix + '_' + filter_name, '') or '')
+    allowed = {'', 'soon', 'later'} if prefix == 'metadata' else {'', 'draft', 'active'}
+    if filter_value not in allowed:
+        filter_value = ''
+    now = datetime.now(UTC)
+
+    def matches_filter(row):
+        if not filter_value:
+            return True
+        if prefix == 'credential':
+            return row['state'] == filter_value
+        expiry = row['effective_until']
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        soon = expiry <= now + timedelta(minutes=5)
+        return soon if filter_value == 'soon' else not soon
+
     matching = [
         row for row in rows
-        if not needle or any(needle in str(row[field]).casefold() for field in fields)
+        if matches_filter(row) and (not needle or any(needle in str(row[field]).casefold() for field in fields))
     ]
     visible, pagination = paginate_sequence(
         matching, page=args.get(prefix + '_page', 1), per_page=args.get(prefix + '_per_page', 5)
     )
-    return {'rows': visible, 'pagination': pagination, 'query': query, 'total_count': len(rows)}
+    return {'rows': visible, 'pagination': pagination, 'query': query, 'filter_value': filter_value, 'total_count': len(rows)}
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
