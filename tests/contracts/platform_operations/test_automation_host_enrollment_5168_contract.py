@@ -443,6 +443,12 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Retires inventory only; audit retained, host unchanged; re-review Plans.' in rendered
     assert 'Selected Host' in rendered
+    assert rendered.count('data-kaori-retirement-panel') == 1
+    assert (
+        rendered.index('data-kaori-retirement-panel')
+        < rendered.index('Selected Host')
+        < rendered.index('Confirm Retirement')
+    )
     assert rendered.count(f'id="retire-selected-host-{host.id}"') == 1
     assert 'Confirm Retirement' in rendered
     assert 'data-kaori-exact-confirmation="control-01"' in rendered
@@ -549,7 +555,8 @@ def test_host_form_and_guidance_use_same_header_geometry_and_no_redundant_field_
     assert 'detail_ui.header_identity_row()' in retirement
     assert 'detail_ui.stacked_detail_row(' in retirement
     assert 'form_action_bar.render(' in retirement
-    assert "operational_callout.render('Retirement Impact'" in retirement
+    assert 'data-kaori-retirement-panel' in retirement
+    assert 'text-status-warning-text' in retirement
 
 
 def test_runtime_preparation_delegates_only_session_checker_and_current_request(monkeypatch):
