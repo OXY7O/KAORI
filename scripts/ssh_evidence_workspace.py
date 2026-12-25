@@ -16,6 +16,7 @@ import runpy
 import sys
 from collections.abc import Callable
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -30,12 +31,25 @@ from app.secrets_pki.credential_evidence_publication import (
     finalize_openbao_credential_evidence,
 )
 from app.secrets_pki.issuer_authority import _read_authority_file, credential_evidence_name
-from scripts.devcontainer.credential_evidence_intake import PublicationSelection, qualify_current_publication_selection
-from scripts.ssh_evidence_delegation import requalify_intake, retire_pair, serialize_intake
+from scripts.devcontainer.credential_evidence_intake import (
+    PublicationSelection,
+    _current_draft_rows,
+    historical_draft_rows,
+    qualify_current_publication_selection,
+    qualify_equivalent_replacement,
+)
+from scripts.ssh_evidence_delegation import requalify_intake, retire_pair, serialize_intake, validate_intake
 
 
 def _deny() -> ValueError:
     return ValueError('Exact SSH evidence workspace operation refused.')
+
+
+class WorkspaceStageError(ValueError):
+    def __init__(self, stage: str):
+        super().__init__('Exact SSH evidence workspace boundary refused.')
+        self.stage = stage
+
 
 
 def current_selection(connection_id: int) -> PublicationSelection:
@@ -122,7 +136,63 @@ def retire_issued_tokens(intake: dict) -> bytes:
     return b'RETIRED'
 
 
+def rebind_attested_checkpoint(connection_id: int, intake: dict) -> bytes:
+    """Requalify a still-valid public signature for a distinct exact shorter draft cohort.
+
+    Prior expired rows establish equivalence only. All authorization remains a
+    separate current live decision. The original signed payload and deadline
+    are never changed; no provider, signer, grant, or file write is invoked.
+    """
+    if set(intake) != {'bundle', 'cluster', 'record', 'created', 'payload', 'signature'}:
+        raise _deny()
+    if re.fullmatch(r'[a-f0-9]{128}', intake['signature']) is None:
+        raise _deny()
+    bundle = _decode(intake['bundle'], limit=16384)
+    receipt = EnrolledSSHVersion(intake['cluster'], intake['record'], datetime.fromisoformat(intake['created']))
+    now = datetime.now(UTC)
+    try:
+        original = validate_intake(bundle, receipt=receipt, cluster=intake['cluster'], now=now)
+        if json.loads(bundle)['connection_id'] != connection_id:
+            raise _deny()
+        old_rows = historical_draft_rows(connection_id=connection_id, at=original.issued_at, now=now)
+        _, new_rows = _current_draft_rows(connection_id=connection_id, now=now)
+        current = qualify_current_publication_selection(connection_id=connection_id, now=now)
+        cohort_ref = qualify_equivalent_replacement(original, old_rows, new_rows, connection_id=connection_id, now=now)
+        if (
+            cohort_ref != current.cohort_ref
+            or original.native != current.native
+            or original.issuer_evidence_ref != current.issuer_evidence_ref
+            or original.verification_key_hex != current.verification_key_hex
+            or original.expires_at > current.expires_at
+        ):
+            raise _deny()
+        rebound = replace(original, cohort_ref=cohort_ref)
+        new_bundle = serialize_intake(connection_id, rebound)
+    finally:
+        db.session.rollback()
+
+    # Separate signed version evidence from the rollback-only cohort comparison.
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(rebound.verification_key_hex))
+    artifact = finalize_openbao_credential_evidence(
+        rebound.native.selector,
+        deployment=rebound.native.deployment,
+        verification_key=key,
+        payload=_decode(intake['payload'], limit=16384),
+        independent_signature=bytes.fromhex(intake['signature']),
+        issued_at=rebound.issued_at,
+        expires_at=rebound.expires_at,
+        now=datetime.now(UTC),
+    )
+    if artifact is None or requalify_intake(
+        new_bundle, current_selection(connection_id), receipt=receipt, cluster=intake['cluster'], now=datetime.now(UTC)
+    ) != rebound:
+        raise _deny()
+    return canonical_statement({**intake, 'bundle': base64.b64encode(new_bundle).decode('ascii')})
+
+
 def operation(mode: str, connection_id: int, intake: dict) -> bytes:
+    if mode == 'rebind':
+        return rebind_attested_checkpoint(connection_id, intake)
     if mode == 'prepare':
         if intake:
             raise _deny()
@@ -186,27 +256,38 @@ def operation(mode: str, connection_id: int, intake: dict) -> bytes:
     if mode == 'finalize':
         if set(intake) != {'bundle', 'cluster', 'record', 'created', 'payload', 'signature'}:
             raise _deny()
-        original = qualify()
-        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(original.verification_key_hex))
-        artifact = finalize_openbao_credential_evidence(
-            original.native.selector,
-            deployment=original.native.deployment,
-            verification_key=key,
-            payload=_decode(intake['payload'], limit=16384),
-            independent_signature=bytes.fromhex(intake['signature']),
-            issued_at=original.issued_at,
-            expires_at=original.expires_at,
-            now=datetime.now(UTC),
-        )
-        if artifact is None or qualify() != original:
-            raise _deny()
+        try:
+            original = qualify()
+        except Exception:
+            raise WorkspaceStageError('current-cohort') from None
+        try:
+            key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(original.verification_key_hex))
+            artifact = finalize_openbao_credential_evidence(
+                original.native.selector,
+                deployment=original.native.deployment,
+                verification_key=key,
+                payload=_decode(intake['payload'], limit=16384),
+                independent_signature=bytes.fromhex(intake['signature']),
+                issued_at=original.issued_at,
+                expires_at=original.expires_at,
+                now=datetime.now(UTC),
+            )
+            if artifact is None:
+                raise _deny()
+        except Exception:
+            raise WorkspaceStageError('signed-artifact') from None
+        try:
+            if qualify() != original:
+                raise _deny()
+        except Exception:
+            raise WorkspaceStageError('cohort-recheck') from None
         return canonical_statement({'name': artifact[0], 'artifact': base64.b64encode(artifact[1]).decode('ascii')})
     raise _deny()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('prepare', 'qualify', 'native', 'finalize', 'readback', 'retire'))
+    parser.add_argument('mode', choices=('prepare', 'qualify', 'native', 'finalize', 'readback', 'retire', 'rebind'))
     parser.add_argument('--connection', type=int, required=True)
     args = parser.parse_args()
     try:
@@ -226,6 +307,9 @@ def main() -> None:
             with app.app_context():
                 result = operation(args.mode, args.connection, intake)
         sys.stdout.buffer.write(result)
+    except WorkspaceStageError as exc:
+        print('SSH_WORKSPACE_STOPPED; mode=finalize; stage=' + exc.stage, file=sys.stderr, flush=True)
+        raise SystemExit('Exact SSH evidence workspace operation refused; preserve target.') from None
     except Exception:
         raise SystemExit('Exact SSH evidence workspace operation refused; preserve target.') from None
 

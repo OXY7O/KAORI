@@ -42,6 +42,7 @@ class AutomationHostRetirementForm(FlaskForm):
 class AutomationCredentialDraftForm(FlaskForm):
     operation = HiddenField(validators=[DataRequired(), AnyOf(('local', 'remote'))])
     guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])
+    validity_minutes = SelectField('Draft Validity', coerce=int, choices=[(15, '15 Minutes'), (30, '30 Minutes'), (60, '60 Minutes')], default=60)
 
 
 class AutomationCredentialCheckerForm(FlaskForm):

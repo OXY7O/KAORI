@@ -70,11 +70,14 @@ def workspace(target: job.Target, source: str, connection: int, mode: str, packe
     result = subprocess.run(
         [*command, '-m', 'scripts.ssh_evidence_workspace', mode, '--connection', str(connection)],
         input=canonical(packet or {}),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        capture_output=True,
         cwd=ROOT,
         timeout=90,
     )
+    if result.returncode != 0 and mode == 'finalize':
+        for line in result.stderr.decode('utf-8', errors='replace').splitlines():
+            if re.fullmatch(r'SSH_WORKSPACE_STOPPED; mode=finalize; stage=(current-cohort|signed-artifact|cohort-recheck)', line):
+                print(line, file=sys.stderr, flush=True)
     job.require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, 'Current workspace operation refused')
     return result.stdout
 
@@ -295,6 +298,21 @@ def base_packet(packet: dict) -> dict:
     return {k: v for k, v in packet.items() if k not in ('payload', 'signature')}
 
 
+def validate_rebound_packet(old: dict, new: dict, *, connection: int, now: datetime) -> str:
+    """Never carry a different proof, signature, version, issuer or receipt into a replacement cohort."""
+    prior_id = checkpoint_id(old, connection=connection, now=now)
+    next_id = checkpoint_id(new, connection=connection, now=now)
+    if prior_id == next_id or 'signature' not in old or 'signature' not in new:
+        raise ValueError('Exact signed replacement refused')
+    if {k: v for k, v in old.items() if k != 'bundle'} != {k: v for k, v in new.items() if k != 'bundle'}:
+        raise ValueError('Signed proof changed')
+    a = json.loads(base64.b64decode(old['bundle'], validate=True))
+    b = json.loads(base64.b64decode(new['bundle'], validate=True))
+    if {k: v for k, v in a.items() if k != 'cohort_ref'} != {k: v for k, v in b.items() if k != 'cohort_ref'}:
+        raise ValueError('Original proof context changed')
+    return next_id
+
+
 def qualify_offline(target: job.Target, source_dir: Path, packet: dict) -> None:
     payload = base64.b64decode(packet['payload'], validate=True)
     attested = 'signature' in packet
@@ -351,6 +369,9 @@ def finish_publication(
         qualify_offline(target, source_dir, packet)
         store.save(packet, checkpoint.source, now=datetime.now(UTC))
         print('SSH_ATTESTED_CHECKPOINT=' + identity, flush=True)
+    mark('pre-install-live-validator')
+    verified = json.loads(workspace(target, source, connection, 'finalize', packet))
+    job.require(set(verified) == {'name', 'artifact'}, 'Invalid exact live validation')
     mark('immutable-installation')
     digest = install(target, source_dir, source, connection, packet)
     mark('canonical-readback')
@@ -368,7 +389,9 @@ def main() -> int:
     parser.add_argument('--project', required=True)
     parser.add_argument('--connection', type=int, required=True)
     parser.add_argument('--prepare-only', action='store_true')
-    parser.add_argument('--resume', metavar='CHECKPOINT_ID', help='Resume only an existing qualified public proof')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--resume', metavar='CHECKPOINT_ID', help='Resume only an existing qualified public proof')
+    mode.add_argument('--rebind', metavar='CHECKPOINT_ID', help='Requalify a signed proof against equivalent shorter replacement drafts')
     args = parser.parse_args()
     stage = 'target-qualification'
     retained = None
@@ -417,11 +440,11 @@ def main() -> int:
         mark('checkpoint-lock')
         with (nullcontext() if args.prepare_only else store.lock()):
             mark('cohort-qualification')
-            if args.resume:
+            if args.resume or args.rebind:
                 mark('checkpoint-load')
-                checkpoint = store.load(args.resume, now=datetime.now(UTC))
+                checkpoint = store.load(args.resume or args.rebind, now=datetime.now(UTC))
                 packet = checkpoint.packet
-                retained = args.resume
+                retained = args.resume or args.rebind
                 job.require(
                     packet['cluster'] == target.cluster and packet['record'] == record and packet['created'] == created,
                     'Checkpoint receipt differs',
@@ -436,9 +459,10 @@ def main() -> int:
                 if store.exists(identifier):
                     retained = identifier
                     raise RuntimeError('Existing checkpoint; explicit resume required')
-            mark('current-cohort-qualification')
-            job.require(workspace(target, source, args.connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
-                        'Exact cohort changed')
+            if not args.rebind:
+                mark('current-cohort-qualification')
+                job.require(workspace(target, source, args.connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
+                            'Exact cohort changed')
             with tempfile.TemporaryDirectory(dir=runtime, prefix='kaori-ssh-evidence-') as temp:
                 directory = Path(temp)
                 source_dir = directory / 'source'
@@ -447,9 +471,24 @@ def main() -> int:
                 job.require(0 < len(archive) < 80 * 1024 * 1024, 'Exact source unavailable')
                 subprocess.run(['tar', 'xf', '-', '-C', str(source_dir)], input=archive, check=True, timeout=30)
                 require_installed_pin(target, source_dir, pin)
-                if args.resume:
+                if args.resume or args.rebind:
                     mark('checkpoint-public-qualification')
                     qualify_offline(target, source_dir, packet)
+                    if args.rebind:
+                        mark('equivalent-replacement-qualification')
+                        rebound = json.loads(workspace(target, source, args.connection, 'rebind', packet))
+                        new_id = validate_rebound_packet(packet, rebound, connection=args.connection, now=datetime.now(UTC))
+                        packet = rebound
+                        qualify_offline(target, source_dir, packet)
+                        job.require(workspace(target, source, args.connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
+                                    'Replacement cohort changed')
+                        if not args.prepare_only:
+                            mark('replacement-checkpoint')
+                            store.save({k: v for k, v in packet.items() if k != 'signature'}, source, now=datetime.now(UTC))
+                            retained = store.save(packet, source, now=datetime.now(UTC))
+                            job.require(retained == new_id, 'Replacement identifier changed')
+                            print('SSH_REBOUND_ATTESTED_CHECKPOINT=' + retained, flush=True)
+                            checkpoint = store.load(retained, now=datetime.now(UTC))
                     if args.prepare_only:
                         print('SSH_CHECKPOINT_RESUME_QUALIFIED; no token, signature or publication issued.', flush=True)
                         return 0

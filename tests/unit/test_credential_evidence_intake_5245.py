@@ -205,3 +205,52 @@ def test_native_proof_delegation_is_exact_and_nonrenewable():
         assert 'auth/token/revoke-self' in spec.policy
     with pytest.raises(ValueError, match='Exact credential evidence cohort'):
         build_proof_delegation_policies(selection, now=NOW + timedelta(hours=1))
+
+
+@pytest.mark.parametrize('change', ['none', 'principal', 'binding', 'operation', 'host', 'source', 'extended', 'overlap', 'wrong-hash'])
+def test_rebind_only_identical_expired_cohort_to_fresh_shorter_drafts(change):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from scripts.devcontainer.credential_evidence_intake import (
+        cohort_reference,
+        qualify_equivalent_replacement,
+    )
+
+    old = cohort()
+    for policy, target, revision in old:
+        policy.permission_key = 'secrets_pki.use_automation_credential'
+        policy.scope_level = 'automation_credential'
+        target.source_revision = 'fixture-source'
+        target.profile_key = 'fixture-profile'
+    old_ref = cohort_reference(old, connection_id=2)
+    now = NOW + timedelta(hours=1)
+    proof_expiry = now + timedelta(minutes=30)
+    fresh = deepcopy(old)
+    for policy, target, revision in fresh:
+        policy.id += '-replacement'
+        target.policy_id = revision.policy_id = policy.id
+        revision.effective_from = now - timedelta(seconds=5)
+        revision.effective_until = now + timedelta(minutes=15)
+    if change == 'principal':
+        fresh[-1][0].principal_user_id = fresh[-1][2].requested_by_user_id = 9
+    elif change == 'binding':
+        fresh[-1][1].reference_fingerprint = 'changed'
+    elif change == 'operation':
+        fresh[-1][1].operation_key = 'other'
+    elif change == 'host':
+        fresh[-1][1].host_id = 9
+    elif change == 'source':
+        fresh[-1][1].source_revision = 'different'
+    elif change == 'extended':
+        fresh[-1][2].effective_until = proof_expiry + timedelta(seconds=1)
+    elif change == 'overlap':
+        fresh[-1][2].effective_from = NOW + timedelta(minutes=57)
+    elif change == 'wrong-hash':
+        old_ref = '0' * 64
+    original = SimpleNamespace(cohort_ref=old_ref, issued_at=NOW, expires_at=proof_expiry)
+    if change == 'none':
+        assert qualify_equivalent_replacement(original, old, fresh, connection_id=2, now=now) == cohort_reference(fresh, connection_id=2)
+    else:
+        with pytest.raises(ValueError):
+            qualify_equivalent_replacement(original, old, fresh, connection_id=2, now=now)
