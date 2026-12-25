@@ -163,7 +163,7 @@ def test_setup_review_persists_private_inbox_notifications_without_granting_acce
         event.metadata_json = saved | {'expires_at': datetime.now(UTC).isoformat()}
         db.session.commit()
         item = _serialize_notification(inbox_item, include_metadata=False)
-        assert item['title'] == 'OpenBao setup request expired' and item['action_url'] is None
+        assert item['title'] == 'OpenBao Setup Request Expired' and item['action_url'] is None
         with pytest.raises(Conflict):
             record('approve', 1, pending['revision'])
         db.session.rollback()
@@ -173,7 +173,7 @@ def test_setup_review_persists_private_inbox_notifications_without_granting_acce
         reviewer.is_super_admin = False
         db.session.commit()
         item = _serialize_notification(inbox_item, include_metadata=False)
-        assert item['title'] == 'OpenBao setup access changed' and item['action_url'] is None
+        assert item['title'] == 'OpenBao Setup Access Changed' and item['action_url'] is None
         with pytest.raises(Forbidden):
             record('approve', 1, pending['revision'])
         db.session.rollback()
@@ -211,7 +211,7 @@ def test_setup_review_persists_private_inbox_notifications_without_granting_acce
         verified_notice = _work_inbox_query(2).filter_by(event_type='automation_issuer_setup_verified').one()
         assert (
             _serialize_notification(verified_notice, include_metadata=False)['title']
-            == 'OpenBao deployment receipt no longer current'
+            == 'OpenBao Deployment Receipt No Longer Current'
         )
         maker = db.session.get(User, 2)
         fresh_request = review.setup_review_posture(db.session.get(IntegrationInstance, 4), scope, maker)
@@ -236,7 +236,7 @@ def test_setup_review_persists_private_inbox_notifications_without_granting_acce
             record('approve', 1, next_pending['revision'])
         db.session.rollback()
         old_item = _serialize_notification(inbox_item, include_metadata=False)
-        assert old_item['title'] == 'OpenBao setup request superseded' and old_item['action_url'] is None
+        assert old_item['title'] == 'OpenBao Setup Request Superseded' and old_item['action_url'] is None
 
 
 @pytest.mark.parametrize(

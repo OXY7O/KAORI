@@ -350,6 +350,7 @@ def _serialize_notification(
             projection = project_status(notification)
             if projection is not None:
                 item.update(projection)
+                item['title'] = standardize_activity_title(item['title']) or 'Operational Activity'
 
     if include_metadata:
         item.update(
