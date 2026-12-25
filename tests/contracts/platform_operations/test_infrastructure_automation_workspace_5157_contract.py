@@ -1570,6 +1570,7 @@ def test_verified_issuer_review_places_status_and_enrollment_action_in_one_row()
         assert 'data-kaori-issuer-review-summary' in html
         assert 'data-kaori-issuer-enrollment-action' in html
         assert 'Approval does not sign a receipt' not in html
+        assert 'Review the independent approval for issuer setup.' in html
         assert 'Enrollment and Run remain separate.' in html
         assert html.count('Continue to Issuer Enrollment') == 1
 
