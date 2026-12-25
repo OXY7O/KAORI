@@ -1479,3 +1479,40 @@ def test_inventory_receipt_details_keep_summary_compact_and_permission_scoped(
         assert 'Historical fixture description' not in html
         assert '2026-12-25T09:35:00Z' not in html
         assert 'OpenBao' not in html
+
+
+def test_issuer_setup_modal_groups_review_and_receipt_and_reflects_current_evidence():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert 'data-kaori-issuer-setup-panel' in source
+    with app.test_request_context():
+        setup = {
+            'state': 'approved',
+            'receipt_verified': True,
+            'can_verify': True,
+            'deployment_ref': 'a' * 64,
+            'revision': 2,
+            'expires_at': '2026-12-26T10:14:53+00:00',
+        }
+        html = render_template(template, setup=setup, connection_id=2)
+        assert 'Signed evidence is available.' in html
+        assert 'still needs to sign' not in html
+        assert 'Verify Receipt and Notify Requester' in html
+        assert 'data-kaori-issuer-review-form' in html
+        assert 'name="action" value="verify"' in html
+        assert 'data-kaori-issuer-review-status' in html
+
+
+def test_issuer_enrollment_page_uses_standard_hero_and_structured_grant_rows():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    hero = source.split('page_hero.shell_classes()', 1)[1].split('</section>', 1)[0]
+    assert 'page_hero.context_card' in hero
+    assert 'Back to Kubespray' in hero
+    assert 'data-kaori-issuer-enrollment-panel' in source
+    assert 'data-kaori-issuer-role-row' in source
+    assert 'data-kaori-issuer-grant-record' in source
+    assert 'Request Owner Grant' in source
+    assert 'Request Checker Grant' in source
+    assert 'Request Revoker Grant' in source
+    assert source.count('type="file"') == 0
