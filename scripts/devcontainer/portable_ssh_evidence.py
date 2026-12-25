@@ -224,6 +224,58 @@ def install(target: job.Target, source_dir: Path, source: str, connection: int, 
                     proc.wait(timeout=5)
 
 
+def existing_signer_pin(custody: Path) -> bytes:
+    """No new signer, permission changes, private-key export or root-pin replacement."""
+    directory = custody.lstat()
+    job.require(
+        stat.S_ISDIR(directory.st_mode) and directory.st_uid == 1000 and stat.S_IMODE(directory.st_mode) == 0o700,
+        'Existing private custody required',
+    )
+    for filename in ('root.key', 'root.pub'):
+        info = (custody / filename).lstat()
+        job.require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == 1000
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and 0 < info.st_size <= 4096,
+            'Unsafe independent signer custody',
+        )
+    openssl = shutil.which('openssl')
+    job.require(openssl is not None, 'OpenSSL required')
+    result = subprocess.run(
+        [openssl, 'pkey', '-in', str(custody / 'root.key'), '-pubout', '-outform', 'DER'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+    prefix = bytes.fromhex('302a300506032b6570032100')
+    job.require(
+        result.returncode == 0 and result.stdout.startswith(prefix) and len(result.stdout) == len(prefix) + 32,
+        'Existing signer is not Ed25519',
+    )
+    pin = result.stdout[len(prefix) :].hex().encode('ascii')
+    job.require((custody / 'root.pub').read_bytes().strip() == pin, 'Existing signer pin differs')
+    return pin
+
+
+def require_installed_pin(target: job.Target, source_dir: Path, pin: bytes) -> None:
+    args = offline_args(target, source_dir, 'qualify')
+    result = subprocess.run(
+        [
+            'docker',
+            *args[:-3],
+            '-c',
+            'from app.secrets_pki.issuer_authority import _read_authority_file; import sys; data=_read_authority_file("root.pub"); sys.stdout.buffer.write(data or b"")',
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=ROOT,
+        timeout=20,
+    )
+    job.require(result.returncode == 0 and result.stdout.strip() == pin, 'Installed independent pin differs')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', required=True)
@@ -253,7 +305,7 @@ def main() -> int:
             (custody / 'root.key').is_file() and (custody / 'root.pub').is_file(),
             'Existing independent custody required',
         )
-        bootstrap['ensure_deployment_signer'](custody)
+        pin = existing_signer_pin(custody)
         if not args.prepare_only:
             job.require(
                 all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
@@ -284,6 +336,7 @@ def main() -> int:
             archive = subprocess.check_output(['git', 'archive', source, 'app', 'scripts'], cwd=ROOT, timeout=30)
             job.require(0 < len(archive) < 80 * 1024 * 1024, 'Exact source unavailable')
             subprocess.run(['tar', 'xf', '-', '-C', str(source_dir)], input=archive, check=True, timeout=30)
+            require_installed_pin(target, source_dir, pin)
             recovery = recovery_args(target, source_dir, intake, receipt, handoff)
             if args.prepare_only:
                 recovery[recovery.index('--network') + 1] = 'none'
@@ -353,6 +406,8 @@ def main() -> int:
             job.require(
                 qualified.returncode == 0 and qualified.stdout.decode().strip() == expected, 'Native proof changed'
             )
+            job.require(existing_signer_pin(custody) == pin, 'Independent signer changed')
+            require_installed_pin(target, source_dir, pin)
             key = custody / 'root.key'
             openssl = shutil.which('openssl')
             job.require(openssl is not None, 'OpenSSL required')
