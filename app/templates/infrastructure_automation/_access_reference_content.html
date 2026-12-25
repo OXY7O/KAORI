@@ -39,7 +39,7 @@
         {% else %}
             {% if ssh_import_status == 'expired' %}
                 <div role="status">
-                    {{ operational_callout.render('SSH import review expired', 'This review can no longer authorize an import. Request a new review only when the broker is ready.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+                    {{ operational_callout.render('SSH Import Review Expired', 'Request a new review when the broker is ready.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
                 </div>
             {% else %}
                 {{ operational_callout.render('SSH credential not available', 'Request an import review below. A Super Admin reviews the public fingerprint before the broker can import. Inventory approval does not enroll a credential.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}

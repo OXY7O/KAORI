@@ -13,7 +13,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
         ([], False, False, False, None, "SSH credential not available", "Request SSH Import"),
         ([], False, False, False, "approved", "Approved · Awaiting Import", None),
         ([], False, False, False, "pending", "SSH import review pending", None),
-        ([], False, False, False, "expired", "SSH import review expired", "Request SSH Import"),
+        ([], False, False, False, "expired", "SSH Import Review Expired", "Request SSH Import"),
         ([], True, False, False, None, "Request visibility for this credential", "Request Metadata Review"),
         ([], True, True, False, None, "Waiting for Super Admin", None),
         (
@@ -49,6 +49,8 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert "Do not upload or paste a private key" in html
     assert 'data-kaori-ssh-reference-content' in html
     assert 'NEXT STEP' not in html
+    if import_status == "expired":
+        assert "Request a new review when the broker is ready." in html
     if reauth:
         assert 'bg-status-warning-soft' in html
         assert 'Sign out from the account menu' in html
