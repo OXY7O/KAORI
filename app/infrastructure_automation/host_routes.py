@@ -6,7 +6,6 @@ import base64
 import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
-from os import getenv
 
 from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -19,7 +18,6 @@ from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
-from app.access.scope_policy import KUBESPRAY_METADATA_REVIEW_REASON
 from app.access.scoped_grants import (
     ScopedGrantRejected,
     ScopeGrantValidity,
@@ -29,7 +27,15 @@ from app.access.scoped_grants import (
 from app.common.http import htmx_target, is_htmx_request
 from app.common.pagination import paginate_sequence
 from app.extensions.db import db
-from app.infrastructure_automation.access_review_inbox import checker_candidates
+from app.infrastructure_automation.access_review_inbox import (
+    checker_candidates,
+)
+from app.infrastructure_automation.access_review_inbox import (
+    metadata_draft_rows as _metadata_draft_rows,
+)
+from app.infrastructure_automation.access_review_inbox import (
+    metadata_provider_id as _metadata_provider_id,
+)
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
     approve_source_only_credential_grant,
@@ -90,14 +96,8 @@ from app.infrastructure_automation.ssh_trust_lifecycle import (
     latest_host_trust_revision,
     record_source_only_console_trust,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
-    current_local_inventory_source,
-)
 from app.models.automation import AutomationHostAccessBinding
-from app.models.integration import IntegrationInstance
-from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
-from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
 bp = Blueprint('infrastructure_automation_hosts', __name__)
@@ -414,56 +414,6 @@ _HOST_REFERENCE_FIELDS = {
     'secret_version',
     'host_key_digest',
 }
-
-
-def _metadata_provider_id() -> int | None:
-    raw = getenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', '')
-    if re.fullmatch(r'[1-9][0-9]{0,8}', raw) is None:
-        return None
-    identity = db.session.get(IntegrationInstance, int(raw))
-    scope = current_local_inventory_source(identity, namespace='', mount='kaori-automation', lock=False)
-    return int(raw) if scope is not None and scope.ownership == 'internal' else None
-
-
-def _metadata_draft_rows(instance_id: int, *, principal_id: int | None = None, checker_id: int | None = None):
-    query = (
-        select(
-            ScopeAccessPolicy.id,
-            ScopeAccessPolicyRevision.revision_number,
-            ScopeAccessPolicyRevision.effective_until,
-            User.username,
-        )
-        .join(
-            ScopeAccessPolicyRevision,
-            (
-                (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
-                & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision)
-            ),
-        )
-        .join(User, User.id == ScopeAccessPolicy.principal_user_id)
-        .where(
-            ScopeAccessPolicy.integration_instance_id == instance_id,
-            ScopeAccessPolicy.permission_key == 'secrets_pki.view',
-            ScopeAccessPolicy.scope_level == 'openbao_mount',
-            ScopeAccessPolicy.provider_namespace == '',
-            ScopeAccessPolicy.mount == 'kaori-automation',
-            ScopeAccessPolicyRevision.change_reason == KUBESPRAY_METADATA_REVIEW_REASON,
-            ScopeAccessPolicyRevision.lifecycle_status == 'draft',
-            ScopeAccessPolicyRevision.requested_by_user_id == ScopeAccessPolicy.principal_user_id,
-            ScopeAccessPolicyRevision.effective_until > datetime.now(UTC),
-            User.account_is_active.is_(True),
-            User.deleted_at.is_(None),
-        )
-        .order_by(ScopeAccessPolicyRevision.id)
-        .limit(33)
-    )
-    if principal_id is not None:
-        query = query.where(ScopeAccessPolicy.principal_user_id == principal_id)
-    elif checker_id is not None:
-        query = query.where(ScopeAccessPolicy.principal_user_id != checker_id)
-    else:
-        return []
-    return list(db.session.execute(query).mappings())
 
 
 def _metadata_collection_present(instance_id: int) -> bool:

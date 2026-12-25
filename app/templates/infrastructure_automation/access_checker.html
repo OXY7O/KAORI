@@ -29,6 +29,7 @@
                 'Back to Plans', url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id), action_icon='arrow-left') }}
             </div>
         </section>
+        {{ operational_callout.render('Independent Access Review', 'Review metadata visibility and credential evidence separately. Approval does not authorize SSH access or execution.', icon='shield-check', tone='info', variant='neutral', compact_message=true) }}
         {% if not fresh %}
             <div role="status">
                 {{ operational_callout.render('Recent Sign-In Required', 'Sign out and sign in again before submitting decisions.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
@@ -43,6 +44,7 @@
             'metadata_q': metadata_registry.query, 'metadata_expiry': metadata_registry.filter_value, 'metadata_page': metadata_registry.pagination.page,
             'metadata_per_page': metadata_registry.pagination.per_page} %}
         <div class="space-y-3">
+        {{ section_intro.render('Metadata Visibility', 'Review requests for provider reference visibility.') }}
         <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
             {% set metadata_actions %}{{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}{% endset %}
             {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Review requests within 15 minutes.',

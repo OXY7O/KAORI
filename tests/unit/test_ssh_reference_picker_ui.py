@@ -14,7 +14,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
         ([], False, False, False, "approved", "Approved · Awaiting Import", None),
         ([], False, False, False, "pending", "SSH import review pending", None),
         ([], False, False, False, "expired", "SSH Import Review Expired", "Request SSH Import"),
-        ([], True, False, False, None, "Request visibility for this credential", "Request Metadata Review"),
+        ([], True, False, False, None, "Request Metadata Visibility", "Request Metadata Review"),
         ([], True, True, False, None, "Waiting for Super Admin", None),
         (
             [{"provider": "OpenBao", "mount": "lab", "fingerprint_hint": "SHA256:test",
@@ -44,7 +44,8 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert title in html
     if ready and not pending and not choices and not reauth:
         assert "Super Admin reviews reference visibility only." in html
-        assert 'class="flex justify-end"' in html
+        assert 'class="flex shrink-0 justify-end"' in html
+        assert "sm:items-center sm:justify-between" in html
     if import_status == "approved" and not reauth and not choices:
         assert "Reference available after OpenBao import." in html
         assert "Super Admin approved your public key." not in html
@@ -88,6 +89,8 @@ def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
     assert 'aria-describedby="automation-ssh-reference-description"' in modal
     assert 'bg-surface-page' not in modal
     assert 'bg-surface-card' in modal
+    assert 'overscroll-contain bg-surface-elevated' in modal
+    assert 'rounded-xl border border-outline-subtle bg-surface-card p-4' in content
     assert content.count('hx-select="[data-kaori-ssh-reference-content]"') == 2
     assert content.count('name="csrf_token"') == 3
 
@@ -146,6 +149,7 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
     )
     assert 'data-kaori-hero-header-accessory="status"' in html
     assert 'Access Review' in html and 'Execution Not Admitted' in html
+    assert 'Independent Access Review' in html and 'Metadata Visibility' in html
     assert 'data-kaori-metadata-review-table' in html
     assert html.count('data-kaori-canonical-registry-footer=') == 2
     assert 'checker-metadata-guide' in html and 'checker-credential-guide' in html

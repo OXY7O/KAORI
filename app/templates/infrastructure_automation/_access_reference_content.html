@@ -1,7 +1,7 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/form_field.html" as form_field %}
 {% import "components/operational_callout.html" as operational_callout %}
-<div class="space-y-4" data-kaori-ssh-reference-content>
+<div class="space-y-4 rounded-xl border border-outline-subtle bg-surface-card p-4" data-kaori-ssh-reference-content>
     {% if host_name %}
         <div class="flex min-w-0 items-center gap-3 border-b border-outline-subtle pb-3">
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
@@ -22,14 +22,19 @@
                 {{ operational_callout.render('Waiting for Super Admin', 'Review pending in Access Checker.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
             </div>
         {% elif metadata_ready %}
-            {{ operational_callout.render('Request visibility for this credential', 'Super Admin reviews reference visibility only.', icon='shield-check', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex min-w-0 flex-1 items-center gap-3">
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-status-info-border bg-status-info-soft text-status-info-text" aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
+                <div class="min-w-0"><p id="ssh-next-action" class="text-sm font-semibold text-content-primary">Request Metadata Visibility</p><p class="text-xs text-content-muted">Super Admin reviews reference visibility only.</p></div>
+            </div>
             <form method="post"
                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}"
-                  class="flex justify-end"
+                  class="flex shrink-0 justify-end"
                   {% if ssh_reference_modal %} hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}" hx-target="#automation-ssh-reference-slot" hx-swap="innerHTML" hx-select="[data-kaori-ssh-reference-content]" {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="{{ action_button.classes('secondary') }}"><i data-lucide="clipboard-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Request Metadata Review</button>
             </form>
+            </div>
         {% elif ssh_import_status == 'approved' %}
             <div role="status">
                 {{ operational_callout.render('Approved · Awaiting Import', 'Reference available after OpenBao import.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
