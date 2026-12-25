@@ -9,18 +9,26 @@ selection under their own separately authorized custody boundaries.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
+from app.common.credential_version_proof import provider_credential_version_statement
 from app.extensions.db import db
+from app.infrastructure_automation.credential_evidence import (
+    QualifiedCredentialEvidenceSelection,
+    _qualify_credential_evidence_selection,
+)
 from app.infrastructure_automation.credential_scope_target import (
     READ_ONLY_FACTS_OPERATION,
     exact_source_only_credential_draft_current,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.secrets_pki import SecretProviderRepresentation, SecretVersionObservation
+from app.secrets_pki.native_credential_reader import NativeCredentialSelection, _paths
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -30,6 +38,7 @@ class DraftCohort:
     secret_version: int
     latest_draft_expiry: datetime
     host_count: int
+    integration_instance_id: int
 
 
 def _deny() -> ValueError:
@@ -88,11 +97,11 @@ def qualify_draft_cohort(rows, *, connection_id: int, now: datetime) -> DraftCoh
         or len({binding[0] for binding, _ in members.values()}) != 3
     ):
         raise _deny()
-    _, identity, representation, version = next(iter(identities))
-    return DraftCohort(representation, identity, version, max(deadlines), len(members))
+    instance, identity, representation, version = next(iter(identities))
+    return DraftCohort(representation, identity, version, max(deadlines), len(members), instance)
 
 
-def qualify_current_draft_cohort(*, connection_id: int, now: datetime) -> DraftCohort:
+def _current_draft_rows(*, connection_id: int, now: datetime):
     """Lock committed current drafts and reuse the canonical target classifier.
 
     The caller owns the rollback-only transaction. Never invoke native authority
@@ -121,4 +130,78 @@ def qualify_current_draft_cohort(*, connection_id: int, now: datetime) -> DraftC
         for p, t, _ in rows
     ):
         raise _deny()
+    return cohort, rows
+
+
+def qualify_current_draft_cohort(*, connection_id: int, now: datetime) -> DraftCohort:
+    cohort, _ = _current_draft_rows(connection_id=connection_id, now=now)
     return cohort
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PublicationSelection:
+    native: NativeCredentialSelection
+    issued_at: datetime
+    expires_at: datetime
+
+
+def prepare_publication_selection(
+    cohort: DraftCohort, selection: QualifiedCredentialEvidenceSelection, *, path: str, now: datetime
+) -> PublicationSelection:
+    """Prepare metadata only; this output is not an authorization or signature."""
+    selector, deployment = selection.selector, selection.deployment
+    credential = selector.credential
+    if (
+        now.utcoffset() is None
+        or selection.approved_at is None
+        or not deployment.issued_at <= now
+        or not selection.approved_at <= now
+        or selector.provider_key != 'openbao'
+        or selector.secret_identity_id != cohort.secret_identity_id
+        or selector.representation_id != cohort.secret_representation_id
+        or credential.integration_instance_id != cohort.integration_instance_id
+        or credential.version != cohort.secret_version
+        or credential.version != 1
+        or credential.provider_namespace != ''
+        or credential.mount != 'kaori-automation'
+    ):
+        raise _deny()
+    expires = min(now + timedelta(hours=1), selection.effective_until, deployment.expires_at)
+    if not now < cohort.latest_draft_expiry <= expires:
+        raise _deny()
+    if provider_credential_version_statement(selector, issued_at=now, expires_at=expires) is None:
+        raise _deny()
+    native = NativeCredentialSelection(selector, deployment, path)
+    try:
+        _paths(native)
+    except SecretProviderError:
+        raise _deny() from None
+    return PublicationSelection(native, now, expires)
+
+
+def qualify_current_publication_selection(*, connection_id: int, now: datetime) -> PublicationSelection:
+    """Requalify six locked drafts and the same active issuer used by the proof reader."""
+    cohort, rows = _current_draft_rows(connection_id=connection_id, now=now)
+    policy, target, _ = rows[0]
+    selection = _qualify_credential_evidence_selection(policy, target, now=now)
+    representation = db.session.get(
+        SecretProviderRepresentation, cohort.secret_representation_id, populate_existing=True, with_for_update=True
+    )
+    version = db.session.scalar(
+        select(SecretVersionObservation)
+        .where(
+            SecretVersionObservation.representation_id == cohort.secret_representation_id,
+            SecretVersionObservation.version == cohort.secret_version,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        selection is None
+        or representation is None
+        or version is None
+        or version.destroyed is not False
+        or version.provider_deletion_time not in (None, '')
+    ):
+        raise _deny()
+    return prepare_publication_selection(cohort, selection, path=representation.path, now=now)

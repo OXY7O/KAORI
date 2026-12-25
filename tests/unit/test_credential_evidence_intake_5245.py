@@ -93,3 +93,61 @@ def test_inexact_cohort_refuses(mutation):
         rows[-1][1].operation_key = 'unreviewed-operation'
     with pytest.raises(ValueError, match='Exact credential evidence cohort'):
         qualify_draft_cohort(rows, connection_id=2, now=NOW)
+
+
+@pytest.mark.parametrize(
+    'change', ['none', 'expired-issuer', 'short-deployment', 'wrong-version', 'wrong-path', 'wrong-identity']
+)
+def test_publication_intake_binds_exact_native_selection_and_window(change):
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from app.access.scope_policy import CredentialIssuerScope
+    from app.common.credential_version_proof import CredentialVersionSelector, ProviderCredentialVersionSelector
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
+    from app.secrets_pki.issuer_authority import DeploymentAuthority
+    from scripts.devcontainer.credential_evidence_intake import prepare_publication_selection
+
+    path = 'ssh/fixture'
+    cohort_result = qualify_draft_cohort(cohort(), connection_id=2, now=NOW)
+    cohort_result = replace(cohort_result, secret_identity_id='11111111-2222-4333-8444-555555555555')
+    scope = CredentialIssuerScope(1, 'openbao', '', 'kaori-automation', 'a' * 64)
+    binding = TransitIssuerBinding(
+        'openbao', 'https://fixture.invalid', 'cluster-fixture', '', 'transit', 'issuer', 1, 'b' * 64
+    )
+    deployment = DeploymentAuthority(scope, binding, 2, 1, NOW - timedelta(hours=1), NOW + timedelta(hours=3), 'c' * 64)
+    selector = ProviderCredentialVersionSelector(
+        'openbao',
+        scope.deployment_ref,
+        2,
+        cohort_result.secret_identity_id,
+        7,
+        CredentialVersionSelector(
+            1, '', 'kaori-automation', sha256(path.encode()).hexdigest(), 1, (NOW - timedelta(days=1)).isoformat()
+        ),
+    )
+    selection = SimpleNamespace(
+        selector=selector,
+        deployment=deployment,
+        approved_at=NOW - timedelta(hours=1),
+        effective_until=NOW + timedelta(hours=2),
+    )
+    if change == 'expired-issuer':
+        selection.effective_until = NOW
+    elif change == 'short-deployment':
+        selection.deployment = replace(deployment, expires_at=NOW + timedelta(minutes=5))
+    elif change == 'wrong-version':
+        selection.selector = replace(selector, credential=replace(selector.credential, version=2))
+    elif change == 'wrong-path':
+        path = 'other/fixture'
+    elif change == 'wrong-identity':
+        selection.selector = replace(selector, secret_identity_id='11111111-2222-4333-8444-555555555556')
+    if change == 'none':
+        result = prepare_publication_selection(cohort_result, selection, path=path, now=NOW)
+        assert result.issued_at == NOW
+        assert result.expires_at >= cohort_result.latest_draft_expiry
+        assert result.expires_at <= selection.effective_until
+        assert result.native.selector == selector
+    else:
+        with pytest.raises(ValueError, match='Exact credential evidence cohort'):
+            prepare_publication_selection(cohort_result, selection, path=path, now=NOW)
