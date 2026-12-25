@@ -196,3 +196,35 @@ def test_reference_form_locks_identity_but_keeps_source_validation(monkeypatch):
     digest = re.search(r'<input\b[^>]*\bid="execution_environment_digest"[^>]*>', rendered)
     assert digest is not None and 'readonly' not in digest.group()
     assert 'saving does not admit the worker or authorize execution' in rendered
+
+@pytest.mark.parametrize("state", ["exact", "wrong_fingerprint", "other_job", "active", "two_jobs", "unqualified_receipt", "not_local"])
+def test_dependent_first_reference_only_allows_exact_terminal_parser(isolated_registry, monkeypatch, state):
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation.kubernetes import inventory_receipt
+    from app.infrastructure_automation.kubernetes.inventory_parser_job import PARSER_OPERATION, parser_parameters
+    from app.platform_operations.jobs.fingerprint import payload_fingerprint
+
+    models, _ = isolated_registry
+    connection = _connection()
+    connection.metadata_json = {**connection.metadata_json, "local_inventory_store_receipt": {"fixture": True}}
+    fp = 'a' * 64
+    monkeypatch.setattr(service, 'local_provider_enabled', lambda: state != 'not_local')
+    monkeypatch.setattr(inventory_receipt, 'committed_inventory_receipt_review', lambda _: SimpleNamespace(
+        state='source_changed' if state == 'unqualified_receipt' else 'historical_aligned',
+        provider_label='OpenBao', parser_verified=True, execution_authorized=False, fingerprint=fp,
+    ))
+    job = SimpleNamespace(
+        status='running' if state == 'active' else 'succeeded', completed_at=datetime.now(UTC),
+        active_deduplication_key=None, workload_class='validation', result_type=PARSER_OPERATION,
+        requested_by_user_id=2, celery_task_id='parser', integration_instance_id=2,
+        integration_type='configuration_automation', job_type='infrastructure_automation',
+        operation='other' if state == 'other_job' else PARSER_OPERATION, queue_name='automation',
+        scope_type='ansible_source_connection', scope_key='2',
+        parameter_fingerprint=payload_fingerprint(parser_parameters(fp)),
+        result_summary_json=parser_parameters('b' * 64 if state == 'wrong_fingerprint' else fp),
+    )
+    query = models['JobExecution'].query.filter_by.return_value.order_by.return_value.limit.return_value
+    query.all.return_value = [job, job] if state == 'two_jobs' else [job]
+    assert service.initial_ee_reference_update_allowed(connection) is (state == 'exact')
+    assert not service.source_update_allowed(connection)

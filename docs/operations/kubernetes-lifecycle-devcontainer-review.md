@@ -1243,6 +1243,17 @@ the previous configuration. No host rows or assignments are changed. Any
 existing digest on a dependent connection, or additional operational evidence,
 requires separately governed revision work under #5453.
 
+A narrow local Development exception under #5453 also permits the first EE
+reference after exactly one successful terminal offline Ansible inventory
+parser review of the current OpenBao receipt. The parser result and job
+parameter fingerprint must bind the same historically aligned document.
+Any other job, receipt drift, existing EE reference, binding, active claim,
+credential or trust record continues to block the revision. The exact
+connection identity and actor-bound Git proof remain required; the write
+locks and rechecks the connection and dependent records, archives the
+original configuration, and preserves the receipt and job unchanged.
+No execution permission or runtime qualification is granted.
+
 Use only the independently verified registry manifest digest after publication.
 A saved reference is not evidence of registry provenance, measured runtime or
 execution admission. Never use a synthetic digest to move a diagnostic gate.
