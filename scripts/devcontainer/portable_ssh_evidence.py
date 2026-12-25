@@ -20,10 +20,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 
 import portable_ssh_job as job
 import portable_ssh_metadata as metadata
+from portable_ssh_evidence_checkpoint import Checkpoint, CheckpointStore, bundle_id, checkpoint_id
 
 ROOT = job.ROOT
 BASE = '/run/kaori/ssh-evidence'
@@ -193,27 +196,39 @@ def read_handoff(path: Path) -> tuple[str, str]:
     return one, two
 
 
+class InstallerBoundaryError(ValueError):
+    def __init__(self, stage: str):
+        super().__init__('Isolated installer boundary refused.')
+        self.stage = stage
+
+
 def install(target: job.Target, source_dir: Path, source: str, connection: int, packet: dict) -> str:
     args = ['docker', *offline_args(target, source_dir, 'install')]
     with subprocess.Popen(
         args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=ROOT
     ) as proc:
+        boundary = 'installer-intake'
         try:
             assert proc.stdin is not None and proc.stdout is not None
             proc.stdin.write(canonical(packet) + b'\n')
             proc.stdin.flush()
             for _ in range(8):
+                boundary = 'installer-protocol'
                 job.require(bool(select.select([proc.stdout], [], [], 90)[0]), 'Installer validation did not respond')
                 line = proc.stdout.readline(128).decode('ascii').strip()
                 if re.fullmatch(r'INSTALLED=[a-f0-9]{64}', line):
                     job.require(proc.wait(timeout=10) == 0, 'Installer exited unsuccessfully')
                     return line.split('=', 1)[1]
                 job.require(re.fullmatch(r'VALIDATE=[a-f0-9]{32}', line) is not None, 'Unexpected installer response')
+                boundary = 'installer-live-validator'
                 verified = json.loads(workspace(target, source, connection, 'finalize', packet))
                 job.require(set(verified) == {'name', 'artifact'}, 'Invalid exact live validation')
+                boundary = 'installer-validation-response'
                 proc.stdin.write(canonical({'nonce': line.split('=', 1)[1], **verified}) + b'\n')
                 proc.stdin.flush()
             raise ValueError('Excess installer validation requests')
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            raise InstallerBoundaryError(boundary) from None
         finally:
             if proc.poll() is None:
                 proc.stdin.close()
@@ -276,12 +291,92 @@ def require_installed_pin(target: job.Target, source_dir: Path, pin: bytes) -> N
     job.require(result.returncode == 0 and result.stdout.strip() == pin, 'Installed independent pin differs')
 
 
+def base_packet(packet: dict) -> dict:
+    return {k: v for k, v in packet.items() if k not in ('payload', 'signature')}
+
+
+def qualify_offline(target: job.Target, source_dir: Path, packet: dict) -> None:
+    payload = base64.b64decode(packet['payload'], validate=True)
+    attested = 'signature' in packet
+    mode = 'qualify-attested' if attested else 'qualify'
+    expected = ('ATTESTED=' if attested else 'QUALIFIED=') + hashlib.sha256(payload).hexdigest()
+    result = subprocess.run(
+        ['docker', *offline_args(target, source_dir, mode)],
+        input=canonical(packet) + b'\n', stdout=subprocess.PIPE, cwd=ROOT, timeout=30,
+    )
+    job.require(result.returncode == 0 and result.stdout.decode().strip() == expected, 'Public proof not qualified')
+
+
+def sign_public_proof(custody: Path, directory: Path, payload: bytes) -> str:
+    openssl = shutil.which('openssl')
+    job.require(openssl is not None, 'OpenSSL required')
+    payload_file = directory / 'public-proof'
+    payload_file.write_bytes(payload)
+    signature = subprocess.run(
+        [openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(payload_file)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False, timeout=15,
+    )
+    job.require(signature.returncode == 0 and len(signature.stdout) == 64, 'Independent signer refused')
+    return signature.stdout.hex()
+
+
+def finish_publication(
+    *, checkpoint: Checkpoint, target: job.Target, source_dir: Path, source: str,
+    connection: int, store: CheckpointStore, custody: Path, pin: bytes, directory: Path, mark,
+) -> None:
+    """Only public checkpoint material enters this stage. Never invoke recovery here."""
+    packet = dict(checkpoint.packet)
+    identity = checkpoint_id(packet, connection=connection, now=datetime.now(UTC))
+    mark('checkpoint-requalification')
+    job.require(workspace(target, source, connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
+                'Exact cohort changed')
+    qualify_offline(target, source_dir, packet)
+    mark('independent-confirmation')
+    if 'signature' in packet:
+        job.require(input('Type RESUME SSH V1 to install the independently attested proof: ') == 'RESUME SSH V1',
+                    'Resume refused')
+    else:
+        job.require(input('Type PUBLISH SSH V1 to independently attest the verified proof: ') == 'PUBLISH SSH V1',
+                    'Independent custody refused')
+    mark('post-confirmation-requalification')
+    job.require(workspace(target, source, connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
+                'Current cohort changed')
+    qualify_offline(target, source_dir, packet)
+    job.require(existing_signer_pin(custody) == pin, 'Independent signer changed')
+    require_installed_pin(target, source_dir, pin)
+    if 'signature' not in packet:
+        mark('independent-signature')
+        packet['signature'] = sign_public_proof(custody, directory, base64.b64decode(packet['payload'], validate=True))
+        mark('attested-checkpoint-qualification')
+        qualify_offline(target, source_dir, packet)
+        store.save(packet, checkpoint.source, now=datetime.now(UTC))
+        print('SSH_ATTESTED_CHECKPOINT=' + identity, flush=True)
+    mark('immutable-installation')
+    digest = install(target, source_dir, source, connection, packet)
+    mark('canonical-readback')
+    job.require(workspace(target, source, connection, 'readback', {**base_packet(packet), 'digest': digest})
+                == b'VERIFIED=6/6', 'Canonical proof readback refused; preserve evidence')
+    try:
+        store.complete(identity)
+    except (OSError, ValueError):
+        print('SSH_CHECKPOINT_CLEANUP=DEFERRED', file=sys.stderr)
+    print('SSH_TYPED_EVIDENCE=VERIFIED; 6/6; no grant, trust, worker or execution change.', flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', required=True)
     parser.add_argument('--connection', type=int, required=True)
     parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--resume', metavar='CHECKPOINT_ID', help='Resume only an existing qualified public proof')
     args = parser.parse_args()
+    stage = 'target-qualification'
+    retained = None
+
+    def mark(label: str) -> None:
+        nonlocal stage
+        stage = label
+
     try:
         job.require(
             os.getuid() == os.getgid() == 1000
@@ -307,132 +402,108 @@ def main() -> int:
         )
         pin = existing_signer_pin(custody)
         if not args.prepare_only:
-            job.require(
-                all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
-                'Private operator terminal required',
-            )
+            job.require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                        'Private operator terminal required')
         runtime = Path('/run/user/1000')
         job.require(
             runtime.resolve(strict=True) == runtime
+            and runtime.stat().st_uid == os.getuid()
+            and stat.S_IMODE(runtime.stat().st_mode) == 0o700
             and subprocess.check_output(['stat', '-f', '-c', '%T', str(runtime)], text=True, timeout=5).strip()
             == 'tmpfs',
             'Private RAM directory required',
         )
-        bundle = workspace(target, source, args.connection, 'prepare')
-        packet = {'bundle': encode(bundle), 'cluster': target.cluster, 'record': record, 'created': created}
-        job.require(
-            workspace(target, source, args.connection, 'qualify', packet) == b'QUALIFIED', 'Exact cohort changed'
-        )
-        with tempfile.TemporaryDirectory(dir=runtime, prefix='kaori-ssh-evidence-') as temp:
-            directory = Path(temp)
-            intake = directory / 'intake.json'
-            intake.write_bytes(bundle)
-            intake.chmod(0o400)
-            handoff = directory / 'tokens'
-            with os.fdopen(os.open(handoff, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb'):
-                pass
-            source_dir = directory / 'source'
-            source_dir.mkdir(mode=0o700)
-            archive = subprocess.check_output(['git', 'archive', source, 'app', 'scripts'], cwd=ROOT, timeout=30)
-            job.require(0 < len(archive) < 80 * 1024 * 1024, 'Exact source unavailable')
-            subprocess.run(['tar', 'xf', '-', '-C', str(source_dir)], input=archive, check=True, timeout=30)
-            require_installed_pin(target, source_dir, pin)
-            recovery = recovery_args(target, source_dir, intake, receipt, handoff)
-            if args.prepare_only:
-                recovery[recovery.index('--network') + 1] = 'none'
-                recovery.remove('--interactive')
-                recovery.remove('--tty')
-                subprocess.run(
-                    [
-                        'docker',
-                        *recovery[:-5],
-                        '-c',
-                        'from scripts.ssh_evidence_delegation import read_intake; import sys; read_intake(sys.argv[1],sys.argv[2])',
-                        target.cluster,
-                        receipt.name,
-                    ],
-                    cwd=ROOT,
-                    check=True,
-                    timeout=30,
-                )
-                print('SSH_EVIDENCE_PREPARATION=PASS; no token or signature issued.')
-                return 0
-            print('Prepare one existing SSH v1 evidence artifact. No credential grant, host access, or execution.')
-            subprocess.run(['docker', *recovery], cwd=ROOT, check=True)
-            tokens = read_handoff(handoff)
-            try:
-                payload = workspace(target, source, args.connection, 'native', {**packet, 'tokens': list(tokens)})
-            except BaseException:
-                # If startup or transport failed, independently confirm the exact
-                # two issued short-lived credentials are retired. No reissuance.
+        store = CheckpointStore(runtime, target.project, args.connection)
+        mark('checkpoint-lock')
+        with (nullcontext() if args.prepare_only else store.lock()):
+            mark('cohort-qualification')
+            if args.resume:
+                mark('checkpoint-load')
+                checkpoint = store.load(args.resume, now=datetime.now(UTC))
+                packet = checkpoint.packet
+                retained = args.resume
                 job.require(
-                    workspace(target, source, args.connection, 'retire', {'tokens': list(tokens)}) == b'RETIRED',
-                    'Delegation retirement not confirmed',
+                    packet['cluster'] == target.cluster and packet['record'] == record and packet['created'] == created,
+                    'Checkpoint receipt differs',
                 )
-                raise
-            finally:
-                del tokens
-            packet['payload'] = encode(payload)
-            expected = 'QUALIFIED=' + hashlib.sha256(payload).hexdigest()
-            qualified = subprocess.run(
-                ['docker', *offline_args(target, source_dir, 'qualify')],
-                input=canonical(packet) + b'\n',
-                stdout=subprocess.PIPE,
-                cwd=ROOT,
-                timeout=30,
-            )
-            job.require(
-                qualified.returncode == 0 and qualified.stdout.decode().strip() == expected,
-                'Public native proof not qualified',
-            )
-            job.require(
-                input('Type PUBLISH SSH V1 to independently attest the verified proof: ') == 'PUBLISH SSH V1',
-                'Independent custody refused',
-            )
-            job.require(
-                workspace(
-                    target, source, args.connection, 'qualify', {k: v for k, v in packet.items() if k != 'payload'}
-                )
-                == b'QUALIFIED',
-                'Current cohort changed',
-            )
-            qualified = subprocess.run(
-                ['docker', *offline_args(target, source_dir, 'qualify')],
-                input=canonical(packet) + b'\n',
-                stdout=subprocess.PIPE,
-                cwd=ROOT,
-                timeout=30,
-            )
-            job.require(
-                qualified.returncode == 0 and qualified.stdout.decode().strip() == expected, 'Native proof changed'
-            )
-            job.require(existing_signer_pin(custody) == pin, 'Independent signer changed')
-            require_installed_pin(target, source_dir, pin)
-            key = custody / 'root.key'
-            openssl = shutil.which('openssl')
-            job.require(openssl is not None, 'OpenSSL required')
-            payload_file = directory / 'public-proof'
-            payload_file.write_bytes(payload)
-            signature = subprocess.run(
-                [openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(key), '-in', str(payload_file)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            job.require(signature.returncode == 0 and len(signature.stdout) == 64, 'Independent signer refused')
-            packet['signature'] = signature.stdout.hex()
-            digest = install(target, source_dir, source, args.connection, packet)
-            verifier = {k: v for k, v in packet.items() if k not in ('payload', 'signature')}
-            job.require(
-                workspace(target, source, args.connection, 'readback', {**verifier, 'digest': digest})
-                == b'VERIFIED=6/6',
-                'Canonical proof readback refused; preserve evidence',
-            )
-            print('SSH_TYPED_EVIDENCE=VERIFIED; 6/6; no grant, trust, worker or execution change.')
-            return 0
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt):
-        print('SSH evidence preparation stopped. Preserve target and custody. No automatic retry.', file=sys.stderr)
+                mark('checkpoint-source-lineage')
+                subprocess.run(['git', 'merge-base', '--is-ancestor', checkpoint.source, source],
+                               cwd=ROOT, check=True, timeout=10)
+            else:
+                bundle = workspace(target, source, args.connection, 'prepare')
+                packet = {'bundle': encode(bundle), 'cluster': target.cluster, 'record': record, 'created': created}
+                identifier = bundle_id(packet['bundle'], connection=args.connection, now=datetime.now(UTC))
+                if store.exists(identifier):
+                    retained = identifier
+                    raise RuntimeError('Existing checkpoint; explicit resume required')
+            mark('current-cohort-qualification')
+            job.require(workspace(target, source, args.connection, 'qualify', base_packet(packet)) == b'QUALIFIED',
+                        'Exact cohort changed')
+            with tempfile.TemporaryDirectory(dir=runtime, prefix='kaori-ssh-evidence-') as temp:
+                directory = Path(temp)
+                source_dir = directory / 'source'
+                source_dir.mkdir(mode=0o700)
+                archive = subprocess.check_output(['git', 'archive', source, 'app', 'scripts'], cwd=ROOT, timeout=30)
+                job.require(0 < len(archive) < 80 * 1024 * 1024, 'Exact source unavailable')
+                subprocess.run(['tar', 'xf', '-', '-C', str(source_dir)], input=archive, check=True, timeout=30)
+                require_installed_pin(target, source_dir, pin)
+                if args.resume:
+                    mark('checkpoint-public-qualification')
+                    qualify_offline(target, source_dir, packet)
+                    if args.prepare_only:
+                        print('SSH_CHECKPOINT_RESUME_QUALIFIED; no token, signature or publication issued.', flush=True)
+                        return 0
+                else:
+                    intake = directory / 'intake.json'
+                    intake.write_bytes(bundle)
+                    intake.chmod(0o400)
+                    handoff = directory / 'tokens'
+                    with os.fdopen(os.open(handoff, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb'):
+                        pass
+                    recovery = recovery_args(target, source_dir, intake, receipt, handoff)
+                    if args.prepare_only:
+                        recovery[recovery.index('--network') + 1] = 'none'
+                        recovery.remove('--interactive')
+                        recovery.remove('--tty')
+                        subprocess.run(
+                            ['docker', *recovery[:-5], '-c',
+                             'from scripts.ssh_evidence_delegation import read_intake; import sys; read_intake(sys.argv[1],sys.argv[2])',
+                             target.cluster, receipt.name],
+                            cwd=ROOT, check=True, timeout=30,
+                        )
+                        print('SSH_EVIDENCE_PREPARATION=PASS; no token or signature issued.')
+                        return 0
+                    mark('private-native-delegation')
+                    print('Prepare one existing SSH v1 evidence artifact. No credential grant, host access, or execution.')
+                    subprocess.run(['docker', *recovery], cwd=ROOT, check=True)
+                    tokens = read_handoff(handoff)
+                    mark('native-proof-and-retirement')
+                    try:
+                        payload = workspace(target, source, args.connection, 'native', {**packet, 'tokens': list(tokens)})
+                    except BaseException:
+                        job.require(workspace(target, source, args.connection, 'retire', {'tokens': list(tokens)}) == b'RETIRED',
+                                    'Delegation retirement not confirmed')
+                        raise
+                    finally:
+                        del tokens
+                    packet['payload'] = encode(payload)
+                    mark('public-proof-qualification')
+                    qualify_offline(target, source_dir, packet)
+                    mark('public-proof-checkpoint')
+                    retained = store.save(packet, source, now=datetime.now(UTC))
+                    print('SSH_PUBLIC_PROOF_CHECKPOINT=' + retained, flush=True)
+                    checkpoint = store.load(retained, now=datetime.now(UTC))
+                finish_publication(checkpoint=checkpoint, target=target, source_dir=source_dir, source=source,
+                                   connection=args.connection, store=store, custody=custody, pin=pin,
+                                   directory=directory, mark=mark)
+                return 0
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+        if isinstance(exc, InstallerBoundaryError):
+            stage = exc.stage
+        print('SSH_EVIDENCE_STOPPED; stage=' + stage + '; preserve target and custody. No automatic retry.',
+              file=sys.stderr)
+        if retained is not None:
+            print('SSH_CHECKPOINT_RETAINED=' + retained + '; use --resume with this identifier.', file=sys.stderr)
         return 1
 
 

@@ -23,7 +23,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement
 from app.integrations.secrets_management.secrets_pki.providers.openbao.ssh_inventory import EnrolledSSHVersion
-from app.secrets_pki.credential_evidence_publication import prepare_credential_evidence_payload
+from app.secrets_pki.credential_evidence_publication import (
+    assemble_credential_evidence,
+    prepare_credential_evidence_payload,
+)
 from scripts.devcontainer.issuer_receipt import install_credential_evidence_with_validator
 from scripts.ssh_evidence_delegation import validate_intake
 
@@ -74,14 +77,14 @@ def _line() -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('qualify', 'install'))
+    parser.add_argument('mode', choices=('qualify', 'qualify-attested', 'install'))
     args = parser.parse_args()
     try:
         if os.geteuid() != 0:
             raise _deny()
         packet = _line()
         expected = {'bundle', 'cluster', 'record', 'created', 'payload'}
-        if args.mode == 'install':
+        if args.mode in ('qualify-attested', 'install'):
             expected.add('signature')
         if set(packet) != expected:
             raise _deny()
@@ -91,6 +94,23 @@ def main() -> None:
             return
         if re.fullmatch(r'[a-f0-9]{128}', packet['signature']) is None:
             raise _deny()
+        if args.mode == 'qualify-attested':
+            value = json.loads(payload)
+            artifact = assemble_credential_evidence(
+                selection.native.selector,
+                deployment=selection.native.deployment,
+                issuer_evidence_ref=selection.issuer_evidence_ref,
+                verification_key=key,
+                issuer_signature=bytes.fromhex(value['issuer_signature']),
+                independent_signature=bytes.fromhex(packet['signature']),
+                issued_at=selection.issued_at,
+                expires_at=selection.expires_at,
+                now=datetime.now(UTC),
+            )
+            if artifact is None or canonical_statement(json.loads(artifact[1])['payload']) != payload:
+                raise _deny()
+            print('ATTESTED=' + sha256(payload).hexdigest(), flush=True)
+            return
 
         def live_validator() -> tuple[str, bytes] | None:
             nonce = secrets.token_hex(16)
