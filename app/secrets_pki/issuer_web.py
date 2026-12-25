@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
-import stat
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from flask import abort, current_app, make_response, redirect, render_template, request, url_for
@@ -25,12 +21,6 @@ from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.security_review import local_security_review_enabled
-from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
-    current_local_inventory_source,
-    current_native_setup_inventory_source,
-)
-from app.models.integration import IntegrationInstance
-from app.models.openbao import OpenBaoInstance
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
@@ -38,7 +28,6 @@ from app.secrets_pki.issuer_authority import (
     DeploymentAuthority,
     resolve_deployment_authority,
     resolve_deployment_reference,
-    scoped_deployment_reference,
 )
 from app.secrets_pki.issuer_grants import IssuerGrantIntent, approve_issuer_grant, request_issuer_grant
 from app.secrets_pki.issuer_lifecycle import (
@@ -52,6 +41,8 @@ from app.secrets_pki.issuer_lifecycle import (
     require_local_issuer_preparation,
     revoke_issuer_enrollment,
 )
+from app.secrets_pki.issuer_setup_scope import native_setup_deployment
+from app.secrets_pki.issuer_setup_scope import read_configured_deployment as _read_configured_deployment
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
@@ -210,33 +201,6 @@ def _configured_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
     )
 
 
-def _read_configured_deployment(
-    selected_id: str, mount: str, environment: str | None, *, native_setup: bool = False
-) -> tuple[CredentialIssuerScope, str, str] | None:
-    if (
-        re.fullmatch(r'[1-9][0-9]{0,8}', selected_id) is None
-        or not mount
-        or environment not in ('development', 'testing', 'laboratory', 'sandbox')
-    ):
-        return None
-    identity = db.session.get(IntegrationInstance, int(selected_id))
-    if identity is None or identity.environment not in (None, environment):
-        return None
-    if native_setup:
-        public_identity = current_native_setup_inventory_source(identity, mount=mount)
-        if public_identity is None:
-            return None
-        endpoint, cluster_id = public_identity
-    else:
-        local = current_local_inventory_source(identity, namespace='', mount=mount, lock=False)
-        if local is None or local.ownership != 'internal':
-            return None
-        endpoint, cluster_id = local.endpoint, local.cluster_id
-    scope = CredentialIssuerScope(identity.id, 'openbao', '', mount, '')
-    reference = scoped_deployment_reference(scope, endpoint=endpoint, cluster_id=cluster_id)
-    return replace(scope, deployment_ref=reference), endpoint, cluster_id
-
-
 def _configured_deployment_reference() -> str | None:
     configured = _configured_deployment()
     return configured[0].deployment_ref if configured is not None else None
@@ -273,40 +237,7 @@ def _can_download_setup() -> bool:
 
 
 def _native_setup_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
-    # Native setup review is metadata-only. A fresh install discovers its
-    # bundled registration; an existing explicit selector takes precedence.
-    if os.getenv('APP_ENV') != 'development' or os.getenv('KAORI_DEV_VSCODE_NATIVE') != '1':
-        return None
-    selector = Path.home() / '.config' / 'kaori' / 'issuer-setup-scope.json'
-    try:
-        fd = os.open(selector, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
-                return None
-            raw = source.read(1025)
-        if len(raw) > 1024:
-            return None
-        payload = json.loads(raw)
-    except FileNotFoundError:
-        # Do not silently fall back when an explicit (for example dangling) selector exists.
-        if os.path.lexists(selector):
-            return None
-        provider_id = db.session.scalar(
-            select(OpenBaoInstance.integration_instance_id).where(
-                OpenBaoInstance.ownership == 'internal', OpenBaoInstance.internal_slot == 'bundled',
-            )
-        )
-        if type(provider_id) is not int or provider_id <= 0:
-            return None
-        return _read_configured_deployment(str(provider_id), 'kaori-automation', 'development', native_setup=True)
-    except (OSError, AttributeError, ValueError, RecursionError):
-        return None
-    if not isinstance(payload, dict) or set(payload) != {'provider_id', 'mount'}:
-        return None
-    if type(payload['provider_id']) is not int or not isinstance(payload['mount'], str):
-        return None
-    return _read_configured_deployment(str(payload['provider_id']), payload['mount'], 'development', native_setup=True)
+    return native_setup_deployment(read_configured=_read_configured_deployment)
 
 
 def _download_setup_request(*, draft_only: bool = False) -> ResponseReturnValue:

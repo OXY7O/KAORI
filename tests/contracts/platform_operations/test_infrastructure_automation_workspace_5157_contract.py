@@ -304,6 +304,9 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'data-kaori-automation-lifecycle-posture' in rendered
     assert 'automation-readiness-heading' in rendered
     assert 'automation-readiness-gates-guide' in rendered
+    assert 'automation-committed-evidence-guide-tooltip' in rendered
+    assert 'Reviewed Git source is not SSH or worker admission.' in rendered
+    assert 'A review-only Plan does not authorize execution.' in rendered
     assert 'automation-readiness-evidence-heading' in rendered
     assert 'data-kaori-table-header-actions' in rendered
     assert rendered.count('data-kaori-readiness-group') == 3

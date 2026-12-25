@@ -260,9 +260,9 @@ def test_request_deadline_same_for_pending_and_approved(state, advance, eligible
 def test_fresh_native_setup_selects_only_bundled_openbao_without_file(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from app.secrets_pki import issuer_web
+    from app.secrets_pki import issuer_setup_scope, issuer_web
 
-    monkeypatch.setattr(issuer_web.Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(issuer_setup_scope.Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('APP_ENV', 'development')
     monkeypatch.setenv('KAORI_DEV_VSCODE_NATIVE', '1')
     session = Mock()

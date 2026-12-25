@@ -7,6 +7,7 @@ No caller can use this module to mutate an account or elevate a permission.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,7 @@ from app.models.scope_access import ScopeAccessPolicy
 from app.models.secrets_pki import SecretCredentialIssuerRevision
 from app.models.user import User
 from app.secrets_pki.issuer_authority import DeploymentAuthority, inspect_signed_authority, resolve_deployment_reference
+from app.secrets_pki.issuer_setup_scope import native_setup_deployment
 
 REQUEST = 'secrets_pki.request_credential_issuer'
 APPROVE = 'secrets_pki.approve_credential_issuer'
@@ -215,13 +217,24 @@ def prepare_initial_issuer_access_plan(deployment_ref: str, *, now: datetime | N
     scope = deployment.scope
     source = db.session.get(IntegrationInstance, scope.instance_id, populate_existing=True)
     local = current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=False)
-    if (
-        local is None
-        or local.ownership != 'internal'
-        or local.endpoint != deployment.transit.endpoint
-        or local.cluster_id != deployment.transit.cluster_id
-    ):
-        raise _deny()
+    if local is not None:
+        if (
+            local.ownership != 'internal'
+            or local.endpoint != deployment.transit.endpoint
+            or local.cluster_id != deployment.transit.cluster_id
+        ):
+            raise _deny()
+    else:
+        # A configured but invalid runtime selector is a denial, not a native fallback.
+        # Initial native setup may not have runtime selectors yet: use the exact
+        # independently verified metadata-only selection, never enable provider access.
+        if any(
+            os.getenv(name)
+            for name in ('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', 'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT')
+        ):
+            raise _deny()
+        if native_setup_deployment() != (scope, deployment.transit.endpoint, deployment.transit.cluster_id):
+            raise _deny()
     owner = _read_principal(deployment.source_owner_id)
     checker = _read_principal(deployment.checker_id)
     registry_keys = set(db.session.scalars(select(Permission.key).where(Permission.key.in_(_ISSUER_KEYS))))
