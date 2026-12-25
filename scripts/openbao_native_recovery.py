@@ -826,6 +826,12 @@ def replace_native_certificate_roles(
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+# Pinned OpenBao 2.7.3 recovery endpoint: AES barrier maximum key
+# length plus one Shamir share byte (verified native provider contract).
+_MIN_RECOVERY_SHARE_BYTES = 16
+_MAX_RECOVERY_SHARE_BYTES = 33
+
+
 def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
     """Validate local input before creating an attempt; never echo secrets."""
     shares: list[bytes] = []
@@ -838,8 +844,8 @@ def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
         except (ValueError, binascii.Error):
             raw = b''
         del share
-        if not 16 <= len(raw) <= 128:
-            print('Invalid share format. Enter the original recovery share again.', file=sys.stderr, flush=True)
+        if not _MIN_RECOVERY_SHARE_BYTES <= len(raw) <= _MAX_RECOVERY_SHARE_BYTES:
+            print('Invalid share format or length. Enter the original recovery share again.', file=sys.stderr, flush=True)
             continue
         if raw in shares:
             print('That share was already entered. Use a different original share.', file=sys.stderr, flush=True)
@@ -940,7 +946,10 @@ def prove_quorum(
     require(
         len(shares) == 3
         and len(set(shares)) == 3
-        and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares)
+        and all(
+            isinstance(share, bytes) and _MIN_RECOVERY_SHARE_BYTES <= len(share) <= _MAX_RECOVERY_SHARE_BYTES
+            for share in shares
+        )
     )
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     print('Verifying independent recovery with OpenBao...', flush=True)
