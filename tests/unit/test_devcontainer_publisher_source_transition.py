@@ -299,3 +299,13 @@ def test_return_action_reuses_existing_editor_start_instead_of_flask_or_provider
     assert 'verify_app' in action
     assert 'flask --app' not in action
     assert 'rm -v' not in action and 'down -v' not in action
+
+
+def test_editor_return_build_has_same_client_egress_as_existing_start():
+    import runpy
+
+    host = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+    for action, expected in (('start', 'bridge'), ('publisher-web-return-editor', 'bridge'),
+                             ('publisher-web-resume', 'none'), ('publisher-web-repair-review', 'none')):
+        args = host['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha', action)
+        assert args[args.index('--network') + 1] == expected
