@@ -44,6 +44,12 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert title in html
     assert "k8s-master-01" in html
     assert "Do not upload or paste a private key" in html
+    assert 'data-kaori-ssh-reference-content' in html
+    assert 'NEXT STEP' not in html
+    if reauth:
+        assert 'bg-status-warning-soft' in html
+        assert 'Sign out from the account menu' in html
+        assert 'No credential information' in html
     assert ("name=\"csrf_token\"" in html) is (action is not None)
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
     assert ("Request SSH Import</button>" in html) is (action == "Request SSH Import")
@@ -52,7 +58,7 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
         assert "Browse File</button>" in html
         assert 'type="file" accept=".pub"' in html
         assert 'type="hidden" name="public_key"' in html
-        assert 'data-kaori-ssh-public-file-submit disabled' in html
+        assert 'data-kaori-ssh-public-file-submit disabled' in ' '.join(html.split())
         assert 'name="public_key" type="text"' not in html
     else:
         assert "Browse File</button>" not in html
@@ -68,6 +74,9 @@ def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
     assert 'hx-select="[data-kaori-ssh-reference-content]"' in plans
     assert 'id="automation-ssh-reference-slot"' in modal
     assert "data-kaori-native-dialog" in modal
+    assert 'aria-describedby="automation-ssh-reference-description"' in modal
+    assert 'bg-surface-page' not in modal
+    assert 'bg-surface-card' in modal
     assert content.count('hx-select="[data-kaori-ssh-reference-content]"') == 2
     assert content.count('name="csrf_token"') == 3
 

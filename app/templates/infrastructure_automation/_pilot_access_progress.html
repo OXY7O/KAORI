@@ -28,48 +28,41 @@
             {% endif %}
         </div>
     {% endset %}
-    {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',
-        'Records alone do not authorize execution.',
-        'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
-        result_count=registry.pagination.total_items if registry else pilot_access.rows|length) }}
     {% set host_count = pilot_access.rows|length %}
     {% set local_count = pilot_access.rows|selectattr('local_grant', 'equalto', 'Active Record')|list|length %}
     {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'equalto', 'Draft Recorded')|list|length %}
     {% set trust_count = pilot_access.rows|selectattr('trust', 'equalto', 'Active Record')|list|length %}
-    <div class="px-5 py-3" data-kaori-pilot-access-summary>
-        <p class="text-xs text-content-secondary">
+    {% if not host_count %}
+        {% set next_title = "Register pilot hosts" %}
+        {% set next_description = "Select one control plane and two workers before reviewing access." %}
+    {% elif pilot_access.reference_count < host_count %}
+        {% set next_title = "Link an approved SSH credential" %}
+        {% set next_description = "Each host needs a reference reviewed by its provider owner. Issuer verification does not link a credential." %}
+    {% elif local_count < host_count or remote_count < host_count %}
+        {% set next_title = "Request credential review" %}
+        {% set next_description = "Request missing records or resolve conflicts. Drafts do not grant access." %}
+    {% elif trust_count < host_count %}
+        {% set next_title = "Verify the SSH host keys" %}
+        {% set next_description = "An independent reviewer must verify each host key before preflight." %}
+    {% else %}
+        {% set next_title = "Review preflight requirements" %}
+        {% set next_description = "Check the remaining Readiness Gates." %}
+    {% endif %}
+    {% set summary %}
+        <span data-kaori-pilot-access-summary>
             {{ pilot_access.reference_count }}/{{ host_count }} host references recorded ·
-            Local: {{ local_count }}/{{ host_count }} (Active records only) ·
-            Remote: {{ remote_count }}/{{ host_count }} (Draft records only) ·
-            SSH trust: {{ trust_count }}/{{ host_count }} (Active records only)
-        </p>
-    </div>
-    <div class="border-t border-outline-subtle px-5 py-3"
-         data-kaori-pilot-access-next-step>
-        <p class="text-xs font-semibold uppercase tracking-wide text-content-secondary">Next step</p>
-        {% if not host_count %}
-            <p class="mt-1 text-sm font-medium text-content-primary">Register pilot hosts</p>
-            <p class="mt-1 text-sm text-content-secondary">Select one control plane and two workers before reviewing access.</p>
-        {% elif pilot_access.reference_count < host_count %}
-            <p class="mt-1 text-sm font-medium text-content-primary">Link an approved SSH credential</p>
-            <p class="mt-1 text-sm text-content-secondary">
-                Each host needs a reference to a credential reviewed by its provider owner.
-                Issuer verification does not link a credential. Do not upload or paste a private key here.
-            </p>
-        {% elif local_count < host_count
-            or remote_count < host_count %}
-            <p class="mt-1 text-sm font-medium text-content-primary">Request credential review</p>
-            <p class="mt-1 text-sm text-content-secondary">
-                Request missing records or resolve conflicting ones. Drafts do not grant access.
-            </p>
-        {% elif trust_count < host_count %}
-            <p class="mt-1 text-sm font-medium text-content-primary">Verify the SSH host keys</p>
-            <p class="mt-1 text-sm text-content-secondary">An independent reviewer must verify each host key before preflight.</p>
-        {% else %}
-            <p class="mt-1 text-sm font-medium text-content-primary">Review preflight requirements</p>
-            <p class="mt-1 text-sm text-content-secondary">Check the remaining Readiness Gates.</p>
-        {% endif %}
-    </div>
+            Local: {{ local_count }}/{{ host_count }} · Remote drafts: {{ remote_count }}/{{ host_count }} ·
+            SSH trust: {{ trust_count }}/{{ host_count }}
+        </span>
+    {% endset %}
+    {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence', summary,
+        'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
+        result_count=registry.pagination.total_items if registry else pilot_access.rows|length,
+        guide=info_tip.render('automation-pilot-access-guide', 'Host Access & Trust',
+        'Next step: ' ~ next_title,
+        [next_description, 'Local and SSH trust count active records only. Remote counts draft records only.',
+        'Do not upload or paste a private key here.', 'Records alone do not authorize execution.'],
+        placement='right', variant='guide') ) }}
     {% if registry %}
         <div class="{{ table_ui.inventory_filter_bar_classes() }}">
             {% call registry_ui.filter_form(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading',

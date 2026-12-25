@@ -332,11 +332,14 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert '3/3 host references recorded' in rendered
     assert 'data-kaori-pilot-access-summary' in rendered
     assert rendered.count('3/3 host references recorded') == 1
-    assert 'Local: 0/3 (Active records only)' in rendered
-    assert 'Remote: 0/3 (Draft records only)' in rendered
-    assert 'SSH trust: 0/3 (Active records only)' in rendered
+    assert 'Local: 0/3' in rendered
+    assert 'Remote drafts: 0/3' in rendered
+    assert 'SSH trust: 0/3' in rendered
     assert 'Drafts do not grant access.' in rendered
-    assert 'Active records only' in rendered
+    assert 'Local and SSH trust count active records only.' in rendered
+    assert 'automation-pilot-access-guide-tooltip' in rendered
+    assert 'data-kaori-pilot-access-next-step' not in rendered
+    assert 'Next step: Request credential review' in rendered
     assert 'No Current Record' in rendered
     assert 'No Record' in rendered
     assert (
@@ -941,7 +944,8 @@ def test_host_access_panel_explains_next_blocker():
                 },
             )
             assert expected in html
-            assert 'Draft records only' in html
+            assert 'Remote counts draft records only.' in html
+            assert f'Next step: {expected}' in html
             assert html.count('host references recorded') == 1
             assert 'Execution Not Admitted' in html
             assert 'name="private_key"' not in html
