@@ -1751,3 +1751,49 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert 'owner-fixture' in html and 'checker-fixture' in html
     assert 'Transient Inspection Token' in html
     assert 'development qualification' in html.lower()
+
+
+def test_issuer_possession_statement_has_compact_copyable_evidence():
+    from html import unescape
+    from re import search
+
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **_kwargs: value
+    statement = '{"algorithm":"ed25519","challenge_sha256":"' + 'a' * 64 + '"}'
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection={
+            'admin': True,
+            'owner': True,
+            'checker': False,
+            'revoker': False,
+            'state': 'draft',
+            'revision': 1,
+            'grants': [],
+            'challenge': {
+                'digest': 'a' * 64,
+                'statement': statement,
+                'expires': datetime(2026, 12, 25, 14, 25, tzinfo=UTC),
+            },
+        },
+        deployment_ref='a' * 64,
+        form=SimpleNamespace(csrf_token='csrf-fixture'),
+        fresh=True,
+        secure=True,
+    )
+    assert 'data-kaori-issuer-possession-card' in html
+    assert 'Copy Statement' in html
+    assert '25 Dec 2026 14:25 UTC' in html
+    assert '<textarea' not in html
+    copied = search(r'data-kaori-copy-source[^>]*>(.*?)</code>', html)
+    assert copied and unescape(copied.group(1)) == statement
