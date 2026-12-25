@@ -769,6 +769,160 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
         raise ValueError(denied)
 
 
+def verify_expired_committed_review(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
+    now: datetime, successor: PendingReviewerRequest | None = None,
+) -> int:
+    """Recognize historical committed evidence, never return usable publication authority.
+
+    The independent lifecycle caller must also prove exact custody, absence of
+    attempted-marker files, and safe isolation before archiving any objects.
+    """
+    from datetime import timedelta
+    from uuid import NAMESPACE_OID, uuid5
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
+        verify_editor_publication_grant,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationIntent
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import make_inventory_publication_request
+
+    denied = 'Expired committed inventory review is not qualified for recovery.'
+    intent = previous.intent
+    if (
+        now.tzinfo != UTC or previous.maker_id == previous.checker_id
+        or (intent.connection_id, intent.provider_id, intent.cluster_id, intent.mount)
+        != (scope.connection, scope.provider_id, scope.cluster, 'kaori-automation')
+        or (successor is not None and (
+            successor.intent != intent or successor.maker_id != previous.maker_id
+            or successor.checker_id != previous.checker_id
+            or successor.request_event_id <= previous.request_event_id
+            or successor.request_fingerprint == previous.request_fingerprint
+        ))
+    ):
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT id, actor_user_id, action, metadata_json FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review'
+           AND target_id = %s AND id >= %s ORDER BY id LIMIT 4
+    """, (str(scope.connection), previous.request_event_id))
+    rows = cursor.fetchall()
+    if len(rows) != (3 if successor is not None else 2):
+        raise ValueError(denied)
+    event, maker, action, record = rows[0]
+    review_event, checker, decision, reviewed = rows[1]
+    if (
+        type(record) is not dict or type(reviewed) is not dict
+        or event != previous.request_event_id or maker != previous.maker_id
+        or checker != previous.checker_id or type(review_event) is not int or review_event <= event
+        or action != 'automation.inventory.publication_requested'
+        or decision != 'automation.inventory.publication_reviewed'
+        or record.get('state') != 'pending' or record.get('requester_id') != maker
+        or record.get('assigned_reviewer_id') != checker
+        or record.get('request_fingerprint') != previous.request_fingerprint
+        or record.get('pod_cidr') != intent.pod_cidr or record.get('service_cidr') != intent.service_cidr
+        or record.get('publication_authorized') is not False or record.get('execution_authorized') is not False
+        or re.fullmatch(r'[a-f0-9]{64}', str(record.get('inventory_fingerprint'))) is None
+        or reviewed != {**record, 'state': 'reviewed', 'reviewer_id': checker, 'request_event_id': event,
+                        'reviewed_at': reviewed.get('reviewed_at')}
+    ):
+        raise ValueError(denied)
+    try:
+        requested = datetime.fromisoformat(record['requested_at'])
+        expires = datetime.fromisoformat(record['expires_at'])
+        approved = datetime.fromisoformat(reviewed['reviewed_at'])
+        if not (requested.tzinfo == expires.tzinfo == approved.tzinfo == UTC
+                and requested < approved < expires <= now):
+            raise ValueError()
+        reference = InventoryStoreReference(scope.provider_id, 'openbao', scope.cluster, intent.mount,
+                                            scope.connection, record['inventory_fingerprint'])
+        request = make_inventory_publication_request(reference, requester_id=maker, now=requested)
+        if request.fingerprint != previous.request_fingerprint or request.expires_at != expires:
+            raise ValueError()
+        if successor is not None:
+            next_event, next_actor, next_action, next_record = rows[2]
+            if (next_event != successor.request_event_id or next_event <= review_event or next_actor != maker
+                    or next_action != action or type(next_record) is not dict):
+                raise ValueError()
+            next_requested = datetime.fromisoformat(next_record['requested_at'])
+            next_expiry = datetime.fromisoformat(next_record['expires_at'])
+            next_request = make_inventory_publication_request(reference, requester_id=maker, now=next_requested)
+            if (not expires <= next_requested <= now < next_expiry
+                    or next_request.fingerprint != successor.request_fingerprint
+                    or next_request.expires_at != next_expiry
+                    or next_record != {**record, 'request_fingerprint': successor.request_fingerprint,
+                                       'requested_at': next_requested.isoformat(), 'expires_at': next_expiry.isoformat()}):
+                raise ValueError()
+        if not isinstance(grant, bytes) or not grant or len(grant) > 4096:
+            raise ValueError()
+        payload = json.loads(grant)['payload']
+        issued = datetime.fromisoformat(payload['issued_at'])
+        expired = datetime.fromisoformat(payload['expires_at'])
+        if not (issued.tzinfo == expired.tzinfo == UTC and approved <= issued < expired <= expires
+                and expired <= now and expired - issued <= timedelta(minutes=2)):
+            raise ValueError()
+        operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{review_event}'))
+        historical = PublicationIntent(operation, PublicationDispatch(scope, maker, review_event),
+                                       reference.fingerprint, expires)
+        # The original issue time verifies the signature as historical evidence.
+        # It must never be used for live authority or returned as an intent.
+        if verify_editor_publication_grant(historical, raw=grant, pin=pin, now=issued) != expired:
+            raise ValueError()
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        raise ValueError(denied) from exc
+    cursor.execute("""
+        SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
+          FROM public.users WHERE id = ANY(%s) ORDER BY id
+    """, ([maker, checker],))
+    actors = {row[0]: row[1:] for row in cursor.fetchall()}
+    if (set(actors) != {maker, checker}
+            or any(not row[3] or row[4] is not None for row in actors.values())
+            or actors[checker][1:3] != ('database', True)
+            or list(actors[maker][:3]) != record.get('requester_access')
+            or list(actors[checker][:3]) != record.get('reviewer_access')):
+        raise ValueError(denied)
+    proof_digest = sha256(canonical_statement({
+        'purpose': 'kaori.inventory_review_decision.v1', 'action': 'approve',
+        'connection': scope.connection, 'provider': scope.provider_id, 'provider_key': 'openbao',
+        'cluster': scope.cluster, 'mount': intent.mount, 'request_event': event,
+        'request_fingerprint': previous.request_fingerprint, 'snapshot_fingerprint': reference.fingerprint,
+    })).hexdigest()
+    cursor.execute("""
+        SELECT intent_digest, issued_at, expires_at, consumed_at, cancelled_at
+          FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s
+         ORDER BY issued_at LIMIT 17
+    """, (checker, requested))
+    proofs = cursor.fetchall()
+    if not 1 <= len(proofs) <= 16:
+        raise ValueError(denied)
+    matched = 0
+    for proof in proofs:
+        if not isinstance(proof, (tuple, list)) or len(proof) != 5:
+            raise ValueError(denied)
+        digest, began, ended, consumed, cancelled = proof
+        if (not isinstance(began, datetime) or not isinstance(ended, datetime)
+                or began.tzinfo != UTC or ended.tzinfo != UTC or not requested <= began < ended <= now):
+            raise ValueError(denied)
+        if consumed is None:
+            continue
+        if (digest != proof_digest or cancelled is not None or not isinstance(consumed, datetime)
+                or consumed.tzinfo != UTC or not began <= consumed <= approved or consumed >= ended):
+            raise ValueError(denied)
+        matched += 1
+    if matched != 1:
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+          FROM public.integration_instances WHERE id = %s
+    """, (scope.connection,))
+    if cursor.fetchall() != [(True,)]:
+        raise ValueError(denied)
+    return review_event
+
+
 def archive_expired_generation(enrollment_root: Path, *, event_id: int, reservation: bytes) -> Path:
     """Preserve all original objects behind a durable fail-closed reservation.
 

@@ -959,3 +959,86 @@ def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
     assert (proof_file.stat().st_uid, proof_file.stat().st_gid, proof_file.stat().st_mode & 0o777) == (1000, 1000, 0o600)
     with pytest.raises(ValueError):
         material.stage_canonical_review_session(enrollment, **args)
+
+
+@pytest.mark.parametrize('case', ['valid', 'live', 'wrong_signature', 'wrong_review', 'wrong_snapshot',
+                                  'wrong_actor', 'wrong_proof', 'unconsumed', 'receipt', 'duplicate'])
+def test_expired_committed_review_requires_historical_signature_and_consumed_proof(case):
+    from datetime import UTC, datetime
+    from hashlib import sha256
+    from uuid import NAMESPACE_OID, uuid5
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
+    from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
+        PublicationDispatch,
+        PublicationIntent,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import make_inventory_publication_request
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    now = datetime.now(UTC)
+    scope = INTENT.dispatch.scope
+    intent = LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                       '10.233.64.0/18', '10.233.0.0/18')
+    requested = now - timedelta(minutes=20)
+    reference = InventoryStoreReference(scope.provider_id, 'openbao', scope.cluster, intent.mount, scope.connection, 'd' * 64)
+    request = make_inventory_publication_request(reference, requester_id=10, now=requested)
+    pending = PendingReviewerRequest(intent, 10, 11, 42, request.fingerprint)
+    expiry = requested + timedelta(minutes=15)
+    reviewed = requested + timedelta(minutes=2)
+    record = {'state': 'pending', 'requester_id': 10, 'assigned_reviewer_id': 11,
+              'request_fingerprint': pending.request_fingerprint, 'inventory_fingerprint': 'd' * 64,
+              'pod_cidr': intent.pod_cidr, 'service_cidr': intent.service_cidr,
+              'requester_access': [1, 'database', False], 'reviewer_access': [2, 'database', True],
+              'requested_at': requested.isoformat(), 'expires_at': expiry.isoformat(),
+              'publication_authorized': False, 'execution_authorized': False}
+    review = dict(record, state='reviewed', reviewer_id=11, request_event_id=42, reviewed_at=reviewed.isoformat())
+    if case == 'wrong_snapshot':
+        review['inventory_fingerprint'] = 'e' * 64
+    event = 43
+    operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{event}'))
+    binding = PublicationIntent(operation, PublicationDispatch(scope, 10, event), 'd' * 64, expiry)
+    key = Ed25519PrivateKey.generate()
+    signed_key = Ed25519PrivateKey.generate() if case == 'wrong_signature' else key
+    payload = dict(editor_publication_binding(binding), issued_at=reviewed.isoformat(),
+                   expires_at=(reviewed + timedelta(minutes=2)).isoformat())
+    if case == 'wrong_review':
+        payload['review_event'] = 44
+    raw = canonical_statement({'payload': payload, 'signature': signed_key.sign(canonical_statement(payload)).hex()})
+    pin = key.public_key().public_bytes_raw().hex().encode()
+    digest = sha256(canonical_statement({
+        'purpose': 'kaori.inventory_review_decision.v1', 'action': 'approve',
+        'connection': scope.connection, 'provider': scope.provider_id, 'provider_key': 'openbao',
+        'cluster': scope.cluster, 'mount': intent.mount, 'request_event': 42,
+        'request_fingerprint': pending.request_fingerprint, 'snapshot_fingerprint': 'd' * 64,
+    })).hexdigest()
+
+    class Cursor:
+        def execute(self, query, args):
+            if 'authentication_action_proofs' in query:
+                row = ('e' * 64 if case == 'wrong_proof' else digest, reviewed - timedelta(seconds=10),
+                       reviewed + timedelta(seconds=30), None if case == 'unconsumed' else reviewed, None)
+                self.rows = [row, row] if case == 'duplicate' else [row]
+            elif 'public.users' in query:
+                self.rows = [(10, 1, 'database', False, True, None),
+                             (11, 2, 'database', True, True, None)]
+            elif 'integration_instances' in query:
+                self.rows = [(case != 'receipt',)]
+            else:
+                self.rows = [(42, 10, 'automation.inventory.publication_requested', record),
+                             (43, 12 if case == 'wrong_actor' else 11,
+                              'automation.inventory.publication_reviewed', review)]
+
+        def fetchall(self):
+            return self.rows
+
+    args = dict(scope=scope, previous=pending, grant=raw, pin=pin,
+                now=reviewed + timedelta(minutes=1) if case == 'live' else now)
+    if case == 'valid':
+        assert material.verify_expired_committed_review(Cursor(), **args) == event
+    else:
+        with pytest.raises(ValueError):
+            material.verify_expired_committed_review(Cursor(), **args)
