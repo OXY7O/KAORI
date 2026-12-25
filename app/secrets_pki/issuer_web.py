@@ -504,6 +504,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
             status='warning',
             title='Issuer action denied',
             message='Review independent authority, exact scoped grants and current challenge.',
+            detail='No issuer decision was recorded.',
         )
         return _page(
             deployment_ref=current_authority.scope.deployment_ref,
@@ -523,7 +524,17 @@ def issuer_preparation_response() -> ResponseReturnValue:
         'approve': ('Issuer enrollment approved', 'Issuer revision recorded. Run remains separate.'),
         'revoke': ('Issuer revision revoked', 'The selected issuer revision was revoked.'),
     }[operation]
-    queue_transient_feedback(status='success', title=title, message=message)
+    queue_transient_feedback(
+        status='success',
+        title=title,
+        message=message,
+        detail='Issuer enrollment and Run admission remain separate.',
+        action_url=url_for(
+            'platform_operations.infrastructure_automation.issuer_setup', deployment_ref=authority.scope.deployment_ref
+        ),
+        action_label='Open Issuer Setup',
+        committed_audit=True,
+    )
     response = redirect(
         url_for(
             'platform_operations.infrastructure_automation.issuer_setup', deployment_ref=authority.scope.deployment_ref

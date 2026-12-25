@@ -9,3 +9,9 @@
         <p class="mt-0.5 text-xs leading-5 text-content-secondary">{{ message }}</p>
     </div>
 </div>
+
+{% if load_operational_feedback is defined %}
+    {% with operation_feedback=load_operational_feedback() %}
+        {% include "components/operation_feedback_oob.html" %}
+    {% endwith %}
+{% endif %}
