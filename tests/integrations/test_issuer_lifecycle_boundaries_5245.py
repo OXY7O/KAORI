@@ -565,3 +565,60 @@ def test_issuer_receipt_check_reloads_only_the_configured_deployment(sqlite_app,
         text = response.get_data(as_text=True)
         assert ('Signed deployment receipt verified' in text) is entry['receipt_verified']
         assert ('Waiting for signed deployment receipt' in text) is not entry['receipt_verified']
+
+
+@pytest.mark.parametrize('operation', ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve'))
+@pytest.mark.parametrize('denied', (False, True))
+def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkeypatch, operation, denied):
+    from types import SimpleNamespace
+
+    from flask import current_app
+
+    from app.secrets_pki import issuer_web
+
+    app = current_app
+    app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=False)
+    authority = SimpleNamespace(
+        scope=_SCOPE,
+        source_owner_id=1,
+        checker_id=2,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    policy_id = 'a' * 36
+    projection = {
+        'admin': True,
+        'owner': True,
+        'checker': False,
+        'revoker': False,
+        'grants': [{'id': policy_id, 'revision': 1, 'approve': True}],
+        'state': 'not_recorded',
+        'revision': 0,
+        'challenge': None,
+    }
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(issuer_web, 'resolve_deployment_reference', lambda *args, **kwargs: authority)
+    monkeypatch.setattr(issuer_web, '_current_projection', lambda *args: projection)
+    monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
+    monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(issuer_web, 'url_for', lambda *args, **kwargs: '/review')
+    monkeypatch.setattr(issuer_web, '_page', lambda **values: values)
+    feedback = []
+    monkeypatch.setattr(issuer_web, 'queue_transient_feedback', lambda **kw: feedback.append(kw), raising=False)
+    calls = []
+
+    def writer(**kwargs):
+        calls.append(kwargs)
+        if denied:
+            raise issuer_web.ScopedGrantRejected('fixture denial')
+
+    monkeypatch.setattr(issuer_web, 'request_issuer_grant', writer)
+    monkeypatch.setattr(issuer_web, 'approve_issuer_grant', writer)
+    data = {'deployment_ref': _SCOPE.deployment_ref, 'operation': operation, 'policy_id': policy_id, 'revision': '1'}
+    with app.test_request_context('/issuer-preparation', method='POST', data=data, base_url='https://localhost'):
+        response = issuer_web.issuer_preparation_response()
+        assert (response[1] if denied else response.status_code) == (409 if denied else 302)
+    assert len(calls) == 1
+    assert len(feedback) == 1
+    assert feedback[0]['status'] == ('warning' if denied else 'success')
+    assert 'fixture denial' not in str(feedback)
