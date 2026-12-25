@@ -296,6 +296,22 @@ Ordinary checkpoint validation and the existing execution HOLD are
 unchanged. These are local code/contract results, not permission to run
 maintenance or change the active X300 installation.
 
+### Reconciliation of an existing portable SSH signer assignment
+
+If the original registered role signers are still present but their public
+assignment belongs to a previous native OpenBao cluster, do not commission
+new role keys. A separately authorized operator may use
+`python3 scripts/devcontainer/portable_ssh_commission.py --project <existing-project> --rebind-existing`.
+The old assignment and both role pins must verify against the current
+independently mounted deployment root and the same portable target. Only the
+cluster binding changes; original signer identities, public pins and expiry
+remain unchanged. The old signed manifest is archived by its digest; conflicting
+already-installed public evidence is refused rather than overwritten. The
+existing root signs only the new public assignment. This operation does not
+approve a credential, import a private key, contact SSH hosts, or authorize
+execution. A current maker/checker UI SSH import approval and the normal
+independently signed credential handoff remain mandatory.
+
 ### Critical path from the accepted inventory to host preflight
 
 Do not reset X300 or repeat inventory Publish and Ansible parser merely to
