@@ -151,20 +151,16 @@
                                        hx-select="[data-kaori-ssh-reference-content]"
                                        hx-sync="#automation-ssh-reference-slot:replace"><i data-lucide="link" class="h-3.5 w-3.5" aria-hidden="true"></i>Choose Reference</a>
                                 {% endif %}
-                                {% if host.draft_guard is defined %}
-                                    {% for operation, state, label in [('local', host.local_grant, 'Local Draft'), ('remote', host.remote_grant, 'Remote Draft')] %}
-                                        {% if state == 'No Current Record' %}
-                                            <form method="post"
-                                                  action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}">
-                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                                <input type="hidden" name="operation" value="{{ operation }}">
-                                                <input type="hidden" name="guard" value="{{ host.draft_guard }}">
-                                                <button type="submit"
-                                                        class="{{ table_ui.action_classes() }} whitespace-nowrap"
-                                                        aria-label="Request {{ operation }} credential draft for {{ host.name }} (60 minutes)"><i data-lucide="clipboard-check" class="h-3.5 w-3.5" aria-hidden="true"></i>{{ label }} (60m)</button>
-                                            </form>
-                                        {% endif %}
-                                    {% endfor %}
+                                {% if host.reference == 'Recorded' %}
+                                    <button type="button"
+                                            class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
+                                            data-kaori-dialog-open
+                                            data-kaori-host-credential-manage
+                                            data-dialog-target="automation-host-credential-{{ loop.index }}"
+                                            aria-label="{{ 'Manage credentials for' if host.draft_guard is defined else 'View credential details for' }} {{ host.name }}">
+                                        <i data-lucide="{{ 'settings-2' if host.draft_guard is defined else 'eye' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                        {{ 'Manage' if host.draft_guard is defined else 'View Details' }}
+                                    </button>
                                 {% elif host.link_host_id is not defined %}
                                     <span class="text-xs text-content-muted">No actions</span>
                                 {% endif %}
@@ -193,3 +189,10 @@
 {% if visible_hosts|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
+
+{% for host in visible_hosts %}
+    {% if host.reference == 'Recorded' %}
+        {% set credential_dialog_id = 'automation-host-credential-' ~ loop.index %}
+        {% include "infrastructure_automation/_host_credential_dialog.html" %}
+    {% endif %}
+{% endfor %}

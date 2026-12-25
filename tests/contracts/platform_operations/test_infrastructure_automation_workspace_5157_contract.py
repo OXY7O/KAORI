@@ -1800,3 +1800,37 @@ def test_issuer_possession_statement_has_compact_copyable_evidence():
     assert '<textarea' not in html
     copied = search(r'data-kaori-copy-source[^>]*>(.*?)</code>', html)
     assert copied and unescape(copied.group(1)) == statement
+
+
+def test_host_credential_manage_dialog_keeps_draft_actions_scoped():
+    import re
+
+    app = create_app('testing')
+    with app.test_request_context():
+        rows = [
+            dict(name='pilot-a', role='control_plane', reference='Recorded',
+                 local_grant='No Current Record', remote_grant='Draft Recorded', trust='No Record',
+                 host_id='11111111-1111-4111-8111-111111111111', draft_guard='test-guard'),
+            dict(name='pilot-b', role='worker', reference='Recorded',
+                 local_grant='Draft Recorded', remote_grant='Draft Recorded', trust='No Record'),
+        ]
+        html = render_template(
+            'infrastructure_automation/_pilot_access_progress.html',
+            details=dict(connection=dict(id=2), pilot_access=dict(reference_count=2, rows=rows)),
+        )
+        table = html.split('</table>', 1)[0]
+        triggers = re.findall(r'data-kaori-host-credential-manage\s+data-dialog-target="([^"]+)"', table)
+        assert len(triggers) == 2
+        assert '/credential-draft' not in table
+        dialogs = {target: html.split(f'<dialog id="{target}"', 1)[1].split('</dialog>', 1)[0]
+                   for target in triggers}
+        assert all('data-kaori-host-credential-panel' in dialog for dialog in dialogs.values())
+        first = dialogs[triggers[0]]
+        assert first.count('/credential-draft') == 1
+        assert 'name="operation" value="local"' in first
+        assert 'name="guard" value="test-guard"' in first
+        assert 'name="csrf_token"' in first
+        assert '11111111-1111-4111-8111-111111111111/credential-draft' in first
+        second = dialogs[triggers[1]]
+        assert '<form' not in second
+        assert 'Draft Recorded' in second
