@@ -87,9 +87,15 @@ def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
     assert 'id="automation-ssh-reference-slot"' in modal
     assert "data-kaori-native-dialog" in modal
     assert 'aria-describedby="automation-ssh-reference-description"' in modal
-    assert 'bg-surface-page' not in modal
     assert 'bg-surface-card' in modal
-    assert 'overscroll-contain bg-surface-elevated' in modal
+    assert 'overscroll-contain bg-surface-page p-5 sm:p-6' in modal
+    for state in ('loading', 'access', 'error'):
+        assert f'data-kaori-ssh-reference-state="{state}"' in modal
+    assert 'Access Check Required' in modal and 'Request Could Not Be Completed' in modal
+    assert 'Reopen the picker to check sign-in and access.' in modal
+    controller = (root.parents[1] / 'static/js/native_dialogs.js').read_text()
+    assert 'template.content.cloneNode(true)' in controller
+    assert "status === 401 || status === 403 ? 'access' : 'error'" in controller
     assert 'rounded-xl border border-outline-subtle bg-surface-card p-4' in content
     assert content.count('hx-select="[data-kaori-ssh-reference-content]"') == 2
     assert content.count('name="csrf_token"') == 3

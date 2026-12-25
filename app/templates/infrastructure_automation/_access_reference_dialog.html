@@ -1,4 +1,5 @@
 {% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as operational_callout %}
 <dialog id="automation-ssh-reference-dialog"
         data-kaori-native-dialog
         aria-labelledby="automation-ssh-reference-title"
@@ -26,9 +27,26 @@
             </button>
         </header>
         <div id="automation-ssh-reference-slot"
-             class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-elevated px-5 py-4 sm:px-6">
-            <p class="text-sm text-content-secondary" role="status">Loading SSH reference…</p>
+             class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
+            <div role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4">
+                <p class="text-sm text-content-secondary">Loading SSH reference…</p>
+            </div>
         </div>
+        <template data-kaori-ssh-reference-state="loading">
+            <div role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4">
+                <p class="text-sm text-content-secondary">Loading SSH reference…</p>
+            </div>
+        </template>
+        <template data-kaori-ssh-reference-state="access">
+            <div role="alert" class="rounded-xl border border-outline-subtle bg-surface-card p-4">
+                {{ operational_callout.render('Access Check Required', 'Reopen the picker to check sign-in and access.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+            </div>
+        </template>
+        <template data-kaori-ssh-reference-state="error">
+            <div role="alert" class="rounded-xl border border-outline-subtle bg-surface-card p-4">
+                {{ operational_callout.render('Request Could Not Be Completed', 'Reopen the picker to check the latest status.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+            </div>
+        </template>
         <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
             <p class="text-xs leading-5 text-content-muted">A reference does not authorize SSH access or execution.</p>
             <button type="button"
