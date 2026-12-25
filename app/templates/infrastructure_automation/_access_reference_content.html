@@ -1,4 +1,5 @@
 {% import "components/action_button.html" as action_button %}
+{% import "components/form_field.html" as form_field %}
 {% import "components/operational_callout.html" as operational_callout %}
 <div class="space-y-4" data-kaori-ssh-reference-content>
     {% if host_name %}
@@ -15,7 +16,7 @@
         {% if reauth_required %}
             {{ operational_callout.render('Sign in again to continue', 'Sign out, sign in, then reopen Choose Reference.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
         {% elif choices %}
-            {{ operational_callout.render('Choose an approved SSH reference', 'Select the credential reference and confirm the reviewed public host key fingerprint. Linking does not allow SSH or start preflight.', icon='key-round', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+            {{ operational_callout.render('Choose an approved SSH reference', 'Select a reference and confirm the reviewed host fingerprint.', icon='key-round', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
         {% elif metadata_pending %}
             <div role="status">
                 {{ operational_callout.render('Waiting for Super Admin', 'Review pending in Access Checker.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
@@ -77,35 +78,43 @@
         </p>
     </section>
     {% if choices and not reauth_required %}
-        {% for choice in choices %}
-            <details class="rounded-lg border border-outline-default p-3">
-                <summary class="cursor-pointer text-sm font-medium text-content-primary">
-                    {{ choice.provider }} · {{ choice.mount }} · {{ choice.fingerprint_hint }} · v{{ choice.version }}
-                </summary>
-                <form method="post"
-                      class="mt-3 space-y-2"
-                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.link_access_reference', connection_id=connection_id, host_id=host_id) }}"
-                      {% if ssh_reference_modal %} hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.link_access_reference', connection_id=connection_id, host_id=host_id) }}" hx-target="#automation-ssh-reference-slot" hx-swap="innerHTML" hx-select="[data-kaori-ssh-reference-content]" {% endif %}>
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input type="hidden" name="host_revision" value="{{ host_revision }}">
-                    <input type="hidden" name="scope_ref" value="{{ choice.scope_ref }}">
-                    <input type="hidden"
-                           name="secret_identity_id"
-                           value="{{ choice.secret_identity_id }}">
-                    <input type="hidden" name="secret_version" value="{{ choice.version }}">
-                    <label class="block text-sm text-content-primary"
-                           for="host-key-digest-{{ loop.index }}">Reviewed public SSH host key fingerprint</label>
-                    <input id="host-key-digest-{{ loop.index }}"
-                           name="host_key_digest"
-                           class="block w-full rounded border border-outline-default bg-surface-card px-2 py-1"
-                           type="text"
-                           placeholder="SHA256:… (from the trusted host console)"
-                           maxlength="71"
-                           required>
-                    <p class="text-xs text-content-secondary">Use the reviewed OpenSSH SHA256 fingerprint, not an SSH key.</p>
-                    <button type="submit" class="{{ action_button.classes('secondary') }}">Link Reference</button>
-                </form>
-            </details>
-        {% endfor %}
+        <form method="post"
+              class="space-y-4 border-t border-outline-subtle pt-4"
+              action="{{ url_for('platform_operations.infrastructure_automation_hosts.link_access_reference', connection_id=connection_id, host_id=host_id) }}"
+              {% if ssh_reference_modal %} hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.link_access_reference', connection_id=connection_id, host_id=host_id) }}" hx-target="#automation-ssh-reference-slot" hx-swap="innerHTML" hx-select="[data-kaori-ssh-reference-content]" {% endif %}>
+            {% set initial = choices[0] if choices|length == 1 else none %}
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="host_revision" value="{{ host_revision }}">
+            <input type="hidden" name="scope_ref" value="{{ initial.scope_ref if initial else '' }}">
+            <input type="hidden" name="secret_identity_id" value="{{ initial.secret_identity_id if initial else '' }}">
+            <input type="hidden" name="secret_version" value="{{ initial.version if initial else '' }}">
+            <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                    <label for="ssh-reference-choice" class="text-sm font-medium text-content-primary">Credential Reference</label>
+                    <span class="text-xs text-content-muted">{{ choices|length }} Available</span>
+                </div>
+                <select id="ssh-reference-choice" data-kaori-ssh-reference-choice
+                        class="{{ form_field.select_classes() }}" required aria-describedby="ssh-reference-choice-help">
+                    {% if not initial %}<option value="" selected disabled>Select a credential reference</option>{% endif %}
+                    {% for choice in choices %}
+                        <option value="{{ loop.index }}" data-scope-ref="{{ choice.scope_ref }}"
+                                data-secret-identity-id="{{ choice.secret_identity_id }}" data-secret-version="{{ choice.version }}"
+                                {% if initial %}selected{% endif %}>{{ 'OpenBao' if choice.provider == 'openbao' else choice.provider }} · {{ 'SSH Enrollment' if choice.ssh_enrollment else 'Provider Metadata' }} · Ref {{ choice.fingerprint_hint }} · v{{ choice.version }}</option>
+                    {% endfor %}
+                </select>
+                <p id="ssh-reference-choice-help" class="text-xs text-content-secondary">Select the SSH Enrollment record for this pilot.</p>
+            </div>
+            <div class="space-y-1.5">
+                <label class="block text-sm font-medium text-content-primary" for="host-key-digest">Reviewed SSH Host Fingerprint</label>
+                <input id="host-key-digest" name="host_key_digest" class="{{ form_field.input_classes() }}"
+                       type="text" placeholder="SHA256:… (from the trusted host console)" maxlength="71"
+                       aria-describedby="host-key-digest-help" required>
+                <p id="host-key-digest-help" class="text-xs text-content-secondary">Use the reviewed OpenSSH SHA256 fingerprint, not an SSH key.</p>
+            </div>
+            <div class="flex justify-end">
+                <button type="submit" data-kaori-ssh-reference-submit
+                        class="{{ action_button.classes('primary') }}" {% if not initial %}disabled{% endif %}>Link Reference</button>
+            </div>
+        </form>
     {% endif %}
 </div>

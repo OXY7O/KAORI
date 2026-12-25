@@ -497,17 +497,19 @@ def _approve_scope_grant(
             provider_namespace=policy.provider_namespace,
             mount=policy.mount,
         )
-        if _persisted_window(current.effective_until) <= datetime.now(UTC):
+        approved_at = datetime.now(UTC)
+        if _persisted_window(current.effective_until) <= approved_at:
             raise ScopedGrantRejected('Grant validity has expired.')
         revision = ScopeAccessPolicyRevision()
         revision.policy_id = policy.id
         revision.revision_number = expected_revision + 1
         revision.lifecycle_status = 'active'
-        revision.effective_from = current.effective_from
-        revision.effective_until = current.effective_until
+        # The draft's review window and the approved metadata visibility window are distinct.
+        revision.effective_from = approved_at if kubespray_metadata else current.effective_from
+        revision.effective_until = approved_at + timedelta(minutes=15) if kubespray_metadata else current.effective_until
         revision.requested_by_user_id = current.requested_by_user_id
         revision.approved_by_user_id = approver_user_id
-        revision.approved_at = datetime.now(UTC)
+        revision.approved_at = approved_at
         revision.change_reason = current.change_reason
         db.session.add(revision)
         policy.current_revision = revision.revision_number
