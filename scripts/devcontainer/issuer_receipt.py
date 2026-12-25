@@ -27,7 +27,9 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from app.access.scope_policy import CredentialIssuerScope
 from app.common.credential_version_proof import (
-    ProviderCredentialVersionSelector, canonical_statement, verify_statement,
+    ProviderCredentialVersionSelector,
+    canonical_statement,
+    verify_statement,
 )
 from app.secrets_pki import issuer_authority
 from app.secrets_pki.issuer_authority import _DEPLOYMENT_SCHEMA, _deployment_fields, _utc_time, inspect_signed_authority
@@ -91,7 +93,8 @@ def prepare_approved_deployment_evidence(connection_id: int) -> bytes:
         event = review._latest(connection_id, scope)
         record = (event.metadata_json or {}) if event is not None else {}
         if (
-            event is None or event.action != review._ACTIONS['approved']
+            event is None
+            or event.action != review._ACTIONS['approved']
             or event.actor_user_id != record.get('reviewer_id')
             or review.next_review_status(record, now=now, actors_eligible=review._participants_current(record))
             != 'approved'
@@ -107,7 +110,8 @@ def prepare_approved_deployment_evidence(connection_id: int) -> bytes:
     observed = read_local_deployment_issuer(cluster_id)
     now = datetime.now(UTC)
     if (
-        observed.binding.endpoint != endpoint or observed.binding.cluster_id != cluster_id
+        observed.binding.endpoint != endpoint
+        or observed.binding.cluster_id != cluster_id
         or not timedelta(0) <= now - observed.observed_at <= timedelta(seconds=30)
     ):
         raise ValueError('Issuer observation differs from the approved target.')
@@ -119,19 +123,24 @@ def prepare_approved_deployment_evidence(connection_id: int) -> bytes:
     if latest_id != event_id:
         raise ValueError('Issuer approval changed.')
     expires = min(datetime.fromisoformat(current['expires_at']), now + timedelta(hours=24))
-    raw = canonical_statement({
-        'schema': _DEPLOYMENT_SCHEMA, 'state': 'active', 'scope': asdict(scope),
-        'transit': asdict(observed.binding), 'key_sha256': observed.binding.key_sha256,
-        'source_owner_id': current['requester_id'], 'checker_id': current['reviewer_id'],
-        'issued_at': now.isoformat(), 'expires_at': expires.isoformat(),
-    })
+    raw = canonical_statement(
+        {
+            'schema': _DEPLOYMENT_SCHEMA,
+            'state': 'active',
+            'scope': asdict(scope),
+            'transit': asdict(observed.binding),
+            'key_sha256': observed.binding.key_sha256,
+            'source_owner_id': current['requester_id'],
+            'checker_id': current['reviewer_id'],
+            'issued_at': now.isoformat(),
+            'expires_at': expires.isoformat(),
+        }
+    )
     _prepare(raw, now)
     return raw
 
 
-def sign_deployment_evidence(
-    data: bytes, signing_key: Path, expected_pin: str, *, now: datetime
-) -> bytes:
+def sign_deployment_evidence(data: bytes, signing_key: Path, expected_pin: str, *, now: datetime) -> bytes:
     """Deployment-admin publisher only. Refuse a key that differs from already staged trust."""
     if not 0 < len(data) <= _LIMIT or re.fullmatch(r'[a-f0-9]{64}', expected_pin) is None:
         raise ValueError('Invalid publisher input.')
@@ -143,8 +152,10 @@ def sign_deployment_evidence(
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(source.fileno())
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
             or not 0 < info.st_size <= 4096
         ):
             raise ValueError('Signing custody is not protected.')
@@ -156,11 +167,19 @@ def sign_deployment_evidence(
         raise ValueError('Deployment signing key is not Ed25519.')
     public_key = key.public_key()
     public_bytes = public_key.public_bytes_raw()
-    if not hmac.compare_digest(public_bytes.hex(), expected_pin) or sha256(public_bytes).hexdigest() == payload['key_sha256']:
+    if (
+        not hmac.compare_digest(public_bytes.hex(), expected_pin)
+        or sha256(public_bytes).hexdigest() == payload['key_sha256']
+    ):
         raise ValueError('Deployment signer does not match independent trust.')
     signature = key.sign(statement)
     if not verify_statement(
-        statement, issued_at=issued, expires_at=expires, signature=signature, verification_key=public_key, now=now,
+        statement,
+        issued_at=issued,
+        expires_at=expires,
+        signature=signature,
+        verification_key=public_key,
+        now=now,
     ):
         raise ValueError('Signed deployment evidence could not be verified.')
     return canonical_statement({'payload': payload, 'signature': signature.hex()})
@@ -171,8 +190,10 @@ def _read_public_install_file(directory_fd: int, name: str, limit: int) -> bytes
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(source.fileno())
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or info.st_mode & 0o022 or not 0 < info.st_size <= limit
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022
+            or not 0 < info.st_size <= limit
         ):
             raise ValueError('Deployment authority file is not qualified.')
         data = source.read(limit + 1)
@@ -191,7 +212,10 @@ def _write_once_public_receipt(
     if previous is None:
         staging = '.issuer-receipt-' + secrets.token_hex(16)
         fd = os.open(
-            staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory_fd,
+            staging,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o400,
+            dir_fd=directory_fd,
         )
         try:
             with os.fdopen(fd, 'wb') as dest:
@@ -210,8 +234,80 @@ def _write_once_public_receipt(
     return _read_public_install_file(directory_fd, name, _LIMIT)
 
 
+def _renew_expired_deployment_receipt(
+    directory_fd: int,
+    name: str,
+    previous: bytes,
+    signed: bytes,
+    payload: dict[str, object],
+    pin: bytes,
+    now: datetime,
+    verify_context: Callable[[], None],
+) -> bytes:
+    """Replace only authentic, expired evidence for the same unchanged authority.
+
+    The caller holds the installer directory lock. The historical receipt is
+    durable before the atomic current-file replacement; the runtime still
+    reads only the existing exact deployment filename.
+    """
+    try:
+        historical = json.loads(previous)
+        old_issued = _utc_time(historical['payload']['issued_at'])
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ValueError('Existing issuer receipt is not qualified.') from exc
+    if old_issued is None or old_issued > now:
+        raise ValueError('Existing issuer receipt is not qualified.')
+    old = inspect_signed_authority(previous, pin, schema=_DEPLOYMENT_SCHEMA, now=old_issued)
+    new_issued = _utc_time(payload.get('issued_at'))
+    if old is None or new_issued is None or old[2] > now or new_issued < old[2]:
+        raise ValueError('Only an authentic expired issuer receipt may be renewed.')
+    # This is renewal, not rotation: exactly the same deployment, Transit key,
+    # owner and independent checker. The existing producer requires a new
+    # current independent approval before it generates the signed statement.
+    old_identity = {key: value for key, value in old[0].items() if key not in ('issued_at', 'expires_at')}
+    new_identity = {key: value for key, value in payload.items() if key not in ('issued_at', 'expires_at')}
+    if canonical_statement(old_identity) != canonical_statement(new_identity):
+        raise ValueError('Issuer authority changed; preserve existing evidence.')
+
+    def verify_previous() -> None:
+        verify_context()
+        if _read_public_install_file(directory_fd, name, _LIMIT) != previous:
+            raise ValueError('Existing issuer receipt changed during renewal.')
+
+    archive = f'.expired-{name}-{sha256(previous).hexdigest()}'
+    if _write_once_public_receipt(directory_fd, archive, previous, verify_previous) != previous:
+        raise ValueError('Historical issuer receipt differs; preserve existing evidence.')
+    os.fsync(directory_fd)
+    staging = '.issuer-receipt-' + secrets.token_hex(16)
+    fd = os.open(
+        staging,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o400,
+        dir_fd=directory_fd,
+    )
+    try:
+        with os.fdopen(fd, 'wb') as dest:
+            dest.write(signed)
+            dest.flush()
+            os.fchmod(dest.fileno(), 0o444)
+            os.fsync(dest.fileno())
+        verify_previous()
+        if _read_public_install_file(directory_fd, archive, _LIMIT) != previous:
+            raise ValueError('Historical issuer receipt changed during renewal.')
+        os.replace(staging, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.fsync(directory_fd)
+    finally:
+        try:
+            os.unlink(staging, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+    return _read_public_install_file(directory_fd, name, _LIMIT)
+
+
 def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory: Path, *, now: datetime) -> str:
-    """Installer-only write to the separate authority volume; never call from web or worker."""
+    """Installer-only first publication or exact expired-receipt renewal."""
+    import fcntl
+
     payload, _, _ = _prepare(approved, now)
     if canonical_statement(payload) != approved:
         raise ValueError('Installation requires the exact approved statement.')
@@ -224,17 +320,36 @@ def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory
         info = os.fstat(directory_fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             raise ValueError('Deployment authority directory is not qualified.')
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
         pin = _read_public_install_file(directory_fd, 'root.pub', 66)
         verified = inspect_signed_authority(signed, pin, schema=_DEPLOYMENT_SCHEMA, now=now)
         if verified is None or signed.strip() != signed or canonical_statement(verified[0]) != approved:
             raise ValueError('Signed deployment evidence does not match current approved bytes.')
+
         def verify_context() -> None:
             if _read_public_install_file(directory_fd, 'root.pub', 66) != pin:
                 raise ValueError('Issuer pin changed before receipt installation.')
 
-        actual = _write_once_public_receipt(directory_fd, name, signed, verify_context)
+        try:
+            previous = _read_public_install_file(directory_fd, name, _LIMIT)
+        except FileNotFoundError:
+            previous = None
+        if previous is None or previous == signed:
+            actual = _write_once_public_receipt(directory_fd, name, signed, verify_context)
+        else:
+            actual = _renew_expired_deployment_receipt(
+                directory_fd,
+                name,
+                previous,
+                signed,
+                payload,
+                pin,
+                now,
+                verify_context,
+            )
         if (
-            actual != signed or _read_public_install_file(directory_fd, 'root.pub', 66) != pin
+            actual != signed
+            or _read_public_install_file(directory_fd, 'root.pub', 66) != pin
             or inspect_signed_authority(actual, pin, schema=_DEPLOYMENT_SCHEMA, now=now) != verified
         ):
             raise ValueError('Installed issuer receipt differs; preserve existing evidence.')
@@ -263,9 +378,14 @@ def install_openbao_credential_evidence(
 
     def finalize() -> tuple[str, bytes] | None:
         return finalize_openbao_credential_evidence(
-            selector, deployment=deployment, verification_key=verification_key,
-            payload=payload, independent_signature=independent_signature,
-            issued_at=issued_at, expires_at=expires_at, now=now,
+            selector,
+            deployment=deployment,
+            verification_key=verification_key,
+            payload=payload,
+            independent_signature=independent_signature,
+            issued_at=issued_at,
+            expires_at=expires_at,
+            now=now,
         )
 
     artifact = finalize()
@@ -287,8 +407,12 @@ def install_openbao_credential_evidence(
                 current_pin != pin
                 or not hmac.compare_digest(sha256(deployed.strip()).hexdigest(), deployment.evidence_ref)
                 or inspect_signed_authority(
-                    signed, pin, schema='kaori.secrets.typed_credential_evidence.v1', now=now,
-                ) is None
+                    signed,
+                    pin,
+                    schema='kaori.secrets.typed_credential_evidence.v1',
+                    now=now,
+                )
+                is None
                 or finalize() != artifact
             ):
                 raise ValueError('Issuer authority changed during credential evidence installation.')
@@ -306,8 +430,12 @@ def install_openbao_credential_evidence(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('payload', type=Path, nargs='?', help='Completed unsigned deployment payload JSON')
-    parser.add_argument('--prepare-approved', type=int, metavar='CONNECTION',
-                        help='Read a current approval and verified metadata inside the installer checkpoint job')
+    parser.add_argument(
+        '--prepare-approved',
+        type=int,
+        metavar='CONNECTION',
+        help='Read a current approval and verified metadata inside the installer checkpoint job',
+    )
     parser.add_argument('--root-pin', type=Path, help='Independently approved root.pub (public hex only)')
     parser.add_argument('--signing-key', type=Path, help='Protected host-side deployment custody; never an app mount')
     parser.add_argument('--install-signed', type=Path, help='Signed envelope to stage on the installer authority mount')
@@ -351,7 +479,10 @@ def main() -> int:
             if os.geteuid() != 0:
                 raise ValueError('The isolated deployment installer must own the authority files.')
             evidence_id = install_signed_deployment_evidence(
-                _bounded(options.install_signed, _LIMIT), data, Path('/run/kaori/issuer-authority'), now=now,
+                _bounded(options.install_signed, _LIMIT),
+                data,
+                Path('/run/kaori/issuer-authority'),
+                now=now,
             )
             result = f'ISSUER_RECEIPT_INSTALLED={evidence_id}'.encode('ascii')
         elif options.signing_key is not None and options.root_pin is not None:
