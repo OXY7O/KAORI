@@ -125,9 +125,11 @@ def test_provider_inventory_evidence_is_permission_scoped_and_non_executable():
         "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None"
         in workspace
     )
-    assert 'data-kaori-inventory-store-evidence' in template
-    assert '{% if not details.can_inventory %}' in template
-    assert 'Historical Source Aligned' in template
+    receipt_template = (ROOT / 'app/templates/infrastructure_automation/_inventory_receipt_evidence.html').read_text()
+    assert 'infrastructure_automation/_inventory_receipt_evidence.html' in template
+    assert 'data-kaori-inventory-store-evidence' in receipt_template
+    assert '{% if not details.can_inventory %}' in receipt_template
+    assert 'Historical Source Aligned' in receipt_template
     assert 'Run Kubespray' not in template
     assert "'execution_authorized': False" not in projection or 'execution_authorized: bool = False' in projection
     for prohibited in ('requests.get(', 'ansible_runner.run', 'subprocess.run(', 'secret_id.data'):
@@ -860,7 +862,10 @@ def test_issuer_review_explains_stale_checker_session_before_submission():
     app = create_app('testing')
     template = 'infrastructure_automation/_issuer_setup_review.html'
     pending = {
-        'state': 'pending', 'can_approve': True, 'deployment_ref': 'a' * 64, 'revision': 2,
+        'state': 'pending',
+        'can_approve': True,
+        'deployment_ref': 'a' * 64,
+        'revision': 2,
     }
     with app.test_request_context():
         stale = render_template(template, setup={**pending, 'recent_sign_in_required': True}, connection_id=2)
@@ -1286,7 +1291,14 @@ def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ('receipt_state', 'parser_verified', 'publish_review_id', 'parser_fingerprint', 'expected_badge', 'expected_action'),
+    (
+        'receipt_state',
+        'parser_verified',
+        'publish_review_id',
+        'parser_fingerprint',
+        'expected_badge',
+        'expected_action',
+    ),
     [
         ('not_recorded', False, 15, None, 'Ready to publish', 'Publish Inventory'),
         ('parser_unchecked', False, None, 'a' * 64, 'Pending', 'Verify Ansible Inventory'),
@@ -1355,8 +1367,11 @@ def test_immutable_canonical_review_route_requires_bound_session_and_explicit_de
     token = 'b' * 64
     actor = SimpleNamespace(id=11, auth_source='database', is_super_admin=True, auth_session_version=7)
     intent = LocalInventoryStoreIntent(3, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
-    observation = (InventoryDecisionProofBinding(11, 7, 'a' * 64),
-                   datetime.now(UTC) + timedelta(minutes=5), InventoryReviewSnapshot('e' * 64, 1, 2))
+    observation = (
+        InventoryDecisionProofBinding(11, 7, 'a' * 64),
+        datetime.now(UTC) + timedelta(minutes=5),
+        InventoryReviewSnapshot('e' * 64, 1, 2),
+    )
     observer, deliver = Mock(return_value=observation), Mock()
     authority = CanonicalInventoryReviewAuthority(intent, 11, 19, token, observer, deliver, Mock())
     application.extensions[CANONICAL_REVIEW_AUTHORITY] = authority
@@ -1373,8 +1388,9 @@ def test_immutable_canonical_review_route_requires_bound_session_and_explicit_de
     approval = {**fields, 'action': 'approve', 'proof': 'q' * 43}
 
     def request_data(data, *, generation=7, origin='https://localhost:5443'):
-        with application.test_request_context(method='POST', data=data, base_url='https://localhost:5443',
-                                              headers={'Origin': origin}):
+        with application.test_request_context(
+            method='POST', data=data, base_url='https://localhost:5443', headers={'Origin': origin}
+        ):
             session.update(_user_id=f'11:{generation}', _fresh=True, auth_source='database')
             return invoke(3)
 
@@ -1405,5 +1421,53 @@ def test_immutable_canonical_review_route_requires_bound_session_and_explicit_de
         assert 'name="proof"' in after and 'name="proof"' not in before
     result = request_data(approval)
     assert result['canonical_outcome'] == 'Review approved. Inventory has not been published.'
-    deliver.assert_called_once_with(checker_id=11, session_generation=7, request_event_id=19,
-                                    expected_request=token, proof_handle='q' * 43)
+    deliver.assert_called_once_with(
+        checker_id=11, session_generation=7, request_event_id=19, expected_request=token, proof_handle='q' * 43
+    )
+
+
+@pytest.mark.parametrize(
+    'allowed,state,fingerprint,expected_details',
+    [
+        (True, 'historical_aligned', 'a' * 64, True),
+        (True, 'parser_unchecked', 'b' * 64, True),
+        (True, 'not_recorded', None, False),
+        (False, 'historical_aligned', 'a' * 64, False),
+    ],
+)
+def test_inventory_receipt_details_keep_summary_compact_and_permission_scoped(
+    allowed, state, fingerprint, expected_details
+):
+    app = create_app('testing')
+    details = dict(
+        can_inventory=allowed,
+        connection=SimpleNamespace(id=11, name='Fixture'),
+        inventory_store=dict(
+            state=state,
+            fingerprint=fingerprint,
+            provider_label='OpenBao',
+            parser_verified=state == 'historical_aligned',
+            observed_at='2026-12-25T09:35:00Z',
+            description='Historical fixture description',
+        ),
+    )
+    with app.test_request_context():
+        html = render_template('infrastructure_automation/_inventory_receipt_evidence.html', details=details)
+    assert ('View Details' in html) is expected_details
+    assert ('<dialog' in html) is expected_details
+    if expected_details:
+        summary, modal = html.split('<dialog', 1)
+        assert 'Historical fixture description' not in summary
+        assert '2026-12-25T09:35:00Z' not in summary
+        assert fingerprint not in summary
+        assert 'data-dialog-target="automation-inventory-receipt-11"' in summary
+        assert 'id="automation-inventory-receipt-11"' in modal
+        assert 'Historical fixture description' in modal
+        assert fingerprint[:12] in modal
+        assert '2026-12-25T09:35:00Z' in modal
+        assert 'Historical evidence does not establish SSH trust or execution authority.' in modal
+        assert 'data-kaori-dialog-close' in modal
+    else:
+        assert 'Historical fixture description' not in html
+        assert '2026-12-25T09:35:00Z' not in html
+        assert 'OpenBao' not in html
