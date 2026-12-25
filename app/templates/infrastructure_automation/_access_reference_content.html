@@ -13,12 +13,12 @@
     {% endif %}
     <section aria-labelledby="ssh-next-action" class="space-y-3">
         {% if reauth_required %}
-            {{ operational_callout.render('Sign in again to continue', 'Sign out from the account menu, sign in again, then reopen Choose Reference from Plans. No credential information is shown until your sign-in is recent.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+            {{ operational_callout.render('Sign in again to continue', 'Sign out, sign in, then reopen Choose Reference.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
         {% elif choices %}
             {{ operational_callout.render('Choose an approved SSH reference', 'Select the credential reference and confirm the reviewed public host key fingerprint. Linking does not allow SSH or start preflight.', icon='key-round', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
         {% elif metadata_pending %}
             <div role="status">
-                {{ operational_callout.render('Waiting for Super Admin', 'Your request is in Work Inbox. Reopen Choose Reference after approval.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+                {{ operational_callout.render('Waiting for Super Admin', 'Review pending in Access Checker.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
             </div>
         {% elif metadata_ready %}
             {{ operational_callout.render('Request visibility for this credential', 'A Super Admin must approve visibility of the OpenBao reference. This review does not grant access to the key or allow SSH.', icon='shield-check', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}

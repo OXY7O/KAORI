@@ -49,12 +49,15 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert "Do not upload or paste a private key" in html
     assert 'data-kaori-ssh-reference-content' in html
     assert 'NEXT STEP' not in html
+    if pending:
+        assert "Review pending in Access Checker." in html
+        assert "Your request is in Work Inbox." not in html
     if import_status == "expired":
         assert "Request a new review when the broker is ready." in html
     if reauth:
         assert 'bg-status-warning-soft' in html
-        assert 'Sign out from the account menu' in html
-        assert 'No credential information' in html
+        assert 'Sign out, sign in, then reopen Choose Reference.' in html
+        assert 'No credential information is shown until' not in html
     assert ("name=\"csrf_token\"" in html) is (action is not None)
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
     assert ("Request SSH Import</button>" in html) is (action == "Request SSH Import")
