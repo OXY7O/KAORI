@@ -23,6 +23,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
+from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
 from app.secrets_pki.issuer_authority import (
@@ -73,6 +74,16 @@ def local_issuer_workflow_available() -> bool:
     )
 
 
+def _grant_display_state(state, starts, expires, now) -> tuple[str, bool]:
+    """Presentation only: unexpired active/draft records block repeat requests."""
+    blocks = state in ('draft', 'active') and expires > now
+    if state in ('active', 'draft') and expires <= now:
+        return 'expired', False
+    if state == 'active' and starts > now:
+        return 'scheduled', True
+    return state, blocks
+
+
 def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]:
     """Bounded canonical metadata; independent receipt and local source already checked."""
     scope = authority.scope
@@ -106,21 +117,36 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
     if len(records) > 32:
         abort(409)
     now = datetime.now(UTC)
-    rows = [
-        {
-            'id': policy.id,
-            'principal': policy.principal_user_id,
-            'permission': {_REQUEST: 'Owner', _APPROVE: 'Checker', _REVOKE: 'Revoker'}[policy.permission_key],
-            'state': rev.lifecycle_status,
-            'revision': rev.revision_number,
-            'expires': rev.effective_until,
-            'approve': admin
-            and rev.lifecycle_status == 'draft'
-            and rev.effective_until > now
-            and actor_id not in (policy.principal_user_id, rev.requested_by_user_id),
-        }
-        for policy, rev in records
-    ]
+    principals = {policy.principal_user_id for policy, _ in records}
+    labels = (
+        dict(db.session.execute(select(User.id, User.username).where(User.id.in_(principals))).all())
+        if principals
+        else {}
+    )
+    rows = []
+    for policy, rev in records:
+        display_state, blocks_request = _grant_display_state(
+            rev.lifecycle_status, rev.effective_from, rev.effective_until, now
+        )
+        designated = authority.source_owner_id if policy.permission_key == _REQUEST else authority.checker_id
+        rows.append(
+            {
+                'id': policy.id,
+                'principal': policy.principal_user_id,
+                'principal_label': labels.get(policy.principal_user_id) or 'Account unavailable',
+                'permission': {_REQUEST: 'Owner', _APPROVE: 'Checker', _REVOKE: 'Revoker'}[policy.permission_key],
+                'state': rev.lifecycle_status,
+                'display_state': display_state,
+                'blocks_request': blocks_request and policy.principal_user_id == designated,
+                'revision': rev.revision_number,
+                'expires': rev.effective_until,
+                'expires_label': rev.effective_until.astimezone(UTC).strftime('%d %b %Y %H:%M UTC'),
+                'approve': admin
+                and rev.lifecycle_status == 'draft'
+                and rev.effective_until > now
+                and actor_id not in (policy.principal_user_id, rev.requested_by_user_id),
+            }
+        )
     latest = db.session.scalar(
         select(SecretCredentialIssuerRevision)
         .where(

@@ -884,9 +884,15 @@ def test_pending_issuer_review_keeps_expiry_in_status_column():
     app = create_app('testing')
     template = 'infrastructure_automation/_issuer_setup_review.html'
     with app.test_request_context():
-        html = render_template(template, setup={'state': 'pending', 'expires_at': '2026-12-26T12:30:00Z'}, connection_id=2)
+        html = render_template(
+            template, setup={'state': 'pending', 'expires_at': '2026-12-26T12:30:00Z'}, connection_id=2
+        )
     assert 'data-kaori-issuer-review-meta' in html
-    assert html.index('data-kaori-issuer-review-meta') < html.index('data-kaori-issuer-review-status') < html.index('data-kaori-issuer-review-expiry')
+    assert (
+        html.index('data-kaori-issuer-review-meta')
+        < html.index('data-kaori-issuer-review-status')
+        < html.index('data-kaori-issuer-review-expiry')
+    )
     assert '<time' in html and '2026-12-26 12:30' in html
     assert 'Request sent to the Super Admin Inbox.' in html
     assert 'data-kaori-issuer-review-form' not in html
@@ -1591,7 +1597,7 @@ def test_lifecycle_review_sections_share_readiness_card_layout_and_contextual_ac
     assert "tone='warning', variant='semantic'" in source
     assert 'Access Checker' in pilot and 'Runtime Preparation' in pilot
     assert 'data-kaori-host-access-reference-action' in pilot
-    assert "table_ui.action_classes()" in pilot
+    assert 'table_ui.action_classes()' in pilot
 
 
 def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
@@ -1619,7 +1625,7 @@ def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
 def test_issuer_custody_guide_is_permanent_and_has_readable_file_rows():
     source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
     start = source.index('data-kaori-issuer-custody-guide')
-    opening_tag = source[source.rfind('<', 0, start):start]
+    opening_tag = source[source.rfind('<', 0, start) : start]
     assert opening_tag.startswith('<section')
     assert 'aria-labelledby="issuer-custody-heading"' in source
     assert 'data-kaori-issuer-custody-file' in source
@@ -1678,3 +1684,70 @@ def test_pilot_access_registry_uses_canonical_filter_page_and_manage_column():
     assert 'access_q' in source
     assert '>Manage</th>' in source
     assert 'data-kaori-dialog-open' in source
+
+
+def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_requests():
+    from types import SimpleNamespace
+
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **_kwargs: value
+    grants = [
+        {
+            'id': 'x',
+            'principal': 1,
+            'principal_label': 'owner-fixture',
+            'permission': 'Owner',
+            'state': 'active',
+            'display_state': 'active',
+            'blocks_request': True,
+            'revision': 2,
+            'expires_label': '26 Dec 2026 10:14 UTC',
+            'approve': False,
+        },
+        {
+            'id': 'y',
+            'principal': 2,
+            'principal_label': 'checker-fixture',
+            'permission': 'Checker',
+            'state': 'draft',
+            'display_state': 'draft',
+            'blocks_request': True,
+            'revision': 1,
+            'expires_label': '26 Dec 2026 10:14 UTC',
+            'approve': True,
+        },
+    ]
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection={
+            'admin': True,
+            'owner': True,
+            'checker': False,
+            'revoker': False,
+            'state': 'not_recorded',
+            'revision': 0,
+            'grants': grants,
+            'challenge': None,
+        },
+        deployment_ref='a' * 64,
+        form=SimpleNamespace(csrf_token='csrf-fixture'),
+        fresh=True,
+        secure=True,
+    )
+    assert 'Request Owner Grant' not in html
+    assert 'Request Checker Grant' not in html
+    assert 'Request Revoker Grant' in html
+    assert html.count('Approve Scoped Grant') == 1
+    assert 'owner-fixture' in html and 'checker-fixture' in html
+    assert 'Transient Inspection Token' in html
+    assert 'development qualification' in html.lower()
