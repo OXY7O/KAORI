@@ -126,8 +126,8 @@ def test_installer_decision_stage_writes_only_after_verified_stable_workspace(tm
     root = Path(__file__).resolve().parents[2]
     source = (root / 'scripts/devcontainer/lifecycle.sh').read_text()
     branch = source.split('\n  inventory-publisher-workspace-stage-decision)', 1)[1].split(
-        '\n  inventory-publisher-workspace-switch)', 1
-    )[0].rsplit(';;', 1)[0]
+        '\n    ;;', 1
+    )[0]
     installed = 'b' * 40
     cluster = 'a1aaae88-0a9c-49d8-95a3-a38b48f46762'
     recovery = tmp_path / 'native-local-recovery-verified'
@@ -151,6 +151,7 @@ require_installed() { :; }
 require_clean() { :; }
 require_checkpoint_publisher_inactive() { :; }
 verify_native_ready() { :; }
+publisher_workspace_review_prerequisites() { [[ "$1" = "$fixture_original" && "$2" = verify ]]; }
 stat() {
   if [[ "$2" = %u:%a:%h ]]; then
     printf '1000:%s\\n' "$(command stat -c %a:%h "$3")"

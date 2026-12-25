@@ -1863,3 +1863,64 @@ def test_expired_committed_socket_only_accepts_exact_stale_socket(tmp_path, case
     else:
         with pytest.raises(ValueError):
             observe_expired_publisher_socket(path, uid=uid)
+
+
+@pytest.mark.parametrize('case', ['completed', 'live_grant', 'wrong_history', 'interrupted', 'ambiguous'])
+def test_finalize_completed_canonical_publication_preserves_readback_and_attempt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    verified = tmp_path / 'local-pending-publication-activation.verified'
+    grant = {'review_event': 17, 'fingerprint': 'a' * 64,
+             'operation': '8f91b9a7-80fc-4cfe-b034-b0884fe8acbb',
+             'expires': int(transport.time.time()) + (600 if case == 'live_grant' else -600)}
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps({**receipt, 'grant': grant}).encode()
+    verified.write_bytes(raw)
+    verified.chmod(0o600)
+    if case == 'ambiguous':
+        (tmp_path / 'local-pending-publication-activation.pending').touch()
+    evidence = {'native-inventory-publisher': {'id': '1' * 64, 'exit': 0}}
+    removed = []
+
+    def remove(observed):
+        removed.append(observed)
+        return True
+
+    args = dict(state=tmp_path, receipt=receipt, qualify=lambda: evidence,
+                completed_history=lambda observed: 12 if observed == grant and case != 'wrong_history' else None,
+                restore=lambda: case != 'interrupted', remove=remove)
+    if case in ('completed', 'live_grant'):
+        assert transport.recover_expired_canonical_review(**args) == 0
+        archive = tmp_path / 'completed-publication-receipts-12'
+        assert (archive / verified.name).read_bytes() == raw
+        assert json.loads((archive / 'cleanup.verified').read_text())['activation_sha256'] == transport.hashlib.sha256(raw).hexdigest()
+        assert not verified.exists() and removed == [evidence]
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert verified.read_bytes() == raw and not removed
+
+
+@pytest.mark.parametrize('case', ['complete', 'missing', 'wrong', 'foreign', 'symlink'])
+def test_completed_publisher_custody_retains_exact_attempt_marker(tmp_path, case):
+    import os
+
+    from scripts.devcontainer.inventory_editor_material import observe_completed_publisher_socket
+
+    operation = '8f91b9a7-80fc-4cfe-b034-b0884fe8acbb'
+    tmp_path.chmod(0o750)
+    marker = tmp_path / (operation + '.attempted')
+    if case == 'symlink':
+        marker.symlink_to(tmp_path / 'other')
+    elif case != 'missing':
+        marker.write_bytes(b'other\n' if case == 'wrong' else b'attempted\n')
+        marker.chmod(0o600)
+    if case == 'foreign':
+        (tmp_path / 'foreign.attempted').touch()
+    if case == 'complete':
+        assert observe_completed_publisher_socket(tmp_path, uid=os.getuid(), operation=operation) is None
+        assert marker.read_bytes() == b'attempted\n'
+    else:
+        with pytest.raises(ValueError):
+            observe_completed_publisher_socket(tmp_path, uid=os.getuid(), operation=operation)

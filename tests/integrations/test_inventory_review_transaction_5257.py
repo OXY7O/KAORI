@@ -1501,3 +1501,135 @@ def test_recovery_keeps_proof_evidence_in_disposable_postgresql(review_store, ca
             assert cursor.fetchall() == [(issued, expiry, consumed)]
         finally:
             transaction.rollback()
+
+
+@pytest.mark.parametrize('case', ['complete', 'missing_parser', 'duplicate_write', 'wrong_snapshot'])
+def test_completed_publication_retirement_real_postgres(case):
+    """Exercise exact historical proof + JSONB audit queries on a separate disposable DB."""
+    import hashlib
+    from contextlib import closing
+    from uuid import NAMESPACE_OID, uuid5
+
+    import psycopg2
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from psycopg2 import sql
+    from psycopg2.extras import Json
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
+        PublicationDispatch,
+        PublicationIntent,
+        PublisherScope,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import make_inventory_publication_request
+    from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
+    from scripts.devcontainer.inventory_editor_material import verify_completed_committed_publication
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if (os.environ.get('APP_ENV') != 'testing' or os.environ.get('TEST_DATABASE_URL') != _DSN
+            or os.environ.get('DATABASE_URL') != _DSN):
+        pytest.skip('requires the dedicated loopback PostgreSQL test fixture, never the KAORI runtime DB')
+    name = f'qa_terminal_5257_{uuid4().hex}'
+    from sqlalchemy.engine import make_url
+
+    target = make_url(_DSN).set(database=name).render_as_string(hide_password=False)
+    with closing(psycopg2.connect(_DSN, connect_timeout=5)) as admin:
+        admin.autocommit = True
+        with admin.cursor() as cursor:
+            cursor.execute('SELECT current_database()')
+            assert cursor.fetchone() == ('kaori_test',)
+            cursor.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+        try:
+            with closing(psycopg2.connect(target, connect_timeout=5)) as owner:
+                with owner, owner.cursor() as cursor:
+                    cursor.execute('SELECT current_database()')
+                    assert cursor.fetchone() == (name,)
+                    cursor.execute("""
+                        CREATE TABLE public.audit_events (id bigint, actor_user_id bigint, action text,
+                            target_type text, target_id text, metadata_json jsonb);
+                        CREATE TABLE public.users (id integer, role_id integer, auth_source text,
+                            is_super_admin boolean, is_active boolean, deleted_at timestamptz);
+                        CREATE TABLE public.authentication_action_proofs (user_id bigint, purpose text,
+                            intent_digest text, issued_at timestamptz, expires_at timestamptz,
+                            consumed_at timestamptz, cancelled_at timestamptz);
+                        CREATE TABLE public.integration_instances (id bigint, metadata_json jsonb);
+                        CREATE TABLE public.notifications (event_type text, status text, created_at timestamptz,
+                            metadata_json jsonb)
+                    """)
+                    scope = PublisherScope(_INTENT.cluster_id, _INTENT.connection_id, _INTENT.provider_id, 1000, 1201)
+                    now = datetime.now(UTC)
+                    requested = now - timedelta(minutes=3)
+                    approved = requested + timedelta(minutes=1)
+                    request = make_inventory_publication_request(_REF, requester_id=2, now=requested)
+                    pending = PendingReviewerRequest(_INTENT, 2, 1, 41, request.fingerprint)
+                    record = {'state': 'pending', 'requester_id': 2, 'assigned_reviewer_id': 1,
+                              'request_fingerprint': request.fingerprint, 'inventory_fingerprint': _REF.fingerprint,
+                              'pod_cidr': _INTENT.pod_cidr, 'service_cidr': _INTENT.service_cidr,
+                              'requester_access': [2, 'database', False], 'reviewer_access': [1, 'database', True],
+                              'requested_at': requested.isoformat(), 'expires_at': request.expires_at.isoformat(),
+                              'publication_authorized': False, 'execution_authorized': False}
+                    review = dict(record, state='reviewed', reviewer_id=1, request_event_id=41,
+                                  reviewed_at=approved.isoformat())
+                    for event, maker, action, metadata in (
+                        (41, 2, 'automation.inventory.publication_requested', record),
+                        (42, 1, 'automation.inventory.publication_reviewed', review),
+                    ):
+                        cursor.execute('INSERT INTO public.audit_events VALUES (%s,%s,%s,%s,%s,%s)',
+                                       (event, maker, action, 'automation_inventory_publication_review',
+                                        str(scope.connection), Json(metadata)))
+                    cursor.execute("INSERT INTO public.users VALUES (1,1,'database',true,true,NULL),"
+                                   "(2,2,'database',false,true,NULL)")
+                    proof = hashlib.sha256(canonical_statement({
+                        'purpose': 'kaori.inventory_review_decision.v1', 'action': 'approve',
+                        'connection': scope.connection, 'provider': scope.provider_id, 'provider_key': 'openbao',
+                        'cluster': scope.cluster, 'mount': _INTENT.mount, 'request_event': 41,
+                        'request_fingerprint': request.fingerprint, 'snapshot_fingerprint': _REF.fingerprint,
+                    })).hexdigest()
+                    cursor.execute('INSERT INTO public.authentication_action_proofs VALUES (%s,%s,%s,%s,%s,%s,NULL)',
+                                   (1, 'inventory_review_decision', proof, approved - timedelta(seconds=5),
+                                    approved + timedelta(seconds=30), approved))
+                    operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:42'))
+                    binding = PublicationIntent(operation, PublicationDispatch(scope, 2, 42),
+                                                _REF.fingerprint, request.expires_at)
+                    expires = approved + timedelta(minutes=2)
+                    key = Ed25519PrivateKey.generate()
+                    payload = dict(editor_publication_binding(binding), issued_at=approved.isoformat(),
+                                   expires_at=expires.isoformat())
+                    grant = canonical_statement({'payload': payload,
+                        'signature': key.sign(canonical_statement(payload)).hex()})
+                    observed = approved + timedelta(seconds=1)
+                    receipt = {'schema_version': 1, 'version': 1, 'provider_id': scope.provider_id,
+                               'provider_key': 'openbao', 'cluster_id': scope.cluster, 'mount': _INTENT.mount,
+                               'fingerprint': 'b' * 64 if case == 'wrong_snapshot' else _REF.fingerprint,
+                               'pod_cidr': _INTENT.pod_cidr, 'service_cidr': _INTENT.service_cidr,
+                               'source_repository': 'owner/operations', 'source_sha': 'a' * 40,
+                               'host_registry_fingerprint': 'c' * 64,
+                               'provider_origin_sha256': hashlib.sha256(b'https://secret-store:8200').hexdigest(),
+                               'observed_at': observed.isoformat(), 'execution_authorized': False,
+                               'ansible_inventory_parser': 'verified', 'ansible_core_version': ANSIBLE_CORE_VERSION}
+                    cursor.execute('INSERT INTO public.integration_instances VALUES (%s,%s)',
+                                   (scope.connection, Json({'local_inventory_store_receipt': receipt})))
+                    common = {'integration_instance_id': scope.connection, 'fingerprint': _REF.fingerprint}
+                    for _ in range(2 if case == 'duplicate_write' else 1):
+                        cursor.execute('INSERT INTO public.notifications VALUES (%s,%s,%s,%s)',
+                                       ('automation_local_inventory_store_observed', 'success', observed,
+                                        Json(dict(common, provider_id=scope.provider_id, version=1,
+                                                  publish_requested=True))))
+                    if case != 'missing_parser':
+                        cursor.execute('INSERT INTO public.notifications VALUES (%s,%s,%s,%s)',
+                                       ('automation_local_inventory_parser_verified', 'success',
+                                        observed + timedelta(seconds=1),
+                                        Json(dict(common, execution_authorized=False))))
+                owner.set_session(readonly=True)
+                with owner, owner.cursor() as cursor:
+                    args = dict(scope=scope, previous=pending, grant=grant,
+                                pin=key.public_key().public_bytes_raw().hex().encode(), now=now)
+                    if case == 'complete':
+                        assert verify_completed_committed_publication(cursor, **args) == 42
+                    else:
+                        with pytest.raises(ValueError):
+                            verify_completed_committed_publication(cursor, **args)
+        finally:
+            with admin.cursor() as cursor:
+                cursor.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(name)))

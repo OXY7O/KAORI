@@ -354,20 +354,31 @@ publisher_switch_decision_path() {
   fi
 }
 
-# Preserve the predecessor and content-addressed new decision before writing
-# the exclusive pending marker. Existing conflicting records fail closed.
-publisher_successor_archive() {
-  local digest="$1" decision="$2" verified="$state/publisher-web-switch.verified" path temporary
-  [[ "$digest" =~ ^[a-f0-9]{64}$ && "$(sha256sum <"$decision")" = "$digest  -" ]] || return 1
+# Archive signed decisions by content before any subsequent approval can
+# replace the staging filename. Historical packets are evidence, never a
+# substitute for the fresh action-bound decision verified by the installer.
+pin_publisher_workspace_decision() {
+  local decision="$1" digest="$2" path temporary
+  [[ "$digest" =~ ^[a-f0-9]{64}$ && -f "$decision" && ! -L "$decision" &&
+     "$(stat -c %u:%a:%h "$decision")" = 1000:444:1 &&
+     -s "$decision" && "$(stat -c %s "$decision")" -le 4096 &&
+     "$(sha256sum <"$decision")" = "$digest  -" ]] || return 1
   path="$state/publisher-workspace-switch-decision.$digest.json"
   if [[ ! -e "$path" && ! -L "$path" ]]; then
-    temporary=$(mktemp "$state/.publisher-successor-decision.XXXXXXXX") || return 1
+    temporary=$(mktemp "$state/.publisher-pinned-decision.XXXXXXXX") || return 1
     cp -- "$decision" "$temporary" && chmod 0444 "$temporary" &&
       ln -T -- "$temporary" "$path" || { rm -f -- "$temporary"; return 1; }
     rm -f -- "$temporary"
   fi
   [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:444:1 &&
-     "$(sha256sum <"$path")" = "$digest  -" ]] || return 1
+     "$(sha256sum <"$path")" = "$digest  -" ]] && sync -f "$state"
+}
+
+# Preserve the predecessor and content-addressed new decision before writing
+# the exclusive pending marker. Existing conflicting records fail closed.
+publisher_successor_archive() {
+  local digest="$1" decision="$2" verified="$state/publisher-web-switch.verified" path temporary
+  pin_publisher_workspace_decision "$decision" "$digest" || return 1
   path="$state/publisher-web-switch.pre-$digest.verified"
   if [[ ! -e "$path" && ! -L "$path" ]]; then
     temporary=$(mktemp "$state/.publisher-successor-receipt.XXXXXXXX") || return 1
@@ -424,15 +435,77 @@ else:
   [[ "$observed" = "$before" ]]
 }
 
+# Returned editor identity is not enrollment authority. Recover only the
+# content-addressed, protected signed predecessor and its original TLS pin.
+# Newly completed returns persist the exact editor binding; the existing
+# pre-journal release has exactly one archived receipt and no other candidate.
+publisher_returned_predecessor() {
+  local observed="$1" mode="${2:-verify}" workspace editor_image archive digest recorded
+  local pointer="$state/publisher-editor-return.verified" returned_source returned_candidate extra
+  local candidate fingerprint publisher_workspace_approval return_editor_image decision
+  local -a archives
+  [[ "$mode" = verify || "$mode" = pin ]] || return 1
+  [[ ! -e "$state/publisher-editor-return.pending" && ! -L "$state/publisher-editor-return.pending" &&
+     ! -e "$state/publisher-web-switch.pending" && ! -L "$state/publisher-web-switch.pending" &&
+     ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]] || return 1
+  portable_editor_source_compatible "$installed_sha" "$source_sha" || return 1
+  require_editor_return_inactive
+  read -r workspace editor_image _ <<< "$observed"
+  [[ "$editor_image" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$(docker_local image inspect --format '{{.Id}}' "$project-workspace:latest")" = "$editor_image" ]] || return 1
+  return_editor_image="$editor_image"
+  if [[ -e "$pointer" || -L "$pointer" ]]; then
+    [[ -f "$pointer" && ! -L "$pointer" && "$(stat -c %u:%a:%h "$pointer")" = 1000:600:1 &&
+       "$(stat -c %s "$pointer")" -le 512 ]] || return 1
+    read -r digest returned_source returned_candidate return_editor_image extra < "$pointer" || return 1
+    [[ "$digest" =~ ^[a-f0-9]{64}$ && "$returned_source" =~ ^[a-f0-9]{40}$ &&
+       "$returned_candidate" =~ ^sha256:[a-f0-9]{64}$ && "$return_editor_image" = "$editor_image" &&
+       -z "$extra" ]] && git -C "$root" merge-base --is-ancestor "$returned_source" "$source_sha" || return 1
+    archive="$state/publisher-web-switch.returned-$digest.verified"
+  else
+    archives=("$state"/publisher-web-switch.returned-*.verified)
+    [[ "${#archives[@]}" = 1 ]] || return 1
+    archive="${archives[0]}"
+    digest="${archive##*/publisher-web-switch.returned-}"
+    digest="${digest%.verified}"
+  fi
+  [[ "$digest" =~ ^[a-f0-9]{64}$ && -f "$archive" && ! -L "$archive" &&
+     "$(stat -c %u:%a:%h "$archive")" = 1000:600:1 && "$(stat -c %s "$archive")" -le 512 &&
+     "$(sha256sum <"$archive")" = "$digest  -" ]] || return 1
+  read -r _ recorded _ < "$archive" || return 1
+  [[ "$recorded" =~ ^[a-f0-9]{40}$ ]] &&
+    git -C "$root" merge-base --is-ancestor "$recorded" "$source_sha" || return 1
+  read_publisher_workspace_receipt "$archive" "$recorded" || return 1
+  [[ "$publisher_workspace_approval" =~ ^signed-v1:[a-f0-9]{64}$ && "$candidate" != "$editor_image" &&
+     "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || return 1
+  if [[ -n "${returned_candidate:-}" ]]; then
+    [[ "$returned_candidate" = "$candidate" ]] &&
+      git -C "$root" merge-base --is-ancestor "$recorded" "$returned_source" || return 1
+  fi
+  docker_local publisher-workspace-image-check "$candidate" "$recorded" &&
+    verify_returned_editor_identity && [[ "$(publisher_workspace_identity)" = "$observed" ]] || return 1
+  if [[ "$mode" = pin ]]; then
+    digest="${publisher_workspace_approval#signed-v1:}"
+    decision="$state/publisher-workspace-switch-decision.$digest.json"
+    [[ -e "$decision" || -L "$decision" ]] || decision="$state/publisher-workspace-switch-decision.json"
+    pin_publisher_workspace_decision "$decision" "$digest" || return 1
+  fi
+  printf '%s\n' "$fingerprint"
+}
+
 # Qualify all source/target-specific review prerequisites before opening the
 # expiring decision window. The switch repeats verification, not staging.
 publisher_workspace_review_prerequisites() {
-  local observed="$1" mode="$2" workspace original_image enrollment_image='-' previous fingerprint marker cert_path
+  local observed="$1" mode="$2" workspace original_image enrollment_image='-' previous fingerprint marker cert_path returned_fingerprint=''
   read -r workspace original_image _ <<< "$observed"
   cert_path=/home/vscode/.config/kaori/dev-tls/localhost.crt
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     publisher_successor_original "$observed" "$candidate" || abort 'signed predecessor workspace differs'
     cert_path=/run/kaori/local-review/localhost.crt
+  elif [[ -e "$state/publisher-editor-return.verified" || -L "$state/publisher-editor-return.verified" ]] ||
+       compgen -G "$state/publisher-web-switch.returned-*.verified" >/dev/null; then
+    returned_fingerprint=$(publisher_returned_predecessor "$observed") ||
+      abort 'returned editor signed predecessor unavailable'
   fi
   publisher_original_workspace_intact "$observed" || abort 'original HTTPS workspace unavailable'
   for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
@@ -441,18 +514,27 @@ publisher_workspace_review_prerequisites() {
       [[ ! -e "$state/local-inventory-enrollment.pending" && ! -L "$state/local-inventory-enrollment.pending" ]] ||
         abort 'preserve existing publisher enrollment state'
       enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
-      [[ "$enrollment_image" = "$original_image" || "$cert_path" = /run/kaori/local-review/localhost.crt ]] || abort 'existing enrollment image differs'
+      [[ "$enrollment_image" = "$original_image" || "$cert_path" = /run/kaori/local-review/localhost.crt ||
+         -n "$returned_fingerprint" ]] || abort 'existing enrollment image differs'
       break
     fi
   done
-  previous=$(docker_local exec -u 1000 "$workspace" openssl x509 -in \
-    "$cert_path" -noout -fingerprint -sha256) ||
-    abort 'existing HTTPS certificate unavailable'
-  [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
-    abort 'cannot identify existing HTTPS certificate'
-  fingerprint="${previous#*=}"
-  fingerprint="${fingerprint//:/}"
-  fingerprint="${fingerprint,,}"
+  if [[ -n "$returned_fingerprint" ]]; then
+    # The editor's local HTTPS was checked independently above. Reuse the
+    # immutable protected TLS bundle and require a new signed workspace decision.
+    fingerprint="$returned_fingerprint"
+    mode=verify
+    [[ "$enrollment_image" != '-' ]] || abort 'returned editor requires original enrollment'
+  else
+    previous=$(docker_local exec -u 1000 "$workspace" openssl x509 -in \
+      "$cert_path" -noout -fingerprint -sha256) ||
+      abort 'existing HTTPS certificate unavailable'
+    [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
+      abort 'cannot identify existing HTTPS certificate'
+    fingerprint="${previous#*=}"
+    fingerprint="${fingerprint//:/}"
+    fingerprint="${fingerprint,,}"
+  fi
   docker_local publisher-web-review-material "$candidate" "$enrollment_image" "$installed_sha" \
     "$source_sha" "$cluster_id" "$workspace" "$fingerprint" "$mode" >&2 ||
     abort 'protected HTTPS and OpenBao scope could not be verified'
@@ -729,7 +811,7 @@ require_editor_return_inactive() {
   done
 }
 
-verify_returned_editor_workspace() {
+verify_returned_editor_identity() {
   local selected workspace editor_image mount_info
   selected=$(publisher_workspace_identity) || return 1
   read -r workspace editor_image _ <<< "$selected"
@@ -737,12 +819,19 @@ verify_returned_editor_workspace() {
      "$(docker_local inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}}' "$workspace")" = 'false false' ]] || return 1
   mount_info=$(docker_local inspect --format '{{range .Mounts}}{{println .Destination .Type .RW}}{{end}}' "$workspace") || return 1
   grep -Fxq '/workspace/kaori bind true' <<< "$mount_info" &&
-    ! grep -Eq '^/run/kaori/(inventory-publication|inventory-authentication|editor-inventory)' <<< "$mount_info" &&
+    ! grep -Eq '^/run/kaori/(inventory-publication|inventory-authentication|editor-inventory|local-review)' <<< "$mount_info" &&
     [[ "$("${compose[@]}" exec -T -u vscode workspace git -C /workspace/kaori rev-parse HEAD)" = "$source_sha" ]] &&
     "${compose[@]}" exec -T -u vscode workspace python -B -c '
-import os, socket
+import os
 assert os.getenv("KAORI_DEV_VSCODE_NATIVE") == "1"
 assert os.getenv("KAORI_LOCAL_REVIEW_IMMUTABLE") != "1"
+' >/dev/null
+}
+
+verify_returned_editor_workspace() {
+  verify_returned_editor_identity &&
+    "${compose[@]}" exec -T -u vscode workspace python -B -c '
+import socket
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 5443))
 ' >/dev/null
@@ -1543,6 +1632,14 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
       publisher_successor_original "$original" "$candidate" || abort 'signed predecessor workspace differs'
     fi
+    publisher_workspace_review_prerequisites "$original" verify >/dev/null
+    if [[ ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]] &&
+       { [[ -e "$state/publisher-editor-return.verified" || -L "$state/publisher-editor-return.verified" ]] ||
+         compgen -G "$state/publisher-web-switch.returned-*.verified" >/dev/null; }; then
+      # Protect the legacy archived decision before replacing the staging file.
+      publisher_returned_predecessor "$original" pin >/dev/null ||
+        abort 'returned predecessor decision could not be preserved'
+    fi
     decision=$(publisher_switch_decision_path)
     previous_decision=''
     if [[ -e "$decision" || -L "$decision" ]]; then
@@ -1612,6 +1709,10 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
         abort 'workspace or source changed'
       read_verified_publisher_runtime_source || abort 'signed predecessor changed'
       digest=$(sha256sum < "$verified"); digest="${digest%% *}"
+      decision_digest="${publisher_workspace_approval#signed-v1:}"
+      decision="$state/publisher-workspace-switch-decision.$decision_digest.json"
+      [[ -e "$decision" || -L "$decision" ]] || decision="$state/publisher-workspace-switch-decision.json"
+      pin_publisher_workspace_decision "$decision" "$decision_digest" || abort 'signed return decision could not be preserved'
       (umask 077; set -o noclobber; printf '%s %s %s %s\n' "$digest" "$source_sha" "$candidate" "$return_editor_image" > "$pending") ||
         abort 'cannot record editor return'
       sync -f "$state"
@@ -1646,7 +1747,12 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       verify_app
     fi
     require_editor_return_inactive
-    rm -- "$pending"
+    returned="$state/publisher-editor-return.verified"
+    if [[ -e "$returned" || -L "$returned" ]]; then
+      [[ -f "$returned" && ! -L "$returned" && "$(stat -c %u:%a:%h "$returned")" = 1000:600:1 ]] ||
+        abort 'existing editor return record is not protected'
+    fi
+    mv -T -- "$pending" "$returned"
     sync -f "$state"
     printf '%s\n' 'EDITOR_WORKSPACE_RETURNED=PASS; open normal VS Code DevContainer; no publication or Apply authorized.'
     ;;
@@ -1698,6 +1804,8 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     fi
     confirm 'Switch only the local web workspace to the admitted image; preserve existing volumes'
     publisher_original_workspace_intact "$before" || abort 'original workspace changed or HTTPS is unavailable'
+    [[ "$(publisher_workspace_review_prerequisites "$before" verify)" = "$fingerprint" ]] ||
+      abort 'protected review material changed during confirmation'
     pending="$state/publisher-web-switch.pending"
     [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || abort 'cannot bind publisher HTTPS certificate'
     authority=''
@@ -1705,6 +1813,8 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       fresh_decision_digest=$(verify_staged_publisher_workspace_decision "$decision" "$before") ||
         abort 'workspace authorization changed or expired during confirmation'
       [[ "$fresh_decision_digest" = "$decision_digest" ]] || abort 'workspace decision changed during confirmation'
+      pin_publisher_workspace_decision "$decision" "$decision_digest" ||
+        abort 'signed decision could not be preserved'
       authority=" signed-v1:$decision_digest"
       if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
         publisher_successor_original "$before" "$candidate" &&
@@ -1915,13 +2025,15 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
       docker_local publisher-workspace-image-check "$tool_image" "$source_sha" || abort 'exact recovery tooling required'
       verify_native_ready >&2
       verify_peer_inactive
-      require_checkpoint_publisher_inactive
+      # The canonical recovery adapter must independently prove a completed
+      # publication + parser before stopping the one exact running writer.
+      # Expired or ambiguous history still requires stopped services.
       verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'same signed predecessor must be healthy'
       enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
       docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
         "$recorded" "$cluster_id" || abort 'existing completed enrollment not qualified'
       observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
-      confirm 'Recover only the expired canonical review with exact descendant tooling; preserve proof and same signed workspace; no Publish or Apply'
+      confirm 'Reconcile only expired or completed canonical inventory with exact descendant tooling; retain signed workspace, readback and attempt evidence; no Publish or Apply'
       [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
         abort 'workspace or source changed during confirmation'
       require_clean
