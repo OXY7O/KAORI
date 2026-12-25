@@ -201,6 +201,12 @@ read_verified_publisher_runtime_source() {
           .devcontainer/initialize-native.sh|scripts/devcontainer/publisher-tooling-transition.tsv)
             [[ "$action" = inventory-publisher-workspace-return-editor ]] || return 1
             ;;
+          scripts/devcontainer/inventory_editor_material.py)
+            # Retire only the signed predecessor after separately qualified
+            # terminal recovery; never admit drift for enrollment or review.
+            [[ "$action" = inventory-publisher-workspace-return-editor ]] &&
+              portable_editor_source_compatible "$installed_sha" "$source_sha" || return 1
+            ;;
           .devcontainer/compose.fresh-native.yml)
             # Admit only the one local review flag, not generic Compose changes.
             git -C "$root" show "$recorded:$path" |
