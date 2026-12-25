@@ -2023,16 +2023,22 @@ def recover_expired_canonical_review(
     restore: Callable[[], bool], remove: Callable[[dict], bool],
     qualify_first_pre_sidecar: Callable[[], bool] | None = None,
     committed_history: Callable[[dict], int | None] | None = None,
+    completed_history: Callable[[dict], int | None] | None = None,
 ) -> int:
-    """Recover an expired signed attempt only after independent history readback."""
+    """Archive one qualified attempt after independent terminal history readback."""
+    require(sum(callback is not None for callback in (history, committed_history, completed_history)) == 1,
+            'exactly one recovery history verifier required')
+    completed = completed_history is not None
+    if completed:
+        committed_history = completed_history
     committed = committed_history is not None
-    require(committed != (history is not None), 'exactly one recovery history verifier required')
     pending = state / ('local-pending-publication-activation.verified' if committed else
                        'local-pending-publication-activation.pending')
     opposite = ('local-pending-publication-activation.pending' if committed else
                 'local-pending-publication-activation.verified')
     journal = state / 'failed-launch-cleanup.pending'
-    denied = 'Unqualified expired canonical review; preserve target'
+    denied = ('Unqualified completed canonical publication; preserve target' if completed else
+              'Unqualified expired canonical review; preserve target')
     require(not any(os.path.lexists(state / name) for name in (
         journal.name, opposite, 'local-pending-publication-dispatch.verified',
     )), denied)
@@ -2046,7 +2052,8 @@ def recover_expired_canonical_review(
     grant = stored.get('grant') if isinstance(stored, dict) else None
     if committed:
         require(type(grant) is dict and set(grant) == {'review_event', 'fingerprint', 'operation', 'expires'}
-                and type(grant['expires']) is int and 0 < grant['expires'] <= int(time.time())
+                and type(grant['expires']) is int and 0 < grant['expires']
+                and (completed or grant['expires'] <= int(time.time()))
                 and type(grant['review_event']) is int and grant['review_event'] > 0
                 and isinstance(grant['fingerprint'], str)
                 and re.fullmatch(r'[a-f0-9]{64}', grant['fingerprint']) is not None
@@ -2065,7 +2072,7 @@ def recover_expired_canonical_review(
         assert history is not None
         event = history()
     require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
-    archive = state / f'failed-launch-receipts-{event}'
+    archive = state / (f'completed-publication-receipts-{event}' if completed else f'failed-launch-receipts-{event}')
     first_pre_sidecar = not evidence and not os.path.lexists(archive)
     if first_pre_sidecar:
         # A review web workspace can fail and be restored before a single
@@ -2112,7 +2119,8 @@ def recover_expired_canonical_review(
             stream.flush()
             os.fsync(stream.fileno())
 
-    write(journal, json.dumps({'schema': 'kaori.inventory.canonical_failed_launch.v1',
+    write(journal, json.dumps({'schema': ('kaori.inventory.canonical_completed_publication.v1' if completed else
+                                         'kaori.inventory.canonical_failed_launch.v1'),
                               'request_event': event, 'activation_sha256': hashlib.sha256(raw).hexdigest(),
                               'containers': evidence}, sort_keys=True).encode('ascii'))
     sync(state)
@@ -2131,7 +2139,8 @@ def recover_expired_canonical_review(
     journal.rename(archive / 'cleanup.verified')
     sync(archive)
     sync(state)
-    print('CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; original review preserved; no publication authorized.' if committed
+    print('CANONICAL_COMPLETED_PUBLICATION_RECONCILED=PASS; committed evidence and attempt retained.' if completed else
+          'CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; original review preserved; no publication authorized.' if committed
           else 'CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; no decision or publication authorized.', flush=True)
     return 0
 
@@ -2298,7 +2307,7 @@ def combine_canonical_pending_activation(
         'publication_authorized': False, 'execution_authorized': False,
     }
     if recovering:
-        def qualify_expired_children() -> dict:
+        def qualify_expired_children(*, allow_running_writer: bool = False) -> dict:
             found = {}
             existing = {service: ids(service) for service in services}
             if not any(existing.values()):
@@ -2310,16 +2319,23 @@ def combine_canonical_pending_activation(
                 require(len(values) == 1, 'ambiguous canonical failed sidecar')
                 row = inspect(values[0])
                 status = row['State']
+                running_writer = (
+                    allow_running_writer and committed_recovery and index == 0
+                    and status['Status'] == 'running' and status['Running'] is True
+                )
+                stopped = (
+                    status['Status'] == 'exited' and status['Running'] is False
+                    and status['ExitCode'] in (((0, 255), (0,), (0,))[index] if committed_recovery
+                                               else ((0,), (2,), (2,))[index])
+                    and status['StartedAt'] < status['FinishedAt']
+                )
                 require(qualified_pending_service_projection(
                     row, project=project, image=canonical_image, expected=plan['compose']['services'][service],
                 ) and row['Config']['Labels']['com.docker.compose.project'] == project
                     and row['Config']['Labels']['com.docker.compose.service'] == service
-                    and row['RestartCount'] == 0 and status['Status'] == 'exited'
-                    and status['ExitCode'] in (((0, 255), (0,), (0,))[index] if committed_recovery
-                                               else ((0,), (2,), (2,))[index])
-                    and status['StartedAt'] < status['FinishedAt']
-                    and all(status[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')),
-                    'canonical failed sidecar identity or exit changed')
+                    and row['RestartCount'] == 0 and (stopped or running_writer)
+                    and all(status[key] is False for key in ('Paused', 'Restarting', 'OOMKilled')),
+                    'canonical terminal sidecar identity or exit changed')
                 found[service] = {'id': row['Id'], 'image': row['Image'], 'exit': status['ExitCode'],
                                   'started': status['StartedAt'], 'finished': status['FinishedAt']}
             return found
@@ -2327,8 +2343,9 @@ def combine_canonical_pending_activation(
         socket_evidence: tuple[int, int] | None = None
         socket_observed = False
 
-        def expired_history(grant_summary: dict | None = None) -> int:
+        def expired_history(grant_summary: dict | None = None, *, completed: bool = False) -> int:
             nonlocal socket_evidence, socket_observed
+            require(not completed or grant_summary is not None, 'exact committed grant required')
             # Reuse the existing installer custody in a read-only DB session,
             # with the protected target mounted read-only and no daemon socket.
             probe = '''import json, sys
@@ -2349,6 +2366,8 @@ pending=PendingReviewerRequest(LocalInventoryStoreIntent(scope.connection,scope.
     'kaori-automation',config['pod_cidr'],config['service_cidr']),config['maker_id'],config['checker_id'],
     config['request_event_id'],config['request_fingerprint'])
 summary=json.loads(sys.argv[3])
+completed=sys.argv[4]=='completed'
+assert not completed or summary is not None
 assert not any(list(path.iterdir()) for path in (old/'decision-channel',old/'grant-channel',
     old/'canonical-authority/decision-channel'))
 socket_identity=None
@@ -2358,8 +2377,12 @@ pin_name='editor-publish-reviewer.pub'
 if summary is None:
     assert not list((root/'socket').iterdir()) and names=={pin_name}
 else:
-    from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket, verify_expired_committed_review
-    socket_identity=observe_expired_publisher_socket(root/'socket',uid=scope.writer_uid)
+    from scripts.devcontainer.inventory_editor_material import (
+        observe_expired_publisher_socket, observe_completed_publisher_socket,
+        verify_expired_committed_review, verify_completed_committed_publication,
+    )
+    socket_identity=(observe_completed_publisher_socket(root/'socket',uid=scope.writer_uid,operation=summary['operation'])
+        if completed else observe_expired_publisher_socket(root/'socket',uid=scope.writer_uid))
     grant_name='editor-publish-'+summary['operation']+'.json'
     assert names=={pin_name,grant_name}
     pin=_read_generation_material(authority/pin_name,uid=0,gid=0,mode=0o444)
@@ -2379,15 +2402,15 @@ with closing(psycopg2.connect(host='db',port=5432,dbname='kaori',user='postgres'
         if summary is None:
             verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
         else:
-            assert verify_expired_committed_review(cursor,scope=scope,previous=pending,grant=grant,pin=pin,
-                now=datetime.now(UTC))==summary['review_event']
+            verify=verify_completed_committed_publication if completed else verify_expired_committed_review
+            assert verify(cursor,scope=scope,previous=pending,grant=grant,pin=pin,now=datetime.now(UTC))==summary['review_event']
 print(json.dumps({'request_event':pending.request_event_id,'socket':socket_identity}))'''
             value = docker('run', '--rm', '--pull', 'never', '--network', f'{project}_default', '--read-only',
                            '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
                            '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
                            '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
                            '--entrypoint', 'python', recovery_image, '-B', '-c', probe, digest, json.dumps(scope),
-                           json.dumps(grant_summary)).strip()
+                           json.dumps(grant_summary), 'completed' if completed else 'expired').strip()
             result = json.loads(value)
             identity = result['socket']
             require(type(result['request_event']) is int and (identity is None or
@@ -2398,6 +2421,60 @@ print(json.dumps({'request_event':pending.request_event_id,'socket':socket_ident
             socket_evidence = observed_socket
             socket_observed = True
             return result['request_event']
+
+        completed_grant: dict | None = None
+
+        def completed_history(grant_summary: dict) -> int:
+            return expired_history(grant_summary, completed=True)
+
+        if committed_recovery:
+            # Mutually exclusive terminal proofs: a completed parser/readback
+            # must be proved before the exact writer can be stopped. An
+            # unsuccessful completion probe never grants cleanup authority;
+            # the expired verifier still requires absence of any write/attempt.
+            assert recovery_receipt is not None
+            fd = os.open(recovery_receipt, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                        and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096,
+                        'unqualified committed activation receipt')
+                terminal_raw = stream.read(4097)
+            terminal = json.loads(terminal_raw)
+            grant = terminal.get('grant') if type(terminal) is dict else None
+            require(type(grant) is dict and set(grant) == {'review_event', 'fingerprint', 'operation', 'expires'}
+                    and type(grant['review_event']) is int and grant['review_event'] > 0
+                    and type(grant['expires']) is int and grant['expires'] > 0
+                    and isinstance(grant['fingerprint'], str) and re.fullmatch(r'[a-f0-9]{64}', grant['fingerprint'])
+                    and isinstance(grant['operation'], str) and str(UUID(grant['operation'])) == grant['operation']
+                    and terminal == {**receipt, 'grant': grant}, 'unqualified committed activation receipt')
+            try:
+                proved = completed_history(grant)
+            except subprocess.CalledProcessError:
+                proved = None
+            if proved is not None:
+                require(type(proved) is int and proved > 0, 'completed publication history unavailable')
+                evidence = qualify_expired_children(allow_running_writer=True)
+                require(qualify_expired_children(allow_running_writer=True) == evidence
+                        and listener(canonical=False, publication=True) == original
+                        and recovery_receipt.read_bytes() == terminal_raw,
+                        'terminal publication service changed')
+                child = evidence[services[0]]['id']
+                if inspect(child)['State']['Running']:
+                    require(completed_history(grant) == proved
+                            and qualify_expired_children(allow_running_writer=True) == evidence,
+                            'completed publication changed before writer shutdown')
+                    docker('stop', '--time', '10', child)
+                stopped = qualify_expired_children()
+                require(stopped[services[0]]['id'] == child
+                        and all(stopped[service] == evidence[service] for service in services[1:]),
+                        'terminal publisher shutdown unconfirmed')
+                # The writer itself removes its own socket on orderly exit.
+                # Its durable attempt marker remains and is independently
+                # requalified; do not mistake a vanished listener for replay.
+                socket_evidence, socket_observed = None, False
+                require(completed_history(grant) == proved, 'completed publication changed after writer shutdown')
+                completed_grant = grant
 
         def restore_expired() -> bool:
             values = ids('workspace')
@@ -2457,14 +2534,18 @@ print(json.dumps({'request_event':pending.request_event_id,'socket':socket_ident
                 # No authority/grant/attempt file is mounted writable.
                 cleanup = """import json,sys
 from pathlib import Path
-from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket
+from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket, observe_completed_publisher_socket
 from scripts.inventory_native_publish import remove_bound_socket
 root=Path('/socket')
 identity=tuple(json.loads(sys.argv[1]))
 uid=int(sys.argv[2])
-assert observe_expired_publisher_socket(root,uid=uid)==identity
+operation=sys.argv[3]
+def observe():
+    return (observe_completed_publisher_socket(root,uid=uid,operation=operation) if operation
+            else observe_expired_publisher_socket(root,uid=uid))
+assert observe()==identity
 remove_bound_socket(root/'publisher.sock',identity)
-assert observe_expired_publisher_socket(root,uid=uid) is None
+assert observe() is None
 """
                 docker('run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
                        '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
@@ -2472,13 +2553,15 @@ assert observe_expired_publisher_socket(root,uid=uid) is None
                        '--mount', f'type=volume,source={VOLUME},target=/socket,volume-nocopy,'
                                   f'volume-subpath={project}/inventory-publisher/{digest}/socket',
                        '--entrypoint', 'python', recovery_image, '-B', '-c', cleanup,
-                       json.dumps(socket_evidence), str(scope['writer_uid']))
+                       json.dumps(socket_evidence), str(scope['writer_uid']),
+                       completed_grant['operation'] if completed_grant is not None else '')
             return True
 
         return recover_expired_canonical_review(
             state=state, receipt=receipt, qualify=qualify_expired_children,
             history=None if committed_recovery else expired_history,
-            committed_history=expired_history if committed_recovery else None,
+            committed_history=expired_history if committed_recovery and completed_grant is None else None,
+            completed_history=completed_history if completed_grant is not None else None,
             restore=restore_expired, remove=remove_expired,
             qualify_first_pre_sidecar=lambda: not needs_restore and not qualify_expired_children()
             and restore_expired(),

@@ -985,7 +985,9 @@ def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
 
 
 @pytest.mark.parametrize('case', ['valid', 'live', 'wrong_signature', 'wrong_review', 'wrong_snapshot',
-                                  'wrong_actor', 'wrong_proof', 'unconsumed', 'receipt', 'duplicate'])
+                                  'wrong_actor', 'wrong_proof', 'unconsumed', 'receipt', 'duplicate',
+                                  'completed', 'completed_live', 'completed_wrong_receipt',
+                                  'completed_no_parser', 'completed_no_audit', 'completed_wrong_signature'])
 def test_expired_committed_review_requires_historical_signature_and_consumed_proof(case):
     from datetime import UTC, datetime
     from hashlib import sha256
@@ -1025,7 +1027,7 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
     operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{event}'))
     binding = PublicationIntent(operation, PublicationDispatch(scope, 10, event), 'd' * 64, expiry)
     key = Ed25519PrivateKey.generate()
-    signed_key = Ed25519PrivateKey.generate() if case == 'wrong_signature' else key
+    signed_key = Ed25519PrivateKey.generate() if case in ('wrong_signature', 'completed_wrong_signature') else key
     payload = dict(editor_publication_binding(binding), issued_at=reviewed.isoformat(),
                    expires_at=(reviewed + timedelta(minutes=2)).isoformat())
     if case == 'wrong_review':
@@ -1049,7 +1051,23 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
                 self.rows = [(10, 1, 'database', False, True, None),
                              (11, 2, 'database', True, True, None)]
             elif 'integration_instances' in query:
-                self.rows = [(case != 'receipt',)]
+                if case.startswith('completed'):
+                    from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
+                    self.rows = [({'schema_version': 1, 'version': 1, 'provider_id': scope.provider_id,
+                                   'provider_key': 'openbao', 'cluster_id': scope.cluster, 'mount': intent.mount,
+                                   'fingerprint': 'e' * 64 if case == 'completed_wrong_receipt' else 'd' * 64,
+                                   'pod_cidr': intent.pod_cidr, 'service_cidr': intent.service_cidr,
+                                   'source_repository': 'owner/operations', 'source_sha': 'a' * 40,
+                                   'host_registry_fingerprint': 'c' * 64,
+                                   'provider_origin_sha256': sha256(b'https://secret-store:8200').hexdigest(),
+                                   'observed_at': (reviewed + timedelta(seconds=1)).isoformat(),
+                                   'execution_authorized': False,
+                                   'ansible_inventory_parser': 'not_checked' if case == 'completed_no_parser' else 'verified',
+                                   'ansible_core_version': ANSIBLE_CORE_VERSION},)]
+                else:
+                    self.rows = [(case != 'receipt',)]
+            elif 'public.notifications' in query:
+                self.rows = [(0 if case == 'completed_no_audit' else 1, 1)]
             else:
                 self.rows = [(42, 10, 'automation.inventory.publication_requested', record),
                              (43, 12 if case == 'wrong_actor' else 11,
@@ -1059,9 +1077,11 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
             return self.rows
 
     args = dict(scope=scope, previous=pending, grant=raw, pin=pin,
-                now=reviewed + timedelta(minutes=1) if case == 'live' else now)
-    if case == 'valid':
-        assert material.verify_expired_committed_review(Cursor(), **args) == event
+                now=reviewed + timedelta(minutes=1) if case in ('live', 'completed_live') else now)
+    verify = (material.verify_completed_committed_publication if case.startswith('completed')
+              else material.verify_expired_committed_review)
+    if case in ('valid', 'completed', 'completed_live'):
+        assert verify(Cursor(), **args) == event
     else:
         with pytest.raises(ValueError):
-            material.verify_expired_committed_review(Cursor(), **args)
+            verify(Cursor(), **args)

@@ -797,9 +797,63 @@ def observe_expired_publisher_socket(directory: Path, *, uid: int) -> tuple[int,
         os.close(fd)
 
 
+def observe_completed_publisher_socket(directory: Path, *, uid: int, operation: str) -> tuple[int, int] | None:
+    """Verify the exact one-shot attempt, retaining it and any qualified listener."""
+    from uuid import UUID
+
+    denied = 'Completed publisher socket custody is not qualified.'
+    try:
+        if str(UUID(operation)) != operation or directory.resolve(strict=True) != directory:
+            raise ValueError(denied)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o750):
+                raise ValueError(denied)
+            marker = operation + '.attempted'
+            names = set(os.listdir(fd))
+            if names not in ({marker}, {marker, 'publisher.sock'}):
+                raise ValueError(denied)
+            claim = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(claim, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_gid != uid
+                        or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                        or info.st_size != 10 or stream.read(11) != b'attempted\n'):
+                    raise ValueError(denied)
+            if 'publisher.sock' not in names:
+                return None
+            info = os.stat('publisher.sock', dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISSOCK(info.st_mode) or
+                    (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o660)):
+                raise ValueError(denied)
+            return info.st_dev, info.st_ino
+        finally:
+            os.close(fd)
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError(denied) from exc
+
+
 def verify_expired_committed_review(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
     now: datetime, successor: PendingReviewerRequest | None = None,
+) -> int:
+    return _verify_committed_review_history(cursor, scope=scope, previous=previous, grant=grant, pin=pin,
+                                            now=now, successor=successor, completed=False)
+
+
+def verify_completed_committed_publication(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
+    now: datetime,
+) -> int:
+    """Recognize the exact committed readback and independent parser, never live authority."""
+    return _verify_committed_review_history(cursor, scope=scope, previous=previous, grant=grant, pin=pin,
+                                            now=now, successor=None, completed=True)
+
+
+def _verify_committed_review_history(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
+    now: datetime, successor: PendingReviewerRequest | None, completed: bool,
 ) -> int:
     """Recognize historical committed evidence, never return usable publication authority.
 
@@ -817,7 +871,8 @@ def verify_expired_committed_review(
     from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationIntent
     from app.infrastructure_automation.kubernetes.inventory_publication_review import make_inventory_publication_request
 
-    denied = 'Expired committed inventory review is not qualified for recovery.'
+    denied = ('Completed inventory publication is not qualified for retirement.' if completed else
+              'Expired committed inventory review is not qualified for recovery.')
     intent = previous.intent
     if (
         now.tzinfo != UTC or previous.maker_id == previous.checker_id
@@ -862,7 +917,7 @@ def verify_expired_committed_review(
         expires = datetime.fromisoformat(record['expires_at'])
         approved = datetime.fromisoformat(reviewed['reviewed_at'])
         if not (requested.tzinfo == expires.tzinfo == approved.tzinfo == UTC
-                and requested < approved < expires <= now):
+                and requested < approved < expires and approved <= now and (completed or expires <= now)):
             raise ValueError()
         reference = InventoryStoreReference(scope.provider_id, 'openbao', scope.cluster, intent.mount,
                                             scope.connection, record['inventory_fingerprint'])
@@ -889,7 +944,7 @@ def verify_expired_committed_review(
         issued = datetime.fromisoformat(payload['issued_at'])
         expired = datetime.fromisoformat(payload['expires_at'])
         if not (issued.tzinfo == expired.tzinfo == UTC and approved <= issued < expired <= expires
-                and expired <= now and expired - issued <= timedelta(minutes=2)):
+                and issued <= now and (completed or expired <= now) and expired - issued <= timedelta(minutes=2)):
             raise ValueError()
         operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{review_event}'))
         historical = PublicationIntent(operation, PublicationDispatch(scope, maker, review_event),
@@ -932,7 +987,8 @@ def verify_expired_committed_review(
             raise ValueError(denied)
         digest, began, ended, consumed, cancelled = proof
         if (not isinstance(began, datetime) or not isinstance(ended, datetime)
-                or began.tzinfo != UTC or ended.tzinfo != UTC or not requested <= began < ended <= now):
+                or began.tzinfo != UTC or ended.tzinfo != UTC or not requested <= began < ended
+                or began > now or (not completed and ended > now)):
             raise ValueError(denied)
         if consumed is None:
             continue
@@ -942,11 +998,60 @@ def verify_expired_committed_review(
         matched += 1
     if matched != 1:
         raise ValueError(denied)
+    if not completed:
+        cursor.execute("""
+            SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+              FROM public.integration_instances WHERE id = %s
+        """, (scope.connection,))
+        if cursor.fetchall() != [(True,)]:
+            raise ValueError(denied)
+        return review_event
+
+    from app.infrastructure_automation.kubernetes.inventory_receipt import _qualified_receipt_shape
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import ENDPOINT
+
     cursor.execute("""
-        SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+        SELECT metadata_json::jsonb -> 'local_inventory_store_receipt'
           FROM public.integration_instances WHERE id = %s
     """, (scope.connection,))
-    if cursor.fetchall() != [(True,)]:
+    saved = cursor.fetchall()
+    if len(saved) != 1 or type(saved[0][0]) is not dict:
+        raise ValueError(denied)
+    publication = saved[0][0]
+    if (
+        not _qualified_receipt_shape(publication, scope.connection)
+        or publication.get('ansible_inventory_parser') != 'verified'
+        or publication.get('provider_id') != scope.provider_id or publication.get('provider_key') != 'openbao'
+        or publication.get('cluster_id') != scope.cluster or publication.get('mount') != intent.mount
+        or publication.get('fingerprint') != reference.fingerprint
+        or publication.get('pod_cidr') != intent.pod_cidr or publication.get('service_cidr') != intent.service_cidr
+        or publication.get('provider_origin_sha256') != sha256(ENDPOINT.encode('ascii')).hexdigest()
+        or not publication.get('source_repository')
+        or re.fullmatch(r'[a-f0-9]{40}', str(publication.get('source_sha'))) is None
+        or re.fullmatch(r'[a-f0-9]{64}', str(publication.get('host_registry_fingerprint'))) is None
+    ):
+        raise ValueError(denied)
+    try:
+        observed = datetime.fromisoformat(publication['observed_at'])
+        if not (observed.tzinfo == UTC and issued <= observed < expired and observed <= now):
+            raise ValueError(denied)
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ValueError(denied) from exc
+    # Both writes are committed by the canonical publisher/parser transactions.
+    # An unmatched receipt or duplicate evidence remains ambiguous and no
+    # provider operation is attempted by this protected read-only verifier.
+    cursor.execute("""
+        SELECT count(*) FILTER (WHERE event_type = 'automation_local_inventory_store_observed'
+                   AND created_at < %s AND metadata_json::jsonb @> %s::jsonb),
+               count(*) FILTER (WHERE event_type = 'automation_local_inventory_parser_verified'
+                   AND created_at >= %s AND metadata_json::jsonb @> %s::jsonb)
+          FROM public.notifications
+         WHERE status = 'success' AND created_at >= %s AND created_at <= %s
+           AND metadata_json::jsonb @> %s::jsonb
+    """, (expired, json.dumps({'provider_id': scope.provider_id, 'version': 1, 'publish_requested': True}),
+            observed, json.dumps({'execution_authorized': False}), issued, now,
+            json.dumps({'integration_instance_id': scope.connection, 'fingerprint': reference.fingerprint})))
+    if cursor.fetchall() != [(1, 1)]:
         raise ValueError(denied)
     return review_event
 

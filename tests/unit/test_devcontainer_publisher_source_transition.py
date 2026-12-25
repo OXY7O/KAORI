@@ -309,3 +309,129 @@ def test_editor_return_build_has_same_client_egress_as_existing_start():
                              ('publisher-web-resume', 'none'), ('publisher-web-repair-review', 'none')):
         args = host['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha', action)
         assert args[args.index('--network') + 1] == expected
+
+
+@pytest.mark.parametrize('case', [
+    'legacy', 'pointer', 'repeat', 'missing', 'bad_archive', 'unsigned', 'foreign_source',
+    'image_drift', 'editor_drift', 'multiple', 'pending_return', 'foreign_pointer',
+])
+def test_returned_editor_reentry_uses_only_durable_signed_predecessor(tmp_path, case):
+    import hashlib
+    import subprocess
+
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = lifecycle.split('publisher_returned_predecessor() {', 1)[1].split('\n}', 1)[0]
+    old_image = 'sha256:' + 'b' * 64
+    editor_image = 'sha256:' + 'c' * 64
+    source = 'd' * 40
+    recorded = 'e' * 40
+    fingerprint = 'f' * 64
+    packet = b'protected signed decision'
+    signed = hashlib.sha256(packet).hexdigest()
+    archive_raw = f"{'a' * 40} {recorded} cluster {old_image} {fingerprint} signed-v1:{signed}\n".encode()
+    if case == 'unsigned':
+        archive_raw = archive_raw.replace(f' signed-v1:{signed}'.encode(), b'')
+    digest = hashlib.sha256(archive_raw).hexdigest()
+    path = tmp_path / f'publisher-web-switch.returned-{digest}.verified'
+    if case != 'missing':
+        path.write_bytes(archive_raw + (b'tamper' if case == 'bad_archive' else b''))
+        path.chmod(0o600)
+    if case in ('multiple', 'repeat'):
+        other = tmp_path / ('publisher-web-switch.returned-' + '1' * 64 + '.verified')
+        other.write_bytes(b'prior archived return')
+        other.chmod(0o600)
+    if case in ('pointer', 'repeat', 'foreign_pointer'):
+        pointer = tmp_path / 'publisher-editor-return.verified'
+        pointer.write_text(f"{digest} {source} {old_image} "
+                           f"{'sha256:' + '9' * 64 if case == 'foreign_pointer' else editor_image}\n")
+        pointer.chmod(0o600)
+    if case == 'pending_return':
+        (tmp_path / 'publisher-editor-return.pending').write_text('interrupted')
+    script = r"""
+set -eu -o pipefail
+state=$1; scenario=$2; root=$state; source_sha=$3; installed_sha=$(printf 'a%.0s' {1..40})
+cluster_id=cluster; project=kaori-dev-fresh-vscode-1111111111111111
+editor_image=$4; old_image=$5; expected_fingerprint=$6; recorded=$7
+observed="container $editor_image start true"
+abort() { echo "$*" >&2; exit 1; }
+stat() {
+    if [[ "$2" = %u:%a:%h ]]; then printf '1000:%s\n' "$(command stat -c %a:%h "$3")"
+    else command stat "$@"; fi
+}
+git() { [[ "$3" = merge-base && "$scenario" != foreign_source ]]; }
+portable_editor_source_compatible() { return 0; }
+require_editor_return_inactive() { :; }
+publisher_workspace_identity() { printf '%s\n' "$observed"; }
+verify_returned_editor_identity() {
+    [[ "$scenario" != editor_drift && "$return_editor_image" = "$editor_image" ]]
+}
+read_publisher_workspace_receipt() {
+    read -r _ _ _ candidate fingerprint publisher_workspace_approval < "$1"
+    [[ "$2" = "$recorded" && "$candidate" = "$old_image" ]]
+}
+docker_local() {
+    if [[ "$1" = image && "$2" = inspect ]]; then printf '%s\n' "$editor_image"
+    elif [[ "$1" = publisher-workspace-image-check ]]; then
+        [[ "$scenario" != image_drift && "$2" = "$old_image" && "$3" = "$recorded" ]]
+    else return 1; fi
+}
+"""
+    result = subprocess.run(['bash', '-c', script + '\npublisher_returned_predecessor() {' + helper
+                             + '\n}\npublisher_returned_predecessor "$observed"',
+                             'fixture', str(tmp_path), case, source, editor_image, old_image, fingerprint, recorded],
+                            capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is (case in ('legacy', 'pointer', 'repeat')), (case, result.stderr)
+    if result.returncode == 0:
+        assert result.stdout.strip() == fingerprint
+
+
+def test_reentry_reuses_protected_material_and_preserves_old_decision_before_switch():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    prerequisites = lifecycle.split('publisher_workspace_review_prerequisites() {', 1)[1].split('\n}', 1)[0]
+    stage = lifecycle.split('  inventory-publisher-workspace-stage-decision)\n', 1)[1].split('\n    ;;', 1)[0]
+    switch = lifecycle.split('  inventory-publisher-workspace-switch)\n', 1)[1].split('\n    ;;', 1)[0]
+    returned = lifecycle.split('  inventory-publisher-workspace-return-editor)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert 'publisher_returned_predecessor "$observed"' in prerequisites
+    assert 'publisher-web-review-material' in prerequisites
+    assert 'publisher_workspace_review_prerequisites "$original" verify' in stage
+    assert 'publisher_returned_predecessor "$original" pin' in stage
+    assert 'pin_publisher_workspace_decision' in switch
+    assert 'publisher_workspace_review_prerequisites "$before" verify' in switch
+    assert 'publisher-editor-return.verified' in returned
+
+
+@pytest.mark.parametrize('case', ['pin', 'repeat', 'tamper', 'conflict', 'symlink'])
+def test_workspace_decision_pin_survives_staging_replacement(tmp_path, case):
+    import hashlib
+    import subprocess
+
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = lifecycle.split('pin_publisher_workspace_decision() {', 1)[1].split('\n}', 1)[0]
+    old = b'exact original decision'
+    decision = tmp_path / 'publisher-workspace-switch-decision.json'
+    decision.write_bytes(old if case != 'tamper' else b'other decision')
+    decision.chmod(0o444)
+    fingerprint = hashlib.sha256(old).hexdigest()
+    pinned = tmp_path / f'publisher-workspace-switch-decision.{fingerprint}.json'
+    if case in ('repeat', 'conflict'):
+        pinned.write_bytes(old if case == 'repeat' else b'conflict')
+        pinned.chmod(0o444)
+    if case == 'symlink':
+        pinned.symlink_to(decision)
+    script = r"""
+set -eu -o pipefail
+state=$1; decision=$2; digest=$3
+stat() {
+    if [[ "$2" = %u:%a:%h ]]; then printf '1000:%s\n' "$(command stat -c %a:%h "$3")"
+    else command stat "$@"; fi
+}
+"""
+    result = subprocess.run(['bash', '-c', script + '\npin_publisher_workspace_decision() {' + helper
+                             + '\n}\npin_publisher_workspace_decision "$decision" "$digest"',
+                             'fixture', str(tmp_path), str(decision), fingerprint],
+                            capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is (case in ('pin', 'repeat')), (case, result.stderr)
+    if result.returncode == 0:
+        decision.unlink()
+        decision.write_bytes(b'fresh decision')
+        assert pinned.read_bytes() == old and pinned.stat().st_nlink == 1
