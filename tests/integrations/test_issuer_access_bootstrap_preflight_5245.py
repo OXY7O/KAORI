@@ -241,3 +241,38 @@ def test_native_preflight_binds_registered_source_and_catalog(deployment, monkey
     session.scalars = lambda _: set()
     with pytest.raises(bootstrap.IssuerAccessBootstrapDenied):
         bootstrap.prepare_initial_issuer_access_plan(SCOPE.deployment_ref, now=NOW)
+
+
+@pytest.mark.parametrize(
+    'failure', [None, 'scope', 'endpoint', 'cluster', 'explicit_provider', 'explicit_mount', 'not_native']
+)
+def test_metadata_only_native_setup_exact_scope(deployment, monkeypatch, failure):
+    from types import SimpleNamespace
+
+    session = SimpleNamespace(
+        get=lambda *args, **kwargs: object(), scalars=lambda _: bootstrap._ISSUER_KEYS, scalar=lambda _: None
+    )
+    monkeypatch.setattr(bootstrap, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(bootstrap, '_read_principal', lambda actor: principal(actor, super_admin=actor == 20))
+    monkeypatch.setattr(bootstrap, 'current_local_inventory_source', lambda *args, **kwargs: None)
+    monkeypatch.delenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', raising=False)
+    monkeypatch.delenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', raising=False)
+    native = (SCOPE, TRANSIT.endpoint, TRANSIT.cluster_id)
+    if failure == 'scope':
+        native = (replace(SCOPE, mount='other'), *native[1:])
+    elif failure == 'endpoint':
+        native = (SCOPE, 'https://other.invalid', TRANSIT.cluster_id)
+    elif failure == 'cluster':
+        native = (SCOPE, TRANSIT.endpoint, 'other-cluster')
+    elif failure == 'explicit_provider':
+        monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', '3')
+    elif failure == 'explicit_mount':
+        monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'other')
+    elif failure == 'not_native':
+        native = None
+    monkeypatch.setattr(bootstrap, 'native_setup_deployment', lambda: native)
+    if failure is None:
+        assert len(bootstrap.prepare_initial_issuer_access_plan(SCOPE.deployment_ref, now=NOW).assignments) == 2
+    else:
+        with pytest.raises(bootstrap.IssuerAccessBootstrapDenied):
+            bootstrap.prepare_initial_issuer_access_plan(SCOPE.deployment_ref, now=NOW)

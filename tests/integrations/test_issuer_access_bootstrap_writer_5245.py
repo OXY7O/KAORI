@@ -169,3 +169,24 @@ def test_concurrent_same_plan_consumes_once(initial_access):
         )
         == 2
     )
+
+
+def test_metadata_only_native_initial_plan_matches_runtime_plan(initial_access, monkeypatch, tmp_path):
+    from app.secrets_pki import issuer_setup_scope
+
+    scope, plan, _, _ = initial_access
+    monkeypatch.delenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', raising=False)
+    monkeypatch.delenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', raising=False)
+    monkeypatch.setenv('KAORI_DEV_VSCODE_NATIVE', '1')
+    monkeypatch.setattr(issuer_setup_scope.Path, 'home', lambda: tmp_path)
+    selector = tmp_path / '.config' / 'kaori' / 'issuer-setup-scope.json'
+    selector.parent.mkdir(parents=True)
+    selector.write_text('{"provider_id":1,"mount":"kv"}')
+    selector.chmod(0o600)
+    qualified = bootstrap.prepare_initial_issuer_access_plan(scope.deployment_ref)
+    assert qualified.authorization_digest == plan.authorization_digest
+    assert len(qualified.assignments) == 2
+    db.session.rollback()
+    selector.write_text('{"provider_id":1,"mount":"other"}')
+    with pytest.raises(bootstrap.IssuerAccessBootstrapDenied):
+        bootstrap.prepare_initial_issuer_access_plan(scope.deployment_ref)

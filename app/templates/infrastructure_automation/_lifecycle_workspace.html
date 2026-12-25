@@ -575,7 +575,12 @@
                     {% set show_remote_review = details.can_jobs and details.remote_review %}
                     <section class="{{ table_ui.block_classes() }} @container"
                              aria-labelledby="automation-readiness-evidence-heading">
-                        {{ table_ui.inventory_block_header('file-check-2', 'Committed Evidence', 'Review the immutable source, worker receipt and Plan records.', 'automation-readiness-evidence-loading', 'Loading committed evidence', none) }}
+                        {{ table_ui.inventory_block_header('file-check-2', 'Committed Evidence', 'Review the immutable source, worker receipt and Plan records.',
+                                                'automation-readiness-evidence-loading', 'Loading committed evidence', none,
+                                                guide=info_tip.render('automation-committed-evidence-guide', 'Committed Evidence',
+                                                'Follow the committed technical evidence for the selected connection.',
+                                                ['Reviewed Git source is not SSH or worker admission.', 'Remote Preflight Review records the accepted worker evidence; missing or stale evidence is not current.',
+                                                'A review-only Plan does not authorize execution.'], placement='right', variant='guide') ) }}
                         <div class="grid gap-3 bg-surface-subtle p-4 sm:p-5 {{ '@4xl:grid-cols-3' if show_remote_review else 'md:grid-cols-2' }}"
                              data-kaori-readiness-evidence-list>
                             {% set evidence_cards = [

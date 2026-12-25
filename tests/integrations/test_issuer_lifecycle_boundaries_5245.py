@@ -347,7 +347,7 @@ def test_local_issuer_get_auto_selects_configured_deployment_without_pasting_ref
 def test_configured_issuer_identity_is_derived_only_from_explicit_local_scope(sqlite_app, monkeypatch):
     from types import SimpleNamespace
 
-    from app.secrets_pki import issuer_web
+    from app.secrets_pki import issuer_setup_scope, issuer_web
 
     monkeypatch.delenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', raising=False)
     assert issuer_web._configured_deployment_reference() is None
@@ -357,7 +357,7 @@ def test_configured_issuer_identity_is_derived_only_from_explicit_local_scope(sq
     identity = SimpleNamespace(id=2, environment='development')
     monkeypatch.setattr(issuer_web.db.session, 'get', lambda *_: identity)
     local = SimpleNamespace(ownership='external', endpoint='https://secret-store:8200', cluster_id='fixture')
-    monkeypatch.setattr(issuer_web, 'current_local_inventory_source', lambda *a, **kw: local, raising=False)
+    monkeypatch.setattr(issuer_setup_scope, 'current_local_inventory_source', lambda *a, **kw: local, raising=False)
     assert issuer_web._configured_deployment_reference() is None
     local.ownership = 'internal'
     assert len(issuer_web._configured_deployment_reference()) == 64
