@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
+from app.common.pagination import paginate_sequence
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.host_enrollment import host_revision
@@ -178,5 +179,47 @@ def committed_pilot_access_progress(
     return {
         'rows': rows,
         'reference_count': sum(row['reference'] == 'Recorded' for row in rows),
+        'execution_authorized': False,
+    }
+
+
+def project_pilot_access_registry(
+    progress: dict[str, Any],
+    *,
+    page: int = 1,
+    per_page: int = 5,
+    query: str = '',
+    role_filter: str = '',
+    reference_filter: str = '',
+) -> dict[str, Any]:
+    """Paginate committed presentation rows only; do not qualify hosts or expand authority."""
+    if role_filter not in {'', 'control_plane', 'worker'}:
+        raise ValueError('Unsupported host access role filter.')
+    labels = {'': '', 'recorded': 'Recorded', 'not_recorded': 'Not Recorded', 'review_required': 'Review Required'}
+    if reference_filter not in labels:
+        raise ValueError('Unsupported host access reference filter.')
+    search = str(query or '').strip()[:80]
+    needle = search.casefold()
+    rows = progress['rows']
+    matching = [
+        row
+        for row in rows
+        if (not role_filter or row['role'] == role_filter)
+        and (not reference_filter or row['reference'] == labels[reference_filter])
+        and (
+            not needle
+            or needle in str(row['name']).casefold()
+            or needle in str(row['role']).replace('_', ' ').casefold()
+        )
+    ]
+    visible, pagination = paginate_sequence(matching, page=page, per_page=per_page)
+    return {
+        'rows': visible,
+        'pagination': pagination,
+        'query': search,
+        'role_filter': role_filter,
+        'reference_filter': reference_filter,
+        'host_count': len(rows),
+        'reference_count': progress['reference_count'],
         'execution_authorized': False,
     }

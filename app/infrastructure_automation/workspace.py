@@ -22,7 +22,10 @@ from app.infrastructure_automation.kubernetes.inventory_document import is_sourc
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
-from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
+from app.infrastructure_automation.pilot_access_progress import (
+    committed_pilot_access_progress,
+    project_pilot_access_registry,
+)
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
 from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.automation import AutomationInventoryAssignment
@@ -229,6 +232,11 @@ def build_automation_workspace(
     asset_query: str = '',
     asset_role: str = '',
     asset_ssh: str = '',
+    access_page: int = 1,
+    access_per_page: int = 5,
+    access_query: str = '',
+    access_role: str = '',
+    access_reference: str = '',
     can_jobs: bool = False,
     can_inventory: bool = False,
     access_actor_id: int | None = None,
@@ -289,6 +297,11 @@ def build_automation_workspace(
             if can_jobs
             else []
         )
+        pilot_access = (
+            committed_pilot_access_progress(selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts)
+            if can_inventory and access_actor_id is not None
+            else None
+        )
         details = {
             'connection': selected,
             'profile_key': str(metadata.get('profile_key') or ''),
@@ -315,10 +328,16 @@ def build_automation_workspace(
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
             'checker_available': can_check_access and is_source_only_inventory_preparation(selected),
             'runtime_preparation_available': can_prepare_runtime and is_source_only_inventory_preparation(selected),
-            'pilot_access': committed_pilot_access_progress(
-                selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts
+            'pilot_access': pilot_access,
+            'pilot_access_registry': project_pilot_access_registry(
+                pilot_access,
+                page=access_page,
+                per_page=access_per_page,
+                query=access_query,
+                role_filter=access_role,
+                reference_filter=access_reference,
             )
-            if can_inventory and access_actor_id is not None
+            if pilot_access is not None
             else None,
             'can_jobs': can_jobs,
             'can_inventory': can_inventory,
