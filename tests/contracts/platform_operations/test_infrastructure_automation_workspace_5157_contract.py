@@ -1516,3 +1516,28 @@ def test_issuer_enrollment_page_uses_standard_hero_and_structured_grant_rows():
     assert 'Request Checker Grant' in source
     assert 'Request Revoker Grant' in source
     assert source.count('type="file"') == 0
+
+
+def test_verified_issuer_review_places_status_and_enrollment_action_in_one_row():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    setup = {
+        'state': 'verified',
+        'receipt_verified': True,
+        'enrollment_entry_available': True,
+        'deployment_ref': 'a' * 64,
+    }
+    with app.test_request_context():
+        html = render_template(template, setup=setup, connection_id=2)
+        assert 'data-kaori-issuer-review-summary' in html
+        assert 'data-kaori-issuer-enrollment-action' in html
+        assert 'Approval does not sign a receipt' not in html
+        assert 'Enrollment and Run remain separate.' in html
+        assert html.count('Continue to Issuer Enrollment') == 1
+
+
+def test_issuer_enrollment_omits_redundant_intro_but_retains_accessible_panel():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    assert 'Manage independently reviewed access grants and deployment evidence.' not in source
+    assert "section_intro.render('Issuer enrollment'" not in source
+    assert 'aria-label="Enrollment &amp; Access"' in source
