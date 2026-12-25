@@ -1563,3 +1563,13 @@ def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
     assert 'data-kaori-issuer-lifecycle-summary' in source
     assert 'operational_callout.render' in source
     assert 'root.pub' in source and 'custody-&lt;challenge_sha256&gt;.json' in source
+
+
+def test_issuer_custody_guide_is_permanent_and_has_readable_file_rows():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    start = source.index('data-kaori-issuer-custody-guide')
+    opening_tag = source[source.rfind('<', 0, start):start]
+    assert opening_tag.startswith('<section')
+    assert 'aria-labelledby="issuer-custody-heading"' in source
+    assert 'data-kaori-issuer-custody-file' in source
+    assert 'data-kaori-issuer-key-custody' in source

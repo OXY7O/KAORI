@@ -201,43 +201,70 @@
                         </form>
                     {% endif %}
                 {% endif %}
-                <details class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+                <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
                          data-kaori-issuer-custody-guide
-                         {% if not projection %}open{% endif %}>
-                    <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-content-primary">Key &amp; Evidence Custody</summary>
+                         aria-labelledby="issuer-custody-heading">
+                    <header class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                        <div class="min-w-0">
+                            <h3 id="issuer-custody-heading"
+                                class="text-sm font-semibold text-content-primary">Key &amp; Evidence Custody</h3>
+                            <p class="mt-0.5 text-xs leading-5 text-content-secondary">Keep public evidence and private keys in their designated locations.</p>
+                        </div>
+                        {{ integration_status('info', 'Read-only evidence', display='indicator') }}
+                    </header>
                     <div class="grid gap-px border-t border-outline-subtle bg-outline-subtle md:grid-cols-2">
-                        <section class="min-w-0 space-y-3 bg-surface-card p-4">
+                        <section class="min-w-0 space-y-3 bg-surface-card p-4"
+                                 aria-label="Public verification files">
                             <div class="flex items-center gap-2.5">
                                 <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                       aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
-                                <h3 class="text-sm font-semibold text-content-primary">Public verification files</h3>
+                                <div class="min-w-0">
+                                    <h4 class="text-sm font-semibold text-content-primary">Public verification files</h4>
+                                    <p class="mt-0.5 text-xs text-content-secondary">Deployment-managed, read-only directory</p>
+                                </div>
                             </div>
-                            <p class="text-xs leading-5 text-content-secondary">Deployment operator places these files in the read-only directory:</p>
                             <code class="block break-all rounded-lg bg-surface-subtle px-3 py-2 text-xs text-content-primary">/run/kaori/issuer-authority</code>
-                            <ul class="space-y-2 text-xs text-content-secondary">
-                                <li><code class="font-semibold text-content-primary">root.pub</code> · Public trust pin</li>
-                                <li>
-                                    <code class="break-all text-content-primary">deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code> · Signed deployment receipt
-                                </li>
-                                <li><code class="break-all text-content-primary">custody-&lt;challenge_sha256&gt;.json</code> · Added during enrollment</li>
-                            </ul>
+                            <dl class="divide-y divide-outline-subtle">
+                                <div data-kaori-issuer-custody-file class="py-2">
+                                    <dt class="text-xs font-semibold text-content-primary">Public trust pin</dt>
+                                    <dd class="mt-1 text-xs text-content-secondary">
+                                        <code>root.pub</code>
+                                    </dd>
+                                </div>
+                                <div data-kaori-issuer-custody-file class="py-2">
+                                    <dt class="text-xs font-semibold text-content-primary">Signed deployment receipt</dt>
+                                    <dd class="mt-1 break-all text-xs text-content-secondary">
+                                        <code>deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code>
+                                    </dd>
+                                </div>
+                                <div data-kaori-issuer-custody-file class="py-2">
+                                    <dt class="text-xs font-semibold text-content-primary">Custody evidence · added during enrollment</dt>
+                                    <dd class="mt-1 break-all text-xs text-content-secondary">
+                                        <code>custody-&lt;challenge_sha256&gt;.json</code>
+                                    </dd>
+                                </div>
+                            </dl>
                         </section>
-                        <section class="min-w-0 space-y-3 bg-surface-card p-4">
+                        <section class="min-w-0 space-y-3 bg-surface-card p-4"
+                                 aria-label="Private key custody">
                             <div class="flex items-center gap-2.5">
                                 <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                       aria-hidden="true"><i data-lucide="lock-keyhole" class="h-4 w-4"></i></span>
-                                <h3 class="text-sm font-semibold text-content-primary">Private keys stay at their source</h3>
+                                <div class="min-w-0">
+                                    <h4 class="text-sm font-semibold text-content-primary">Private keys stay at their source</h4>
+                                    <p class="mt-0.5 text-xs text-content-secondary">Separate custody, never in the application</p>
+                                </div>
                             </div>
-                            <dl class="space-y-3 text-xs leading-5 text-content-secondary">
-                                <div>
-                                    <dt class="font-semibold text-content-primary">Deployment signing key</dt>
-                                    <dd>
+                            <dl class="divide-y divide-outline-subtle">
+                                <div data-kaori-issuer-key-custody class="py-3">
+                                    <dt class="text-xs font-semibold text-content-primary">Deployment signing key</dt>
+                                    <dd class="mt-1 text-xs leading-5 text-content-secondary">
                                         With the deployment operator, outside KAORI and OpenBao.
                                     </dd>
                                 </div>
-                                <div>
-                                    <dt class="font-semibold text-content-primary">Issuer private key</dt>
-                                    <dd>
+                                <div data-kaori-issuer-key-custody class="py-3">
+                                    <dt class="text-xs font-semibold text-content-primary">Issuer private key</dt>
+                                    <dd class="mt-1 text-xs leading-5 text-content-secondary">
                                         Remains in OpenBao Transit.
                                     </dd>
                                 </div>
@@ -247,7 +274,7 @@
                     <div class="border-t border-outline-subtle bg-surface-subtle p-3">
                         {{ operational_callout.render('Automatic verification', 'KAORI reads and verifies public evidence automatically. Do not upload evidence here or attach it to a Plan. Never upload private keys or commit them to Git.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
                     </div>
-                </details>
+                </section>
             </div>
         </section>
     </div>
