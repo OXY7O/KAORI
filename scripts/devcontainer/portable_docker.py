@@ -1256,14 +1256,15 @@ def plan_canonical_inventory_review(
 def run_canonical_inventory_review_transaction(
     *, pending: Path, verified: Path, receipt: dict, stage: Callable[[], bool],
     switch: Callable[[], bool], guard: Callable[[], bool], start: Callable[[], bool],
-    await_decision: Callable[[], dict], shutdown: Callable[[bool], bool],
+    await_decision: Callable[[], dict], await_grant: Callable[[dict], dict], shutdown: Callable[[bool], bool],
     restore: Callable[[dict | None], bool], verify_restored: Callable[[dict | None], bool],
 ) -> dict:
     """Execute one signed, scoped installer window; retain ambiguous evidence.
 
-    Stage only inside the lifecycle lock. The separately qualified writer
-    returns a grant, never a Publish result. Stop the reviewer before restoring
-    normal browser ingress; do not expose its socket to that browser.
+    After one committed decision and closing the checker socket, restore normal
+    maker authentication without the writer projection. Only then can the
+    independent signer issue its first, unchanged-lifetime grant. The maker
+    browser never has access to reviewer custody or its decision socket.
     """
     require(not os.path.lexists(pending) and not os.path.lexists(verified),
             'preserve existing canonical review receipt')
@@ -1288,9 +1289,16 @@ def run_canonical_inventory_review_transaction(
         require(guard() is True, 'immutable listener unavailable')
         require(start() is True, 'independent reviewer startup unconfirmed')
         require(guard() is True, 'immutable listener changed during startup')
-        grant = await_decision()
-        require(type(grant) is dict and bool(grant), 'committed grant unavailable')
+        decision = await_decision()
+        require(type(decision) is dict and set(decision) == {'review_event', 'operation', 'fingerprint'},
+                'committed checker decision unavailable')
         require(guard() is True, 'immutable listener changed during review')
+        require(restore(None) is True and verify_restored(None) is True,
+                'normal maker workspace restore unconfirmed')
+        grant = await_grant(decision)
+        require(type(grant) is dict and set(grant) == set(decision) | {'expires'}
+                and all(grant[key] == value for key, value in decision.items()),
+                'signed grant differs from committed decision')
     except BaseException:
         # Shutdown and restore only exact admitted identities. If either is
         # ambiguous, leave the pending receipt and do not retry automatically.
@@ -1299,8 +1307,8 @@ def run_canonical_inventory_review_transaction(
                 'normal immutable workspace restore unconfirmed; preserve pending review')
         raise
     require(shutdown(True) is True, 'checker shutdown unconfirmed; preserve pending review')
-    require(restore(grant) is True and verify_restored(grant) is True,
-            'normal immutable workspace restore unconfirmed; preserve pending review')
+    # Journal exact grant before exposing any publication socket. An
+    # interrupted projection must retain signed history, not become undecided.
     write(verified, {**receipt, 'grant': grant})
     pending.unlink()
     directory = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -1308,6 +1316,8 @@ def run_canonical_inventory_review_transaction(
         os.fsync(directory)
     finally:
         os.close(directory)
+    require(restore(grant) is True and verify_restored(grant) is True,
+            'normal immutable publication projection unconfirmed; preserve committed grant')
     return grant
 
 
@@ -2305,8 +2315,19 @@ def combine_canonical_pending_activation(
         docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _TLS_PROBE, fingerprint)
         return (*found, *budget, *keyring)
 
-    needs_restore, original = (canonical_recovery_listener(listener) if recovering and not committed_recovery
-                               else (False, listener(canonical=False, publication=committed_recovery)))
+    committed_overlay = committed_recovery
+    if committed_recovery:
+        try:
+            original = listener(canonical=False, publication=True)
+        except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+            # The exact grant is journalled before exposing the writer socket.
+            # Interrupted projection may leave the ordinary maker listener.
+            original = listener(canonical=False)
+            committed_overlay = False
+        needs_restore = False
+    else:
+        needs_restore, original = (canonical_recovery_listener(listener) if recovering
+                                   else (False, listener(canonical=False)))
     immutable = temporary / 'canonical-review-workspace.yml'
     ordinary = temporary / 'canonical-normal-workspace.yml'
     projected = temporary / 'canonical-review-services.json'
@@ -2386,7 +2407,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import psycopg2
 from scripts.devcontainer.inventory_publisher_activation import read_protected
-from scripts.devcontainer.inventory_editor_material import _read_generation_material, verify_failed_request_history
+from scripts.devcontainer.inventory_editor_material import _read_generation_material, verify_expired_no_grant_history
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
@@ -2438,7 +2459,7 @@ with closing(psycopg2.connect(host='db',port=5432,dbname='kaori',user='postgres'
     owner.set_session(readonly=True)
     with owner, owner.cursor() as cursor:
         if summary is None:
-            verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
+            verify_expired_no_grant_history(cursor,scope=scope,previous=pending,now=datetime.now(UTC))
         else:
             verify=verify_completed_committed_publication if completed else verify_expired_committed_review
             assert verify(cursor,scope=scope,previous=pending,grant=grant,pin=pin,now=datetime.now(UTC))==summary['review_event']
@@ -2504,7 +2525,7 @@ print(json.dumps({'request_event':pending.request_event_id,'socket':socket_ident
 
             completed, _event = drain_committed_terminal_writer(
                 history=terminal_history, qualify=qualify_expired_children,
-                verify=lambda: listener(canonical=False, publication=True) == original
+                verify=lambda: listener(canonical=False, publication=committed_overlay) == original
                 and recovery_receipt.read_bytes() == terminal_raw,
                 writer=services[0], running=lambda child: inspect(child)['State']['Running'],
                 stop=lambda child: docker('stop', '--time', '10', child), reset_socket=reset_socket,
@@ -2516,12 +2537,15 @@ print(json.dumps({'request_event':pending.request_event_id,'socket':socket_ident
             values = ids('workspace')
             if committed_recovery:
                 normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
-                normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
-                require(listener(canonical=False, publication=True) == original and len(values) == 1
+                if committed_overlay:
+                    normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
+                require(listener(canonical=False, publication=committed_overlay) == original and len(values) == 1
                         and qualified_canonical_workspace_restore(
                             inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
                             volume_names=normalized['volumes'], review=False,
                         ), 'unknown publisher workspace; preserve committed attempt')
+                if not committed_overlay:
+                    return True
                 if subprocess.call([*normal_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
                     return False
                 for _ in range(20):
@@ -2691,11 +2715,63 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
         while time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires:
             require(guard(), 'canonical listener drift')
             states = [inspect(children[service])['State'] for service in services[1:]]
-            require(all(row['Running'] or row['ExitCode'] == 0 for row in states), 'review decision or delivery unconfirmed')
-            if all(not row['Running'] for row in states):
-                return verify_pending_writer_grant(children[services[0]], scope)
+            require(all(row['Running'] for row in states), 'review decision or delivery unconfirmed')
+            # The signer remains alive but closes its reviewer socket before
+            # awaiting maker readiness. Independently observe the exact
+            # committed decision from the separately qualified receiver DB.
+            closed = docker('exec', children[services[2]], 'python', '-B', '-c',
+                            "import os; print('closed' if not os.path.lexists('/run/kaori/editor-inventory-decision/decision.sock') else 'open')").strip()
+            require(closed in ('closed', 'open'), 'review decision channel observation unavailable')
+            if closed == 'closed':
+                probe = """import json
+from scripts.devcontainer.inventory_editor_launch import create_receiver_app, read_pending_decision
+from scripts.devcontainer.inventory_editor_grant import observe_committed_pending_dispatch
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import publisher_scope
+scope=publisher_scope()
+assert scope is not None
+with create_receiver_app().app_context():
+    intent,checker=observe_committed_pending_dispatch(read_pending_decision(),scope=scope)
+    print(json.dumps({'review_event':intent.review_event,'operation':intent.operation,'fingerprint':intent.fingerprint}))
+"""
+                decision = json.loads(docker('exec', children[services[1]], 'python', '-B', '-c', probe))
+                require(type(decision) is dict and set(decision) == {'review_event', 'operation', 'fingerprint'}
+                        and type(decision['review_event']) is int and decision['review_event'] > 0
+                        and re.fullmatch(r'[a-f0-9]{64}', decision['fingerprint']) is not None
+                        and str(UUID(decision['operation'])) == decision['operation'],
+                        'exact committed decision unavailable')
+                return decision
             time.sleep(1)
         raise TransportRefusal('canonical checker window expired; preserve attempt')
+
+    maker_listener: tuple | None = None
+
+    def await_grant(decision: dict) -> dict:
+        require(maker_listener is not None and listener(canonical=False) == maker_listener,
+                'normal maker listener changed')
+        require(expires is not None and monotonic_deadline is not None, 'request deadline unavailable')
+        signer = children[services[2]]
+        row = inspect(signer)
+        require(row['State']['Running'] is True and qualified_pending_service_projection(
+            row, project=project, image=canonical_image, expected=plan['compose']['services'][services[2]],
+        ), 'independent deferred signer changed')
+        # This signal comes only from the existing installer to its exact
+        # isolated signer; it is readiness, not a grant or a decision.
+        docker('kill', '--signal=USR1', signer)
+        print('CANONICAL_MAKER_READY: sign in as the maker if needed, then interact with normal KAORI. '
+              'The existing independent signer issues one grant only when maker admission is fresh.', flush=True)
+        assert expires is not None and monotonic_deadline is not None
+        while time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires:
+            require(listener(canonical=False) == maker_listener, 'normal maker listener drift')
+            states = [inspect(children[service])['State'] for service in services[1:]]
+            require(all(row['Running'] or row['ExitCode'] == 0 for row in states),
+                    'deferred maker readiness or grant delivery refused')
+            if all(not row['Running'] for row in states):
+                grant = verify_pending_writer_grant(children[services[0]], scope)
+                require(all(grant.get(key) == value for key, value in decision.items()),
+                        'deferred grant differs from committed decision')
+                return grant
+            time.sleep(1)
+        raise TransportRefusal('maker readiness window expired; preserve attempt')
 
     def shutdown(keep_writer: bool) -> bool:
         for service in reversed(services):
@@ -2717,16 +2793,30 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
     def restore(grant: dict | None) -> bool:
         if not attempted:
             return listener(canonical=False) == original
-        try:
-            if listener(canonical=False) == original:
-                return grant is None
-        except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
-            pass
         values = ids('workspace')
-        require(len(values) == 1 and qualified_canonical_workspace_restore(
-            inspect(values[0]), project=project, image=canonical_image, mounts=canonical_mounts,
-            volume_names=normalized['volumes'],
-        ), 'unknown canonical workspace; preserve attempt')
+        require(len(values) == 1, 'unknown canonical workspace; preserve attempt')
+        current = inspect(values[0])
+        normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+        if grant is not None:
+            require(maker_listener is not None and listener(canonical=False) == maker_listener
+                    and qualified_canonical_workspace_restore(
+                        current, project=project, image=canonical_image, mounts=normal_mounts,
+                        volume_names=normalized['volumes'], review=False,
+                    ), 'normal maker workspace changed before publication projection')
+        else:
+            try:
+                normal = listener(canonical=False)
+            except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                normal = None
+            if normal is not None:
+                return normal[-9:] == original[-9:] and qualified_canonical_workspace_restore(
+                    current, project=project, image=canonical_image, mounts=normal_mounts,
+                    volume_names=normalized['volumes'], review=False,
+                )
+            require(qualified_canonical_workspace_restore(
+                current, project=project, image=canonical_image, mounts=canonical_mounts,
+                volume_names=normalized['volumes'],
+            ), 'unknown canonical workspace; preserve attempt')
         require(not any(_has_port(row) and row['Id'] != values[0] for row in
                         json.loads(docker('inspect', '--type', 'container', *docker('ps', '-q', '--no-trunc').splitlines()))),
                 'foreign HTTPS listener; preserve attempt')
@@ -2737,6 +2827,7 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
         return subprocess.call([*argv, *PUBLISHER_WORKSPACE_OPERATION]) == 0
 
     def verify_restored(grant: dict | None) -> bool:
+        nonlocal maker_listener
         if grant is not None:
             if not _activation_service_ready(project, 'workspace', canonical_image, scope, fingerprint):
                 return False
@@ -2747,7 +2838,8 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
             normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
             normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
             return (
-                qualified_canonical_workspace_restore(
+                listener(canonical=False, publication=True)[-9:] == original[-9:]
+                and qualified_canonical_workspace_restore(
                     row, project=project, image=canonical_image, mounts=normal_mounts,
                     volume_names=normalized['volumes'], review=False,
                 )
@@ -2755,7 +2847,9 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
             )
         for _ in range(20):
             try:
-                listener(canonical=False)
+                normal = listener(canonical=False)
+                require(normal[-9:] == original[-9:], 'normal maker authentication material changed')
+                maker_listener = normal
                 return True
             except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
                 time.sleep(1)
@@ -2765,7 +2859,8 @@ print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision
         pending=state / 'local-pending-publication-activation.pending',
         verified=state / 'local-pending-publication-activation.verified',
         receipt=receipt,
-        stage=stage, switch=switch, guard=guard, start=start, await_decision=await_decision, shutdown=shutdown,
+        stage=stage, switch=switch, guard=guard, start=start, await_decision=await_decision, await_grant=await_grant,
+        shutdown=shutdown,
         restore=restore, verify_restored=verify_restored,
     )
     print('CANONICAL_CHECKER_WINDOW_CLOSED; normal KAORI restored, verify committed review before Publish.')

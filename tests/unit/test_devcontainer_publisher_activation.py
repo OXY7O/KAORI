@@ -1230,7 +1230,7 @@ def test_canonical_review_projection_uses_one_existing_workspace_and_separate_re
     assert '/run/kaori/inventory-publication-identity/publisher.pem' not in mounts
     assert plan['publication_authorized'] is plan['execution_authorized'] is False
 
-@pytest.mark.parametrize('case', ['approved', 'timeout', 'start-failure', 'guard-drift', 'restore-failure'])
+@pytest.mark.parametrize('case', ['approved', 'timeout', 'start-failure', 'guard-drift', 'restore-failure', 'maker-timeout', 'grant-drift'])
 def test_canonical_review_transition_preserves_rollback_and_never_publishes(tmp_path, case):
     from scripts.devcontainer import portable_docker as transport
 
@@ -1250,29 +1250,39 @@ def test_canonical_review_transition_preserves_rollback_and_never_publishes(tmp_
         step('decision')
         if case == 'timeout':
             raise transport.TransportRefusal('window expired')
-        return {'review_event': 42}
+        return {'review_event': 42, 'operation': 'op', 'fingerprint': 'fp'}
+
+    def await_grant(decision):
+        assert decision == {'review_event': 42, 'operation': 'op', 'fingerprint': 'fp'}
+        assert ('restore', None) in events and ('verify', None) in events
+        step('grant')
+        if case == 'maker-timeout':
+            raise transport.TransportRefusal('maker was not ready')
+        return {**decision, 'review_event': 43 if case == 'grant-drift' else 42, 'expires': 999}
 
     def restore(grant):
         events.append(('restore', grant))
-        return case != 'restore-failure'
+        return case != 'restore-failure' or grant is None
 
     args = dict(
         pending=pending, verified=verified, receipt={'target': TARGET, 'publication_authorized': False},
         stage=lambda: step('stage'), switch=lambda: step('switch'), guard=lambda: step('guard'),
-        start=lambda: step('start'), await_decision=await_decision,
+        start=lambda: step('start'), await_decision=await_decision, await_grant=await_grant,
         shutdown=lambda keep_writer: step(('shutdown', keep_writer)),
         restore=restore, verify_restored=lambda grant: step(('verify', grant)),
     )
     if case == 'approved':
-        assert transport.run_canonical_inventory_review_transaction(**args) == {'review_event': 42}
+        grant = {'review_event': 42, 'operation': 'op', 'fingerprint': 'fp', 'expires': 999}
+        assert transport.run_canonical_inventory_review_transaction(**args) == grant
         assert not pending.exists() and verified.exists()
         assert events == ['stage', 'switch', 'guard', 'start', 'guard', 'decision', 'guard',
-                          ('shutdown', True), ('restore', {'review_event': 42}), ('verify', {'review_event': 42})]
+                          ('restore', None), ('verify', None), 'grant', ('shutdown', True),
+                          ('restore', grant), ('verify', grant)]
     else:
         with pytest.raises(transport.TransportRefusal):
             transport.run_canonical_inventory_review_transaction(**args)
-        assert pending.exists() and not verified.exists()
         if case == 'restore-failure':
+            assert not pending.exists() and verified.exists()
             assert ('shutdown', True) in events
         else:
             assert ('shutdown', False) in events and ('restore', None) in events
@@ -1530,12 +1540,14 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
     monkeypatch.setattr(transport, 'qualified_canonical_workspace_restore', lambda *a, **k: True)
     monkeypatch.setattr(transport, '_native_pending_service_ready', lambda *a, **k: True)
     monkeypatch.setattr(transport, '_activation_service_ready', lambda *a, **k: True)
-    monkeypatch.setattr(transport, 'verify_pending_writer_grant', lambda *a, **k: {'review_event': 42})
+    decision = {'review_event': 42, 'operation': 'df78984f-e604-4c61-b339-3f5e5a5fc190', 'fingerprint': 'd' * 64}
+    grant = {**decision, 'expires': 123456789}
+    monkeypatch.setattr(transport, 'verify_pending_writer_grant', lambda *a, **k: grant)
     monkeypatch.setattr(transport.time, 'sleep', lambda _: None)
 
     events = []
     services = {}
-    original_id, canonical_id, restored_id = ('1' * 64, '2' * 64, '3' * 64)
+    original_id, canonical_id, restored_id, published_id = ('1' * 64, '2' * 64, '3' * 64, 'a' * 64)
     services['workspace'] = [original_id, True]
     phase = 'normal'
 
@@ -1564,10 +1576,25 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
                 assert services[transport.PENDING_DEV_SERVICES[2]][1] is False
                 events.append('read_deadline')
                 return (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+            if 'decision.sock' in argv[-1]:
+                assert phase == 'canonical'
+                events.append('decision_closed')
+                return 'closed'
+            if 'observe_committed_pending_dispatch' in argv[-1]:
+                assert phase == 'canonical' and events[-1] == 'decision_closed'
+                events.append('review_readback')
+                return json.dumps(decision)
             if argv[-1] == observer._KEYRING_STAT:
                 return '1 2 3 4'
             if observer._MATERIAL_STAT in argv:
                 return 'a' * 64 + ' 1 2 3 4'
+            return ''
+        if argv[:2] == ['docker', 'kill']:
+            assert argv[2] == '--signal=USR1' and phase == 'restored'
+            assert argv[-1] == services[transport.PENDING_DEV_SERVICES[2]][0]
+            events.append('maker_ready_signal')
+            for svc in transport.PENDING_DEV_SERVICES[1:3]:
+                services[svc][1] = False
             return ''
         if argv[:2] == ['docker', 'stop']:
             for name, item in services.items():
@@ -1589,10 +1616,16 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
                 services['workspace'] = [canonical_id, True]
                 phase = 'canonical'
                 events.append('switch')
-            else:
+            elif phase == 'canonical':
                 services['workspace'] = [restored_id, True]
                 phase = 'restored'
                 events.append('restore')
+            else:
+                assert phase == 'restored' and 'maker_ready_signal' in events
+                assert (state / 'local-pending-publication-activation.verified').is_file()
+                services['workspace'] = [published_id, True]
+                phase = 'published'
+                events.append('publish_projection')
             return 0
         if 'create' in argv:
             name = argv[-1]
@@ -1603,16 +1636,14 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
             name = argv[-1]
             services[name][1] = True
             events.append(('start', name))
-            if name == transport.PENDING_DEV_SERVICES[2]:
-                # Reviewer and receiver terminate only after their one decision.
-                for svc in transport.PENDING_DEV_SERVICES[1:3]:
-                    services[svc][1] = False
             return 0
         raise AssertionError(argv)
 
-    def qualify(row, *, canonical_enrollment=None, **kwargs):
+    def qualify(row, *, canonical_enrollment=None, publication_enrollment=None, **kwargs):
         if (canonical_enrollment is not None) != (phase == 'canonical'):
             raise ValueError('wrong fixture phase')
+        if (publication_enrollment is not None) != (phase == 'published'):
+            raise ValueError('wrong publication fixture phase')
         return (row['Id'], 'start', 0, 123, False, 1000, '4')
 
     monkeypatch.setattr(observer, '_qualify_workspace', qualify)
@@ -1628,11 +1659,12 @@ def test_existing_canonical_installer_drives_one_review_and_restores_publisher(t
         transport.PENDING_DEV_SERVICES[:3]
     )
     assert events.index('read_deadline') < events.index(('start', transport.PENDING_DEV_SERVICES[2]))
-    assert events[-1] == 'restore'
+    assert events.index('review_readback') < events.index('restore') < events.index('maker_ready_signal')
+    assert events[-1] == 'publish_projection'
     assert transport.PENDING_DEV_SERVICES[-1] not in services
     assert services[transport.PENDING_DEV_SERVICES[0]][1] is True
     receipt = json.loads((state / 'local-pending-publication-activation.verified').read_text())
-    assert receipt['grant'] == {'review_event': 42} and receipt['publication_authorized'] is False
+    assert receipt['grant'] == grant and receipt['publication_authorized'] is False
 
 
 @pytest.mark.parametrize('case', ['missing', 'existing', 'drift'])

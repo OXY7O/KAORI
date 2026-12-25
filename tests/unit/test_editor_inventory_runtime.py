@@ -384,3 +384,32 @@ def test_pending_window_is_bound_to_exact_committed_request(case):
     else:
         with pytest.raises(ValueError):
             qualified_pending_review_expiry(event, pending=pending, now=NOW)
+
+
+@pytest.mark.parametrize('case', ['fresh', 'before-restore', 'stale', 'no-signal', 'stopped', 'expired'])
+def test_deferred_readiness_requires_post_restore_fresh_maker_activity(case):
+    from datetime import timedelta
+
+    from scripts.devcontainer.inventory_editor_runtime import await_canonical_maker_readiness
+
+    moment = NOW
+    ready_at = NOW + timedelta(seconds=10)
+    probes = []
+
+    def pause(seconds):
+        nonlocal moment
+        moment += timedelta(seconds=seconds)
+
+    def observe(restored, now):
+        probes.append((restored, now))
+        assert restored == ready_at and now >= restored
+        return case == 'fresh' and now >= NOW + timedelta(seconds=30)
+
+    result = await_canonical_maker_readiness(
+        INTENT, NOW, restored=lambda: None if case == 'no-signal' else
+        NOW - timedelta(seconds=1) if case == 'before-restore' else ready_at if moment >= ready_at else None,
+        observe=observe, stopping=lambda: case == 'stopped', clock=lambda: moment, pause=pause,
+    )
+    assert result is (case == 'fresh')
+    if case in ('before-restore', 'no-signal', 'stopped'):
+        assert not probes
