@@ -48,7 +48,12 @@ def test_auth_flow_heading_preserves_accessible_identity_and_visual_classes() ->
         page = (TEMPLATES / path).read_text(encoding='utf-8')
         env.parse(page)
         assert '{% import "components/auth_flow_heading.html" as auth_flow_heading %}' in page
-        assert f"auth_flow_heading.title('{heading_id}', '{title}', '{variant}')" in page
+        if path.endswith('mfa_challenge.html'):
+            assert "auth_flow_heading.title('mfa-challenge-title', 'Verify Your Identity' if confirm_issuer else 'Verify Your Sign In', 'challenge')" in page
+            confirmed = str(heading(heading_id, 'Verify Your Identity', variant))
+            assert confirmed.count('<h1') == 1 and 'Verify Your Identity</h1>' in confirmed
+        else:
+            assert f"auth_flow_heading.title('{heading_id}', '{title}', '{variant}')" in page
         assert f'aria-labelledby="{heading_id}"' in page
         assert '<h1' not in page
         assert page.count('auth_flow_heading.title(') == 1

@@ -903,16 +903,19 @@ def test_issuer_review_explains_stale_checker_session_before_submission():
     }
     with app.test_request_context():
         stale = render_template(template, setup={**pending, 'recent_sign_in_required': True}, connection_id=2)
-        assert 'You are still signed in.' in stale
+        assert 'Your session and request stay open.' in stale
+        assert 'data-kaori-issuer-review-confirmation' in stale and 'bg-status-warning-soft' in stale
         assert 'within 5 minutes' in stale
-        assert 'The existing request will still be there' in stale
+        assert 'Confirm Identity' in stale
         assert 'data-kaori-issuer-review-form' not in stale
         fresh = render_template(template, setup=pending, connection_id=2)
         assert 'data-kaori-issuer-review-form' in fresh
         assert 'Approve Setup Request' in fresh
+        assert 'data-kaori-issuer-review-action-row' in fresh
+        assert 'htmx-indicator sr-only' in fresh
         request = render_template(template, setup={'state': None, 'can_request': True}, connection_id=2)
         assert 'Request Setup Review' in request
-        assert 'You are still signed in.' not in request
+        assert 'data-kaori-issuer-review-confirmation' not in request
 
 
 def test_verified_issuer_setup_offers_existing_enrollment_only_for_eligible_scope():

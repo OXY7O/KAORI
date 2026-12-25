@@ -197,6 +197,9 @@ def test_issuer_confirmation_displays_same_account_without_logout(app, monkeypat
     response = client.get('/auth/login?confirm_issuer=12&next=https://example.invalid')
     assert response.status_code == 200
     assert b'Confirm Your Identity' in response.data
+    assert b'data-kaori-identity-confirmation' in response.data
+    assert b'kaori-login-brand__ambient' not in response.data
+    assert b'Return to review' in response.data
     assert b'OpenBao issuer review' in response.data
     assert b'Remember Me' not in response.data
     assert b'example.invalid' not in response.data

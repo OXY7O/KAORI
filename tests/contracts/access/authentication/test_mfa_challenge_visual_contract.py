@@ -59,4 +59,8 @@ def test_mfa_challenge_template_keeps_existing_server_authentication_boundary() 
     assert "expires_at=pending['expires_at']" in routes
     assert '_establish_pending_mfa_session(user, admission' in routes
     assert 'mfa_verified=True' not in routes
-    assert "render_template('access/authentication/mfa_challenge.html', form=form, error=error)" in routes
+    normalized = ' '.join(routes.split())
+    assert "render_template( 'access/authentication/mfa_challenge.html', form=form, error=error, confirm_issuer=confirm_issuer )" in normalized
+    assert "pending.get('confirm_issuer')" in routes
+    assert "Verify Your Identity" in source()
+    assert "the request is not approved automatically." in source()
