@@ -21,12 +21,13 @@
                 {{ operational_callout.render('Waiting for Super Admin', 'Review pending in Access Checker.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
             </div>
         {% elif metadata_ready %}
-            {{ operational_callout.render('Request visibility for this credential', 'A Super Admin must approve visibility of the OpenBao reference. This review does not grant access to the key or allow SSH.', icon='shield-check', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+            {{ operational_callout.render('Request visibility for this credential', 'Super Admin reviews reference visibility only.', icon='shield-check', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
             <form method="post"
                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}"
+                  class="flex justify-end"
                   {% if ssh_reference_modal %} hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}" hx-target="#automation-ssh-reference-slot" hx-swap="innerHTML" hx-select="[data-kaori-ssh-reference-content]" {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit" class="{{ action_button.classes('secondary') }}">Request Metadata Review</button>
+                <button type="submit" class="{{ action_button.classes('secondary') }}"><i data-lucide="clipboard-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Request Metadata Review</button>
             </form>
         {% elif ssh_import_status == 'approved' %}
             <div role="status">

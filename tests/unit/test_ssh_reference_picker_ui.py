@@ -42,6 +42,9 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     )
 
     assert title in html
+    if ready and not pending and not choices and not reauth:
+        assert "Super Admin reviews reference visibility only." in html
+        assert 'class="flex justify-end"' in html
     if import_status == "approved" and not reauth and not choices:
         assert "Reference available after OpenBao import." in html
         assert "Super Admin approved your public key." not in html
@@ -145,6 +148,8 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
     assert 'Access Review' in html and 'Execution Not Admitted' in html
     assert 'data-kaori-metadata-review-table' in html
     assert html.count('data-kaori-canonical-registry-footer=') == 2
+    assert 'checker-metadata-guide' in html and 'checker-credential-guide' in html
+    assert 'name="metadata_expiry"' in html and 'name="credential_state"' in html
     assert 'SEARCH' in html.upper()
     assert 'Review current requests and independently verified host evidence.' not in html
     assert '25 Dec 2026 22:25 WIB' in html and 'raw-timestamp' not in html
@@ -174,3 +179,20 @@ def test_access_checker_registry_filters_and_paginates_only_visible_rows():
     assert filtered['rows'] == [rows[1]]
     assert filtered['pagination']['page'] == 1
     assert filtered['total_count'] == 32
+
+
+def test_access_checker_registry_filters_expiry_and_credential_state():
+    from datetime import UTC, datetime, timedelta
+
+    from app.infrastructure_automation.host_routes import _checker_registry
+
+    now = datetime.now(UTC)
+    metadata = [
+        {'username': 'one', 'effective_until': now + timedelta(minutes=1)},
+        {'username': 'two', 'effective_until': now + timedelta(minutes=10)},
+    ]
+    assert _checker_registry(metadata, 'metadata', ('username',), args={'metadata_expiry': 'soon'})['rows'] == metadata[:1]
+    assert _checker_registry(metadata, 'metadata', ('username',), args={'metadata_expiry': 'later'})['rows'] == metadata[1:]
+    rows = [{'state': 'draft'}, {'state': 'active'}]
+    assert _checker_registry(rows, 'credential', ('state',), args={'credential_state': 'active'})['rows'] == rows[1:]
+    assert _checker_registry(rows, 'credential', ('state',), args={'credential_state': 'unknown'})['rows'] == rows
