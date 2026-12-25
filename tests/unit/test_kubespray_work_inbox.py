@@ -174,6 +174,7 @@ def test_local_credential_inbox_groups_current_drafts_by_connection(monkeypatch)
         return candidates
 
     monkeypatch.setattr(inbox, 'checker_candidates', current)
+    monkeypatch.setattr(inbox, 'metadata_work_item', lambda _: None)
     monkeypatch.setattr(inbox, 'is_source_only_inventory_preparation', lambda connection: connection.eligible)
     with app.test_request_context():
         result = inbox.get_local_credential_work_inbox(user_id=9)
@@ -333,3 +334,34 @@ def test_runtime_inbox_candidate_query_is_bounded_and_nonlocking(monkeypatch):
 
     monkeypatch.setattr(inbox, 'db', Obj(session=Obj(execute=execute)))
     assert inbox._candidate_requests(9, datetime.now(UTC)) == []
+
+def test_metadata_work_inbox_reuses_current_drafts_and_never_duplicates_per_host(monkeypatch):
+    from app.infrastructure_automation import access_review_inbox as inbox
+
+    app = Flask(__name__)
+    app.add_url_rule('/access/<int:connection_id>', 'platform_operations.infrastructure_automation_hosts.access_checker',
+                     lambda connection_id: str(connection_id))
+    monkeypatch.setattr(inbox, 'metadata_provider_id', lambda: 7)
+    calls = []
+    monkeypatch.setattr(inbox, 'metadata_draft_rows',
+                        lambda instance_id, **kwargs: calls.append((instance_id, kwargs)) or [Obj(), Obj()])
+    connection = Obj(id=2, eligible=True)
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(scalars=lambda _: Obj(all=lambda: [connection]))))
+    monkeypatch.setattr(inbox, 'is_source_only_inventory_preparation', lambda value: value.eligible)
+    with app.test_request_context():
+        assert inbox.metadata_work_item(9) == {'kind': 'metadata', 'pending_count': 2, 'action_url': '/access/2'}
+    assert calls == [(7, {'checker_id': 9})]
+
+
+def test_metadata_inbox_is_counted_once_with_local_credential_work(monkeypatch):
+    from app.infrastructure_automation import access_review_inbox as inbox
+
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(get=lambda *_: Obj())))
+    monkeypatch.setattr(inbox, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(inbox, 'is_local_super_checker', lambda _: True)
+    monkeypatch.setattr(inbox, 'checker_candidates', lambda *_a, **_k: [])
+    item = {'kind': 'metadata', 'pending_count': 2, 'action_url': '/access/2'}
+    monkeypatch.setattr(inbox, 'metadata_work_item', lambda _: item)
+    assert inbox.get_local_credential_work_inbox(user_id=9) == {
+        'items': [item], 'pending_count': 2, 'total_count': 2,
+    }
