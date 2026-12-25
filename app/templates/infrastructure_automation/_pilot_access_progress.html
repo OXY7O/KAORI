@@ -7,7 +7,17 @@
          data-kaori-pilot-access-progress>
     {% set pilot_access = details.pilot_access %}
     {% set pilot_actions %}
-        {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+        <div class="flex flex-wrap items-center justify-end gap-2">
+            {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+            {% if details.checker_available is defined and details.checker_available %}
+                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) }}"
+                   class="{{ table_ui.action_classes() }}"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Access Checker</a>
+            {% endif %}
+            {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
+                   class="{{ table_ui.action_classes() }}"><i data-lucide="settings-2" class="h-3.5 w-3.5" aria-hidden="true"></i>Runtime Preparation</a>
+            {% endif %}
+        </div>
     {% endset %}
     {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',
         'Records alone do not authorize execution.',
@@ -69,18 +79,21 @@
                             {{ table_ui.title_cell(host.name, host.role|replace('_', ' ') |title, 'server') }}
                         </th>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
-                            {% if host.link_host_id is defined %}
-                                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                   class="{{ action_button.classes('secondary') }} mt-2"
-                                   data-kaori-dialog-open
-                                   data-dialog-target="automation-ssh-reference-dialog"
-                                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                   hx-target="#automation-ssh-reference-slot"
-                                   hx-swap="innerHTML"
-                                   hx-select="[data-kaori-ssh-reference-content]"
-                                   hx-sync="#automation-ssh-reference-slot:replace">Choose Reference</a>
-                            {% endif %}
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
+                                {% if host.link_host_id is defined %}
+                                    <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                       class="{{ table_ui.action_classes() }} shrink-0"
+                                       data-kaori-host-access-reference-action
+                                       data-kaori-dialog-open
+                                       data-dialog-target="automation-ssh-reference-dialog"
+                                       hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                       hx-target="#automation-ssh-reference-slot"
+                                       hx-swap="innerHTML"
+                                       hx-select="[data-kaori-ssh-reference-content]"
+                                       hx-sync="#automation-ssh-reference-slot:replace"><i data-lucide="link" class="h-3.5 w-3.5" aria-hidden="true"></i>Choose Reference</a>
+                                {% endif %}
+                            </div>
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
@@ -121,7 +134,6 @@
         </table>
     </div>
 </section>
-
 {% if pilot_access.rows|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}

@@ -385,8 +385,8 @@ def test_issuer_setup_explains_file_custody_without_accepting_uploads(reference)
         projection=None, deployment_ref=reference, message='Receipt missing.', can_download_setup=bool(reference)
     )
     assert ('Download Setup Request' in html) == bool(reference)
-    assert 'Where to keep keys and evidence' in html
-    assert '<code>root.pub</code>' in html
+    assert 'Key &amp; Evidence Custody' in html
+    assert 'root.pub</code>' in html
     assert ('deployment-' + (reference or '&lt;deployment_ref&gt;') + '.json') in html
     assert 'custody-&lt;challenge_sha256&gt;.json' in html
     assert 'Never upload private keys' in html

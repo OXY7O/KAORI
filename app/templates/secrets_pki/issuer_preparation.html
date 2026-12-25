@@ -3,6 +3,7 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
 {% import "components/info_flow.html" as info_flow %}
+{% import "components/operational_callout.html" as operational_callout %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% block title %}OpenBao Issuer Setup · KAORI{% endblock title %}
 {% block dashboard_content %}
@@ -13,6 +14,11 @@
                     {% call page_hero.intro('shield-check', 'Kubespray · Infrastructure Automation', 'key-round') %}
                         <h1 class="{{ page_hero.title_classes() }}">OpenBao Issuer Setup</h1>
                         <p class="mt-2 {{ page_hero.description_classes() }}">Independent internal OpenBao enrollment. No material access or execution authority.</p>
+                        <div class="{{ page_hero.metadata_row_classes() }}">
+                            {{ page_hero.meta_label('database', 'OpenBao Transit') }}
+                            {{ page_hero.meta_label('shield-check', 'Independent Review') }}
+                            {{ page_hero.meta_label('users', '3 Scoped Roles') }}
+                        </div>
                     {% endcall %}
                 </div>
                 {% set issuer_state = projection.state if projection else 'not_recorded' %}
@@ -62,34 +68,9 @@
                         <p class="text-xs text-content-secondary">The deployment operator verifies the request and issues the signed receipt and public trust pin.</p>
                     </div>
                 {% endif %}
-                <details class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
-                         {% if not projection %}open{% endif %}>
-                    <summary class="cursor-pointer text-sm font-semibold text-content-primary">Where to keep keys and evidence</summary>
-                    <dl class="mt-3 grid gap-3 text-sm text-content-secondary md:grid-cols-2">
-                        <div>
-                            <dt class="font-semibold text-content-primary">Public verification files</dt>
-                            <dd class="mt-1">
-                                The deployment operator places <code>root.pub</code> and
-                                <code class="break-all">deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code>
-                                in the deployment-managed, read-only <code>/run/kaori/issuer-authority</code> directory.
-                                During enrollment, the operator adds <code>custody-&lt;challenge_sha256&gt;.json</code> there.
-                            </dd>
-                        </div>
-                        <div>
-                            <dt class="font-semibold text-content-primary">Private keys stay at their source</dt>
-                            <dd class="mt-1">
-                                Keep the deployment signing key with the deployment operator, outside KAORI and OpenBao.
-                                The issuer private key stays in OpenBao Transit.
-                                Never upload private keys or commit them to Git.
-                            </dd>
-                        </div>
-                    </dl>
-                    <p class="mt-3 text-xs text-content-secondary">
-                        KAORI reads and verifies these files automatically. Do not upload them here or attach them to a Plan.
-                    </p>
-                </details>
                 {% if projection %}
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-subtle p-4"
+                         data-kaori-issuer-lifecycle-summary>
                         <div>
                             <h2 class="text-sm font-semibold text-content-primary">Issuer Lifecycle</h2>
                             <p class="mt-1 text-xs text-content-muted">Revision {{ projection.revision }}</p>
@@ -97,7 +78,9 @@
                         {{ integration_status('normal' if projection.state == 'active' else ('warning' if projection.state in ('draft', 'revoked') else 'unknown'), projection.state|replace('_', ' ')|title, display='indicator') }}
                     </div>
                     {% if not fresh %}
-                        <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
+                        <div role="status">
+                            {{ operational_callout.render('Recent sign-in required', 'Sign in again before submitting a decision.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                        </div>
                     {% endif %}
                     {% if projection.admin and fresh %}
                         <div class="overflow-hidden rounded-xl border border-outline-subtle"
@@ -156,7 +139,9 @@
                                 {% endif %}
                             </div>
                         {% endfor %}
-                        {% if projection.grants %}</div>{% endif %}
+                        {% if projection.grants %}
+                        </div>
+                    {% endif %}
                     {% if projection.challenge %}
                         <h2 class="text-sm font-semibold text-content-primary">Pending Possession Statement</h2>
                         <p class="text-xs text-content-secondary">Expires {{ projection.challenge.expires }}. Independent provider signing and custody evidence are required.</p>
@@ -216,6 +201,53 @@
                         </form>
                     {% endif %}
                 {% endif %}
+                <details class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+                         data-kaori-issuer-custody-guide
+                         {% if not projection %}open{% endif %}>
+                    <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-content-primary">Key &amp; Evidence Custody</summary>
+                    <div class="grid gap-px border-t border-outline-subtle bg-outline-subtle md:grid-cols-2">
+                        <section class="min-w-0 space-y-3 bg-surface-card p-4">
+                            <div class="flex items-center gap-2.5">
+                                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                      aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
+                                <h3 class="text-sm font-semibold text-content-primary">Public verification files</h3>
+                            </div>
+                            <p class="text-xs leading-5 text-content-secondary">Deployment operator places these files in the read-only directory:</p>
+                            <code class="block break-all rounded-lg bg-surface-subtle px-3 py-2 text-xs text-content-primary">/run/kaori/issuer-authority</code>
+                            <ul class="space-y-2 text-xs text-content-secondary">
+                                <li><code class="font-semibold text-content-primary">root.pub</code> · Public trust pin</li>
+                                <li>
+                                    <code class="break-all text-content-primary">deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code> · Signed deployment receipt
+                                </li>
+                                <li><code class="break-all text-content-primary">custody-&lt;challenge_sha256&gt;.json</code> · Added during enrollment</li>
+                            </ul>
+                        </section>
+                        <section class="min-w-0 space-y-3 bg-surface-card p-4">
+                            <div class="flex items-center gap-2.5">
+                                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                      aria-hidden="true"><i data-lucide="lock-keyhole" class="h-4 w-4"></i></span>
+                                <h3 class="text-sm font-semibold text-content-primary">Private keys stay at their source</h3>
+                            </div>
+                            <dl class="space-y-3 text-xs leading-5 text-content-secondary">
+                                <div>
+                                    <dt class="font-semibold text-content-primary">Deployment signing key</dt>
+                                    <dd>
+                                        With the deployment operator, outside KAORI and OpenBao.
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt class="font-semibold text-content-primary">Issuer private key</dt>
+                                    <dd>
+                                        Remains in OpenBao Transit.
+                                    </dd>
+                                </div>
+                            </dl>
+                        </section>
+                    </div>
+                    <div class="border-t border-outline-subtle bg-surface-subtle p-3">
+                        {{ operational_callout.render('Automatic verification', 'KAORI reads and verifies public evidence automatically. Do not upload evidence here or attach it to a Plan. Never upload private keys or commit them to Git.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
+                    </div>
+                </details>
             </div>
         </section>
     </div>
