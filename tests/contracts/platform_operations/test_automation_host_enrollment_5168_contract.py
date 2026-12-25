@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from html import escape
 from inspect import unwrap
@@ -154,8 +155,39 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 8
-    assert source.count("@permission_required('inventory.view')") == 8
+    # Assert every actual Blueprint handler has both guards, even when routes are added.
+    handlers = {}
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if not any(
+            isinstance(d, ast.Call)
+            and isinstance(d.func, ast.Attribute)
+            and isinstance(d.func.value, ast.Name)
+            and d.func.value.id == 'bp'
+            for d in node.decorator_list
+        ):
+            continue
+        handlers[node.name] = {
+            d.args[0].value
+            for d in node.decorator_list
+            if isinstance(d, ast.Call)
+            and isinstance(d.func, ast.Name)
+            and d.func.id == 'permission_required'
+            and d.args
+            and isinstance(d.args[0], ast.Constant)
+        }
+    assert {
+        'new',
+        'edit',
+        'retire',
+        'access_reference_picker',
+        'link_access_reference',
+        'credential_draft',
+        'access_checker',
+        'runtime_preparation',
+    } <= handlers.keys()
+    assert all({'integrations.manage', 'inventory.view'} <= permissions for permissions in handlers.values())
     preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
     assert 'GET' in preparation.methods and 'POST' in preparation.methods
     preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
@@ -192,7 +224,8 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'name="confirm_name"' in retirement
     assert 'data-kaori-native-dialog' in retirement
     assert 'data-kaori-dialog-close' in retirement
-    assert 'pattern="{{ host.name }}"' in retirement
+    assert 'pattern="{{ host.name | replace(' in retirement
+    assert 'data-kaori-exact-confirmation="{{ host.name }}"' in retirement
     assert "action_button.classes('critical')" in retirement
     assert 'password' not in shared + retirement and 'private_key' not in shared + retirement
 
@@ -564,7 +597,22 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
 
     app = create_app('testing')
     monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', False)
-    actor = SimpleNamespace(id=42)
+    actor = SimpleNamespace(
+        id=42,
+        is_active=True,
+        is_super_admin=True,
+        auth_source='database',
+        role_record=SimpleNamespace(
+            is_active=True,
+            permission_keys=lambda: {
+                'integrations.manage',
+                'inventory.view',
+                'secrets_pki.view',
+                'roles.manage',
+                'users.manage',
+            },
+        ),
+    )
     guard = 'a' * 64
     posture = {
         'selection': None,
@@ -594,6 +642,9 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
                 handler(17)
             assert error.value.code == status
 
+    actor.is_super_admin = False
+    denied(data, 403)
+    actor.is_super_admin = True
     denied({**data, 'guard': 'b' * 64}, 409)
     denied({**data, 'operation': 'execute'}, 400)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
@@ -645,7 +696,7 @@ def test_host_access_reference_post_never_accepts_key_material(monkeypatch):
         assert denial.value.code == 400
     assert seen == []
     with app.test_request_context(method='POST', data=fields):
-        assert handler(17, host_id).status_code == 302
+        assert handler(17, host_id).status_code == 303
     assert len(seen) == 1
     assert seen[0]['actor_id'] == 9
     assert seen[0]['intent'].host_id == str(host_id)
@@ -681,6 +732,7 @@ def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
     monkeypatch.setattr(host_routes, '_scoped_assignment', lambda *args: assignment)
     monkeypatch.setattr(host_routes, 'host_revision', lambda value: 'a' * 64)
     monkeypatch.setattr(host_routes.db.session, 'get', lambda *args: None)
+    monkeypatch.setattr(host_routes, 'ssh_import_review_status', lambda *args, **kwargs: 'pending')
     seen = []
     choices = []
     monkeypatch.setattr(
@@ -690,8 +742,8 @@ def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
     )
     handler = unwrap(host_routes.access_reference_picker)
     with app.test_request_context():
-        empty = handler(17, host_id)
-        assert 'No scoped references available' in empty
+        empty = handler(17, host_id).get_data(as_text=True)
+        assert 'SSH import review pending' in empty
         assert 'name="secret_version"' not in empty
         choices.append(
             {
@@ -703,8 +755,9 @@ def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
                 'fingerprint_hint': 'aabbccddeeff',
             }
         )
-        html = handler(17, host_id)
-        assert 'lab-credentials' in html and 'name="secret_version"' in html
+        html = handler(17, host_id).get_data(as_text=True)
+        assert 'OpenBao · Provider Metadata · Ref aabbccddeeff · v2' in html and 'name="secret_version" value="2"' in html
+        assert 'lab-credentials' not in html  # Internal mount is intentionally not exposed in the picker.
         assert 'name="private_key"' not in html and 'type="file"' not in html
     assert seen[0]['actor_id'] == 9
     assert seen[0]['connection'] is conn
