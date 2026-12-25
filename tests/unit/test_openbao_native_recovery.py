@@ -1799,6 +1799,17 @@ def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
     assert prompt.call_count == 5
 
 
+def test_collect_shares_rejects_provider_oversized_share_before_recovery(capsys):
+    valid = tuple(bytes([n]) * 33 for n in (1, 2, 3))
+    oversized = base64.b64encode(bytes([4]) * 34).decode()
+    prompt = Mock(side_effect=[valid[0].hex(), oversized, valid[1].hex(), valid[2].hex()])
+    assert recovery.collect_recovery_shares(prompt) == valid
+    captured = capsys.readouterr()
+    assert 'Invalid share format' in captured.err
+    assert oversized not in captured.out + captured.err
+    assert prompt.call_count == 4
+
+
 @pytest.mark.parametrize(
     ('action', 'target', 'accepted', 'confirmation_count'),
     [
