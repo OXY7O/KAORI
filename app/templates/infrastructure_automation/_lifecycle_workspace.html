@@ -394,27 +394,39 @@
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
                     {% if details.issuer_setup_available or details.issuer_setup_review %}
                         {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Prepare the evidence KAORI needs before you run Kubespray.', icon='key-round', footer_text='A setup request does not authorize a Kubespray Run.', size='standard') %}
-                            {% if details.issuer_setup_review %}
-                                {% with setup=details.issuer_setup_review, connection_id=details.connection.id %}
-                                    {% include "infrastructure_automation/_issuer_setup_review.html" %}
-                                {% endwith %}
-                            {% endif %}
-                            <div id="automation-issuer-receipt-result"
-                                 role="status"
-                                 aria-atomic="true">
-                                {% with receipt_verified=details.issuer_setup_review.receipt_verified if details.issuer_setup_review else details.issuer_setup_available.receipt_verified %}
-                                    {% include "infrastructure_automation/_issuer_receipt_status.html" %}
-                                {% endwith %}
+                            <div data-kaori-issuer-setup-panel
+                                 class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+                                {% if details.issuer_setup_review %}
+                                    {% with setup=details.issuer_setup_review, connection_id=details.connection.id %}
+                                        {% include "infrastructure_automation/_issuer_setup_review.html" %}
+                                    {% endwith %}
+                                {% endif %}
+                                <section class="border-t border-outline-subtle p-4 sm:p-5"
+                                         aria-label="Deployment Receipt">
+                                    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                        <div class="min-w-0">
+                                            <h3 class="text-sm font-semibold text-content-primary">Deployment Receipt</h3>
+                                            <p class="mt-1 text-xs text-content-muted">Review the current signed deployment evidence.</p>
+                                        </div>
+                                        {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
+                                            {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
+                                            <button type="button"
+                                                    class="{{ action_button.classes('secondary') }}"
+                                                    hx-get="{{ receipt_url }}"
+                                                    hx-target="#automation-issuer-receipt-result"
+                                                    hx-swap="innerHTML"
+                                                    hx-disabled-elt="this"><i data-lucide="refresh-cw" class="h-3.5 w-3.5" aria-hidden="true"></i>Check Signed Receipt</button>
+                                        {% endif %}
+                                    </div>
+                                    <div id="automation-issuer-receipt-result"
+                                         role="status"
+                                         aria-atomic="true">
+                                        {% with receipt_verified=details.issuer_setup_review.receipt_verified if details.issuer_setup_review else details.issuer_setup_available.receipt_verified %}
+                                            {% include "infrastructure_automation/_issuer_receipt_status.html" %}
+                                        {% endwith %}
+                                    </div>
+                                </section>
                             </div>
-                            {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
-                                {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
-                                <button type="button"
-                                        class="{{ action_button.classes('secondary') }} mt-2"
-                                        hx-get="{{ receipt_url }}"
-                                        hx-target="#automation-issuer-receipt-result"
-                                        hx-swap="innerHTML"
-                                        hx-disabled-elt="this">Check Signed Receipt</button>
-                            {% endif %}
                         {% endcall %}
                     {% endif %}
                     {% if details.preflight_ui is defined %}
