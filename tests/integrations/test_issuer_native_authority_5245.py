@@ -336,12 +336,14 @@ def test_publication_issuer_uses_latest_native_revision(typed_evidence, monkeypa
     assert ref == (expected['issuer_evidence_ref'] if state == 'active' else None)
 
 
-def test_openbao_transit_returns_only_scoped_exact_version_signature(typed_evidence, monkeypatch):
+@pytest.mark.parametrize('envelope', ['flat', 'nested', 'mirrored'])
+def test_openbao_transit_returns_only_scoped_exact_version_signature(typed_evidence, monkeypatch, envelope):
     from app.secrets_pki import credential_evidence_publication as publication
 
     files, selector, deployment, _, expected = typed_evidence
     calls = []
     policies = [publication._publication_policy(deployment)]
+    capability_override = []
     from cryptography.hazmat.primitives import serialization
 
     key = (
@@ -380,10 +382,18 @@ def test_openbao_transit_returns_only_scoped_exact_version_signature(typed_evide
                     }
                 }
             if path == '/v1/sys/capabilities-self':
-                return 200, {
+                if capability_override:
+                    return 200, capability_override[-1]
+                exact = {
                     'transit/keys/issuer': ['read'],
                     'transit/sign/issuer': ['update'],
                 }
+                if envelope == 'flat':
+                    return 200, exact
+                if envelope == 'nested':
+                    return 200, {'data': exact}
+                # OpenBao 2.7.3 returns both native data and identical top-level mirrors.
+                return 200, {'data': exact, **exact}
             if path == '/v1/transit/keys/issuer':
                 return 200, {'data': _metadata()}
             assert path == '/v1/transit/sign/issuer'
@@ -460,6 +470,19 @@ def test_openbao_transit_returns_only_scoped_exact_version_signature(typed_evide
         publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
     assert not any(path == '/v1/transit/sign/issuer' for path, _ in calls)
     policies.pop()
+    exact = {'transit/keys/issuer': ['read'], 'transit/sign/issuer': ['update']}
+    for invalid in (
+        {'data': exact, **exact, 'transit/sign/issuer': ['read', 'update']},
+        {'data': exact | {'transit/sign/issuer': ['read', 'update']}, **exact},
+        {'data': exact | {'transit/keys/other': ['read']}},
+        {'data': {'transit/keys/issuer': ['read']}},
+    ):
+        capability_override.append(invalid)
+        calls.clear()
+        with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
+            publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+        assert not any(path.startswith('/v1/transit/') for path, _ in calls)
+    capability_override.clear()
     issuer_refs.append(None)
     calls.clear()
     with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
