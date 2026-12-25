@@ -132,15 +132,21 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
     env.globals.update(url_for=lambda view, **_: "/" + view, csrf_token=lambda: "test-token")
     env.filters['user_datetime'] = lambda _: '25 Dec 2026 22:25 WIB'
     env.filters['environment_name'] = lambda value, **_: value
+    from app.infrastructure_automation.host_routes import _checker_registry
+    metadata_rows = [{"id": "metadata-test", "username": "maker", "revision_number": 1,
+                      "effective_until": "raw-timestamp"}]
     html = env.get_template("infrastructure_automation/access_checker.html").render(
         connection={"id": 2, "name": "Kubespray X300"},
-        metadata_rows=[{"id": "metadata-test", "username": "maker", "revision_number": 1,
-                        "effective_until": "raw-timestamp"}],
-        rows=[], fresh=fresh,
+        metadata_rows=metadata_rows, rows=[], fresh=fresh,
+        metadata_registry=_checker_registry(metadata_rows, 'metadata', ('username',), args={}),
+        credential_registry=_checker_registry([], 'credential', ('host', 'principal', 'state'), args={}),
     )
     assert 'data-kaori-hero-header-accessory="status"' in html
     assert 'Access Review' in html and 'Execution Not Admitted' in html
     assert 'data-kaori-metadata-review-table' in html
+    assert html.count('data-kaori-canonical-registry-footer=') == 2
+    assert 'SEARCH' in html.upper()
+    assert 'Review current requests and independently verified host evidence.' not in html
     assert '25 Dec 2026 22:25 WIB' in html and 'raw-timestamp' not in html
     assert 'data-kaori-empty-state' in html
     assert 'No Local Credential Records' in html
@@ -155,3 +161,16 @@ def test_access_checker_breadcrumb_matches_infrastructure_automation_navigation(
 
     result = build_navigation_breadcrumb('platform_operations.infrastructure_automation_hosts.access_checker')
     assert [item['label'] for item in result] == ['Operations Center', 'Infrastructure Automation', 'Access Checker']
+
+
+def test_access_checker_registry_filters_and_paginates_only_visible_rows():
+    from app.infrastructure_automation.host_routes import _checker_registry
+
+    rows = [{'username': f'maker-{n:02d}'} for n in range(32)]
+    result = _checker_registry(rows, 'metadata', ('username',), args={'metadata_page': 2, 'metadata_per_page': 10})
+    assert result['rows'] == rows[10:20]
+    assert result['pagination']['total_items'] == 32
+    filtered = _checker_registry(rows, 'metadata', ('username',), args={'metadata_q': 'Maker-01', 'metadata_page': 20})
+    assert filtered['rows'] == [rows[1]]
+    assert filtered['pagination']['page'] == 1
+    assert filtered['total_count'] == 32
