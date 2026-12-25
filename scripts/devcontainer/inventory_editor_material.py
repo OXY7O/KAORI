@@ -834,6 +834,20 @@ def observe_completed_publisher_socket(directory: Path, *, uid: int, operation: 
         raise ValueError(denied) from exc
 
 
+def classify_terminal_publisher_socket(
+    directory: Path, *, uid: int, operation: str,
+) -> tuple[bool, tuple[int, int] | None]:
+    """Select one terminal proof from exact custody, never by a failed probe."""
+    from uuid import UUID
+
+    if str(UUID(operation)) != operation or directory.resolve(strict=True) != directory:
+        raise ValueError('Terminal publisher socket custody is not qualified.')
+    marker = operation + '.attempted'
+    if marker in set(os.listdir(directory)):
+        return True, observe_completed_publisher_socket(directory, uid=uid, operation=operation)
+    return False, observe_expired_publisher_socket(directory, uid=uid)
+
+
 def verify_expired_committed_review(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
     now: datetime, successor: PendingReviewerRequest | None = None,

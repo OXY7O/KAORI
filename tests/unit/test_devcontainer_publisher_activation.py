@@ -1924,3 +1924,76 @@ def test_completed_publisher_custody_retains_exact_attempt_marker(tmp_path, case
     else:
         with pytest.raises(ValueError):
             observe_completed_publisher_socket(tmp_path, uid=os.getuid(), operation=operation)
+
+
+@pytest.mark.parametrize('case', ['unused', 'success', 'foreign', 'wrong-content'])
+def test_terminal_publisher_socket_classification_uses_exact_attempt(tmp_path, case):
+    import os
+
+    from scripts.devcontainer.inventory_editor_material import classify_terminal_publisher_socket
+
+    operation = '8f91b9a7-80fc-4cfe-b034-b0884fe8acbb'
+    tmp_path.chmod(0o750)
+    if case != 'unused':
+        name = 'foreign.attempted' if case == 'foreign' else operation + '.attempted'
+        marker = tmp_path / name
+        marker.write_bytes(b'other\n' if case == 'wrong-content' else b'attempted\n')
+        marker.chmod(0o600)
+    if case in ('unused', 'success'):
+        assert classify_terminal_publisher_socket(tmp_path, uid=os.getuid(), operation=operation) == (
+            case == 'success', None,
+        )
+    else:
+        with pytest.raises(ValueError):
+            classify_terminal_publisher_socket(tmp_path, uid=os.getuid(), operation=operation)
+
+
+@pytest.mark.parametrize('case', ['expired', 'completed', 'changed', 'no-proof', 'unknown'])
+def test_terminal_writer_drains_only_after_unchanged_terminal_proof(case):
+    from scripts.devcontainer import portable_docker as transport
+
+    writer, receiver = 'native-inventory-publisher', 'receiver'
+    running = {writer: {'id': '1', 'exit': 0, 'started': 'x', 'finished': ''}, receiver: {'id': '2'}}
+    stopped = {writer: {**running[writer], 'finished': 'now'}, receiver: running[receiver]}
+    terminal = (case == 'completed', 37)
+    calls = []
+    halted = False
+
+    def history():
+        if case == 'unknown':
+            raise transport.TransportRefusal('ambiguous history')
+        if case == 'no-proof':
+            return None
+        if case == 'changed' and calls:
+            return terminal[0], 38
+        return terminal
+
+    def qualify(*, allow_running_writer=False):
+        return stopped if halted else running
+
+    def stop(child):
+        nonlocal halted
+        assert child == '1'
+        halted = True
+        calls.append('stop')
+
+    def verify():
+        calls.append('verify')
+        return True
+
+    def reset():
+        calls.append('reset')
+
+    if case in ('expired', 'completed'):
+        assert transport.drain_committed_terminal_writer(
+            history=history, qualify=qualify, verify=verify, writer=writer,
+            running=lambda child: not halted, stop=stop, reset_socket=reset,
+        ) == terminal
+        assert calls == ['verify', 'stop', 'reset']
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.drain_committed_terminal_writer(
+                history=history, qualify=qualify, verify=verify, writer=writer,
+                running=lambda child: not halted, stop=stop, reset_socket=reset,
+            )
+        assert not halted
