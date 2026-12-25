@@ -1250,7 +1250,7 @@ def main() -> None:
         if install_proof and local_target:
             token = install_operator_login(transport)
         else:
-            password = hidden('Independent OpenBao operator password: ')
+            password = hidden('OpenBao recovery operator password (not KAORI login or signer passphrase): ')
             token = operator_login(transport, password)
             del password
         try:
@@ -1313,6 +1313,11 @@ def main() -> None:
                 'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
             }[action]
         )
+    except InvalidOperatorPassword:
+        raise SystemExit(
+            'ABORT: OpenBao recovery password rejected (no authority issued). '
+            'Preserve target and independent custody. No automatic retry.'
+        ) from None
     except RecoveryStageError as exc:
         raise SystemExit(
             f'ABORT: native recovery incomplete at {exc}. Preserve target and independent custody. No automatic retry.'
