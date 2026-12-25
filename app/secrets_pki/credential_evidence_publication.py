@@ -41,9 +41,10 @@ from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_ma
 )
 from app.secrets_pki import issuer_authority
 from app.secrets_pki.credential_issuer_resolution import (
-    IssuerResolutionTarget, _latest_issuer, issuer_candidate_key,
+    IssuerResolutionTarget,
+    _latest_issuer,
+    issuer_candidate_key,
 )
-
 from app.secrets_pki.native_credential_reader import NativeCredentialSelection, _paths, _qualify_token
 
 _SCHEMA = 'kaori.secrets.typed_credential_evidence.v1'
@@ -263,7 +264,10 @@ def _prepare_with_openbao_transit(
         if (
             status != 200
             or (nested if isinstance(nested, dict) else response) != {key_path: ['read'], sign_path: ['update']}
-            or (isinstance(nested, dict) and any(path in response for path in (key_path, sign_path)))
+            or (
+                isinstance(nested, dict)
+                and any(path in response and response[path] != nested[path] for path in (key_path, sign_path))
+            )
         ):
             raise error
 
