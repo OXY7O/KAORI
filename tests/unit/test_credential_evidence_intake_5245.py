@@ -151,3 +151,57 @@ def test_publication_intake_binds_exact_native_selection_and_window(change):
     else:
         with pytest.raises(ValueError, match='Exact credential evidence cohort'):
             prepare_publication_selection(cohort_result, selection, path=path, now=NOW)
+
+
+def test_native_proof_delegation_is_exact_and_nonrenewable():
+    from hashlib import sha256
+
+    # Synthetic paths only; canonical native path validation is separately tested.
+    from app.access.scope_policy import CredentialIssuerScope
+    from app.common.credential_version_proof import CredentialVersionSelector, ProviderCredentialVersionSelector
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
+    from app.secrets_pki.issuer_authority import DeploymentAuthority
+    from app.secrets_pki.native_credential_reader import NativeCredentialSelection
+    from scripts.devcontainer.credential_evidence_intake import PublicationSelection, build_proof_delegation_policies
+
+    scope = CredentialIssuerScope(1, 'openbao', '', 'kaori-automation', 'a' * 64)
+    binding = TransitIssuerBinding(
+        'openbao', 'https://fixture.invalid', 'cluster-fixture', '', 'transit', 'issuer', 1, 'b' * 64
+    )
+    deployment = DeploymentAuthority(scope, binding, 2, 1, NOW - timedelta(hours=1), NOW + timedelta(hours=3), 'c' * 64)
+    path = 'ssh-enrollment/fixture'
+    selector = ProviderCredentialVersionSelector(
+        'openbao',
+        scope.deployment_ref,
+        2,
+        '11111111-2222-4333-8444-555555555555',
+        7,
+        CredentialVersionSelector(
+            1, '', 'kaori-automation', sha256(path.encode()).hexdigest(), 1, (NOW - timedelta(days=1)).isoformat()
+        ),
+    )
+    selection = PublicationSelection(
+        NativeCredentialSelection(selector, deployment, path), NOW, NOW + timedelta(hours=1)
+    )
+    signing, inspection = build_proof_delegation_policies(selection, now=NOW)
+    assert signing.name.startswith('kaori-ssh-evidence-sign-')
+    assert inspection.name.startswith('kaori-ssh-evidence-inspect-')
+    assert signing.name != inspection.name
+    assert 'path "transit/sign/issuer" { capabilities = ["update"] }' in signing.policy
+    assert 'path "transit/keys/issuer" { capabilities = ["read"] }' in signing.policy
+    assert 'path "kaori-automation/data/ssh-enrollment/fixture" { capabilities = ["read"] }' in inspection.policy
+    assert 'path "kaori-automation/metadata/ssh-enrollment/fixture" { capabilities = ["read"] }' in inspection.policy
+    assert 'kaori-automation/' not in signing.policy and 'transit/' not in inspection.policy
+    for spec in (signing, inspection):
+        assert '*' not in spec.policy
+        assert spec.token_request == {
+            'policies': [spec.name],
+            'no_default_policy': True,
+            'ttl': '300s',
+            'explicit_max_ttl': '300s',
+            'renewable': False,
+            'type': 'service',
+        }
+        assert 'auth/token/revoke-self' in spec.policy
+    with pytest.raises(ValueError, match='Exact credential evidence cohort'):
+        build_proof_delegation_policies(selection, now=NOW + timedelta(hours=1))

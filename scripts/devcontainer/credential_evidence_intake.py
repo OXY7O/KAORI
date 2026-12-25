@@ -205,3 +205,69 @@ def qualify_current_publication_selection(*, connection_id: int, now: datetime) 
     ):
         raise _deny()
     return prepare_publication_selection(cohort, selection, path=representation.path, now=now)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ProofDelegationPolicy:
+    name: str
+    policy: str
+
+    @property
+    def token_request(self) -> dict:
+        return {
+            'policies': [self.name],
+            'no_default_policy': True,
+            'ttl': '300s',
+            'explicit_max_ttl': '300s',
+            'renewable': False,
+            'type': 'service',
+        }
+
+
+def build_proof_delegation_policies(
+    selection: PublicationSelection, *, now: datetime
+) -> tuple[ProofDelegationPolicy, ProofDelegationPolicy]:
+    """Derive exact scope descriptors only; never provision a policy or token."""
+    from app.secrets_pki.credential_evidence_publication import _publication_policy
+
+    if not isinstance(selection, PublicationSelection) or now.utcoffset() is None:
+        raise _deny()
+    native = selection.native
+    selected, deployment = native.selector, native.deployment
+    if (
+        now.utcoffset() is None
+        or not deployment.issued_at <= selection.issued_at <= now
+        or not now + timedelta(seconds=300) < selection.expires_at <= deployment.expires_at
+        or selected.provider_key != 'openbao'
+        or selected.credential.version != 1
+        or selected.credential.mount != 'kaori-automation'
+        or selected.credential.provider_namespace != ''
+        or provider_credential_version_statement(
+            selected, issued_at=selection.issued_at, expires_at=selection.expires_at
+        )
+        is None
+    ):
+        raise _deny()
+    try:
+        metadata_path, data_path, read_policy = _paths(native)
+    except SecretProviderError:
+        raise _deny() from None
+    binding = deployment.transit
+    common = (
+        'path "auth/token/lookup-self" { capabilities = ["read"] }\n'
+        'path "sys/capabilities-self" { capabilities = ["update"] }\n'
+        'path "auth/token/revoke-self" { capabilities = ["update"] }\n'
+    )
+    signing = ProofDelegationPolicy(
+        _publication_policy(deployment),
+        common
+        + f'path "{binding.transit_mount}/keys/{binding.key_name}" {{ capabilities = ["read"] }}\n'
+        + f'path "{binding.transit_mount}/sign/{binding.key_name}" {{ capabilities = ["update"] }}\n',
+    )
+    inspection = ProofDelegationPolicy(
+        'kaori-ssh-evidence-inspect-' + read_policy.removeprefix('kaori-ssh-read-'),
+        common
+        + f'path "{metadata_path}" {{ capabilities = ["read"] }}\n'
+        + f'path "{data_path}" {{ capabilities = ["read"] }}\n',
+    )
+    return signing, inspection
