@@ -622,3 +622,23 @@ def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkey
     assert len(feedback) == 1
     assert feedback[0]['status'] == ('warning' if denied else 'success')
     assert 'fixture denial' not in str(feedback)
+
+
+@pytest.mark.parametrize(
+    ('state', 'start_delta', 'end_delta', 'expected', 'blocks'),
+    [
+        ('active', -1, 1, 'active', True),
+        ('draft', -1, 1, 'draft', True),
+        ('active', -2, -1, 'expired', False),
+        ('draft', -2, -1, 'expired', False),
+        ('active', 1, 2, 'scheduled', True),
+        ('revoked', -1, 1, 'revoked', False),
+    ],
+)
+def test_issuer_grant_display_distinguishes_effective_and_repeatable(state, start_delta, end_delta, expected, blocks):
+    from app.secrets_pki.issuer_web import _grant_display_state
+
+    now = datetime.now(UTC)
+    assert _grant_display_state(
+        state, now + timedelta(minutes=start_delta), now + timedelta(minutes=end_delta), now
+    ) == (expected, blocks)
