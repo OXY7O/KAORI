@@ -122,7 +122,7 @@ canonical_inventory_transition_anchor() {
      "$anchor" =~ ^[a-f0-9]{40}$ ]] || return 1
   # Preserve the previous source-qualified reopen and admit only the exact
   # reviewed recovery tree, not future arbitrary runtime changes.
-  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5 bbeafd5c9b304e12729c6633e5382769d4be6e68 887022927ea41844902fdde05527fb6cd8a94fa6; do
+  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5 bbeafd5c9b304e12729c6633e5382769d4be6e68 887022927ea41844902fdde05527fb6cd8a94fa6 17fc2ce0fb197025958bab927bd971335d05b61b; do
     if git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
        git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
          ':(exclude)scripts/devcontainer/fresh-common.sh' \
