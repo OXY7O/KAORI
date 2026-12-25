@@ -1465,11 +1465,24 @@ credentials or keys in it. Inventory review does not install a policy,
 publish inventory, or run Kubespray.
 
 The independently designated owner requests enrollment with the approved
-transient inspection token over HTTPS. Retrieve the
-pending canonical possession statement, and perform the independent
-provider signing and custody ceremony outside KAORI. The designated
-checker submits the native versioned signature and their own bounded
-inspection token over HTTPS before the challenge expires. No token or
+transient inspection token over HTTPS. The local deployment operator should
+first prepare separate bounded non-root inspection tokens (only token
+self-lookup and read of the exact enrolled Transit key metadata), so the
+ten-minute challenge is not issued before the operator is ready. No inspection
+token may sign, access credential material, or be persisted by KAORI.
+In the private operator terminal, run
+`python3 .devcontainer/initialize-portable.py --publish-pending-issuer-custody <connection-id>`.
+It re-reads the unique committed current challenge and prints the canonical
+possession statement as Base64 for the independent provider operator to sign
+with the existing exact native Transit key version. Supply that native
+versioned signature to the private terminal; the isolated publisher qualifies
+it against the current signed deployment evidence and committed public key.
+The independent deployment operator confirms the exact challenge before using
+the existing host-side signing custody. Only public, independently signed
+custody bytes reach the qualified authority volume, written once and verified
+by readback. No new signing key or provider mutation is performed by this
+publisher. The designated checker submits the same native versioned signature
+and their own bounded inspection token over HTTPS before the challenge expires. No token or
 signature is echoed or persisted by the form; the existing service
 commits only canonical lifecycle evidence and audit. Real independent
 deployment, custody, typed credential version and SSH console evidence

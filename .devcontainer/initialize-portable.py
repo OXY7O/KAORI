@@ -664,6 +664,109 @@ def publish_initial_issuer_access_intent(deployment_ref: str, plan_digest: str) 
     print('INTENT_NONCE=' + nonce)
     return 0
 
+def publish_pending_issuer_custody(connection: str) -> int:
+    """Publish only a current committed challenge using existing independent custody."""
+    require(os.name == 'posix' and re.fullmatch(r'[1-9][0-9]{0,8}', connection) is not None,
+            'invalid issuer custody target')
+    require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+            'private independent operator terminal required')
+    context, _, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(), 'existing deployment custody required')
+    ensure_deployment_signer(custody)
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None,
+            'unique installed workspace required')
+    checked = docker(context, ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container,
+                               'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
+    require(checked.returncode == 0 and checked.stdout.decode('ascii').strip() == sha, 'workspace source changed')
+    # Scope only this rollback-only metadata probe to the existing HTTPS Debug profile.
+    # This does not change the running editor environment or enable a writer.
+    command = ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori',
+               '--env', 'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1', container,
+               'python', '-B', '-m', 'scripts.devcontainer.issuer_custody', 'prepare', '--connection', connection]
+
+    def pending() -> bytes:
+        result = docker(context, command, stdout=subprocess.PIPE)
+        require(result.returncode == 0 and 0 < len(result.stdout) <= 16384, 'unique current committed challenge unavailable')
+        value = json.loads(result.stdout)
+        require(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == result.stdout
+                and value['possession']['schema'] == 'kaori.secrets.issuer_possession.v1'
+                and value['possession']['target']['provider_key'] == 'openbao', 'invalid public challenge')
+        return result.stdout
+
+    bundle = pending()
+    value = json.loads(bundle)
+    challenge = value['possession']['challenge_sha256']
+    require(re.fullmatch(r'[a-f0-9]{64}', challenge) is not None, 'invalid challenge selector')
+    statement = json.dumps(value['possession'], sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    print('Sign only this exact committed possession statement with the enrolled native Transit key and version.')
+    print('POSSESSION_INPUT_BASE64=' + base64.b64encode(statement).decode('ascii'))
+    print('KEY_VERSION=' + str(value['key_version']))
+    signature = input('Native versioned signature (vault:vN:...): ').strip().encode('ascii')
+    require(0 < len(signature) <= 128 and pending() == bundle, 'challenge changed or signature invalid')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+            and not items[0].get('Options') and
+            (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project, 'unqualified authority volume')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024, 'verified source unavailable')
+
+    def publisher(mode: str, approved: bytes = b'', envelope: bytes = b''):
+        require(mode in ('qualify', 'install'), 'invalid publisher mode')
+        suffix = ',readonly' if mode == 'qualify' else ''
+        arguments = [base64.b64encode(item).decode('ascii') for item in (bundle, signature, approved, envelope)]
+        return docker(context, [
+            'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+            '--tmpfs', '/source:rw,nosuid,nodev,size=96m', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+            '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy' + suffix,
+            '--entrypoint', 'sh', image, '-ec',
+            'tar xf - -C /source; cd /source; printf %s "$2" | base64 -d > bundle.json; '
+            'printf %s "$3" | base64 -d > signature.txt; '
+            'if [ "$1" = qualify ]; then exec python -m scripts.devcontainer.issuer_custody qualify --bundle bundle.json --signature signature.txt; fi; '
+            'printf %s "$4" | base64 -d > approved.json; printf %s "$5" | base64 -d > signed.json; '
+            'exec python -m scripts.devcontainer.issuer_custody install --bundle bundle.json --signature signature.txt --approved approved.json --signed signed.json',
+            'issuer-custody-publisher', mode, *arguments,
+        ], input=archive.stdout, stdout=subprocess.PIPE)
+
+    prepared = publisher('qualify')
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'native possession qualification failed')
+    print('Publish one signed custody receipt only. No issuer approval or execution.')
+    require(input('Type CUSTODY ' + challenge + ': ') == 'CUSTODY ' + challenge, 'operator custody decision refused')
+    require(pending() == bundle, 'committed challenge changed after operator approval')
+    prepared = publisher('qualify')
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'current exact possession proof expired')
+    payload = json.loads(prepared.stdout)
+    require(payload.get('schema') == 'kaori.secrets.issuer_custody.v1' and payload.get('challenge_sha256') == challenge
+            and payload.get('deployment_evidence_ref') == value['deployment_evidence_ref']
+            and json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == prepared.stdout,
+            'invalid custody signing input')
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL required')
+    with tempfile.TemporaryDirectory(prefix='kaori-issuer-custody-') as private_directory:
+        source = Path(private_directory) / 'statement'
+        source.write_bytes(prepared.stdout)
+        signed = subprocess.run([openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(source)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False)
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'existing independent signer refused')
+    envelope = json.dumps({'payload': payload, 'signature': signed.stdout.hex()}, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    require(pending() == bundle, 'challenge changed before publication')
+    installed = publisher('install', prepared.stdout, envelope)
+    require(installed.returncode == 0 and installed.stdout.decode('ascii').strip() == 'ISSUER_CUSTODY_INSTALLED=' + hashlib.sha256(envelope).hexdigest(),
+            'custody receipt readback failed; preserve evidence')
+    print('KAORI_ISSUER_CUSTODY_EVIDENCE=VERIFIED; checker must independently approve the pending revision')
+    return 0
+
+
 def ensure_canonical_editor_ingress(context: str, identity: str) -> None:
     sys.path.insert(0, str(ROOT))
     from scripts.devcontainer.inventory_editor_ingress_owner import ensure_editor_ingress
@@ -711,6 +814,8 @@ if __name__ == '__main__':
             raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
         if len(sys.argv) == 4 and sys.argv[1] == '--authorize-initial-issuer-access':
             raise SystemExit(publish_initial_issuer_access_intent(sys.argv[2], sys.argv[3]))
+        if len(sys.argv) == 3 and sys.argv[1] == '--publish-pending-issuer-custody':
+            raise SystemExit(publish_pending_issuer_custody(sys.argv[2]))
         if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
             raise SystemExit(publish_approved_issuer(sys.argv[2]))
         if sys.argv[1:] == ['--requalify-native-recovery']:
