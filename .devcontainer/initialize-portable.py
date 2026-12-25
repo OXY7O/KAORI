@@ -603,7 +603,7 @@ def publish_initial_issuer_access_intent(deployment_ref: str, plan_digest: str) 
                              '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
     container = found.stdout.decode('ascii').strip()
     require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None, 'unique existing workspace required')
-    source = docker(context, ['exec', '--workdir', '/workspace/kaori', container, 'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
+    source = docker(context, ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
     require(source.returncode == 0 and source.stdout.decode('ascii').strip() == sha, 'workspace source changed')
     nonce = secrets.token_hex(32)
     command = ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'flask', '--app', 'run',

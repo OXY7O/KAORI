@@ -106,6 +106,7 @@ def test_host_intent_pipeline_never_assigns_or_mounts_key(tmp_path, deployment, 
         if args[0] == 'ps':
             output = b'c' * 64
         elif args[0] == 'exec' and 'rev-parse' in args:
+            assert args[args.index('--user') + 1] == '1000:1000'
             output = sha.encode('ascii')
         elif args[0] == 'exec' and '--verify' in args:
             output = ('INITIAL_ISSUER_ACCESS_INTENT_VERIFIED=' + digest).encode('ascii')
