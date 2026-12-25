@@ -2,6 +2,7 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
+{% import "components/table_registry.html" as registry_ui %}
 {% import "components/section_intro.html" as section_intro %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
@@ -27,17 +28,36 @@
                 'Back to Plans', url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id), action_icon='arrow-left') }}
             </div>
         </section>
-        {{ section_intro.render('Access Review', 'Review current requests and independently verified host evidence.') }}
         {% if not fresh %}
             <div role="status">
                 {{ operational_callout.render('Recent Sign-In Required', 'Sign out and sign in again before submitting decisions.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
             </div>
         {% endif %}
-        <section class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
+        {% set checker_endpoint = 'platform_operations.infrastructure_automation_hosts.access_checker' %}
+        {% set path_params = {'connection_id': connection.id} %}
+        {% set metadata_params = {'connection_id': connection.id, 'metadata_q': metadata_registry.query,
+            'credential_q': credential_registry.query, 'credential_page': credential_registry.pagination.page,
+            'credential_per_page': credential_registry.pagination.per_page} %}
+        {% set credential_params = {'connection_id': connection.id, 'credential_q': credential_registry.query,
+            'metadata_q': metadata_registry.query, 'metadata_page': metadata_registry.pagination.page,
+            'metadata_per_page': metadata_registry.pagination.per_page} %}
+        <div class="space-y-3">
+        {{ section_intro.render('OpenBao Metadata Review', 'Review reference visibility without granting key access or SSH.') }}
+        <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
             {% set metadata_actions %}{{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}{% endset %}
-            {{ table_ui.inventory_block_header('database', 'OpenBao Metadata Review', 'Review 15-minute reference visibility only; SSH trust and execution remain separate.',
-                'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_rows|length, header_actions=metadata_actions) }}
-            {% if metadata_rows %}
+            {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Pending 15-minute visibility requests.',
+                'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions) }}
+            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                {% call registry_ui.filter_form(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination.per_page, page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params, aria_label='Filter metadata reviews') %}
+                    <input type="hidden" name="credential_q" value="{{ credential_registry.query }}">
+                    <input type="hidden" name="credential_page" value="{{ credential_registry.pagination.page }}">
+                    <input type="hidden" name="credential_per_page" value="{{ credential_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="metadata-review-search">Search Requester</label>
+                        {{ table_ui.search_field('metadata_q', metadata_registry.query, 'Search requester...', id='metadata-review-search') }}
+                    </div>
+                {% endcall %}
+            </div>
                 <div class="overflow-x-auto">
                     <table class="{{ table_ui.table_classes('min-w-[640px]') }}" data-kaori-metadata-review-table>
                         <thead class="{{ table_ui.head_classes() }}">
@@ -50,7 +70,7 @@
                             </tr>
                         </thead>
                         <tbody class="{{ table_ui.body_classes() }}">
-                            {% for row in metadata_rows %}
+                            {% for row in metadata_registry.rows %}
                                 <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.username, 'Requested Visibility', 'user-round') }}</th>
                                     <td class="{{ table_ui.cell_classes() }}"><p class="text-sm font-medium text-content-primary">OpenBao Metadata</p><p class="text-xs text-content-muted">Revision {{ row.revision_number }}</p></td>
@@ -69,20 +89,35 @@
                                         {% endif %}
                                     </td>
                                 </tr>
+                            {% else %}
+                                <tr><td colspan="5">
+                                    {% with empty_state_icon='database', empty_state_label='No Results', empty_state_title='No Metadata Requests', empty_state_description='No current requests match this view.' %}
+                                        {% include "components/states/_empty_state.html" %}
+                                    {% endwith %}
+                                </td></tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
-            {% else %}
-                {% with empty_state_icon='database', empty_state_label='No Requests', empty_state_title='No Metadata Requests', empty_state_description='New metadata visibility requests will appear here.' %}
-                    {% include "components/states/_empty_state.html" %}
-                {% endwith %}
-            {% endif %}
+            {{ registry_ui.footer(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination, metadata_params, metadata_registry.pagination.allowed_per_page, resource_label='Requests', rows_aria_label='Metadata requests per page', control_name='checker-metadata', page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params) }}
         </section>
-        <section class="{{ table_ui.block_classes() }}" aria-label="Independent access preparation">
-            {{ table_ui.inventory_block_header('shield-check', 'Local Credential & SSH Trust', 'Independently review credential drafts and verified console trust; your own requests are excluded.',
-                'access-credential-loading', 'Loading credential review', none, result_count=rows|length) }}
-            {% if rows %}
+        </div>
+        <div class="space-y-3">
+        {{ section_intro.render('Local Credential & SSH Trust', 'Review host credential drafts and independently verified console trust.') }}
+        <section id="checker-credential-registry" class="{{ table_ui.block_classes() }}" aria-label="Independent access preparation">
+            {{ table_ui.inventory_block_header('shield-check', 'Credential Review Records', 'Independent local records; your own requests are excluded.',
+                'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items) }}
+            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                {% call registry_ui.filter_form(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination.per_page, page_param='credential_page', per_page_param='credential_per_page', path_params=path_params, aria_label='Filter credential reviews') %}
+                    <input type="hidden" name="metadata_q" value="{{ metadata_registry.query }}">
+                    <input type="hidden" name="metadata_page" value="{{ metadata_registry.pagination.page }}">
+                    <input type="hidden" name="metadata_per_page" value="{{ metadata_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-search">Search Host or Principal</label>
+                        {{ table_ui.search_field('credential_q', credential_registry.query, 'Search host, principal or state...', id='credential-review-search') }}
+                    </div>
+                {% endcall %}
+            </div>
                 <div class="overflow-x-auto">
                     <table class="{{ table_ui.table_classes('min-w-[640px]') }}">
                         <thead class="{{ table_ui.head_classes() }}">
@@ -94,7 +129,7 @@
                             </tr>
                         </thead>
                         <tbody class="{{ table_ui.body_classes() }}">
-                            {% for row in rows %}
+                            {% for row in credential_registry.rows %}
                                 <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.host, 'Registered Host', 'server') }}</th>
                                     <td class="{{ table_ui.cell_classes() }}">{{ row.principal }}</td>
@@ -123,15 +158,18 @@
                                         {% endif %}
                                     </td>
                                 </tr>
+                            {% else %}
+                                <tr><td colspan="5">
+                                    {% with empty_state_icon='shield-check', empty_state_label='No Results', empty_state_title='No Local Credential Records', empty_state_description='Independent credential drafts and SSH trust records will appear here.' %}
+                                        {% include "components/states/_empty_state.html" %}
+                                    {% endwith %}
+                                </td></tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
-            {% else %}
-                {% with empty_state_icon='shield-check', empty_state_label='No Records', empty_state_title='No Local Credential Records', empty_state_description='Independent credential drafts and SSH trust records will appear here.' %}
-                    {% include "components/states/_empty_state.html" %}
-                {% endwith %}
-            {% endif %}
+            {{ registry_ui.footer(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination, credential_params, credential_registry.pagination.allowed_per_page, resource_label='Records', rows_aria_label='Credential records per page', control_name='checker-credential', page_param='credential_page', per_page_param='credential_per_page', path_params=path_params) }}
         </section>
+        </div>
     </div>
 {% endblock dashboard_content %}

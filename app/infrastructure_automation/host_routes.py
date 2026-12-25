@@ -27,6 +27,7 @@ from app.access.scoped_grants import (
     request_kubespray_metadata_grant,
 )
 from app.common.http import htmx_target, is_htmx_request
+from app.common.pagination import paginate_sequence
 from app.extensions.db import db
 from app.infrastructure_automation.access_review_inbox import checker_candidates
 from app.infrastructure_automation.credential_grants import (
@@ -876,6 +877,20 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
     )
 
 
+def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> dict:
+    """Filter only already-authorized presentation rows, never checker authority."""
+    query = str(args.get(prefix + '_q', '') or '').strip()[:80]
+    needle = query.casefold()
+    matching = [
+        row for row in rows
+        if not needle or any(needle in str(row[field]).casefold() for field in fields)
+    ]
+    visible, pagination = paginate_sequence(
+        matching, page=args.get(prefix + '_page', 1), per_page=args.get(prefix + '_per_page', 5)
+    )
+    return {'rows': visible, 'pagination': pagination, 'query': query, 'total_count': len(rows)}
+
+
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -924,6 +939,8 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         return render_template(
             'infrastructure_automation/access_checker.html',
             metadata_rows=metadata_rows,
+            metadata_registry=_checker_registry(metadata_rows, 'metadata', ('username',), args=request.args),
+            credential_registry=_checker_registry(rows, 'credential', ('host', 'principal', 'state'), args=request.args),
             connection=connection,
             rows=rows,
             form=form,
