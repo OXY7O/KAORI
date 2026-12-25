@@ -115,7 +115,6 @@
         })
     }
 
-
     // An Inbox link leads to the same authorized Registry GET with a selected
     // Tenant. Never auto-open an arbitrary ID: the server emits this marker
     // only when the Tenant is present on the authorized registry page.
@@ -127,10 +126,22 @@
         }
         // The Inbox deep link may open only the server-rendered issuer dialog
         // for this authorized workspace, never an arbitrary fragment target.
-        if (window.location.hash === '#automation-issuer-setup-entry' &&
-            root.querySelector?.('#automation-issuer-setup-entry')) {
+        if (
+            window.location.hash === '#automation-issuer-setup-entry' &&
+            root.querySelector?.('#automation-issuer-setup-entry')
+        ) {
             const issuerDialog = root.querySelector?.('dialog#automation-issuer-setup-guide[data-kaori-native-dialog]')
             if (issuerDialog instanceof HTMLDialogElement) showDialog(issuerDialog)
+        }
+        if (window.location.hash === '#kubespray-plan-review' && root.querySelector?.('#kubespray-plan-review')) {
+            const planDialog = root.querySelector?.('dialog#automation-evidence-plan[data-kaori-native-dialog]')
+            if (planDialog instanceof HTMLDialogElement) {
+                const launcher = root.querySelector?.(
+                    '#kubespray-plan-review [data-dialog-target="automation-evidence-plan"]'
+                )
+                launcher?.focus?.({ preventScroll: true })
+                showDialog(planDialog)
+            }
         }
     }
     window.addEventListener('hashchange', () => openSelectedDialog())
@@ -165,14 +176,15 @@
             if (slot?.id !== 'automation-ssh-reference-slot') return
             const status = document.createElement('p')
             status.setAttribute('role', 'alert')
-            status.textContent = 'KAORI could not complete this request. Close and reopen the reference picker to check its current status.'
+            status.textContent =
+                'KAORI could not complete this request. Close and reopen the reference picker to check its current status.'
             slot.replaceChildren(status)
         })
     }
 
     document.addEventListener('click', (event) => {
-        const button = event.target instanceof Element
-            ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null
+        const button =
+            event.target instanceof Element ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null
         button?.form?.querySelector('[data-kaori-ssh-public-file]')?.click()
     })
 

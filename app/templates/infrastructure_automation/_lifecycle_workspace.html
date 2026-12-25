@@ -519,11 +519,11 @@
                                 {% if gates %}
                                     {% set modal_id = 'automation-readiness-detail-' ~ loop.index %}
                                     {% call record_detail_modal.render(modal_id, modal_id, 'Readiness Gates', group_title, group_description, icon='clipboard-check', footer_text='Readiness evidence does not authorize cluster mutation.', size='standard') %}
-                                        <ul class="space-y-3">
+                                        <ul class="overflow-hidden divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface-card"
+                                            data-kaori-readiness-result-panel>
                                             {% for gate in gates %}
                                                 {% set result_tone = 'normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown') %}
-                                                <li class="rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                                    data-kaori-readiness-result>
+                                                <li class="p-4 sm:p-5" data-kaori-readiness-result>
                                                     <div class="flex items-start gap-3">
                                                         <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {{ 'bg-status-normal-soft text-status-normal-text' if result_tone == 'normal' else ('bg-status-warning-soft text-status-warning-text' if result_tone == 'warning' else 'bg-status-unknown-soft text-status-unknown-text') }}"
                                                               aria-hidden="true">
@@ -539,8 +539,8 @@
                                                         </div>
                                                     </div>
                                                     {% if gate.key == 'execution_scope' and gate.state == 'blocked' %}
-                                                        <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                                                            <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5">
+                                                        <div class="mt-3 grid gap-3 border-t border-outline-subtle pt-3 sm:grid-cols-2">
+                                                            <div class="min-w-0">
                                                                 <p class="text-xs font-semibold text-content-primary">Next step</p>
                                                                 <p class="mt-1 text-xs leading-5 text-content-secondary">Have an independent checker verify the worker and the exact inventory.</p>
                                                                 {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
@@ -548,8 +548,7 @@
                                                                 {% endif %}
                                                             </div>
                                                             {% if details.can_jobs and details.remote_review %}
-                                                                <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5"
-                                                                     data-kaori-inline-remote-review>
+                                                                <div class="min-w-0" data-kaori-inline-remote-review>
                                                                     <div class="flex flex-wrap items-center justify-between gap-2">
                                                                         <p class="text-xs font-semibold text-content-primary">Remote Preflight Review</p>
                                                                         {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
@@ -579,69 +578,79 @@
                         {{ table_ui.inventory_block_header('file-check-2', 'Committed Evidence', 'Review the immutable source, worker receipt and Plan records.', 'automation-readiness-evidence-loading', 'Loading committed evidence', none) }}
                         <div class="grid gap-3 bg-surface-subtle p-4 sm:p-5 {{ '@4xl:grid-cols-3' if show_remote_review else 'md:grid-cols-2' }}"
                              data-kaori-readiness-evidence-list>
-                            <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                     data-kaori-readiness-evidence-card
-                                     aria-label="Immutable Git Source">
-                                <div class="flex items-start gap-2.5">
-                                    <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                          aria-hidden="true"><i data-lucide="git-commit-horizontal" class="h-4 w-4"></i></span>
-                                    <div class="min-w-0">
-                                        <h3 class="text-sm font-semibold text-content-primary">Immutable Git Source</h3>
-                                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Reviewed Git revision.</p>
-                                    </div>
-                                </div>
-                                <div class="flex-1 border-t border-outline-subtle pt-3">
-                                    {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
-                                    <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
-                                    <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
-                                    <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
-                                </div>
-                            </section>
-                            {% if details.can_jobs and details.remote_review %}
-                                <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                         data-kaori-readiness-evidence-card
-                                         aria-label="Remote Preflight Review"
-                                         data-kaori-remote-review-evidence>
-                                    {% set remote_guide %}
-                                        {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
-                                                                                'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
-                                                                                ['Current credential grant, host trust and worker admission must be requalified independently.',
-                                                                                'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
-                                                                                variant='guide') }}
-                                    {% endset %}
-                                    <div class="flex items-start gap-2.5">
-                                        <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                              aria-hidden="true"><i data-lucide="server-cog" class="h-4 w-4"></i></span>
-                                        <div class="min-w-0">
-                                            <div class="flex flex-wrap items-center gap-2">
-                                                <h3 class="text-sm font-semibold text-content-primary">Remote Preflight Review</h3>
-                                                {{ remote_guide }}
+                            {% set evidence_cards = [
+                                                            ('01', 'Immutable Git Source', 'Reviewed Git revision.', 'automation-evidence-source',
+                                                            'normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', 'source'),
+                                                            ('02', 'Remote Preflight Review', 'Committed worker review receipt.', 'automation-evidence-remote',
+                                                            details.remote_review.tone if show_remote_review else 'unknown', details.remote_review.label if show_remote_review else 'Not Recorded', 'remote'),
+                                                            ('03', 'Immutable Plan', 'Review-only Plan currentness.', 'automation-evidence-plan', plan_tone, plan_label, 'plan')
+                                                        ] %}
+                            {% for number, title, description, modal_id, tone, label, kind in evidence_cards %}
+                                {% if kind != 'remote' or show_remote_review %}
+                                    <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                             data-kaori-readiness-evidence-card
+                                             aria-label="{{ title }}"
+                                             {% if kind == 'remote' %}data-kaori-remote-review-evidence{% endif %}
+                                             {% if kind == 'plan' %}id="kubespray-plan-review"{% endif %}>
+                                        <div class="flex items-start gap-2.5">
+                                            <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-xs font-semibold tabular-nums text-kaori-primary"
+                                                  aria-hidden="true">{{ number }}</span>
+                                            <div class="min-w-0">
+                                                <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
+                                                <p class="mt-0.5 text-xs leading-5 text-content-secondary">{{ description }}</p>
                                             </div>
-                                            <p class="mt-0.5 text-xs leading-5 text-content-secondary">Committed worker review receipt.</p>
                                         </div>
-                                    </div>
-                                    <div class="flex-1 border-t border-outline-subtle pt-3">
+                                        <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3">
+                                            {{ integration_status(tone, label, display='indicator') }}
+                                            {{ record_actions.view_more(modal_id, label='View Details', role='readiness-evidence') }}
+                                        </div>
+                                    </section>
+                                {% endif %}
+                            {% endfor %}
+                        </div>
+                        {% call record_detail_modal.render('automation-evidence-source', 'automation-evidence-source', 'Committed Evidence', 'Immutable Git Source', 'Reviewed Git revision.', icon='git-commit-horizontal', footer_text='Git validation does not establish worker or SSH admission.', size='standard') %}
+                            <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+                                     data-kaori-evidence-detail-panel>
+                                <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                                    <h3 class="text-sm font-semibold text-content-primary">Source Status</h3>
+                                    {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
+                                </div>
+                                <dl class="border-t border-outline-subtle px-4 py-4 sm:px-5">
+                                    <dt class="text-xs font-semibold text-content-secondary">Source Revision</dt>
+                                    <dd class="mt-1 break-all font-mono text-sm text-content-primary">
+                                        {{ details.source_revision or 'Not Recorded' }}
+                                    </dd>
+                                </dl>
+                            </section>
+                        {% endcall %}
+                        {% if details.can_jobs and details.remote_review %}
+                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard') %}
+                                <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+                                         data-kaori-evidence-detail-panel>
+                                    <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                                        <h3 class="text-sm font-semibold text-content-primary">Review Status</h3>
                                         {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
-                                        <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                    </div>
+                                    <p class="border-t border-outline-subtle px-4 py-4 text-sm leading-5 text-content-secondary sm:px-5">{{ details.remote_review.description }}</p>
+                                    <div class="border-t border-outline-subtle px-4 py-4 sm:px-5">
+                                        <h3 class="text-sm font-semibold text-content-primary">Review Evidence Boundary</h3>
+                                        <ul class="mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-content-secondary">
+                                            <li>Current credential grant, host trust and worker admission must be requalified independently.</li>
+                                            <li>Actual SSH, native runtime attestation and full preflight are separate evidence.</li>
+                                        </ul>
                                     </div>
                                 </section>
-                            {% endif %}
-                            <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                     data-kaori-readiness-evidence-card
-                                     id="kubespray-plan-review"
-                                     aria-label="Immutable Plan">
-                                <div class="flex items-start gap-2.5">
-                                    <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                          aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
-                                    <div class="min-w-0">
-                                        <h3 class="text-sm font-semibold text-content-primary">Immutable Plan</h3>
-                                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Review-only Plan currentness.</p>
-                                    </div>
-                                </div>
-                                <div class="flex-1 border-t border-outline-subtle pt-3">
+                            {% endcall %}
+                        {% endif %}
+                        {% call record_detail_modal.render('automation-evidence-plan', 'automation-evidence-plan', 'Committed Evidence', 'Immutable Plan', 'Review-only Plan currentness.', icon='file-check-2', footer_text='A review-only Plan does not authorize execution.', size='standard') %}
+                            <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+                                     data-kaori-evidence-detail-panel>
+                                <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                                    <h3 class="text-sm font-semibold text-content-primary">Plan Status</h3>
                                     {{ integration_status(plan_tone, plan_label, display='indicator') }}
-                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
-                                    <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
+                                </div>
+                                <div class="border-t border-outline-subtle px-4 py-4 sm:px-5">
+                                    <p class="text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
                                     {% if details.inbox_plan_changed is defined and details.inbox_plan_changed %}
                                         <p role="status" class="mt-3 text-xs font-semibold text-content-primary">This Inbox Plan changed or expired. No decision is available from this link.</p>
                                     {% endif %}
@@ -695,7 +704,7 @@
                                     {% endif %}
                                 </div>
                             </section>
-                        </div>
+                        {% endcall %}
                     </section>
                 {% elif active_tab == 'inventory' %}
                     {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}

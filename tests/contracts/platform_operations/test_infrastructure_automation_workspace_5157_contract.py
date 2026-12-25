@@ -1573,3 +1573,16 @@ def test_issuer_custody_guide_is_permanent_and_has_readable_file_rows():
     assert 'aria-labelledby="issuer-custody-heading"' in source
     assert 'data-kaori-issuer-custody-file' in source
     assert 'data-kaori-issuer-key-custody' in source
+
+
+def test_readiness_gate_and_evidence_use_single_panel_detail_modals():
+    source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    controller = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert 'data-kaori-readiness-result-panel' in source
+    assert 'divide-y divide-outline-subtle' in source.split('data-kaori-readiness-result-panel', 1)[0][-180:]
+    assert source.count('data-kaori-evidence-detail-panel') == 3
+    for modal in ('automation-evidence-source', 'automation-evidence-remote', 'automation-evidence-plan'):
+        assert modal in source
+    assert 'id="kubespray-plan-review"' in source
+    assert "window.location.hash === '#kubespray-plan-review'" in controller
+    assert 'dialog#automation-evidence-plan[data-kaori-native-dialog]' in controller
