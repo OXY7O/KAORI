@@ -316,3 +316,54 @@ def test_reviewer_observation_is_bound_and_cannot_approve(ingress, monkeypatch, 
         observe.assert_not_called()
     ingress.commit.assert_not_called()
     after_commit.assert_not_called()
+
+
+@pytest.mark.parametrize('case', ['grant', 'not_ready'])
+def test_canonical_checker_closes_decision_channel_before_deferred_signer(tmp_path, monkeypatch, ingress, case):
+    from contextlib import contextmanager
+    from datetime import UTC, datetime, timedelta
+
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    events = []
+    decision = {'review_event_id': 20}
+
+    class Listener:
+        def settimeout(self, value):
+            pass
+
+        def accept(self):
+            return connection(), None
+
+    @contextmanager
+    def connection():
+        yield object()
+
+    @contextmanager
+    def listener(*args, **kwargs):
+        events.append('checker-open')
+        yield Listener()
+        events.append('checker-closed')
+
+    def receive(*args, after_commit, **kwargs):
+        events.append('decision-committed')
+        after_commit(decision)
+        events.append('ack-sent')
+        return True
+
+    def sign(observed):
+        assert observed == decision
+        assert events == ['checker-open', 'decision-committed', 'ack-sent', 'checker-closed']
+        events.append('signer-wait')
+        if case == 'not_ready':
+            raise ValueError('maker readiness expired')
+
+    monkeypatch.setattr(ipc, 'reviewer_decision_listener', listener)
+    monkeypatch.setattr(ipc, 'receive_inventory_decision', receive)
+    monkeypatch.setattr(ipc, 'observe_pending_review_expiry', lambda *a, **k: datetime.now(UTC) + timedelta(minutes=1))
+    assert ipc.serve_pending_decision(
+        directory=tmp_path, reviewer_uid=1202, authentication_uid=1000, authentication_gid=1000,
+        database_app=Flask('fixture'), pending=ingress.pending, stop_requested=lambda: False,
+        after_commit=sign, defer_after_commit=True,
+    ) is (case == 'grant')
+    assert events[-1] == 'signer-wait'

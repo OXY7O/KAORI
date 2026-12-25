@@ -856,6 +856,36 @@ def verify_expired_committed_review(
                                             now=now, successor=successor, completed=False)
 
 
+def verify_expired_no_grant_history(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, now: datetime,
+    successor: PendingReviewerRequest | None = None,
+) -> None:
+    """Classify expired history when protected custody has no grant or attempt.
+
+    A deferred signer can legitimately end after a committed review without
+    signing. Never misclassify that committed decision as undecided. The
+    caller must separately prove empty grant/attempt custody and stopped
+    services; no publication or renewed authority is returned.
+    """
+    cursor.execute("""
+        SELECT action FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review'
+           AND target_id = %s AND id >= %s ORDER BY id LIMIT 2
+    """, (str(scope.connection), previous.request_event_id))
+    actions = cursor.fetchall()
+    if actions == [('automation.inventory.publication_requested',), ('automation.inventory.publication_reviewed',)]:
+        _verify_committed_review_history(
+            cursor, scope=scope, previous=previous, grant=None, pin=b'',
+            now=now, successor=successor, completed=False, without_grant=True,
+        )
+    elif successor is None:
+        verify_failed_request_history(cursor, scope=scope, pending=previous, now=now)
+    else:
+        verify_expired_pending_generation(
+            cursor, scope=scope, previous=previous, pending=successor, now=now,
+        )
+
+
 def verify_completed_committed_publication(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
     now: datetime,
@@ -866,8 +896,8 @@ def verify_completed_committed_publication(
 
 
 def _verify_committed_review_history(
-    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
-    now: datetime, successor: PendingReviewerRequest | None, completed: bool,
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes | None, pin: bytes,
+    now: datetime, successor: PendingReviewerRequest | None, completed: bool, without_grant: bool = False,
 ) -> int:
     """Recognize historical committed evidence, never return usable publication authority.
 
@@ -888,8 +918,11 @@ def _verify_committed_review_history(
     denied = ('Completed inventory publication is not qualified for retirement.' if completed else
               'Expired committed inventory review is not qualified for recovery.')
     intent = previous.intent
+    issued = expired = None
     if (
         now.tzinfo != UTC or previous.maker_id == previous.checker_id
+        or (without_grant and (completed or grant is not None))
+        or (not without_grant and grant is None)
         or (intent.connection_id, intent.provider_id, intent.cluster_id, intent.mount)
         != (scope.connection, scope.provider_id, scope.cluster, 'kaori-automation')
         or (successor is not None and (
@@ -952,21 +985,22 @@ def _verify_committed_review_history(
                     or next_record != {**record, 'request_fingerprint': successor.request_fingerprint,
                                        'requested_at': next_requested.isoformat(), 'expires_at': next_expiry.isoformat()}):
                 raise ValueError()
-        if not isinstance(grant, bytes) or not grant or len(grant) > 4096:
-            raise ValueError()
-        payload = json.loads(grant)['payload']
-        issued = datetime.fromisoformat(payload['issued_at'])
-        expired = datetime.fromisoformat(payload['expires_at'])
-        if not (issued.tzinfo == expired.tzinfo == UTC and approved <= issued < expired <= expires
-                and issued <= now and (completed or expired <= now) and expired - issued <= timedelta(minutes=2)):
-            raise ValueError()
-        operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{review_event}'))
-        historical = PublicationIntent(operation, PublicationDispatch(scope, maker, review_event),
-                                       reference.fingerprint, expires)
-        # The original issue time verifies the signature as historical evidence.
-        # It must never be used for live authority or returned as an intent.
-        if verify_editor_publication_grant(historical, raw=grant, pin=pin, now=issued) != expired:
-            raise ValueError()
+        if not without_grant:
+            if not isinstance(grant, bytes) or not grant or len(grant) > 4096:
+                raise ValueError()
+            payload = json.loads(grant)['payload']
+            issued = datetime.fromisoformat(payload['issued_at'])
+            expired = datetime.fromisoformat(payload['expires_at'])
+            if not (issued.tzinfo == expired.tzinfo == UTC and approved <= issued < expired <= expires
+                    and issued <= now and (completed or expired <= now) and expired - issued <= timedelta(minutes=2)):
+                raise ValueError()
+            operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{review_event}'))
+            historical = PublicationIntent(operation, PublicationDispatch(scope, maker, review_event),
+                                           reference.fingerprint, expires)
+            # The original issue time verifies the signature as historical evidence.
+            # It must never be used for live authority or returned as an intent.
+            if verify_editor_publication_grant(historical, raw=grant, pin=pin, now=issued) != expired:
+                raise ValueError()
     except (TypeError, ValueError, KeyError, AttributeError) as exc:
         raise ValueError(denied) from exc
     cursor.execute("""
@@ -1021,6 +1055,7 @@ def _verify_committed_review_history(
             raise ValueError(denied)
         return review_event
 
+    assert issued is not None and expired is not None
     from app.infrastructure_automation.kubernetes.inventory_receipt import _qualified_receipt_shape
     from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import ENDPOINT
 
@@ -1550,8 +1585,11 @@ def reconcile_native_pending_review_installation(
                     if observe_native_pending_review(cursor, scope=scope) != pending:
                         raise ValueError(denied)
                     if historical_grant is None:
-                        verify_expired_pending_generation(cursor, scope=scope, previous=previous,
-                                                          pending=pending, now=datetime.now(UTC))
+                        directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
+                        if list((enrollment_root / 'socket').iterdir()):
+                            raise ValueError(denied)
+                        verify_expired_no_grant_history(cursor, scope=scope, previous=previous,
+                                                        successor=pending, now=datetime.now(UTC))
                     else:
                         directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
                         if list((enrollment_root / 'socket').iterdir()) or grant_name is None:

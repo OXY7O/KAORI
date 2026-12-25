@@ -576,6 +576,10 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
         if case == 'committed_attempted':
             (root / 'socket/df78984f-e604-4c61-b339-3f5e5a5fc190.attempted').write_bytes(b'attempted')
 
+    if not (root / 'socket').exists():
+        (root / 'socket').mkdir(mode=0o750)
+        os.chown(root / 'socket', scope.writer_uid, scope.writer_uid)
+
     class Owner:
         def __enter__(self):
             return self
@@ -613,7 +617,9 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
         raise AssertionError('existing signer, TLS and role identities must never be regenerated')
 
     monkeypatch.setattr(material, 'observe_native_pending_review', observe)
-    monkeypatch.setattr(material, 'verify_expired_pending_generation', verify)
+    monkeypatch.setattr(material, 'verify_expired_no_grant_history',
+                        lambda cursor, *, scope, previous, successor, now:
+                        verify(cursor, scope=scope, previous=previous, pending=successor, now=now))
     monkeypatch.setattr(material, 'verify_expired_committed_review', verify_committed)
     monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', never)
     monkeypatch.setattr(material, 'prepare_reviewer_tls', never)
@@ -987,7 +993,8 @@ def test_canonical_material_reuses_only_existing_session_key(case, tmp_path):
 @pytest.mark.parametrize('case', ['valid', 'live', 'wrong_signature', 'wrong_review', 'wrong_snapshot',
                                   'wrong_actor', 'wrong_proof', 'unconsumed', 'receipt', 'duplicate',
                                   'completed', 'completed_live', 'completed_wrong_receipt',
-                                  'completed_no_parser', 'completed_no_audit', 'completed_wrong_signature'])
+                                  'completed_no_parser', 'completed_no_audit', 'completed_wrong_signature',
+                                  'no_grant', 'no_grant_wrong_proof', 'no_grant_receipt', 'no_grant_live'])
 def test_expired_committed_review_requires_historical_signature_and_consumed_proof(case):
     from datetime import UTC, datetime
     from hashlib import sha256
@@ -1044,7 +1051,7 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
     class Cursor:
         def execute(self, query, args):
             if 'authentication_action_proofs' in query:
-                row = ('e' * 64 if case == 'wrong_proof' else digest, reviewed - timedelta(seconds=10),
+                row = ('e' * 64 if case in ('wrong_proof', 'no_grant_wrong_proof') else digest, reviewed - timedelta(seconds=10),
                        reviewed + timedelta(seconds=30), None if case == 'unconsumed' else reviewed, None)
                 self.rows = [row, row] if case == 'duplicate' else [row]
             elif 'public.users' in query:
@@ -1065,9 +1072,11 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
                                    'ansible_inventory_parser': 'not_checked' if case == 'completed_no_parser' else 'verified',
                                    'ansible_core_version': ANSIBLE_CORE_VERSION},)]
                 else:
-                    self.rows = [(case != 'receipt',)]
+                    self.rows = [(case not in ('receipt', 'no_grant_receipt'),)]
             elif 'public.notifications' in query:
                 self.rows = [(0 if case == 'completed_no_audit' else 1, 1)]
+            elif 'SELECT action FROM public.audit_events' in query:
+                self.rows = [('automation.inventory.publication_requested',), ('automation.inventory.publication_reviewed',)]
             else:
                 self.rows = [(42, 10, 'automation.inventory.publication_requested', record),
                              (43, 12 if case == 'wrong_actor' else 11,
@@ -1078,6 +1087,15 @@ def test_expired_committed_review_requires_historical_signature_and_consumed_pro
 
     args = dict(scope=scope, previous=pending, grant=raw, pin=pin,
                 now=reviewed + timedelta(minutes=1) if case in ('live', 'completed_live') else now)
+    if case.startswith('no_grant'):
+        args = dict(scope=scope, previous=pending, now=reviewed + timedelta(minutes=1)
+                    if case == 'no_grant_live' else now)
+        if case == 'no_grant':
+            assert material.verify_expired_no_grant_history(Cursor(), **args) is None
+        else:
+            with pytest.raises(ValueError):
+                material.verify_expired_no_grant_history(Cursor(), **args)
+        return
     verify = (material.verify_completed_committed_publication if case.startswith('completed')
               else material.verify_expired_committed_review)
     if case in ('valid', 'completed', 'completed_live'):

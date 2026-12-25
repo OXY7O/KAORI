@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 from json import loads
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
@@ -195,6 +195,65 @@ def reviewer_for_review(
 
 
 
+def await_canonical_maker_readiness(
+    intent: PublicationIntent, reviewed_at: datetime, *,
+    restored: Callable[[], datetime | None], observe: Callable[[datetime, datetime], bool],
+    stopping: Callable[[], bool], clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    pause: Callable[[float], None] = sleep,
+) -> bool:
+    """Wait for one installer-qualified normal ingress and actual fresh maker activity.
+
+    This bounds issuance by the existing review and authenticated checker age,
+    not by a newly created or renewed authorization. The signer remains the
+    already admitted reviewer; no web or provider credential is exposed.
+    """
+    if reviewed_at.tzinfo != UTC or intent.expires.tzinfo != UTC:
+        return False
+    deadline = min(intent.expires, reviewed_at + timedelta(minutes=5))
+    while not stopping():
+        now = clock()
+        if now.tzinfo != UTC or not reviewed_at <= now < deadline:
+            return False
+        ready_at = restored()
+        if ready_at is not None:
+            if ready_at.tzinfo != UTC or not reviewed_at <= ready_at <= now:
+                return False
+            if observe(ready_at, now):
+                return True
+        pause(min(1.0, (deadline - now).total_seconds()))
+    return False
+
+
+def observe_canonical_maker_activity(maker_id: int, restored_at: datetime, now: datetime) -> bool:
+    """Use existing reviewer read privileges; never refresh or manufacture a session."""
+    from sqlalchemy import text
+
+    from app.access.authentication.admission import session_admission_reason
+    from app.access.authentication.mfa.service import has_recent_kaori_admission
+    from app.access.authentication.session_lifecycle import SessionDeadlines, read_session_policy, session_deadlines
+    from app.extensions.db import db
+    from app.models.user import User
+
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        raise ValueError('Maker readiness requires a clean observation transaction.')
+    try:
+        session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        maker = session.get(User, maker_id, populate_existing=True)
+        if (maker is None or maker.id != maker_id or maker.deleted_at is not None
+                or not maker.auth_session_version or not maker.auth_session_activity_at
+                or session_admission_reason(maker, source=maker.auth_source) is not None
+                or not has_recent_kaori_admission(maker, now=now)
+                or not isinstance(session_deadlines(maker, read_session_policy(), now), SessionDeadlines)):
+            return False
+        activity = maker.auth_session_activity_at
+        if activity.tzinfo is None:
+            activity = activity.replace(tzinfo=UTC)
+        return restored_at <= activity <= now
+    finally:
+        session.rollback()
+
+
 def pending_publication_handoff(
     *,
     pending: PendingReviewerRequest,
@@ -202,6 +261,7 @@ def pending_publication_handoff(
     project: str,
     signer_custody: Path,
     installer_socket: Path,
+    await_maker: Callable[[PublicationIntent, datetime], bool] | None = None,
 ) -> Callable[[Mapping[str, object]], None]:
     """Use only prequalified, independently installed signer custody."""
     binding = ReviewerBinding(project, scope.cluster, scope.connection, pending.checker_id)
@@ -221,5 +281,5 @@ def pending_publication_handoff(
         raise ValueError('Pending publication signer pin is not qualified.')
     return create_committed_pending_handoff(
         pending, protected_scope=scope, sign=key.sign,
-        deliver=lambda grant: deliver_to_installer(installer_socket, grant),
+        deliver=lambda grant: deliver_to_installer(installer_socket, grant), await_maker=await_maker,
     )

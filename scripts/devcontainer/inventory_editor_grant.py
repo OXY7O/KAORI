@@ -219,15 +219,22 @@ def create_committed_pending_handoff(
     sign: Callable[[bytes], bytes],
     deliver: Callable[[bytes], None],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    await_maker: Callable[[PublicationIntent, datetime], bool] | None = None,
 ) -> Callable[[Mapping[str, object]], None]:
-    """Attach to the protected reviewer's successful proof commit, never an HTTP request."""
+    """Attach to the one committed proof; canonical grant waits for maker readiness."""
     intent = pending.intent
     if (intent.connection_id, intent.provider_id, intent.cluster_id, intent.mount) != (
         protected_scope.connection, protected_scope.provider_id, protected_scope.cluster, 'kaori-automation',
     ):
         raise ValueError('Pending review does not match the protected publisher scope.')
 
+    invoked = False
+
     def after_commit(decision: Mapping[str, object]) -> None:
+        nonlocal invoked
+        if invoked:
+            raise ValueError('Committed inventory decision handoff is one-shot.')
+        invoked = True
         if (
             decision.get('requester_id') != pending.maker_id
             or decision.get('request_event_id') != pending.request_event_id
@@ -241,6 +248,17 @@ def create_committed_pending_handoff(
             return resolve_committed_editor_review(
                 decision, protected_scope=protected_scope, authenticated_reviewer=pending.checker_id, observe=True,
             ), pending.checker_id
+
+        if await_maker is not None:
+            original, reviewer = current()
+            if reviewer != pending.checker_id or await_maker(original, reviewed_at) is not True:
+                raise ValueError('Maker not ready within the committed review window.')
+            observed, observed_reviewer = current()
+            # The writer derives a sliding five-minute observation deadline;
+            # that timestamp is not the immutable inventory binding.
+            if (observed_reviewer != reviewer
+                    or editor_publication_binding(observed) != editor_publication_binding(original)):
+                raise ValueError('Committed snapshot changed while awaiting the maker.')
 
         grant = issue_editor_grant(
             current=current,

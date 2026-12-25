@@ -242,3 +242,54 @@ def test_issue_deliver_accept_once_and_reject_replay_with_real_attempt_file(tmp_
         writer.process_dispatch(*args, require_editor_grant=True)
     assert writes == [INTENT.operation]
     assert (journal / f'{INTENT.operation}.attempted').read_bytes() == b'attempted\n'
+
+
+@pytest.mark.parametrize('case', ['ready', 'no-readiness', 'expired-reviewer', 'drift', 'repeat'])
+def test_canonical_grant_is_first_issued_at_maker_readiness(case, monkeypatch):
+    import json
+
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer import inventory_editor_grant as issuer
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    intent = replace(INTENT, expires=NOW + timedelta(minutes=15))
+    scope = intent.dispatch.scope
+    pending = PendingReviewerRequest(
+        LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                  '10.233.64.0/18', '10.233.0.0/18'),
+        intent.actor, 11, intent.review_event - 1, 'c' * 64,
+    )
+    decision = {'requester_id': intent.actor, 'request_event_id': pending.request_event_id,
+                'request_fingerprint': pending.request_fingerprint, 'reviewed_at': NOW.isoformat()}
+    now = NOW
+    signed, delivered = [], []
+    key = Ed25519PrivateKey.generate()
+
+    def resolve(*args, **kwargs):
+        return replace(intent, fingerprint='b' * 64) if case == 'drift' and now > NOW else intent
+
+    def wait(current, reviewed):
+        nonlocal now
+        assert current == intent and reviewed == NOW and not signed and not delivered
+        now += timedelta(minutes=5 if case == 'expired-reviewer' else 3)
+        return case != 'no-readiness'
+
+    monkeypatch.setattr(issuer, 'resolve_committed_editor_review', resolve)
+    handoff = issuer.create_committed_pending_handoff(
+        pending, protected_scope=scope, sign=lambda payload: (signed.append(payload), key.sign(payload))[1],
+        deliver=delivered.append, clock=lambda: now, await_maker=wait,
+    )
+    if case in ('ready', 'repeat'):
+        handoff(decision)
+        assert len(signed) == len(delivered) == 1
+        payload = json.loads(delivered[0])['payload']
+        assert payload['issued_at'] == (NOW + timedelta(minutes=3)).isoformat()
+        assert payload['expires_at'] == (NOW + timedelta(minutes=5)).isoformat()
+        if case == 'repeat':
+            with pytest.raises(ValueError):
+                handoff(decision)
+            assert len(delivered) == 1
+    else:
+        with pytest.raises(ValueError):
+            handoff(decision)
+        assert not signed and not delivered

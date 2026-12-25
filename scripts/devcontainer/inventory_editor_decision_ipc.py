@@ -260,10 +260,15 @@ def serve_pending_decision(
     *, directory: Path, reviewer_uid: int, authentication_uid: int, authentication_gid: int,
     database_app: Flask, pending: PendingReviewerRequest, stop_requested: Callable[[], bool],
     after_commit: Callable[[Mapping[str, object]], None] | None = None,
+    defer_after_commit: bool = False,
 ) -> bool:
     """Serve one committed decision, for at most one short installer-owned window."""
     if not _identity(authentication_uid) or authentication_uid == reviewer_uid:
         raise ValueError('Distinct Authentication process identity required.')
+    if defer_after_commit and after_commit is None:
+        raise ValueError('Deferred canonical handoff requires the existing signer.')
+    committed: list[Mapping[str, object]] = []
+    consume = committed.append if defer_after_commit else after_commit
     cutoff = pending_review_cutoff(observe_pending_review_expiry(database_app, pending, now=datetime.now(UTC)))
     with reviewer_decision_listener(directory, reviewer_uid=reviewer_uid, authentication_gid=authentication_gid) as listener:
         listener.settimeout(0.5)
@@ -277,7 +282,19 @@ def serve_pending_decision(
                     break
                 if receive_inventory_decision(
                     connection, authentication_uid=authentication_uid, database_app=database_app, pending=pending,
-                    after_commit=after_commit,
+                    after_commit=consume,
                 ):
-                    return True
+                    if not defer_after_commit:
+                        return True
+                    break
+    if defer_after_commit and len(committed) == 1 and after_commit is not None:
+        # The ACK has been sent and the reviewer decision socket is closed.
+        # Only the independently qualified signer remains until maker readiness.
+        try:
+            with database_app.app_context():
+                after_commit(committed[0])
+        except (OSError, ValueError, SQLAlchemyError):
+            database_app.logger.warning('Inventory review committed; deferred publisher evidence not confirmed.')
+            return False
+        return True
     return False

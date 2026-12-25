@@ -9,7 +9,7 @@ import shutil
 import signal
 import sys
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -47,6 +47,8 @@ from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingR
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import CANONICAL_REVIEWER_HOST, REVIEWER_HOST, _check
 from scripts.devcontainer.inventory_editor_runtime import (
+    await_canonical_maker_readiness,
+    observe_canonical_maker_activity,
     pending_publication_handoff,
     receiver_for_pending_review,
     receiver_for_review,
@@ -665,6 +667,20 @@ def _run_pending_decision(*, with_publisher_handoff: bool = False, canonical_aut
     pending = read_pending_decision()
     database_app = create_pending_reviewer_database_app()
     handoff = None
+    stopping = Event()
+    restored_at: datetime | None = None
+
+    def maker_restored(_signal, _frame):
+        nonlocal restored_at
+        if restored_at is None:
+            restored_at = datetime.now(UTC)
+
+    def wait_for_maker(intent, reviewed_at):
+        return await_canonical_maker_readiness(
+            intent, reviewed_at, restored=lambda: restored_at, stopping=stopping.is_set,
+            observe=lambda restored, now: observe_canonical_maker_activity(intent.actor, restored, now),
+        )
+
     peer = AUTHENTICATION_UID
     if canonical_authority:
         scope = publisher_scope()
@@ -681,18 +697,21 @@ def _run_pending_decision(*, with_publisher_handoff: bool = False, canonical_aut
         handoff = pending_publication_handoff(
             pending=pending, scope=scope, project=os.environ['KAORI_LOCAL_INVENTORY_WRITER_TARGET'],
             signer_custody=PENDING_SIGNER_CUSTODY, installer_socket=PENDING_GRANT_SOCKET,
+            **({"await_maker": wait_for_maker} if canonical_authority else {}),
         )
-    stopping = Event()
 
     def stop(_signal, _frame):
         stopping.set()
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    if canonical_authority:
+        previous[signal.SIGUSR1] = signal.signal(signal.SIGUSR1, maker_restored)
     try:
         return 0 if serve_pending_decision(
             directory=DECISION_CHANNEL, reviewer_uid=REVIEWER_UID, authentication_uid=peer,
             authentication_gid=peer, database_app=database_app, pending=pending,
             stop_requested=stopping.is_set, after_commit=handoff,
+            **({"defer_after_commit": True} if canonical_authority else {}),
         ) else 2
     finally:
         for sig, handler in previous.items():

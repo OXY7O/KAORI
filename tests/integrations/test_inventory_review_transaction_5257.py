@@ -791,7 +791,14 @@ def _connected_inventory_fixture():
     from app.infrastructure_automation.kubernetes.inventory_document import digest
     from app.infrastructure_automation.kubernetes.inventory_kv import stored_document
 
-    inventory = {'schema': 'fixture', 'connection_id': _INTENT.connection_id, 'execution_authorized': False}
+    inventory = {
+        'schema': 'kaori.kubespray.inventory_config.v1', 'connection_id': _INTENT.connection_id,
+        'execution_authorized': False,
+        'hosts': [{'name': name, 'role': role, 'address': f'192.168.50.{index}', 'ssh_port': 22}
+                  for index, (name, role) in enumerate(
+                      [('cp', 'control_plane'), ('worker-a', 'worker'), ('worker-b', 'worker')], 1)],
+        'config': {'pod_cidr': _INTENT.pod_cidr, 'service_cidr': _INTENT.service_cidr},
+    }
     reference = replace(_REF, fingerprint=digest(stored_document(_REF, inventory)))
     return reference, inventory
 
@@ -816,6 +823,8 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
     from app.access.authentication.lockout_policy import LockoutMode
     from app.access.authentication.login_protection import LoginRequestProtection
     from app.access.authentication.mfa import service as mfa
+    from app.access.authentication.results import LocalCredentialProof
+    from app.access.authentication.services import record_successful_authentication
     from app.infrastructure_automation.kubernetes import editor_inventory_publish_authority as authority
     from app.infrastructure_automation.kubernetes import inventory_publication_handoff as publication
     from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
@@ -845,6 +854,13 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
     db.session.rollback()
     AuthenticationMfaFactor.__table__.create(db.engine)
     db.session.get(User, 1).set_password(password)
+    maker_password = 'Fixture-only-maker-5257!'
+    maker_role = Role(id=2, name='fixture_maker', display_name='Fixture maker')
+    db.session.add(maker_role)
+    maker = db.session.get(User, 2)
+    maker.role_id = 2
+    maker.auth_source = 'database'
+    maker.set_password(maker_password)
     db.session.add(AuthenticationSecurityPolicy(id=1, mfa_mode='required_privileged'))
     db.session.add(AuthenticationMfaFactor(user_id=1, enabled=True, totp_secret=secret))
     db.session.commit()
@@ -894,17 +910,26 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
         review_runtime.pending_publication_handoff(
             pending=pending, scope=scope, project='different', signer_custody=custody, installer_socket=installer_socket,
         )
+    committed_decisions = []
+    restored_at = None
+
+    def wait_for_maker(intent, reviewed_at):
+        assert restored_at is not None and restored_at >= reviewed_at
+        assert not grant_inbox and not transport._request.called
+        return review_runtime.await_canonical_maker_readiness(
+            intent, reviewed_at, restored=lambda: restored_at, stopping=lambda: False,
+            observe=lambda restored, now: review_runtime.observe_canonical_maker_activity(intent.actor, restored, now),
+        )
+
     handoff = review_runtime.pending_publication_handoff(
         pending=pending, scope=scope, project=project, signer_custody=custody, installer_socket=installer_socket,
+        await_maker=wait_for_maker,
     )
-    delivery_warnings = []
 
     def after_commit(decision):
-        try:
-            handoff(decision)
-        except (OSError, ValueError) as exc:
-            delivery_warnings.append(str(exc))
-            raise
+        # Mirror deferred IPC: the checker response commits before the normal
+        # maker session is available; retain the exact decision, not a grant.
+        committed_decisions.append(decision)
     fixture_ca = os.environ.get('KAORI_QA_OPENBAO_CA')
     raw_transport = None
     if fixture_ca:
@@ -997,7 +1022,7 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
         assert old_cookie is not None
         approved = post('approve', csrf, body)
         assert approved.status_code == 200 and approved.json['publication_authorized'] is False
-        assert completed == [True] and len(grant_inbox) == 1, delivery_warnings
+        assert completed == [True] and len(committed_decisions) == 1 and not grant_inbox
         assert not transport._request.called
         assert client.get_cookie(reviewer.COOKIE_NAME, domain='reviewer.localhost') is None
         assert post('approve', csrf, body).status_code == 403 and completed == [True]
@@ -1006,7 +1031,7 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
         stale_response = stale_browser.post('/inventory-review/approve', base_url=origin,
                                             headers={'Origin': origin, 'X-CSRF-Token': csrf}, data=body)
         assert stale_response.status_code == 409 and completed == [True, False]
-        assert len(grant_inbox) == 1
+        assert not grant_inbox and len(committed_decisions) == 1
         with app.app_context():
             assert db.session.get(User, 1).auth_session_version == 9
             assert AuthenticationActionProof.query.one().consumed_at is not None
@@ -1020,6 +1045,32 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
             )
             assert original.requester_id == 2 and committed.reviewer_id == 1
             db.session.rollback()
+
+        restored_at = datetime.now(UTC)
+        with fixture_db.app_context():
+            assert review_runtime.observe_canonical_maker_activity(2, restored_at, datetime.now(UTC)) is False
+        with app.app_context():
+            maker = db.session.get(User, 2)
+            assert maker.check_password(maker_password)
+            generation = maker.auth_session_version
+            assert record_successful_authentication(
+                maker, source='database', client_ip='127.0.0.1',
+                local_credential_proof=LocalCredentialProof(password_hash=maker.password_hash, generation=generation),
+            ) > generation
+            db.session.rollback()
+        with fixture_db.app_context():
+            if os.environ.get('KAORI_FIXTURE_DROP_GRANT_ACK') == '1':
+                with pytest.raises(OSError):
+                    handoff(committed_decisions[0])
+            else:
+                handoff(committed_decisions[0])
+            assert len(grant_inbox) == 1
+            grant_payload = json.loads(grant_inbox[0])['payload']
+            issued_at = datetime.fromisoformat(grant_payload['issued_at'])
+            assert restored_at <= issued_at and datetime.fromisoformat(grant_payload['expires_at']) - issued_at <= timedelta(minutes=2)
+            with pytest.raises(ValueError):
+                handoff(committed_decisions[0])
+        assert len(grant_inbox) == 1 and not transport._request.called
 
     def publish(approved, intent, http):
         assert approved.fingerprint == reference.fingerprint and intent == _INTENT
@@ -1043,6 +1094,10 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
         version_status, version = raw_transport._request(reference.path, token=provider_token, kv2_version=1)
         assert version_status == 200 and adapter._exact_readback(version, document)
         print('OPENBAO_FIXTURE_VERSION=1 EXACT_READBACK=PASS OUT_OF_SCOPE=DENIED')
+        output = os.environ.get('KAORI_QA_INVENTORY_READBACK_OUTPUT')
+        if output:
+            from pathlib import Path
+            Path(output).write_text(json.dumps(version['data']['data']['document']['inventory']), encoding='utf-8')
 
 
 def test_independent_binding_observation_leaves_review_and_proofs_unchanged(review_store, monkeypatch):
