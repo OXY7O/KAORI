@@ -112,13 +112,16 @@ require_clean() {
 }
 
 require_installed() {
+  if [[ -e "$state/publisher-editor-return.pending" || -L "$state/publisher-editor-return.pending" ]]; then
+    [[ "$action" = inventory-publisher-workspace-return-editor ]] || abort 'incomplete editor return; reconcile through same action'
+  fi
   if [[ -e "$state/publisher-web-switch.pending" || -L "$state/publisher-web-switch.pending" ]]; then
     [[ "$action" = inventory-publisher-workspace-reconcile ]] ||
       abort 'incomplete publisher workspace switch; use the guarded reconciliation action'
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-review-decision|inventory-publisher-workspace-stage-decision|inventory-publisher-workspace-switch|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
+      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-review-decision|inventory-publisher-workspace-stage-decision|inventory-publisher-workspace-switch|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-return-editor|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
       inventory-publisher-failed-launch-reconcile)
         [[ ( -f "$state/local-pending-publication-activation.pending" &&
              ! -L "$state/local-pending-publication-activation.pending" &&
@@ -195,6 +198,9 @@ read_verified_publisher_runtime_source() {
           tests/unit/test_portable_worker_refresh.py|scripts/devcontainer/inventory_publisher_handoff.py|\
           tests/unit/test_devcontainer_inventory_publisher_handoff.py|scripts/devcontainer/inventory_editor_overlap_observation.py|\
           tests/unit/test_publisher_web_overlap_observation.py) ;;
+          .devcontainer/initialize-native.sh|scripts/devcontainer/publisher-tooling-transition.tsv)
+            [[ "$action" = inventory-publisher-workspace-return-editor ]] || return 1
+            ;;
           .devcontainer/compose.fresh-native.yml)
             # Admit only the one local review flag, not generic Compose changes.
             git -C "$root" show "$recorded:$path" |
@@ -705,6 +711,41 @@ require_checkpoint_publisher_inactive() {
     --filter 'label=com.docker.compose.service=native-inventory-publisher') ||
     abort 'cannot verify separately managed inventory publisher state'
   [[ -z "$running" ]] || abort 'drain and stop the separately admitted inventory publisher before this lifecycle action'
+}
+
+require_editor_return_inactive() {
+  local marker service observed
+  for marker in local-pending-publication-activation.pending local-pending-publication-activation.verified \
+    local-pending-publication-dispatch.verified local-inventory-activation.pending local-inventory-activation.verified \
+    local-inventory-enrollment.pending failed-launch-cleanup.pending; do
+    [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] ||
+      abort 'unresolved publication authority; reconcile before editor return'
+  done
+  for service in native-inventory-publisher editor-inventory-pending-reviewer \
+    editor-inventory-pending-grant-receiver editor-inventory-pending-authentication; do
+    observed=$(docker_local ps -a -q --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$service") || abort 'publisher isolation cannot be verified'
+    [[ -z "$observed" ]] || abort 'publisher/checker container retained; reconcile before editor return'
+  done
+}
+
+verify_returned_editor_workspace() {
+  local selected workspace editor_image mount_info
+  selected=$(publisher_workspace_identity) || return 1
+  read -r workspace editor_image _ <<< "$selected"
+  [[ "$editor_image" = "$return_editor_image" && "$editor_image" != "$candidate" &&
+     "$(docker_local inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}}' "$workspace")" = 'false false' ]] || return 1
+  mount_info=$(docker_local inspect --format '{{range .Mounts}}{{println .Destination .Type .RW}}{{end}}' "$workspace") || return 1
+  grep -Fxq '/workspace/kaori bind true' <<< "$mount_info" &&
+    ! grep -Eq '^/run/kaori/(inventory-publication|inventory-authentication|editor-inventory)' <<< "$mount_info" &&
+    [[ "$("${compose[@]}" exec -T -u vscode workspace git -C /workspace/kaori rev-parse HEAD)" = "$source_sha" ]] &&
+    "${compose[@]}" exec -T -u vscode workspace python -B -c '
+import os, socket
+assert os.getenv("KAORI_DEV_VSCODE_NATIVE") == "1"
+assert os.getenv("KAORI_LOCAL_REVIEW_IMMUTABLE") != "1"
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 5443))
+' >/dev/null
 }
 
 verify_recovered_publication_boundary() {
@@ -1532,6 +1573,82 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       fi
     )
     printf '%s\n' 'SIGNED_PUBLISHER_WORKSPACE_DECISION_STAGED=PASS; no switch or enrollment performed.'
+    ;;
+
+  inventory-publisher-workspace-return-editor)
+    [[ $# = 0 && -t 0 && -t 1 && -t 2 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable private editor return required'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native &&
+       -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'exact native installer source required'
+    portable_editor_source_compatible "$installed_sha" "$source_sha" || abort 'reviewed editor source pin required'
+    require_editor_return_inactive
+    require_checkpoint_publisher_inactive
+    verify_native_ready >&2
+    verify_storage
+    verify_local_redis
+    pending="$state/publisher-editor-return.pending"
+    verified="$state/publisher-web-switch.verified"
+    if [[ -e "$pending" || -L "$pending" ]]; then
+      [[ -f "$pending" && ! -L "$pending" && "$(stat -c %u:%a:%h "$pending")" = 1000:600:1 ]] ||
+        abort 'invalid editor return receipt'
+      read -r digest recorded_return candidate return_editor_image extra < "$pending" || abort 'invalid editor return receipt'
+      [[ "$digest" =~ ^[a-f0-9]{64}$ && "$recorded_return" = "$source_sha" &&
+         "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$return_editor_image" =~ ^sha256:[a-f0-9]{64}$ &&
+         "$return_editor_image" != "$candidate" && -z "$extra" ]] || abort 'editor return receipt differs'
+    else
+      read_verified_publisher_runtime_source || abort 'original signed workspace proof required'
+      verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'original signed workspace must be healthy'
+      observed=$(publisher_workspace_identity) || abort 'unique original workspace required'
+      "${compose[@]}" editor-build || abort 'reviewed editor image build failed'
+      return_editor_image=$(docker_local image inspect --format '{{.Id}}' "$project-workspace:latest") || abort 'exact built editor image unavailable'
+      [[ "$return_editor_image" =~ ^sha256:[a-f0-9]{64}$ && "$return_editor_image" != "$candidate" ]] || abort 'editor image identity differs'
+      require_clean
+      confirm 'Return only the verified Development web to ordinary VS Code editor; preserve signed evidence and volumes; no Publish or Apply'
+      require_editor_return_inactive
+      [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'workspace or source changed'
+      read_verified_publisher_runtime_source || abort 'signed predecessor changed'
+      digest=$(sha256sum < "$verified"); digest="${digest%% *}"
+      (umask 077; set -o noclobber; printf '%s %s %s %s\n' "$digest" "$source_sha" "$candidate" "$return_editor_image" > "$pending") ||
+        abort 'cannot record editor return'
+      sync -f "$state"
+    fi
+    archive="$state/publisher-web-switch.returned-$digest.verified"
+    if [[ -e "$verified" || -L "$verified" ]]; then
+      [[ -f "$verified" && ! -L "$verified" && "$(stat -c %u:%a:%h "$verified")" = 1000:600:1 &&
+         "$(sha256sum < "$verified")" = "$digest  -" && ! -e "$archive" && ! -L "$archive" ]] ||
+        abort 'signed predecessor evidence differs; preserve return receipt'
+      original_candidate="$candidate"
+      read_verified_publisher_runtime_source && [[ "$candidate" = "$original_candidate" ]] ||
+        abort 'signed predecessor evidence changed'
+      if ! verify_returned_editor_workspace; then
+        observed=$(publisher_workspace_identity) || abort 'unknown workspace; preserve return receipt'
+        read -r _ original_image _ <<< "$observed"
+        [[ "$original_image" = "$candidate" ]] && verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
+          abort 'refuse to recreate unknown workspace'
+        [[ "$(docker_local image inspect --format '{{.Id}}' "$project-workspace:latest")" = "$return_editor_image" ]] || abort 'built editor image changed'
+        "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate workspace ||
+          abort 'editor recreation incomplete; preserve pending receipt'
+      fi
+      verify_returned_editor_workspace || abort 'editor projection unqualified; preserve return receipt'
+      verify_app
+      require_editor_return_inactive
+      [[ "$(sha256sum < "$verified")" = "$digest  -" ]] || abort 'signed receipt changed'
+      mv -T -- "$verified" "$archive"
+      sync -f "$state"
+    else
+      [[ -f "$archive" && ! -L "$archive" && "$(stat -c %u:%a:%h "$archive")" = 1000:600:1 &&
+         "$(sha256sum < "$archive")" = "$digest  -" ]] || abort 'missing archived signed evidence'
+      verify_returned_editor_workspace || abort 'archived return editor unqualified'
+      verify_app
+    fi
+    require_editor_return_inactive
+    rm -- "$pending"
+    sync -f "$state"
+    printf '%s\n' 'EDITOR_WORKSPACE_RETURNED=PASS; open normal VS Code DevContainer; no publication or Apply authorized.'
     ;;
 
   inventory-publisher-workspace-switch)

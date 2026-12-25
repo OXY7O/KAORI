@@ -20,7 +20,7 @@ port=$(cat "$state/web-port")
 # Never inherit the internal projection flag from the caller.
 unset KAORI_PORTABLE_EDITOR
 if [[ "$1" = editor-config ]]; then
-  for marker in "$state/publisher-web-switch.pending" "$state/publisher-web-switch.verified"; do
+  for marker in "$state/publisher-web-switch.pending" "$state/publisher-web-switch.verified" "$state/publisher-editor-return.pending"; do
     [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve separately managed publisher workspace'
   done
   [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
