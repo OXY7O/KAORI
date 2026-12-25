@@ -568,6 +568,27 @@ def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingRe
     return pending
 
 
+def _require_no_usable_or_consumed_review_proof(cursor, *, checker_id: int, requested: datetime,
+                                                now: datetime, denied: str) -> None:
+    """Preserve expired, unused proof rows; any usable or consumed proof denies recovery."""
+    cursor.execute("""
+        SELECT issued_at, expires_at, consumed_at FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s
+         ORDER BY issued_at LIMIT 17
+    """, (checker_id, requested))
+    rows = cursor.fetchall()
+    if len(rows) > 16:
+        raise ValueError(denied)
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            raise ValueError(denied)
+        issued, expires, consumed = row
+        if (not isinstance(issued, datetime) or not isinstance(expires, datetime)
+                or issued.utcoffset() != UTC.utcoffset(None) or expires.utcoffset() != UTC.utcoffset(None)
+                or not requested <= issued < expires <= now or consumed is not None):
+            raise ValueError(denied)
+
+
 def verify_expired_pending_generation(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest,
     pending: PendingReviewerRequest, now: datetime,
@@ -647,16 +668,8 @@ def verify_expired_pending_generation(
                for key in ('requester_access', 'reviewer_access'))
     ):
         raise ValueError(denied)
-    # Conservatively reject any inventory decision proof for this checker
-    # since the original request began, including cancelled/consumed proofs.
-    # Do not inspect tokens or attempt to revive or delete proof evidence.
-    cursor.execute("""
-        SELECT 1 FROM public.authentication_action_proofs
-         WHERE user_id = %s AND purpose = 'inventory_review_decision'
-           AND issued_at >= %s LIMIT 1
-    """, (pending.checker_id, moments[0][0]))
-    if cursor.fetchall():
-        raise ValueError(denied)
+    _require_no_usable_or_consumed_review_proof(cursor, checker_id=pending.checker_id,
+                                                requested=moments[0][0], now=now, denied=denied)
     cursor.execute("""
         SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
           FROM public.integration_instances WHERE id = %s
@@ -746,11 +759,188 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
         or list(actors[pending.checker_id][:3]) != record.get('reviewer_access')
     ):
         raise ValueError(denied)
+    _require_no_usable_or_consumed_review_proof(cursor, checker_id=pending.checker_id,
+                                                requested=requested, now=now, denied=denied)
     cursor.execute("""
-        SELECT 1 FROM public.authentication_action_proofs
-         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s LIMIT 1
-    """, (pending.checker_id, requested))
-    if cursor.fetchall():
+        SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
+          FROM public.integration_instances WHERE id = %s
+    """, (scope.connection,))
+    if cursor.fetchall() != [(True,)]:
+        raise ValueError(denied)
+
+
+def observe_expired_publisher_socket(directory: Path, *, uid: int) -> tuple[int, int] | None:
+    """Allow only the empty channel or its exact stale listener, never an attempt marker.
+
+    Caller must independently prove the publisher and checker are stopped before
+    inspecting this protected directory. This function never removes material.
+    """
+    denied = 'Expired publisher socket custody is not qualified.'
+    if directory.resolve(strict=True) != directory:
+        raise ValueError(denied)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o750):
+            raise ValueError(denied)
+        names = os.listdir(fd)
+        if not names:
+            return None
+        if names != ['publisher.sock']:
+            raise ValueError(denied)
+        info = os.stat('publisher.sock', dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISSOCK(info.st_mode) or
+                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o660)):
+            raise ValueError(denied)
+        return info.st_dev, info.st_ino
+    finally:
+        os.close(fd)
+
+
+def verify_expired_committed_review(
+    cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
+    now: datetime, successor: PendingReviewerRequest | None = None,
+) -> int:
+    """Recognize historical committed evidence, never return usable publication authority.
+
+    The independent lifecycle caller must also prove exact custody, absence of
+    attempted-marker files, and safe isolation before archiving any objects.
+    """
+    from datetime import timedelta
+    from uuid import NAMESPACE_OID, uuid5
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
+        verify_editor_publication_grant,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationIntent
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import make_inventory_publication_request
+
+    denied = 'Expired committed inventory review is not qualified for recovery.'
+    intent = previous.intent
+    if (
+        now.tzinfo != UTC or previous.maker_id == previous.checker_id
+        or (intent.connection_id, intent.provider_id, intent.cluster_id, intent.mount)
+        != (scope.connection, scope.provider_id, scope.cluster, 'kaori-automation')
+        or (successor is not None and (
+            successor.intent != intent or successor.maker_id != previous.maker_id
+            or successor.checker_id != previous.checker_id
+            or successor.request_event_id <= previous.request_event_id
+            or successor.request_fingerprint == previous.request_fingerprint
+        ))
+    ):
+        raise ValueError(denied)
+    cursor.execute("""
+        SELECT id, actor_user_id, action, metadata_json FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review'
+           AND target_id = %s AND id >= %s ORDER BY id LIMIT 4
+    """, (str(scope.connection), previous.request_event_id))
+    rows = cursor.fetchall()
+    if len(rows) != (3 if successor is not None else 2):
+        raise ValueError(denied)
+    event, maker, action, record = rows[0]
+    review_event, checker, decision, reviewed = rows[1]
+    if (
+        type(record) is not dict or type(reviewed) is not dict
+        or event != previous.request_event_id or maker != previous.maker_id
+        or checker != previous.checker_id or type(review_event) is not int or review_event <= event
+        or action != 'automation.inventory.publication_requested'
+        or decision != 'automation.inventory.publication_reviewed'
+        or record.get('state') != 'pending' or record.get('requester_id') != maker
+        or record.get('assigned_reviewer_id') != checker
+        or record.get('request_fingerprint') != previous.request_fingerprint
+        or record.get('pod_cidr') != intent.pod_cidr or record.get('service_cidr') != intent.service_cidr
+        or record.get('publication_authorized') is not False or record.get('execution_authorized') is not False
+        or re.fullmatch(r'[a-f0-9]{64}', str(record.get('inventory_fingerprint'))) is None
+        or reviewed != {**record, 'state': 'reviewed', 'reviewer_id': checker, 'request_event_id': event,
+                        'reviewed_at': reviewed.get('reviewed_at')}
+    ):
+        raise ValueError(denied)
+    try:
+        requested = datetime.fromisoformat(record['requested_at'])
+        expires = datetime.fromisoformat(record['expires_at'])
+        approved = datetime.fromisoformat(reviewed['reviewed_at'])
+        if not (requested.tzinfo == expires.tzinfo == approved.tzinfo == UTC
+                and requested < approved < expires <= now):
+            raise ValueError()
+        reference = InventoryStoreReference(scope.provider_id, 'openbao', scope.cluster, intent.mount,
+                                            scope.connection, record['inventory_fingerprint'])
+        request = make_inventory_publication_request(reference, requester_id=maker, now=requested)
+        if request.fingerprint != previous.request_fingerprint or request.expires_at != expires:
+            raise ValueError()
+        if successor is not None:
+            next_event, next_actor, next_action, next_record = rows[2]
+            if (next_event != successor.request_event_id or next_event <= review_event or next_actor != maker
+                    or next_action != action or type(next_record) is not dict):
+                raise ValueError()
+            next_requested = datetime.fromisoformat(next_record['requested_at'])
+            next_expiry = datetime.fromisoformat(next_record['expires_at'])
+            next_request = make_inventory_publication_request(reference, requester_id=maker, now=next_requested)
+            if (not expires <= next_requested <= now < next_expiry
+                    or next_request.fingerprint != successor.request_fingerprint
+                    or next_request.expires_at != next_expiry
+                    or next_record != {**record, 'request_fingerprint': successor.request_fingerprint,
+                                       'requested_at': next_requested.isoformat(), 'expires_at': next_expiry.isoformat()}):
+                raise ValueError()
+        if not isinstance(grant, bytes) or not grant or len(grant) > 4096:
+            raise ValueError()
+        payload = json.loads(grant)['payload']
+        issued = datetime.fromisoformat(payload['issued_at'])
+        expired = datetime.fromisoformat(payload['expires_at'])
+        if not (issued.tzinfo == expired.tzinfo == UTC and approved <= issued < expired <= expires
+                and expired <= now and expired - issued <= timedelta(minutes=2)):
+            raise ValueError()
+        operation = str(uuid5(NAMESPACE_OID, f'kaori:inventory:{scope.cluster}:{scope.connection}:{review_event}'))
+        historical = PublicationIntent(operation, PublicationDispatch(scope, maker, review_event),
+                                       reference.fingerprint, expires)
+        # The original issue time verifies the signature as historical evidence.
+        # It must never be used for live authority or returned as an intent.
+        if verify_editor_publication_grant(historical, raw=grant, pin=pin, now=issued) != expired:
+            raise ValueError()
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        raise ValueError(denied) from exc
+    cursor.execute("""
+        SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
+          FROM public.users WHERE id = ANY(%s) ORDER BY id
+    """, ([maker, checker],))
+    actors = {row[0]: row[1:] for row in cursor.fetchall()}
+    if (set(actors) != {maker, checker}
+            or any(not row[3] or row[4] is not None for row in actors.values())
+            or actors[checker][1:3] != ('database', True)
+            or list(actors[maker][:3]) != record.get('requester_access')
+            or list(actors[checker][:3]) != record.get('reviewer_access')):
+        raise ValueError(denied)
+    proof_digest = sha256(canonical_statement({
+        'purpose': 'kaori.inventory_review_decision.v1', 'action': 'approve',
+        'connection': scope.connection, 'provider': scope.provider_id, 'provider_key': 'openbao',
+        'cluster': scope.cluster, 'mount': intent.mount, 'request_event': event,
+        'request_fingerprint': previous.request_fingerprint, 'snapshot_fingerprint': reference.fingerprint,
+    })).hexdigest()
+    cursor.execute("""
+        SELECT intent_digest, issued_at, expires_at, consumed_at, cancelled_at
+          FROM public.authentication_action_proofs
+         WHERE user_id = %s AND purpose = 'inventory_review_decision' AND issued_at >= %s
+         ORDER BY issued_at LIMIT 17
+    """, (checker, requested))
+    proofs = cursor.fetchall()
+    if not 1 <= len(proofs) <= 16:
+        raise ValueError(denied)
+    matched = 0
+    for proof in proofs:
+        if not isinstance(proof, (tuple, list)) or len(proof) != 5:
+            raise ValueError(denied)
+        digest, began, ended, consumed, cancelled = proof
+        if (not isinstance(began, datetime) or not isinstance(ended, datetime)
+                or began.tzinfo != UTC or ended.tzinfo != UTC or not requested <= began < ended <= now):
+            raise ValueError(denied)
+        if consumed is None:
+            continue
+        if (digest != proof_digest or cancelled is not None or not isinstance(consumed, datetime)
+                or consumed.tzinfo != UTC or not began <= consumed <= approved or consumed >= ended):
+            raise ValueError(denied)
+        matched += 1
+    if matched != 1:
         raise ValueError(denied)
     cursor.execute("""
         SELECT NOT (COALESCE(metadata_json::jsonb, '{}'::jsonb) ? 'local_inventory_store_receipt')
@@ -758,6 +948,7 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
     """, (scope.connection,))
     if cursor.fetchall() != [(True,)]:
         raise ValueError(denied)
+    return review_event
 
 
 def archive_expired_generation(enrollment_root: Path, *, event_id: int, reservation: bytes) -> Path:
@@ -998,6 +1189,119 @@ def _read_generation_material(path: Path, *, uid: int, gid: int, mode: int, limi
         return raw
 
 
+def stage_canonical_review_session(
+    enrollment_root: Path, *, project: str, scope: PublisherScope,
+    pending: PendingReviewerRequest, database_version: int,
+) -> None:
+    """Stage the existing scoped session only for an immutable application window.
+
+    Caller owns lifecycle exclusion, exact workload admission and channel
+    shutdown checks. Never reissue credentials, change a role, or copy the
+    integration keyring, signer, password or Redis URI to the application.
+    """
+    denied = 'Canonical review session material is not qualified.'
+    if (
+        os.geteuid() != 0 or enrollment_root.resolve(strict=True) != enrollment_root
+        or enrollment_root.parent.parent.name != project or enrollment_root.parent.name != 'inventory-publisher'
+        or re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name) is None
+        or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
+        or scope.web_uid != 1000 or scope.web_uid in (scope.writer_uid, REVIEWER_UID, AUTHENTICATION_UID)
+        or type(database_version) is not int or not 0 < database_version < 2**31
+        or (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id)
+        != (scope.connection, scope.provider_id, scope.cluster)
+    ):
+        raise ValueError(denied)
+    fd = os.open(enrollment_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        entry = os.fstat(fd)
+        if (entry.st_uid, entry.st_gid, stat.S_IMODE(entry.st_mode)) != (0, 0, 0o700):
+            raise ValueError(denied)
+        root = enrollment_root / 'editor-pending-review'
+        destination = root / 'canonical-authority'
+        if os.path.lexists(destination) or os.path.lexists(enrollment_root / 'editor-pending-install.pending'):
+            raise ValueError(denied)
+        for relative, uid, gid, mode in (
+            ('', 0, 0, 0o711), ('config', 0, 0, 0o755),
+            ('authentication-startup', 0, AUTHENTICATION_UID, 0o750),
+            ('decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710),
+            ('grant-channel', 0, REVIEWER_GID, 0o710),
+        ):
+            path = root / relative
+            info = path.lstat()
+            if (
+                path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
+            ):
+                raise ValueError(denied)
+        if any(list((root / channel).iterdir()) for channel in ('decision-channel', 'grant-channel')):
+            raise ValueError(denied)
+        config = json.loads(_read_generation_material(
+            root / 'config/pending.json', uid=0, gid=0, mode=0o444,
+        ), object_pairs_hook=_unique_object)
+        receipt = json.loads(_read_generation_material(
+            enrollment_root / 'editor-pending-install.verified', uid=0, gid=0, mode=0o600,
+        ), object_pairs_hook=_unique_object)
+        if config != {
+            'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
+            'connection': scope.connection, 'provider_id': scope.provider_id, 'maker_id': pending.maker_id,
+            'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'pod_cidr': pending.intent.pod_cidr,
+            'service_cidr': pending.intent.service_cidr,
+        } or receipt != {
+            'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+            'enrollment_sha256': enrollment_root.name, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'scope': asdict(scope),
+            'database_version': database_version, 'publication_authorized': False, 'execution_authorized': False,
+        }:
+            raise ValueError(denied)
+        envelope = json.loads(_read_generation_material(
+            root / 'authentication-startup/authentication.json',
+            uid=AUTHENTICATION_UID, gid=AUTHENTICATION_UID, mode=0o600,
+        ), object_pairs_hook=_unique_object)
+        if (
+            type(envelope) is not dict or set(envelope) != {'version', 'material'}
+            or type(envelope['version']) is not int or envelope['version'] != database_version
+            or type(envelope['material']) is not dict
+        ):
+            raise ValueError(denied)
+        material = envelope['material']
+        if (
+            set(material) != {'schema', 'session_key', 'budget_key', 'redis_uri'}
+            or material['schema'] != 'kaori.inventory.editor_authentication_startup.v1'
+            or type(material['session_key']) is not str or re.fullmatch(r'[a-f0-9]{64}', material['session_key']) is None
+            or material['session_key'] == material['budget_key']
+        ):
+            raise ValueError(denied)
+        from scripts.devcontainer.inventory_editor_launch import qualify_pending_authentication_database_material
+
+        proof_db = _read_generation_material(
+            root / 'authentication-postgresql-runtime.json', uid=AUTHENTICATION_UID, gid=AUTHENTICATION_UID, mode=0o600,
+        )
+        proof_envelope = json.loads(proof_db, object_pairs_hook=_unique_object)
+        if (type(proof_envelope) is not dict or set(proof_envelope) != {'version', 'material'}
+                or type(proof_envelope['version']) is not int or proof_envelope['version'] != database_version):
+            raise ValueError(denied)
+        qualify_pending_authentication_database_material(proof_envelope['material'])
+        payload = json.dumps({'version': database_version, 'material': {
+            'schema': 'kaori.inventory.canonical_review_session.v1', 'connection': scope.connection,
+            'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
+            'request_fingerprint': pending.request_fingerprint, 'session_key': material['session_key'],
+        }}, sort_keys=True).encode('ascii')
+        with TemporaryDirectory(prefix='.canonical-review-stage-', dir=root) as temporary:
+            stage = Path(temporary) / 'canonical-authority'
+            _directory(stage, 0, 0, 0o711)
+            _write(stage / 'canonical-session.json', payload, scope.web_uid, scope.web_uid, 0o600)
+            _write(stage / 'canonical-proof-db.json', proof_db, scope.web_uid, scope.web_uid, 0o600)
+            _directory(stage / 'decision-channel', REVIEWER_UID, scope.web_uid, 0o2710)
+            _sync_directory(stage / 'decision-channel')
+            _sync_directory(stage)
+            os.rename(stage, destination)
+            _sync_directory(root)
+    finally:
+        os.close(fd)
+
+
 def reconcile_native_pending_review_installation(
     enrollment_root: Path, *, owner, project: str, scope: PublisherScope,
     pending: PendingReviewerRequest, database_version: int, budget: dict,
@@ -1046,6 +1350,12 @@ def reconcile_native_pending_review_installation(
         directory(old / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
         if any(list((old / part).iterdir()) for part in ('grant-channel', 'decision-channel')):
             raise ValueError(denied)
+        canonical = old / 'canonical-authority'
+        if os.path.lexists(canonical):
+            directory(canonical, 0, 0, 0o711)
+            directory(canonical / 'decision-channel', REVIEWER_UID, scope.web_uid, 0o2710)
+            if list((canonical / 'decision-channel').iterdir()):
+                raise ValueError(denied)
         if {p.name for p in (old / 'authentication-startup').iterdir()} != {'authentication.json', 'tls.crt', 'tls.key'}:
             raise ValueError(denied)
         config = json.loads(_read_generation_material(old / 'config/pending.json', uid=0, gid=0, mode=0o444),
@@ -1086,9 +1396,25 @@ def reconcile_native_pending_review_installation(
             if _read_generation_material(old / 'authentication-startup' / name, uid=AUTHENTICATION_UID,
                                          gid=AUTHENTICATION_UID, mode=0o600) != raw:
                 raise ValueError(denied)
-        if _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
-                                     uid=0, gid=0, mode=0o444) != signer['root.pub'].strip() + b'\n':
+        pin = _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
+                                        uid=0, gid=0, mode=0o444)
+        if pin != signer['root.pub'].strip() + b'\n':
             raise ValueError(denied)
+        names = {entry.name for entry in (old / 'publish-authority').iterdir()}
+        candidates = names - {'editor-publish-reviewer.pub'}
+        grant_name = None
+        historical_grant = None
+        if candidates:
+            if len(candidates) != 1:
+                raise ValueError(denied)
+            grant_name = next(iter(candidates))
+            if re.fullmatch(r'editor-publish-[a-f0-9-]{36}\.json', grant_name) is None:
+                raise ValueError(denied)
+            directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
+            if list((enrollment_root / 'socket').iterdir()):
+                raise ValueError(denied)
+            historical_grant = _read_generation_material(old / 'publish-authority' / grant_name,
+                                                         uid=0, gid=0, mode=0o444, limit=4096)
         credentials = {
             role + '_db': _read_generation_material(old / (role + '-postgresql-runtime.json'), uid=uid, gid=gid,
                                                    mode=0o600)
@@ -1104,8 +1430,24 @@ def reconcile_native_pending_review_installation(
                 def check_current():
                     if observe_native_pending_review(cursor, scope=scope) != pending:
                         raise ValueError(denied)
-                    verify_expired_pending_generation(cursor, scope=scope, previous=previous,
-                                                      pending=pending, now=datetime.now(UTC))
+                    if historical_grant is None:
+                        verify_expired_pending_generation(cursor, scope=scope, previous=previous,
+                                                          pending=pending, now=datetime.now(UTC))
+                    else:
+                        directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
+                        if list((enrollment_root / 'socket').iterdir()) or grant_name is None:
+                            raise ValueError(denied)
+                        archive = enrollment_root / f'expired-generation-{previous.request_event_id}'
+                        original = archive / 'editor-pending-review' if archive.is_dir() else old
+                        if (set(entry.name for entry in (original / 'publish-authority').iterdir()) != names
+                                or _read_generation_material(original / 'publish-authority' / grant_name,
+                                                             uid=0, gid=0, mode=0o444, limit=4096) != historical_grant
+                                or _read_generation_material(original / 'publish-authority/editor-publish-reviewer.pub',
+                                                             uid=0, gid=0, mode=0o444) != pin):
+                            raise ValueError(denied)
+                        verify_expired_committed_review(cursor, scope=scope, previous=previous,
+                                                        grant=historical_grant, pin=pin, now=datetime.now(UTC),
+                                                        successor=pending)
                 check_current()
                 qualify_existing_roles(credentials)
                 # Make a fresh Authentication session context but retain the

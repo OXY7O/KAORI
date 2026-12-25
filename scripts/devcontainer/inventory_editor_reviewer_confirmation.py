@@ -19,24 +19,31 @@ from typing import TypedDict
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from flask import Flask, abort, render_template_string, request
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.action_proof import ActionProofDenied
 from app.access.authentication.login_protection import LoginProtectionUnavailable
 from app.access.authentication.mfa.service import MfaVerificationError
 from app.access.authentication.password_policy import LOCAL_PASSWORD_MAX_LENGTH
+from app.extensions.db import db
+from app.infrastructure_automation.kubernetes import inventory_publication_audit as audit
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
     PublicationDispatch,
     PublicationIntent,
 )
-from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+from app.infrastructure_automation.kubernetes.inventory_publication_review import (
+    _REVIEW_WINDOW,
+    InventoryPublicationReviewDenied,
+)
 from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
     commit_inventory_approval_with_proof,
     confirm_inventory_approval_identity,
 )
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from app.infrastructure_automation.security_review import AutomationSecurityReviewDenied
+from app.models.audit import AuditEvent
 from scripts.devcontainer.inventory_editor_grant import issue_editor_grant, load_current_editor_review
 from scripts.devcontainer.inventory_editor_reviewer_credential import (
     _protected_bytes,
@@ -268,6 +275,57 @@ class PendingReviewerRequest:
             or re.fullmatch(r'[0-9a-f]{64}', self.request_fingerprint) is None
         ):
             raise ValueError('Pending reviewer binding is not qualified.')
+
+
+def qualified_pending_review_expiry(
+    event: AuditEvent | None, *, pending: PendingReviewerRequest, now: datetime,
+) -> datetime:
+    """Validate the exact original pending record; this is not approval authority."""
+    denied = 'Pending review deadline is not qualified.'
+    if (event is None or event.id != pending.request_event_id or event.actor_user_id != pending.maker_id
+            or event.action != audit._REQUESTED or event.target_type != audit._TARGET
+            or event.target_id != str(pending.intent.connection_id)):
+        raise ValueError(denied)
+    record = event.metadata_json
+    if (not isinstance(record, dict) or record.get('state') != 'pending'
+            or record.get('requester_id') != pending.maker_id
+            or record.get('assigned_reviewer_id') != pending.checker_id
+            or record.get('request_fingerprint') != pending.request_fingerprint
+            or record.get('pod_cidr') != pending.intent.pod_cidr
+            or record.get('service_cidr') != pending.intent.service_cidr
+            or record.get('publication_authorized') is not False or record.get('execution_authorized') is not False):
+        raise ValueError(denied)
+    requested, expires = audit._utc(record.get('requested_at')), audit._utc(record.get('expires_at'))
+    if now.utcoffset() != UTC.utcoffset(None) or not requested <= now < expires or expires != requested + _REVIEW_WINDOW:
+        raise ValueError(denied)
+    return expires
+
+
+def observe_pending_review_expiry(database_app: Flask, pending: PendingReviewerRequest, *, now: datetime) -> datetime:
+    """Read through the existing isolated database identity, never the browser."""
+    with database_app.app_context():
+        session = db.session()
+        if session.in_transaction() or session.new or session.dirty or session.deleted:
+            raise ValueError('Pending review deadline requires clean read-only observation.')
+        try:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            return qualified_pending_review_expiry(audit._latest(pending.intent.connection_id, lock=False),
+                                                    pending=pending, now=now)
+        finally:
+            session.rollback()
+
+
+def pending_review_cutoff(
+    expires: datetime, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ticks: Callable[[], float] = monotonic,
+) -> Callable[[], bool]:
+    """Use the original request deadline, bounded by wall and monotonic clocks."""
+    now = clock()
+    if (expires.utcoffset() != UTC.utcoffset(None) or now.utcoffset() != UTC.utcoffset(None)
+            or not now < expires <= now + _REVIEW_WINDOW):
+        raise ValueError('Pending review deadline is not current.')
+    deadline = ticks() + (expires - now).total_seconds()
+    return lambda: ticks() >= deadline or clock() >= expires
 
 
 @dataclass(frozen=True, slots=True)

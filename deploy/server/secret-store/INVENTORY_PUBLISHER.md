@@ -279,15 +279,32 @@ custodian runs `python3 -B -m scripts.devcontainer.publisher_workspace_decision
 manifest from the installer, displays the exact target and images, and
 only after confirmation signs with the existing deployment signer. It
 passes the result directly to the installer for staging without printing
-or exporting the packet. No SSH credential or OpenBao operator token is
+or exporting the packet. Before the timed confirmation, the installer
+qualifies the running original HTTPS endpoint, exact candidate and Compose
+plan, existing completed publisher enrollment, and the protected review
+bundle. For an already-enrolled local development workspace with no bundle,
+it stages only the existing localhost TLS pair and complete inventory scope
+in the target-owned named volume, verifies the leaf fingerprint and both
+provider IDs against the enrolled provider, and refuses to replace existing
+material. The switch re-verifies the bundle using the same read-only named
+volume mount that the immutable web service uses; it does not prepare or
+rotate material within the decision window. No SSH credential or OpenBao operator token is
 needed. A newly verified decision can replace an unused staged decision
 without a reinstall or manual marker cleanup.
 The separate switch command verifies the decision both before and after
 local confirmation, then records its digest with the exact source and
 image. Reconcile/resume may only use the recorded workspace and matching
 installer decision; the five-minute approval is needed to begin a switch,
-not to reopen an already recorded workspace. Without a staged decision,
-the existing tooling-only policy is unchanged.
+not to reopen an already recorded workspace. The existing canonical
+Development ingress lease drains the original localhost relay before the
+switch and restores it on refusal; a committed installer switch retires
+the old relay instead. The signed immutable workspace owns localhost 5443
+directly. Its independent review uses the existing
+`--review-pending-inventory IMAGE_ID` installer route, which verifies the
+running immutable image and lets the installer check the signed receipt
+before starting the canonical reviewer. It does not reserve a second
+browser bridge. Without a staged decision, the existing tooling-only
+policy is unchanged.
 
 On an existing portable install, publisher staging may use its exact
 reviewed tooling transition or its verified signed workspace switch.

@@ -181,8 +181,10 @@ docker_local() {
 }
 set -- "$candidate_fixture"
 """
+    selector = source[source.index('\npublisher_switch_decision_path()'):
+                      source.index('\npublisher_successor_archive()')]
     run = subprocess.run(
-        ['bash', '-c', fixture + branch, 'fixture', str(tmp_path), verification, installed, cluster],
+        ['bash', '-c', fixture + selector + branch, 'fixture', str(tmp_path), verification, installed, cluster],
         input=b'verifier fixture', capture_output=True, check=False,
     )
     decision = tmp_path / 'publisher-workspace-switch-decision.json'

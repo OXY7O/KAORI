@@ -11,7 +11,7 @@ from datetime import datetime
 from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
-from scripts.devcontainer.portable_docker import VOLUME_KEY, WEB_BUDGET_OVERLAP_SUBPATH, WEB_BUDGET_OVERLAP_TARGET
+from scripts.devcontainer.portable_docker import VOLUME, WEB_BUDGET_OVERLAP_SUBPATH, WEB_BUDGET_OVERLAP_TARGET
 
 _PORT = {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '5443'}]}
 _COMMAND = [
@@ -24,6 +24,24 @@ _REQUIRED_ENV = {
     'FLASK_DEBUG': '0', 'KAORI_LOCAL_DEV_RELOAD': '0', 'REDIS_CONNECTION_SOURCE': 'protected-file',
     'AUTH_LOGIN_BUDGET_MATERIAL_FILE': WEB_BUDGET_OVERLAP_TARGET,
 }
+_KEYRING_TARGET = '/run/kaori/startup/integration-keyring.json'
+_KEYRING_SUBPATH = 'startup/integration-keyring.json'
+_ASSETS = {
+    '/workspace/kaori/app/static/fonts': 'frontend/fonts',
+    '/workspace/kaori/app/static/vendor': 'frontend/vendor',
+}
+_KEYRING_STAT = """
+import os
+from app.security.integration_keyring_material import select_protected_keyring
+path = '/run/kaori/startup/integration-keyring.json'
+if os.environ.get('INTEGRATION_KEYRING_FILE') != path or not os.statvfs(path).f_flag & os.ST_RDONLY:
+    raise SystemExit(2)
+before = os.stat(path, follow_symlinks=False)
+select_protected_keyring(os.environ)
+if before != os.stat(path, follow_symlinks=False):
+    raise SystemExit(2)
+print(before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
+"""
 _MATERIAL_STAT = """
 import os, sys
 from hashlib import sha256
@@ -48,7 +66,18 @@ def _deny() -> ValueError:
     return ValueError('Immutable publisher web overlap could not be independently measured.')
 
 
-def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> tuple[str, str, int, int, bool, int, str]:
+def _qualify_workspace(
+    record: dict, *, project: str, image: str, top: str, canonical_enrollment: str | None = None,
+    publication_enrollment: str | None = None,
+) -> tuple[str, str, int, int, bool, int, str]:
+    command = list(_COMMAND)
+    if publication_enrollment is not None and (canonical_enrollment is not None
+            or re.fullmatch(r'[a-f0-9]{64}', publication_enrollment) is None):
+        raise _deny()
+    if canonical_enrollment is not None:
+        if re.fullmatch(r'[a-f0-9]{64}', canonical_enrollment) is None:
+            raise _deny()
+        command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
     config, host, state = (record.get(k) for k in ('Config', 'HostConfig', 'State'))
     if not all(type(item) is dict for item in (config, host, state)):
         raise _deny()
@@ -57,6 +86,16 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
         raise _deny()
     environment = dict(v.split('=', 1) for v in entries)
     labels = config.get('Labels')
+    keyring_version = environment.get('INTEGRATION_OPENBAO_VERSION', '')
+    if (
+        environment.get('INTEGRATION_CREDENTIAL_KEY_SOURCE') != 'protected-file'
+        or environment.get('INTEGRATION_KEYRING_FILE') != _KEYRING_TARGET
+        or environment.get('INTEGRATION_CREDENTIAL_KEY') not in (None, '')
+        or environment.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') not in (None, '')
+        or re.fullmatch(r'[1-9][0-9]{0,9}', keyring_version) is None
+        or int(keyring_version) > 2_147_483_647
+    ):
+        raise _deny()
     pid, started, restart = state.get('Pid'), state.get('StartedAt'), record.get('RestartCount')
     container = record.get('Id')
     if (
@@ -69,7 +108,7 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
         or type(labels) is not dict or labels.get('com.docker.compose.project') != project
         or labels.get('com.docker.compose.service') != 'workspace'
         or type(container) is not str or re.fullmatch(r'[a-f0-9]{64}', container) is None
-        or record.get('Image') != image or config.get('User') != '1000:1000' or config.get('Cmd') != _COMMAND
+        or record.get('Image') != image or config.get('User') != '1000:1000' or config.get('Cmd') != command
         or config.get('WorkingDir') != '/workspace/kaori'
         or host.get('ReadonlyRootfs') is not True or host.get('Privileged') is not False
         or host.get('PortBindings') != _PORT or host.get('PublishAllPorts') is not False
@@ -89,20 +128,62 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
     ):
         raise _deny()
     by_target = {m.get('Target'): m for m in mounts}
-    match = by_target.get(WEB_BUDGET_OVERLAP_TARGET)
+    protected = {
+        WEB_BUDGET_OVERLAP_TARGET: WEB_BUDGET_OVERLAP_SUBPATH,
+        _KEYRING_TARGET: _KEYRING_SUBPATH,
+        **_ASSETS,
+    }
+
+    canonical_targets = {
+        '/run/kaori/inventory-publication-authority': 'authority',
+        '/run/kaori/editor-inventory-review': 'editor-pending-review/config',
+        '/run/kaori/inventory-authentication/canonical-session.json':
+            'editor-pending-review/canonical-authority/canonical-session.json',
+        '/run/kaori/inventory-authentication/canonical-proof-db.json':
+            'editor-pending-review/canonical-authority/canonical-proof-db.json',
+        '/run/kaori/editor-inventory-decision': 'editor-pending-review/canonical-authority/decision-channel',
+    }
+    if canonical_enrollment is not None:
+        if (
+            environment.get('KAORI_LOCAL_INVENTORY_WRITER_TARGET') != project
+            or re.fullmatch(r'[1-9][0-9]{0,17}', environment.get('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '')) is None
+            or environment.get('KAORI_LOCAL_INVENTORY_KV_MOUNT') != 'kaori-automation'
+        ):
+            raise _deny()
+        protected.update({target: f'inventory-publisher/{canonical_enrollment}/{relative}'
+                          for target, relative in canonical_targets.items()})
+    elif publication_enrollment is not None:
+        # A committed, stopped publisher retains the exact two read-only
+        # mounts until the installer archives the expired attempt. It is
+        # not the checker and must not inherit any checker-only mount.
+        if (set(canonical_targets) - {'/run/kaori/inventory-publication-authority'}) & set(by_target):
+            raise _deny()
+        protected.update({
+            '/run/kaori/inventory-publication-authority': f'inventory-publisher/{publication_enrollment}/authority',
+            '/run/kaori/inventory-publication': f'inventory-publisher/{publication_enrollment}/socket',
+        })
+    elif (set(canonical_targets) | {'/run/kaori/inventory-publication'}) & set(by_target):
+        raise _deny()
+
+    def exact_protected_mount(target: str, subpath: str) -> bool:
+        mount = by_target.get(target)
+        return (
+            type(mount) is dict and mount.get('Type') == 'volume' and mount.get('Source') == VOLUME
+            and mount.get('ReadOnly') is True and type(mount.get('VolumeOptions')) is dict
+            and mount['VolumeOptions'].get('NoCopy') is True
+            and mount['VolumeOptions'].get('Subpath') == f'{project}/{subpath}'
+        )
+
     if (
         len(by_target) != len(mounts)
         or any(
             type(target) is not str or target in ('/', '/workspace', '/workspace/kaori')
             or target.startswith('/workspace/kaori/') and target not in (
-                '/workspace/kaori/instance', '/workspace/kaori/node_modules',
+                '/workspace/kaori/instance', '/workspace/kaori/node_modules', *_ASSETS,
             )
             for target in by_target
         )
-        or type(match) is not dict or match.get('Type') != 'volume' or match.get('Source') != VOLUME_KEY
-        or match.get('ReadOnly') is not True
-        or type(match.get('VolumeOptions')) is not dict
-        or match['VolumeOptions'].get('Subpath') != f'{project}/{WEB_BUDGET_OVERLAP_SUBPATH}'
+        or not all(exact_protected_mount(target, relative) for target, relative in protected.items())
     ):
         raise _deny()
     processes = top.strip().splitlines()
@@ -113,9 +194,12 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
     rows = [line.split() for line in processes[1:]]
     parent = [row for row in rows if row and row[0] == str(pid)]
     children = [row for row in rows if row and row[0] != str(pid)]
+    entrypoint = config.get('Entrypoint') or []
+    if entrypoint not in ([], ['kaori-entrypoint']):
+        raise _deny()
     if (
-        len(parent) != 1 or parent[0][2:] != ['/sbin/docker-init', '--', *_COMMAND]
-        or len(children) != 1 or children[0][1:] != [str(pid), *_COMMAND]
+        len(parent) != 1 or parent[0][2:] != ['/sbin/docker-init', '--', *entrypoint, *command]
+        or len(children) != 1 or children[0][1:] != [str(pid), *command]
         or not children[0][0].isdecimal()
     ):
         raise _deny()
@@ -124,9 +208,9 @@ def _qualify_workspace(record: dict, *, project: str, image: str, top: str) -> t
     if re.fullmatch(r'[1-9][0-9]{0,9}', version) is None or int(version) > 2_147_483_647:
         raise _deny()
     origin = environment.get('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED', '0')
-    if origin not in ('0', '1'):
+    if origin not in ('0', '1', 'false', 'true'):
         raise _deny()
-    return container, started, restart, web_pid, origin == '1', started_ns, version
+    return container, started, restart, web_pid, origin in ('1', 'true'), started_ns, version
 
 
 def _has_port(record: dict) -> bool:
@@ -170,7 +254,7 @@ def _stable_window(snapshot, *, clock=monotonic, wall=time, wait=sleep) -> tuple
 
 def measure_publisher_web_overlap(
     *, context: str | None, project: str, image: str, budget_sha256: str, web_tls_sha256: str,
-    inspect_redis=None, expected_origin: bool | None = None,
+    inspect_redis=None, expected_origin: bool | None = None, canonical_enrollment: str | None = None,
 ) -> tuple[int, int]:
     """Observe a single immutable pinned HTTPS listener. Caller owns the installer lifecycle lock.
 
@@ -203,7 +287,7 @@ def measure_publisher_web_overlap(
         web = matches[0]
         identity = _qualify_workspace(web, project=project, image=image, top=docker(
             'top', web['Id'], '-eo', 'pid,ppid,args',
-        ))
+        ), canonical_enrollment=canonical_enrollment)
         if expected_origin is not None and identity[-3] is not expected_origin:
             raise _deny()
         observed = docker('exec', '-u', '1000:1000', web['Id'], 'python', '-B', '-c', _MATERIAL_STAT, identity[-1]).split()
@@ -211,9 +295,14 @@ def measure_publisher_web_overlap(
             raise _deny()
         if max(map(int, observed[-2:])) >= identity[-2]:
             raise _deny()
+        keyring = docker('exec', '-u', '1000:1000', web['Id'], 'python', '-B', '-c', _KEYRING_STAT).split()
+        if len(keyring) != 4 or not all(value.isdecimal() for value in keyring):
+            raise _deny()
+        if max(map(int, keyring[-2:])) >= identity[-2]:
+            raise _deny()
         docker('exec', '-u', '1000:1000', web['Id'], 'python', '-B', '-c', _TLS_PROBE, web_tls_sha256)
         redis_identity = inspect_redis(docker, records) if inspect_redis is not None else ()
-        return (*identity, *observed, tuple(sorted(ids)), *redis_identity)
+        return (*identity, *observed, *keyring, tuple(sorted(ids)), *redis_identity)
 
     try:
         return _stable_window(snapshot)

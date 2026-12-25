@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import re
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
-from flask import Blueprint, abort, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
@@ -14,7 +15,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import Conflict
 from wtforms.validators import ValidationError
 
-from app.access.authentication.mfa.service import has_recent_kaori_admission
+from app.access.authentication.action_proof import ActionProofDenied
+from app.access.authentication.login_protection import LoginProtectionUnavailable
+from app.access.authentication.mfa.policy import MfaPolicyError
+from app.access.authentication.mfa.service import MfaVerificationError, has_recent_kaori_admission
+from app.access.authentication.password_policy import LOCAL_PASSWORD_MAX_LENGTH
+from app.access.authentication.session import AuthSessionError, parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
 from app.access.rbac.policy import is_local_break_glass
 from app.access.scope_policy import lock_explicit_permissions
@@ -39,6 +45,11 @@ from app.infrastructure_automation.kubernetes.inventory_publication_audit import
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
+from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+    CANONICAL_REVIEW_AUTHORITY,
+    CanonicalInventoryReviewAuthority,
+    CanonicalReviewIdentity,
+)
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
     plan_inventory_store,
@@ -64,9 +75,11 @@ from app.infrastructure_automation.source import AutomationPilotDenied
 from app.infrastructure_automation.workspace import build_automation_workspace
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
+from app.models.user import User
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.service import queue_transient_feedback
 from app.secrets_pki.issuer_web import issuer_enrollment_entry_available, local_issuer_setup_review_scope
+from app.security.credentials import CredentialEncryptionError
 
 bp = Blueprint('infrastructure_automation_plan', __name__)
 
@@ -105,7 +118,7 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
     """Record a review decision only; never dispatch or permit a cluster Run."""
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     try:
         validate_csrf(str(request.form.get('csrf_token') or ''))
@@ -120,7 +133,7 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
         or (operation == 'acknowledge' and minutes not in ('5', '10', '15'))
     ):
         abort(400)
-    if operation == 'acknowledge' and not is_local_break_glass(current_user):
+    if operation == 'acknowledge' and not is_local_break_glass(cast(User, current_user)):
         abort(403)
     checker_id = int(current_user.id)
     db.session.rollback()
@@ -154,7 +167,7 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
 def _inventory_review_connection(connection_id: int) -> IntegrationInstance:
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -214,6 +227,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         abort(404)
     status = None
     publish_review_id = None
+    publisher_status = None
     receipt_state = 'unavailable'
     receipt_matches_review = False
     reviewed_snapshot_needs_publish = False
@@ -243,14 +257,20 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
                 and receipt.fingerprint == expected
             )
             reviewed_snapshot_needs_publish = expected is not None and not receipt_matches_review
-            if (
-                reviewed_snapshot_needs_publish
-                and inventory_publication_handoff.for_review(
+            if reviewed_snapshot_needs_publish:
+                dispatch = inventory_publication_handoff.for_review(
                     actor=actor_id, connection=connection_id, review_event=snapshot[0]
                 )
-                is not None
-            ):
-                publish_review_id = snapshot[0]
+                if dispatch is not None:
+                    # Do not hold the web session transaction across writer IPC.
+                    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+                    db.session.rollback()
+                    if not inventory_publication_handoff.publication_ready(dispatch):
+                        publisher_status = 'unavailable'
+                    elif not fresh:
+                        publisher_status = 'fresh_authentication_required'
+                    else:
+                        publish_review_id = snapshot[0]
     except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
         status = 'unavailable'
     finally:
@@ -263,6 +283,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         reviewed_snapshot_needs_publish=reviewed_snapshot_needs_publish,
         connection_id=connection_id,
         publish_review_id=publish_review_id,
+        publisher_status=publisher_status,
         parser_fingerprint=parser_fingerprint,
     )
 
@@ -275,7 +296,7 @@ def inventory_parser_review(connection_id: int) -> ResponseReturnValue:
     """Queue offline validation of the exact committed receipt, never remote work."""
     if not local_security_review_enabled() or not parser_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
@@ -319,7 +340,7 @@ def inventory_parser_review(connection_id: int) -> ResponseReturnValue:
 @permission_required('inventory.view')
 def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
     """Send an exact approval ID to the separately admitted deployment publisher."""
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
@@ -436,14 +457,132 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
     )
 
 
+def _canonical_review_authority() -> CanonicalInventoryReviewAuthority | None:
+    authority = current_app.extensions.get(CANONICAL_REVIEW_AUTHORITY)
+    return authority if type(authority) is CanonicalInventoryReviewAuthority else None
+
+
+def _canonical_review_identity(
+    authority: CanonicalInventoryReviewAuthority, connection_id: int, request_event_id: int,
+    expected_request: str,
+) -> CanonicalReviewIdentity:
+    # Application session was issued using the independent installer-bound
+    # material. The Reviewer still controls the actual proof-consuming decision.
+    if (
+        request.host != 'localhost:5443' or not request.is_secure
+        or any(name.lower() == 'forwarded' or name.lower().startswith('x-forwarded-') for name in request.headers.keys())
+        or not login_fresh() or session.get('_fresh') is not True
+        or session.get('auth_source') != 'database' or not is_local_break_glass(cast(User, current_user))
+        or connection_id != authority.intent.connection_id or request_event_id != authority.request_event_id
+        or expected_request != authority.request_fingerprint
+    ):
+        abort(403)
+    try:
+        checker, generation = parse_authenticated_user_identifier(session.get('_user_id', ''))
+    except ValueError:
+        abort(403)
+    if (
+        checker != current_user.id or checker != authority.checker_id or generation is None
+        or generation != current_user.auth_session_version
+    ):
+        abort(403)
+    return CanonicalReviewIdentity(checker_id=checker, session_generation=generation, request_event_id=request_event_id,
+                                   expected_request=expected_request)
+
+
+def _render_canonical_inventory_review(
+    authority: CanonicalInventoryReviewAuthority, arguments: CanonicalReviewIdentity, *,
+    proof: str | None = None, outcome: str | None = None, error: str | None = None,
+) -> ResponseReturnValue:
+    snapshot = None
+    if outcome is None:
+        try:
+            _, expiry, observation = authority.observe(**arguments)
+            snapshot = dict(control_planes=observation.control_planes, workers=observation.workers,
+                            inventory_fingerprint=observation.fingerprint, expires_at=expiry.isoformat())
+        except (ActionProofDenied, InventoryPublicationReviewDenied, OSError, SQLAlchemyError):
+            proof = None
+            error = 'The requested snapshot is no longer current or the independent Reviewer is unavailable.'
+    return render_template(
+        'infrastructure_automation/_inventory_review_content.html',
+        connection_id=authority.intent.connection_id, preview=snapshot, error=error,
+        pod_cidr=authority.intent.pod_cidr, service_cidr=authority.intent.service_cidr,
+        decision_request=authority.request_fingerprint if snapshot is not None else None,
+        canonical_review=True, canonical_event=authority.request_event_id,
+        canonical_proof=proof, canonical_outcome=outcome,
+    )
+
+
+def _canonical_inventory_decision(
+    authority: CanonicalInventoryReviewAuthority, connection_id: int,
+) -> ResponseReturnValue:
+    data = request.form
+    action = data.get('action')
+    fields = {'csrf_token', 'action', 'review_request', 'request_event'}
+    if action == 'confirm':
+        fields |= {'password', 'totp_code'}
+    elif action == 'approve':
+        fields.add('proof')
+    else:
+        abort(400)
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(data) != fields or any(len(data.getlist(key)) != 1 for key in fields)
+        or re.fullmatch(r'[1-9][0-9]{0,17}', data['request_event']) is None
+        or re.fullmatch(r'[a-f0-9]{64}', data['review_request']) is None
+        or (action == 'confirm' and (
+            not 0 < len(data['password']) <= LOCAL_PASSWORD_MAX_LENGTH
+            or re.fullmatch(r'[0-9]{6}', data['totp_code']) is None
+        ))
+        or (action == 'approve' and re.fullmatch(r'[A-Za-z0-9_-]{43}', data['proof']) is None)
+    ):
+        abort(400)
+    if request.headers.get('Origin') != 'https://localhost:5443':
+        abort(403)
+    try:
+        validate_csrf(data['csrf_token'])
+    except ValidationError:
+        abort(403)
+    arguments = _canonical_review_identity(
+        authority, connection_id, int(data['request_event']), data['review_request'],
+    )
+    db.session.rollback()
+    if action == 'confirm':
+        try:
+            proof = authority.confirm(**arguments, password=data['password'], totp_code=data['totp_code'])
+        except (MfaVerificationError, AuthSessionError, MfaPolicyError, ActionProofDenied,
+                InventoryPublicationReviewDenied):
+            return _render_canonical_inventory_review(
+                authority, arguments, error='Identity or snapshot could not be confirmed. Check the current request and verification code.',
+            )
+        except (CredentialEncryptionError, LoginProtectionUnavailable, OSError, SQLAlchemyError):
+            return _render_canonical_inventory_review(
+                authority, arguments, error='Authentication is unavailable. Contact the administrator before trying again.',
+            )
+        return _render_canonical_inventory_review(authority, arguments, proof=proof)
+    try:
+        authority.approve(**arguments, proof_handle=data['proof'])
+    except (ActionProofDenied, InventoryPublicationReviewDenied, OSError, SQLAlchemyError):
+        return _render_canonical_inventory_review(
+            authority, arguments, outcome='Review outcome not confirmed. Check Publication Status before retrying.',
+        )
+    return _render_canonical_inventory_review(
+        authority, arguments, outcome='Review approved. Inventory has not been published.',
+    )
+
+
 @bp.post('/<int:connection_id>/inventory-publication-decision')
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
 def inventory_publication_decision(connection_id: int) -> ResponseReturnValue:
     """Reject legacy decision submissions; only the Protected Reviewer may commit."""
     _inventory_review_connection(connection_id)
-    if not is_local_break_glass(current_user):
+    if not is_local_break_glass(cast(User, current_user)):
         abort(403)
+    authority = _canonical_review_authority()
+    if authority is not None:
+        return _canonical_inventory_decision(authority, connection_id)
     fields = {'csrf_token', 'review_request'}
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
@@ -470,7 +609,10 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     """Render an in-memory source-only inventory check, never a persisted receipt."""
     if not local_security_review_enabled():
         abort(404)
-    review_sign_in_required = not (login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)))
+    canonical_authority = _canonical_review_authority()
+    review_sign_in_required = not login_fresh() if canonical_authority is not None else not (
+        login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    )
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
@@ -479,7 +621,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     if event_arg is not None:
         if re.fullmatch(r'[1-9][0-9]{0,17}', event_arg) is None:
             abort(400)
-        if not is_local_break_glass(current_user):
+        if not is_local_break_glass(cast(User, current_user)):
             abort(404)
         if is_htmx_request():
             if htmx_target() != f'automation-inventory-review-content-{connection_id}':
@@ -494,13 +636,19 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
                     review_event=event_arg,
                 )
             )
+    if review_modal and canonical_authority is not None and event_arg is not None:
+        arguments = _canonical_review_identity(
+            canonical_authority, connection_id, int(event_arg), canonical_authority.request_fingerprint,
+        )
+        db.session.rollback()
+        return _render_canonical_inventory_review(canonical_authority, arguments)
     preview = error = review_snapshot = review_status = None
     pod_cidr = service_cidr = ''
     decision_request = None
-    if request.method == 'GET' and is_local_break_glass(current_user) and review_sign_in_required:
+    if request.method == 'GET' and is_local_break_glass(cast(User, current_user)) and review_sign_in_required:
         if 'request_event' in request.args:
             error = 'Sign in again to review this inventory request.'
-    if request.method == 'GET' and is_local_break_glass(current_user) and not review_sign_in_required:
+    if request.method == 'GET' and is_local_break_glass(cast(User, current_user)) and not review_sign_in_required:
         try:
             saved = pending_inventory_review_inputs(
                 connection_id,
@@ -704,7 +852,7 @@ def preflight_review(connection_id: int) -> ResponseReturnValue:
     """Check committed prerequisites or queue evidence-only review, never host preflight."""
     if not review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     try:
         validate_csrf(str(request.form.get('csrf_token') or ''))
@@ -775,7 +923,7 @@ def issuer_setup_review(connection_id: int) -> ResponseReturnValue:
         abort(400)
     # Filing a request records interest only. Decisions still require recent admission.
     if action != 'request' and (
-        not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+        not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
     ):
         if is_htmx_request():
             return '', 403, {'X-Kaori-Issuer-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}

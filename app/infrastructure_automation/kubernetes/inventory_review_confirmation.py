@@ -6,11 +6,12 @@ authenticated checker boundary may call this service.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from typing import Any
+from typing import Any, TypedDict
 
 from app.access.authentication.action_proof import (
     ActionProofDenied,
@@ -38,6 +39,15 @@ from app.infrastructure_automation.security_review import (
 )
 from app.models.user import User
 from app.security.inventory_reviewer_locks import uses_authentication_lock_boundary, uses_reviewer_lock_boundary
+
+CANONICAL_REVIEW_AUTHORITY = 'kaori.inventory.canonical_review_authority'
+
+
+class CanonicalReviewIdentity(TypedDict):
+    checker_id: int
+    session_generation: int
+    request_event_id: int
+    expected_request: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,14 +173,15 @@ def confirm_inventory_approval_identity(
     intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
     request_event_id: int, expected_request: str, password: str, totp_code: str,
     observe_binding: Callable[..., tuple[InventoryDecisionProofBinding, datetime]] | None = None,
+    expected_observation: tuple[InventoryDecisionProofBinding, datetime] | None = None,
 ) -> str:
     """Confirm one admitted checker without changing the login or deciding the review.
 
     This is for a protected boundary that already verified the originating
     session and CSRF. Do not mount it on the mutable editor web application.
     """
-    arguments = dict(checker_id=checker_id, session_generation=session_generation,
-                     request_event_id=request_event_id, expected_request=expected_request)
+    arguments = CanonicalReviewIdentity(checker_id=checker_id, session_generation=session_generation,
+                                        request_event_id=request_event_id, expected_request=expected_request)
 
     def check_budget() -> User:
         actor = db.session.get(User, checker_id)
@@ -184,7 +195,7 @@ def confirm_inventory_approval_identity(
     committed = False
     try:
         dedicated = uses_authentication_lock_boundary()
-        if dedicated != (observe_binding is not None):
+        if dedicated != (observe_binding is not None) or (dedicated and expected_observation is not None):
             raise ActionProofDenied('Protected confirmation boundary unavailable.')
         if observe_binding is not None:
             if not local_security_review_enabled() or db.session().in_transaction():
@@ -205,6 +216,17 @@ def confirm_inventory_approval_identity(
             begin_security_review_transaction()
             actor = _lock_mfa_user(check_budget(), session_generation, authenticated=True)
             binding, expiry = inventory_approval_proof_binding(intent, **arguments)
+            if expected_observation is not None:
+                observed, observed_expiry = expected_observation
+                # Existing IPC transports expiry as whole UTC seconds. It may
+                # only shorten the canonical deadline by its rounding bound.
+                if (
+                    observed != binding or not isinstance(observed_expiry, datetime)
+                    or observed_expiry.utcoffset() != timedelta(0)
+                    or not timedelta(0) <= expiry - observed_expiry < timedelta(seconds=1)
+                ):
+                    raise ActionProofDenied('Protected reviewer observation changed.')
+                expiry = observed_expiry
         now = datetime.now(UTC)
         require_personal_factor_assurance(actor, password, now=now, strict_primary=True)
         stage_admin_totp_assurance(actor, totp_code)
@@ -215,3 +237,79 @@ def confirm_inventory_approval_identity(
     finally:
         if not committed:
             db.session.rollback()
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalInventoryReviewAuthority:
+    """One installer-bound request on the immutable canonical Authentication app.
+
+    The separately qualified Reviewer observes and commits through existing
+    IPC callbacks; neither browser fields nor a canonical web session alone
+    grant approval. The installer is responsible for peer and mount custody.
+    """
+
+    intent: LocalInventoryStoreIntent
+    checker_id: int
+    request_event_id: int
+    request_fingerprint: str
+    observe_snapshot: Callable[..., tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]]
+    deliver_decision: Callable[..., None]
+    confirm_identity: Callable[..., str]
+
+    def _arguments(
+        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+    ) -> CanonicalReviewIdentity:
+        if (
+            type(checker_id) is not int or checker_id != self.checker_id
+            or type(session_generation) is not int or not 0 < session_generation < 2**63
+            or type(request_event_id) is not int or request_event_id != self.request_event_id
+            or type(expected_request) is not str or expected_request != self.request_fingerprint
+            or re.fullmatch(r'[a-f0-9]{64}', expected_request) is None
+        ):
+            raise ActionProofDenied('Protected canonical reviewer request is not current.')
+        return CanonicalReviewIdentity(checker_id=checker_id, session_generation=session_generation,
+                                       request_event_id=request_event_id, expected_request=expected_request)
+
+    def observe(
+        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+    ) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]:
+        arguments = self._arguments(checker_id=checker_id, session_generation=session_generation,
+                                    request_event_id=request_event_id, expected_request=expected_request)
+        binding, expires, snapshot = self.observe_snapshot(**arguments)
+        if (
+            type(binding) is not InventoryDecisionProofBinding
+            or (binding.actor_id, binding.session_generation) != (checker_id, session_generation)
+            or type(binding.intent_digest) is not str or re.fullmatch(r'[a-f0-9]{64}', binding.intent_digest) is None
+            or not isinstance(expires, datetime) or expires.utcoffset() != timedelta(0)
+            or expires <= datetime.now(UTC)
+            or type(snapshot) is not InventoryReviewSnapshot
+            or type(snapshot.fingerprint) is not str or re.fullmatch(r'[a-f0-9]{64}', snapshot.fingerprint) is None
+            or type(snapshot.control_planes) is not int or type(snapshot.workers) is not int
+            or (snapshot.control_planes, snapshot.workers) != (1, 2)
+        ):
+            raise ActionProofDenied('Protected canonical reviewer observation is not current.')
+        return binding, expires, snapshot
+
+    def confirm(
+        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+        password: str, totp_code: str,
+    ) -> str:
+        binding, expires, _ = self.observe(
+            checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request,
+        )
+        return self.confirm_identity(
+            checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request,
+            password=password, totp_code=totp_code, expected_observation=(binding, expires),
+        )
+
+    def approve(
+        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+        proof_handle: str,
+    ) -> None:
+        arguments = self._arguments(checker_id=checker_id, session_generation=session_generation,
+                                    request_event_id=request_event_id, expected_request=expected_request)
+        if type(proof_handle) is not str or re.fullmatch(r'[A-Za-z0-9_-]{43}', proof_handle) is None:
+            raise ActionProofDenied('Protected canonical reviewer proof is unavailable.')
+        self.deliver_decision(**arguments, proof_handle=proof_handle)

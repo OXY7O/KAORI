@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -219,3 +221,26 @@ git() {
         result = subprocess.run(['bash', '-c', script, 'fixture', mode], capture_output=True, check=False)
         assert (result.returncode == 0) == (mode in {'valid', 'recovery_valid', 'material_valid', 'browser_valid'}), (mode, result.stderr)
 
+
+@pytest.mark.parametrize('case', ['exact', 'missing', 'symlink', 'switch_pending', 'other_action'])
+def test_installed_signed_guard_admits_only_pending_failed_launch_recovery(tmp_path, case):
+    import subprocess
+    from pathlib import Path
+
+    lifecycle = Path('scripts/devcontainer/lifecycle.sh').read_text()
+    guard = lifecycle.split('\nrequire_installed() {', 1)[1].split('\n}\n', 1)[0]
+    (tmp_path / 'publisher-web-switch.verified').write_text('fixture')
+    (tmp_path / 'installed-source').write_text('a'*40)
+    (tmp_path / 'cluster-id').write_text('12345678-1234-4234-8234-123456789abc')
+    attempt = tmp_path / 'local-pending-publication-activation.pending'
+    if case in ('exact', 'switch_pending', 'other_action'):
+        attempt.write_text('fixture')
+    elif case == 'symlink':
+        attempt.symlink_to(tmp_path / 'publisher-web-switch.verified')
+    if case == 'switch_pending':
+        (tmp_path / 'publisher-web-switch.pending').write_text('fixture')
+    cmd = 'abort() { exit 1; }\nrequire_installed() {' + guard + '\n}\nstate=$1\naction=$2\nrequire_installed'
+    result = subprocess.run(['bash', '-c', cmd, 'fixture', str(tmp_path),
+                             'start' if case == 'other_action' else 'inventory-publisher-failed-launch-reconcile'],
+                            check=False)
+    assert (result.returncode == 0) is (case == 'exact')

@@ -65,6 +65,31 @@ if [[ "$1" = publisher-activation ]]; then
   export KAORI_PORTABLE_PUBLISHER_ACTIVATION="$2 $3 $4 $5 $6 $7"
   set -- config --quiet
 fi
+if [[ "$1" = publisher-canonical-review ]]; then
+  [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ && "$7" =~ ^[a-f0-9]{64}$ ]] ||
+    abort 'exact bound signed canonical publisher review required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for canonical review'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="canonical $2 $3 $4 $5 $6 $7"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-canonical-recovery ]]; then
+  [[ $# = 9 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ && "$7" =~ ^[a-f0-9]{64}$ &&
+     "$8" =~ ^sha256:[a-f0-9]{64}$ && "$9" =~ ^[a-f0-9]{40}$ ]] ||
+    abort 'exact bound canonical failed-attempt recovery required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for canonical recovery'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="canonical-recovery $2 $3 $4 $5 $6 $7 $8 $9"
+  set -- config --quiet
+fi
 if [[ "$1" = publisher-exclusive-review ]]; then
   [[ $# = 6 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
      "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&

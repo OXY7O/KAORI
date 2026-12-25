@@ -118,7 +118,16 @@ require_installed() {
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
+      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-review-decision|inventory-publisher-workspace-stage-decision|inventory-publisher-workspace-switch|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
+      inventory-publisher-failed-launch-reconcile)
+        [[ ( -f "$state/local-pending-publication-activation.pending" &&
+             ! -L "$state/local-pending-publication-activation.pending" &&
+             ! -e "$state/local-pending-publication-activation.verified" &&
+             ! -L "$state/local-pending-publication-activation.verified" ) ||
+           ( -f "$state/local-pending-publication-activation.verified" &&
+             ! -L "$state/local-pending-publication-activation.verified" &&
+             ! -e "$state/local-pending-publication-activation.pending" &&
+             ! -L "$state/local-pending-publication-activation.pending" ) ]] || abort 'exact canonical recovery receipt required' ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -183,7 +192,9 @@ read_verified_publisher_runtime_source() {
           .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py|\
           scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/fresh-common.sh|scripts/devcontainer/inventory_publisher_activation.py|\
           tests/unit/test_devcontainer_publisher_activation.py|scripts/devcontainer/portable_worker_refresh.py|\
-          tests/unit/test_portable_worker_refresh.py) ;;
+          tests/unit/test_portable_worker_refresh.py|scripts/devcontainer/inventory_publisher_handoff.py|\
+          tests/unit/test_devcontainer_inventory_publisher_handoff.py|scripts/devcontainer/inventory_editor_overlap_observation.py|\
+          tests/unit/test_publisher_web_overlap_observation.py) ;;
           .devcontainer/compose.fresh-native.yml)
             # Admit only the one local review flag, not generic Compose changes.
             git -C "$root" show "$recorded:$path" |
@@ -312,13 +323,84 @@ verify_staged_publisher_workspace_decision() {
   printf '%s\n' "$digest"
 }
 
+# A later signed application image is a successor of the verified web image,
+# not a new enrollment or update of the native installed-source receipt.
+publisher_successor_original() {
+  local observed="$1" new_candidate="$2" candidate fingerprint publisher_workspace_approval recorded original_image
+  local verified="$state/publisher-web-switch.verified"
+  [[ -f "$verified" && ! -L "$verified" && "$(stat -c %u:%a:%h "$verified")" = 1000:600:1 ]] || return 1
+  read -r _ recorded _ < "$verified" || return 1
+  [[ "$recorded" =~ ^[a-f0-9]{40}$ && "$recorded" != "$source_sha" ]] &&
+    git -C "$root" merge-base --is-ancestor "$recorded" "$source_sha" || return 1
+  read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] || return 1
+  read -r _ original_image _ <<< "$observed"
+  [[ "$original_image" = "$candidate" && "$new_candidate" != "$candidate" ]] || return 1
+  docker_local publisher-workspace-image-check "$candidate" "$recorded" &&
+    verify_ready_publisher_workspace "$candidate" "$fingerprint" &&
+    [[ "$(publisher_workspace_identity)" = "$observed" ]]
+}
+
+publisher_switch_decision_path() {
+  if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+    printf '%s\n' "$state/publisher-workspace-switch-next.json"
+  else
+    printf '%s\n' "$state/publisher-workspace-switch-decision.json"
+  fi
+}
+
+# Preserve the predecessor and content-addressed new decision before writing
+# the exclusive pending marker. Existing conflicting records fail closed.
+publisher_successor_archive() {
+  local digest="$1" decision="$2" verified="$state/publisher-web-switch.verified" path temporary
+  [[ "$digest" =~ ^[a-f0-9]{64}$ && "$(sha256sum <"$decision")" = "$digest  -" ]] || return 1
+  path="$state/publisher-workspace-switch-decision.$digest.json"
+  if [[ ! -e "$path" && ! -L "$path" ]]; then
+    temporary=$(mktemp "$state/.publisher-successor-decision.XXXXXXXX") || return 1
+    cp -- "$decision" "$temporary" && chmod 0444 "$temporary" &&
+      ln -T -- "$temporary" "$path" || { rm -f -- "$temporary"; return 1; }
+    rm -f -- "$temporary"
+  fi
+  [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:444:1 &&
+     "$(sha256sum <"$path")" = "$digest  -" ]] || return 1
+  path="$state/publisher-web-switch.pre-$digest.verified"
+  if [[ ! -e "$path" && ! -L "$path" ]]; then
+    temporary=$(mktemp "$state/.publisher-successor-receipt.XXXXXXXX") || return 1
+    cp -- "$verified" "$temporary" && chmod 0600 "$temporary" &&
+      ln -T -- "$temporary" "$path" || { rm -f -- "$temporary"; return 1; }
+    rm -f -- "$temporary"
+  fi
+  [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:600:1 ]] &&
+    cmp -s "$verified" "$path" && sync -f "$state"
+}
+
+publisher_successor_pending() {
+  local pending="$1" verified="$2" authority digest archive original revision cluster image fingerprint extra previous_source previous_revision previous_cluster previous_image previous_fingerprint previous_authority pinned
+  [[ -f "$verified" && ! -L "$verified" && "$(stat -c %u:%a:%h "$verified")" = 1000:600:1 ]] || return 1
+  read -r original revision cluster image fingerprint authority extra < "$pending" || return 1
+  [[ "$authority" =~ ^signed-v1:[a-f0-9]{64}$ && -z "$extra" ]] || return 1
+  digest="${authority#signed-v1:}"
+  pinned="$state/publisher-workspace-switch-decision.$digest.json"
+  archive="$state/publisher-web-switch.pre-$digest.verified"
+  [[ -f "$archive" && ! -L "$archive" && "$(stat -c %u:%a:%h "$archive")" = 1000:600:1 &&
+     -f "$pinned" && ! -L "$pinned" && "$(stat -c %u:%a:%h "$pinned")" = 1000:444:1 &&
+     "$(sha256sum <"$pinned")" = "$digest  -" ]] &&
+    cmp -s "$verified" "$archive" || return 1
+  read -r previous_source previous_revision previous_cluster previous_image previous_fingerprint previous_authority extra < "$archive" || return 1
+  [[ "$previous_source" = "$original" && "$previous_cluster" = "$cluster" &&
+     "$previous_fingerprint" = "$fingerprint" && "$previous_revision" != "$revision" &&
+     "$previous_image" != "$image" && "$previous_authority" =~ ^signed-v1:[a-f0-9]{64}$ && -z "$extra" ]]
+}
+
 publisher_original_workspace_intact() {
   local before="$1" observed
   observed=$(publisher_workspace_identity) || return 1
   [[ "$observed" = "$before" ]] || return 1
   "${compose[@]}" exec -T -u vscode workspace python -B -c '
 import ssl, urllib.error, urllib.request
-certificate = "/home/vscode/.config/kaori/dev-tls/localhost.crt"
+from pathlib import Path
+certificate = "/run/kaori/local-review/localhost.crt"
+if not Path(certificate).is_file():
+    certificate = "/home/vscode/.config/kaori/dev-tls/localhost.crt"
 context = ssl.create_default_context(cafile=certificate)
 # The interactive VS Code launcher listens on 5443, while an installer
 # workspace can already be serving HTTPS at the native container port.
@@ -334,6 +416,42 @@ else:
 ' >/dev/null 2>&1 || return 1
   observed=$(publisher_workspace_identity) || return 1
   [[ "$observed" = "$before" ]]
+}
+
+# Qualify all source/target-specific review prerequisites before opening the
+# expiring decision window. The switch repeats verification, not staging.
+publisher_workspace_review_prerequisites() {
+  local observed="$1" mode="$2" workspace original_image enrollment_image='-' previous fingerprint marker cert_path
+  read -r workspace original_image _ <<< "$observed"
+  cert_path=/home/vscode/.config/kaori/dev-tls/localhost.crt
+  if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+    publisher_successor_original "$observed" "$candidate" || abort 'signed predecessor workspace differs'
+    cert_path=/run/kaori/local-review/localhost.crt
+  fi
+  publisher_original_workspace_intact "$observed" || abort 'original HTTPS workspace unavailable'
+  for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
+    "$state/local-inventory-enrollment.pending"; do
+    if [[ -e "$marker" || -L "$marker" ]]; then
+      [[ ! -e "$state/local-inventory-enrollment.pending" && ! -L "$state/local-inventory-enrollment.pending" ]] ||
+        abort 'preserve existing publisher enrollment state'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      [[ "$enrollment_image" = "$original_image" || "$cert_path" = /run/kaori/local-review/localhost.crt ]] || abort 'existing enrollment image differs'
+      break
+    fi
+  done
+  previous=$(docker_local exec -u 1000 "$workspace" openssl x509 -in \
+    "$cert_path" -noout -fingerprint -sha256) ||
+    abort 'existing HTTPS certificate unavailable'
+  [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
+    abort 'cannot identify existing HTTPS certificate'
+  fingerprint="${previous#*=}"
+  fingerprint="${fingerprint//:/}"
+  fingerprint="${fingerprint,,}"
+  docker_local publisher-web-review-material "$candidate" "$enrollment_image" "$installed_sha" \
+    "$source_sha" "$cluster_id" "$workspace" "$fingerprint" "$mode" >&2 ||
+    abort 'protected HTTPS and OpenBao scope could not be verified'
+  [[ "$(publisher_workspace_identity)" = "$observed" ]] || abort 'original workspace changed during review qualification'
+  printf '%s\n' "$fingerprint"
 }
 
 get_pending_publisher_workspace() {
@@ -386,7 +504,14 @@ finally:
 finalize_publisher_workspace_receipt() {
   local pending="$state/publisher-web-switch.pending" verified="$state/publisher-web-switch.verified"
   if [[ -e "$verified" || -L "$verified" ]]; then
-    [[ -f "$verified" && ! -L "$verified" && "$pending" -ef "$verified" ]] || return 1
+    if [[ -f "$verified" && ! -L "$verified" && "$pending" -ef "$verified" ]]; then
+      :
+    elif publisher_successor_pending "$pending" "$verified"; then
+      mv -T -- "$pending" "$verified"
+      return
+    else
+      return 1
+    fi
   else
     ln -T -- "$pending" "$verified" || return 1
   fi
@@ -425,8 +550,10 @@ read_publisher_workspace_receipt() {
   [[ "$original" = "$installed_sha" && "$recorded_source" = "$expected_source" && "$recorded_cluster" = "$cluster_id" &&
      "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$fingerprint" =~ ^[a-f0-9]{64}$ && -z "$extra" ]] || return 1
   if [[ -n "$approval" ]]; then
-    [[ "$approval" =~ ^signed-v1:[a-f0-9]{64}$ &&
-       -f "$decision" && ! -L "$decision" && "$(stat -c %u:%a:%h "$decision")" = 1000:444:1 &&
+    [[ "$approval" =~ ^signed-v1:[a-f0-9]{64}$ ]] || return 1
+    local pinned="$state/publisher-workspace-switch-decision.${approval#signed-v1:}.json"
+    if [[ -e "$pinned" || -L "$pinned" ]]; then decision="$pinned"; fi
+    [[ -f "$decision" && ! -L "$decision" && "$(stat -c %u:%a:%h "$decision")" = 1000:444:1 &&
        -s "$decision" && "$(stat -c %s "$decision")" -le 4096 &&
        "$(sha256sum <"$decision")" = "${approval#signed-v1:}  -" ]] || return 1
     suffix=" $approval"
@@ -434,6 +561,17 @@ read_publisher_workspace_receipt() {
   printf '%s %s %s %s %s%s\n' "$installed_sha" "$expected_source" "$cluster_id" "$candidate" "$fingerprint" "$suffix" |
     cmp -s - "$receipt" || return 1
   publisher_workspace_approval="$approval"
+}
+
+completed_publisher_enrollment_image() {
+  local staged="$state/local-inventory-enrollment-staged" original tooling cluster enrollment digest extra
+  [[ -f "$staged" && ! -L "$staged" && "$(stat -c %u:%a:%h "$staged")" = 1000:444:1 &&
+     "$(stat -c %s "$staged")" -le 512 ]] || return 1
+  read -r original tooling cluster enrollment digest extra < "$staged" || return 1
+  [[ "$original" = "$installed_sha" && "$cluster" = "$cluster_id" && -z "$extra" &&
+     "$tooling" =~ ^[a-f0-9]{40}$ && "$enrollment" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+  printf '%s\n' "$enrollment"
 }
 
 verify_native_ready() {
@@ -1332,6 +1470,8 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     original=$(publisher_workspace_identity) || abort 'exact original workspace required'
     read -r _ original_image _ <<< "$original"
     [[ "$original_image" != "$candidate" ]] || abort 'candidate is already the active workspace image'
+    publisher_workspace_review_prerequisites "$original" prepare >/dev/null
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     printf '%s %s %s %s %s %s\n' \
       "$project" "$cluster_id" "$installed_sha" "$source_sha" "$original_image" "$candidate"
     ;;
@@ -1359,7 +1499,10 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       abort 'candidate image is not admitted for the publisher workspace'
     original=$(publisher_workspace_identity) || abort 'exact original workspace required'
     read -r workspace original_image _ <<< "$original"
-    decision="$state/publisher-workspace-switch-decision.json"
+    if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+      publisher_successor_original "$original" "$candidate" || abort 'signed predecessor workspace differs'
+    fi
+    decision=$(publisher_switch_decision_path)
     previous_decision=''
     if [[ -e "$decision" || -L "$decision" ]]; then
       [[ -f "$decision" && ! -L "$decision" && "$(stat -c %u:%a:%h "$decision")" = 1000:444:1 &&
@@ -1398,7 +1541,10 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     candidate="$1"
     require_installed
     require_clean
-    decision="$state/publisher-workspace-switch-decision.json"
+    decision=$(publisher_switch_decision_path)
+    if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+      [[ -f "$decision" && ! -L "$decision" ]] || abort 'fresh signed successor decision required'
+    fi
     decision_digest=''
     if [[ -e "$decision" || -L "$decision" ]]; then
       [[ "$installed_sha" != "$source_sha" ]] &&
@@ -1416,30 +1562,19 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       abort 'independent recovery receipt required'
     require_checkpoint_publisher_inactive
     verify_native_ready >&2
-    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
-      "$state/local-inventory-enrollment.pending"; do
-      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
-    done
+    # A signed source transition may preserve one already-completed enrollment.
+    # Never allow the unsigned legacy path or an incomplete enrollment to do so.
+    if [[ -e "$state/local-inventory-enrollment-admission.json" || -L "$state/local-inventory-enrollment-admission.json" ||
+          -e "$state/local-inventory-enrollment-staged" || -L "$state/local-inventory-enrollment-staged" ||
+          -e "$state/local-inventory-enrollment.pending" || -L "$state/local-inventory-enrollment.pending" ]]; then
+      [[ -f "$decision" && ! -L "$decision" && ! -e "$state/local-inventory-enrollment.pending" &&
+         ! -L "$state/local-inventory-enrollment.pending" ]] || abort 'preserve existing publisher enrollment state'
+    fi
     docker_local publisher-workspace-image-check "$candidate" "$source_sha" ||
       abort 'candidate image is not admitted for the publisher workspace'
-    previous=$("${compose[@]}" exec -T -u vscode workspace openssl x509 -in \
-      /home/vscode/.config/kaori/dev-tls/localhost.crt -noout -fingerprint -sha256) ||
-      abort 'existing HTTPS certificate unavailable'
-    [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
-      abort 'cannot identify existing HTTPS certificate'
-    staged=$(docker_local run --rm --network none --pull never --read-only --user 1000:1000 \
-      --cap-drop ALL --security-opt no-new-privileges --entrypoint python \
-      --mount "type=bind,source=$state/publisher-web-review,destination=/run/kaori/local-review,readonly" \
-      "$candidate" -B -c '
-import runpy, subprocess
-from pathlib import Path
-loader = runpy.run_path(".vscode/automation-review.py")
-cert, _, _ = loader["load_immutable_review_bundle"](Path("/run/kaori/local-review"))
-print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-fingerprint","-sha256"],text=True).strip())
-') || abort 'protected HTTPS and OpenBao scope could not be verified'
-    [[ "$previous" = "$staged" ]] || abort 'protected HTTPS certificate differs from current workspace'
-    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     before=$(publisher_workspace_identity) || abort 'cannot verify the original running workspace'
+    fingerprint=$(publisher_workspace_review_prerequisites "$before" verify)
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
     if [[ -e "$decision" || -L "$decision" ]]; then
       decision_digest=$(verify_staged_publisher_workspace_decision "$decision" "$before") ||
         abort 'no usable signed decision for the current workspace; no switch attempted'
@@ -1447,9 +1582,6 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     confirm 'Switch only the local web workspace to the admitted image; preserve existing volumes'
     publisher_original_workspace_intact "$before" || abort 'original workspace changed or HTTPS is unavailable'
     pending="$state/publisher-web-switch.pending"
-    fingerprint="${previous#*=}"
-    fingerprint="${fingerprint//:/}"
-    fingerprint="${fingerprint,,}"
     [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || abort 'cannot bind publisher HTTPS certificate'
     authority=''
     if [[ -n "$decision_digest" || -e "$decision" || -L "$decision" ]]; then
@@ -1457,6 +1589,11 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
         abort 'workspace authorization changed or expired during confirmation'
       [[ "$fresh_decision_digest" = "$decision_digest" ]] || abort 'workspace decision changed during confirmation'
       authority=" signed-v1:$decision_digest"
+      if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+        publisher_successor_original "$before" "$candidate" &&
+          publisher_successor_archive "$decision_digest" "$decision" ||
+          abort 'signed predecessor could not be preserved; no switch attempted'
+      fi
     else
       require_publisher_stage_source
       [[ "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'checkout changed during confirmation'
@@ -1499,7 +1636,8 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
        "$(stat -c %s "$pending")" -le 512 ]] || abort 'protected workspace switch receipt required'
     links=$(stat -c %h "$pending")
     if [[ -e "$verified" || -L "$verified" ]]; then
-      [[ "$links" = 2 && -f "$verified" && ! -L "$verified" && "$pending" -ef "$verified" ]] ||
+      { [[ "$links" = 2 && -f "$verified" && ! -L "$verified" && "$pending" -ef "$verified" ]] ||
+        { [[ "$links" = 1 ]] && publisher_successor_pending "$pending" "$verified"; }; } ||
         abort 'conflicting workspace switch receipts'
     else
       [[ "$links" = 1 ]] || abort 'unexpected workspace switch receipt links'
@@ -1549,10 +1687,15 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     read_verified_publisher_runtime_source || abort 'exact signed and verified workspace required'
     require_checkpoint_publisher_inactive
     verify_native_ready >&2
-    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
-      "$state/local-inventory-enrollment.pending"; do
-      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
-    done
+    enrollment_image=''
+    if [[ -e "$state/local-inventory-enrollment-admission.json" || -L "$state/local-inventory-enrollment-admission.json" ||
+          -e "$state/local-inventory-enrollment-staged" || -L "$state/local-inventory-enrollment-staged" ]]; then
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment required'
+      [[ ! -e "$state/local-inventory-enrollment.pending" && ! -L "$state/local-inventory-enrollment.pending" ]] ||
+        abort 'preserve existing publisher enrollment state'
+    elif [[ -e "$state/local-inventory-enrollment.pending" || -L "$state/local-inventory-enrollment.pending" ]]; then
+      abort 'preserve pending publisher enrollment'
+    fi
     verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
       abort 'existing verified web workspace is not healthy'
     observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
@@ -1560,13 +1703,20 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     profile=$(docker_local exec -u 1000 "$workspace" python -B -c \
       'import os; print("enabled" if os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1" else "disabled")') ||
       abort 'cannot read the local review setting from the recorded workspace'
-    case "$profile" in
-      enabled) printf '%s\n' 'Local inventory review is already enabled; no recreation performed.'; exit 0 ;;
-      disabled) ;;
-      *) abort 'unexpected local review setting response' ;;
-    esac
+    [[ "$profile" = enabled || "$profile" = disabled ]] || abort 'unexpected local review setting response'
+    budget=not-required
+    if [[ -n "$enrollment_image" ]]; then
+      docker_local publisher-web-budget-prepare "$candidate" "$enrollment_image" "$installed_sha" \
+        "$publisher_verified_runtime_source" "$cluster_id" "$fingerprint" || abort 'existing web budget projection unavailable'
+      budget=$(docker_local exec -u 1000 "$workspace" python -B -c \
+        'import os; print("enabled" if os.getenv("AUTH_LOGIN_BUDGET_MATERIAL_FILE") == "/run/kaori/startup/login-budget-overlap.json" else "missing")')
+    fi
+    if [[ "$profile" = enabled && "$budget" != missing ]]; then
+      printf '%s\n' 'Local inventory review is already enabled; no recreation performed.'
+      exit 0
+    fi
     "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
-    confirm 'Restore local inventory review by restarting only the existing web image; no worker or enrollment'
+    confirm 'Restore existing local review and protected login budget by restarting only the signed web image; no worker or enrollment'
     [[ "$(publisher_workspace_identity)" = "$observed" ]] || abort 'web workspace changed during confirmation'
     [[ "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'installer checkout changed during confirmation'
     require_clean
@@ -1584,6 +1734,20 @@ assert os.getenv("APP_ENV") == "development"
 assert os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1"
 assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
 ' || abort 'local review configuration did not match the fixed scope'
+    if [[ -n "$enrollment_image" ]]; then
+      docker_local exec -u 1000 "$workspace" python -B -c '
+import os
+from pathlib import Path
+from app.security.protected_startup_material import read_protected_material, parse_version
+path="/run/kaori/startup/login-budget-overlap.json"
+assert os.getenv("AUTH_LOGIN_BUDGET_MATERIAL_FILE")==path
+assert os.statvfs(path).f_flag & os.ST_RDONLY
+value=read_protected_material(path,version=parse_version(os.environ["REDIS_OPENBAO_VERSION"]))
+assert value["schema"]=="kaori.login_budget.overlap.v1"
+assert len(bytes.fromhex(value["budget_key"]))==32
+print("WEB_LOGIN_BUDGET_READBACK=PASS")
+' || abort 'signed web login budget readback failed'
+    fi
     printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
     ;;
 
@@ -1618,6 +1782,38 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && -t 0 && -t 1 && -t 2 ]] ||
       abort 'exact private failed launch reconciliation required'
     tool_image="$1"
+    require_installed
+    require_clean
+    if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+      # Recovery only: preserve the already signed predecessor and use exact
+      # descendant tooling for the read-only history probe, never to start web.
+      [[ "$(cat "$state/install-mode")" = native &&
+         ! -e "$state/local-pending-publication-dispatch.verified" &&
+         ! -L "$state/local-pending-publication-dispatch.verified" ]] || abort 'exact failed canonical attempt required'
+      read -r _ recorded _ < "$state/publisher-web-switch.verified" || abort 'signed predecessor unavailable'
+      [[ "$recorded" =~ ^[a-f0-9]{40}$ ]] && git -C "$root" merge-base --is-ancestor "$recorded" "$source_sha" ||
+        abort 'canonical recovery tooling must descend from signed predecessor'
+      read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] ||
+        abort 'exact signed predecessor receipt required'
+      docker_local publisher-workspace-image-check "$tool_image" "$source_sha" || abort 'exact recovery tooling required'
+      verify_native_ready >&2
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'same signed predecessor must be healthy'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
+        "$recorded" "$cluster_id" || abort 'existing completed enrollment not qualified'
+      observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
+      confirm 'Recover only the expired canonical review with exact descendant tooling; preserve proof and same signed workspace; no Publish or Apply'
+      [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'workspace or source changed during confirmation'
+      require_clean
+      read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] ||
+        abort 'signed predecessor evidence changed during confirmation'
+      "${compose[@]}" publisher-canonical-recovery "$enrollment_image" "$installed_sha" "$cluster_id" \
+        "$candidate" "$recorded" "$fingerprint" "$tool_image" "$source_sha"
+      exit $?
+    fi
     require_publisher_stage_source
     [[ "$(cat "$state/install-mode")" = native && ! -e "$state/publisher-web-switch.verified" &&
        ! -L "$state/publisher-web-switch.verified" &&
@@ -1700,9 +1896,30 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       fi
       exit 0
     fi
-    [[ -z "$exclusive_tool_image" ]] || abort 'exclusive review cannot replace immutable runtime workflow'
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
+    if [[ -n "$exclusive_tool_image" ]]; then
+      [[ "$mode" = apply && "$exclusive_tool_image" = "$candidate" ]] || abort 'exact signed canonical candidate required'
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      verify_ready_publisher_workspace "$candidate" "$fingerprint" || abort 'signed immutable web is unavailable'
+      enrollment_image=$(completed_publisher_enrollment_image) || abort 'completed original enrollment unavailable'
+      docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
+        "$publisher_verified_runtime_source" "$cluster_id" || abort 'existing completed enrollment not qualified'
+      observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
+      if [[ -e "$state/local-pending-publication-activation.pending" || -L "$state/local-pending-publication-activation.pending" ]]; then
+        confirm 'Recover only the expired undecided canonical review, preserving its receipt and restoring the same signed workspace; no Publish or Apply'
+      else
+        confirm 'Open one bounded independent review in the signed KAORI workspace; restore normal KAORI after checker shutdown; no Publish or Apply'
+      fi
+      [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'workspace or source changed during confirmation'
+      require_clean
+      read_verified_publisher_runtime_source || abort 'signed workspace evidence changed during confirmation'
+      "${compose[@]}" publisher-canonical-review "$enrollment_image" "$installed_sha" "$cluster_id" \
+        "$candidate" "$publisher_verified_runtime_source" "$fingerprint"
+      exit $?
+    fi
     activation_receipt="$state/local-inventory-activation.verified"
     if [[ ! -e "$activation_receipt" && ! -L "$activation_receipt" ]]; then
       require_checkpoint_publisher_inactive

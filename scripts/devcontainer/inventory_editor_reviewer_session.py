@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import ipaddress
 import re
 from collections.abc import Callable
@@ -30,6 +29,12 @@ from app.access.authentication.mfa.service import (
     mfa_decision,
 )
 from app.access.authentication.password_policy import LOCAL_PASSWORD_MAX_LENGTH
+from app.access.authentication.protected_review_session import (
+    COOKIE_NAME as COOKIE_NAME,
+)
+from app.access.authentication.protected_review_session import (
+    configure_protected_inventory_session,
+)
 from app.access.authentication.session import (
     AuthSessionError,
     establish_authenticated_session,
@@ -49,8 +54,6 @@ from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
     PendingReviewerRequest,
     create_pending_reviewer_app,
 )
-
-COOKIE_NAME = '__Host-kaori-inventory-reviewer'
 
 
 def _now() -> datetime:
@@ -75,14 +78,6 @@ def create_authenticated_pending_reviewer_app(
     This constructor does not issue sessions, share the editor signing key,
     or start any service.
     """
-    if type(session_key) is not bytes or len(session_key) < 32:
-        raise ValueError('Protected reviewer session material is not qualified.')
-    shared = database_app.secret_key
-    if isinstance(shared, str):
-        shared = shared.encode()
-    if isinstance(shared, bytes) and hmac.compare_digest(shared, session_key):
-        raise ValueError('Protected reviewer session material must be independent.')
-
     def admit(csrf: str) -> AdmittedChecker | None:
         if session.get('auth_source') != 'database' or session.get('_fresh') is not True:
             return None
@@ -111,27 +106,11 @@ def create_authenticated_pending_reviewer_app(
         database_app=database_app, pending=pending, admit_checker=admit, handoff_decision=handoff_decision,
         confirm_identity=confirm_identity, canonical_browser=canonical_browser,
     )
-    # The same KAORI browser address may be reused after the exclusive window.
-    # Keep the installer secret in its existing custody; make its cookie
-    # signature valid for only this exact pending request, even if a browser
-    # retains that cookie when the editor is restored.
-    context = (
-        f'kaori.inventory.reviewer-session.v1:{pending.intent.connection_id}:'
-        f'{pending.checker_id}:{pending.request_event_id}:{pending.request_fingerprint}'
-    ).encode('ascii')
-    if canonical_browser:
-        # Never admit a cookie minted for the retired browser transport at the canonical origin.
-        context += b':localhost:5443'
-    request_session_key = hmac.digest(session_key, context, 'sha256')
-    app.config.update(
-        SECRET_KEY=request_session_key,
-        SESSION_COOKIE_NAME=COOKIE_NAME,
-        SESSION_COOKIE_SECURE=True,
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE='Strict',
-        SESSION_COOKIE_PATH='/',
-        SESSION_COOKIE_DOMAIN=None,
-        SESSION_REFRESH_EACH_REQUEST=False,
+    configure_protected_inventory_session(
+        app, editor_signing_key=database_app.secret_key, session_key=session_key,
+        connection_id=pending.intent.connection_id, checker_id=pending.checker_id,
+        request_event_id=pending.request_event_id, request_fingerprint=pending.request_fingerprint,
+        canonical_browser=canonical_browser,
     )
 
     @app.after_request
@@ -321,7 +300,7 @@ def create_login_enabled_pending_reviewer_app(
         # The canonical browser adapter is selected only for a qualified
         # localhost ingress; the previous protected transport exposes JSON only.
         source = Path(__file__).resolve().parents[2] / 'app'
-        app.jinja_loader = FileSystemLoader(source / 'templates')
+        app.jinja_env.loader = FileSystemLoader(source / 'templates')
         assets = {
             'css/output.css': (source / 'static/css/output.css', 'text/css'),
             'js/protected_inventory_review.js': (source / 'static/js/protected_inventory_review.js', 'application/javascript'),

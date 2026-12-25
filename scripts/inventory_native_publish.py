@@ -272,6 +272,28 @@ def publisher_transport(scope: handoff.PublisherScope) -> KV2HTTPTransport:
     return transport
 
 
+def dispatch_ready(
+    dispatch: handoff.PublicationDispatch, directory: Path, *, require_editor_grant: bool,
+) -> bool:
+    """Read the current decision, authority and attempt marker without reserving."""
+    try:
+        approved, _ = resolve_operation(dispatch)
+        if require_editor_grant and editor_publication_deadline(approved, now=datetime.now(UTC)) is None:
+            return False
+        if re.fullmatch(r'[0-9a-f-]{36}', approved.operation) is None:
+            return False
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.stat(approved.operation + '.attempted', dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+    except (OSError, ValueError):
+        return False
+
+
 def process_dispatch(
     dispatch: handoff.PublicationDispatch,
     directory: Path,
@@ -314,6 +336,10 @@ def launch(
         with app.app_context():
             return process_dispatch(dispatch, path.parent, transport, require_editor_grant=require_editor_grant)
 
+    def status(dispatch: handoff.PublicationDispatch) -> bool:
+        with app.app_context():
+            return dispatch_ready(dispatch, path.parent, require_editor_grant=require_editor_grant)
+
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         old_mask = os.umask(0o117)
         try:
@@ -340,7 +366,7 @@ def launch(
                     if shutdown_requested():
                         break
                     try:
-                        handoff.serve_one(channel, scope, publish=handle)
+                        handoff.serve_one(channel, scope, publish=handle, status=status)
                     except Exception:
                         print('Inventory publication not confirmed; review native audit before retry.', file=sys.stderr)
         finally:

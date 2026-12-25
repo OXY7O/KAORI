@@ -1051,7 +1051,7 @@ def test_failed_launch_requires_all_exact_attempts_and_never_started_checker(cas
 @pytest.mark.parametrize('case', ['success', 'archive_failure', 'remove_failure', 'started_timeout',
                                   'started_timeout_archive_failure', 'started_timeout_unexpected_log',
                                   'started_timeout_tls_unknown', 'started_timeout_other_tls',
-                                  'started_timeout_http_request'])
+                                  'started_timeout_http_request', 'started_timeout_decision_exists'])
 def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_path, monkeypatch, case):
     import os
     import subprocess
@@ -1090,6 +1090,7 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(observe, '_exclusive_workspace_identity', lambda *_, **_kw: ('7'*64, IMAGE, 1, 'start', 0))
     seen = []
     removed = set()
+    observed_log = []
 
     def run(args, **kwargs):
         if args[:2] == ['git', 'merge-base']:
@@ -1114,12 +1115,25 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
                     logged += b'127.0.0.1 - - "POST /inventory-review/session HTTP/1.1" 200 4\n'
                 if case == 'started_timeout_unexpected_log':
                     logged += b'unqualified output\n'
+                observed_log.append(logged)
             return SimpleNamespace(stdout=b'', stderr=logged)
         elif args[1] == 'run':
             if kwargs.get('input'):
                 seen.append('archive')
                 assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
-                if case in ('archive_failure', 'started_timeout_archive_failure'):
+                # Current contract: independent protected archive/DB proof is authority,
+                # not interpretation of Authentication log text. Raw bytes stay private.
+                if started:
+                    import base64
+
+                    private = json.loads(kwargs['input'])
+                    assert base64.b64decode(private['authentication_log']) == observed_log[-1]
+                    journal = json.loads((state/'failed-launch-cleanup.pending').read_text())
+                    assert journal['authentication_log'] == {
+                        'sha256': sha256(observed_log[-1]).hexdigest(), 'bytes': len(observed_log[-1]),
+                    }
+                    assert journal['sanitized_logs'] == {}
+                if case in ('archive_failure', 'started_timeout_archive_failure', 'started_timeout_decision_exists'):
                     raise subprocess.CalledProcessError(42, args)
                 output = ''
             else:
@@ -1138,11 +1152,8 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
     monkeypatch.setattr(transport.subprocess, 'run', run)
     monkeypatch.setattr(transport.subprocess, 'call', lambda *_, **_kw: 0)
     kwargs = dict(image=IMAGE, installed=SOURCE, cluster=CLUSTER, tool_image=candidate, tooling_source='a'*40)
-    if case in ('started_timeout_unexpected_log', 'started_timeout_other_tls', 'started_timeout_http_request'):
-        with pytest.raises(transport.TransportRefusal):
-            transport.reconcile_failed_pending_launch(TARGET, **kwargs)
-        assert pending.exists() and not removed
-    elif case not in ('success', 'started_timeout', 'started_timeout_tls_unknown'):
+    if case in ('archive_failure', 'remove_failure', 'started_timeout_archive_failure',
+                'started_timeout_decision_exists'):
         with pytest.raises(subprocess.CalledProcessError):
             transport.reconcile_failed_pending_launch(TARGET, **kwargs)
         assert pending.exists() and (state/'failed-launch-cleanup.pending').exists()
@@ -1153,7 +1164,702 @@ def test_failed_launch_archives_before_removing_only_qualified_stopped_ids(tmp_p
         assert not pending.exists()
         assert (state/'failed-launch-receipts-42/cleanup.verified').exists()
         assert (state/'failed-launch-receipts-42'/pending.name).exists()
-        if case == 'started_timeout_tls_unknown':
+        if started:
             archived = json.loads((state/'failed-launch-receipts-42/cleanup.verified').read_text())
-            lines = archived['sanitized_logs'][transport.PENDING_DEV_SERVICES[-1]]
-            assert any('SSLV3_ALERT_CERTIFICATE_UNKNOWN' in line for line in lines)
+            assert archived['authentication_log'] == {
+                'sha256': sha256(observed_log[-1]).hexdigest(), 'bytes': len(observed_log[-1]),
+            }
+            assert archived['sanitized_logs'] == {}
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing-budget', 'wrong-target'])
+def test_canonical_review_projection_uses_one_existing_workspace_and_separate_reviewer(case):
+    from scripts.devcontainer import portable_docker as transport
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import CHECKOUT, _workspace
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import TARGET as OVERLAY_TARGET
+
+    workspace = _workspace()
+    for mount in workspace['volumes']:
+        if mount.get('volume', {}).get('subpath'):
+            mount['volume']['subpath'] = mount['volume']['subpath'].replace(OVERLAY_TARGET, TARGET)
+    if case != 'missing-budget':
+        workspace['volumes'].append(transport.web_login_budget_overlap_fragment(TARGET)['services']['workspace']['volumes'][0])
+    verified = _verified_activation_input()
+    if case == 'wrong-target':
+        verified['target'] = OVERLAY_TARGET
+    if case != 'valid':
+        with pytest.raises(ValueError):
+            transport.plan_canonical_inventory_review(
+                verified, expected_target=TARGET, expected_image=IMAGE, db_version=4,
+                workspace=workspace, checkout=CHECKOUT, canonical_image=IMAGE,
+            )
+        return
+    plan = transport.plan_canonical_inventory_review(
+        verified, expected_target=TARGET, expected_image=IMAGE, db_version=4,
+        workspace=workspace, checkout=CHECKOUT, canonical_image=IMAGE,
+    )
+    fragment = plan['workspace_fragment']
+    mounts = {m['target']: m for m in json.loads(fragment.split('volumes: !override ', 1)[1])}
+    services = plan['compose']['services']
+    assert set(services) == {'native-inventory-publisher', 'editor-inventory-pending-reviewer',
+                             'editor-inventory-pending-grant-receiver'}
+    reviewer = services['editor-inventory-pending-reviewer']
+    assert reviewer['entrypoint'][-1] == 'pending-decision-canonical-publication'
+    assert reviewer['environment']['KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW'] == '1'
+    assert all('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW' not in svc['environment']
+               for name, svc in services.items() if name != 'editor-inventory-pending-reviewer')
+    assert 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app' in fragment
+    assert CHECKOUT not in fragment
+    assert mounts['/run/kaori/startup/integration-keyring.json']['volume']['subpath'] == (
+        f'{TARGET}/startup/integration-keyring.json'
+    )
+    assert mounts['/run/kaori/inventory-authentication/canonical-session.json']['read_only']
+    proof_db = '/run/kaori/inventory-authentication/canonical-proof-db.json'
+    assert mounts[proof_db]['read_only']
+    assert mounts[proof_db]['volume']['subpath'].endswith('/canonical-authority/canonical-proof-db.json')
+    assert all(proof_db not in [m['target'] for m in svc['volumes']] for svc in services.values())
+    ca = mounts['/run/kaori/postgres-ca.crt']
+    assert ca['read_only'] is True
+    assert ca['volume']['subpath'] == f"{TARGET}/inventory-publisher/{verified['enrollment_sha256']}/trust/postgres-ca.crt"
+    socket = '/run/kaori/editor-inventory-decision'
+    reviewer_mount = next(m for m in reviewer['volumes'] if m['target'] == socket)
+    assert mounts[socket]['volume']['subpath'] == reviewer_mount['volume']['subpath']
+    assert mounts[socket]['read_only'] and not reviewer_mount['read_only']
+    assert all('integration-keyring.json' not in m['target'] for svc in services.values() for m in svc['volumes'])
+    assert '/run/kaori/editor-pending-signer' not in mounts
+    assert '/run/kaori/inventory-publication-identity/publisher.pem' not in mounts
+    assert plan['publication_authorized'] is plan['execution_authorized'] is False
+
+@pytest.mark.parametrize('case', ['approved', 'timeout', 'start-failure', 'guard-drift', 'restore-failure'])
+def test_canonical_review_transition_preserves_rollback_and_never_publishes(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'pending'
+    verified = tmp_path / 'verified'
+    events = []
+
+    def step(name):
+        events.append(name)
+        if case == 'start-failure' and name == 'start':
+            raise transport.TransportRefusal('startup failed')
+        if case == 'guard-drift' and name == 'guard':
+            raise transport.TransportRefusal('listener changed')
+        return True
+
+    def await_decision():
+        step('decision')
+        if case == 'timeout':
+            raise transport.TransportRefusal('window expired')
+        return {'review_event': 42}
+
+    def restore(grant):
+        events.append(('restore', grant))
+        return case != 'restore-failure'
+
+    args = dict(
+        pending=pending, verified=verified, receipt={'target': TARGET, 'publication_authorized': False},
+        stage=lambda: step('stage'), switch=lambda: step('switch'), guard=lambda: step('guard'),
+        start=lambda: step('start'), await_decision=await_decision,
+        shutdown=lambda keep_writer: step(('shutdown', keep_writer)),
+        restore=restore, verify_restored=lambda grant: step(('verify', grant)),
+    )
+    if case == 'approved':
+        assert transport.run_canonical_inventory_review_transaction(**args) == {'review_event': 42}
+        assert not pending.exists() and verified.exists()
+        assert events == ['stage', 'switch', 'guard', 'start', 'guard', 'decision', 'guard',
+                          ('shutdown', True), ('restore', {'review_event': 42}), ('verify', {'review_event': 42})]
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.run_canonical_inventory_review_transaction(**args)
+        assert pending.exists() and not verified.exists()
+        if case == 'restore-failure':
+            assert ('shutdown', True) in events
+        else:
+            assert ('shutdown', False) in events and ('restore', None) in events
+
+
+@pytest.mark.parametrize('case', ['valid', 'unsigned', 'pending', 'wrong-image', 'decision-drift', 'symlink'])
+def test_canonical_transport_requires_existing_signed_workspace_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    decision = tmp_path / 'publisher-workspace-switch-decision.json'
+    decision.write_bytes(b'fixture-signed-decision')
+    decision.chmod(0o444)
+    receipt = tmp_path / 'publisher-web-switch.verified'
+    digest = sha256(decision.read_bytes()).hexdigest()
+    fingerprint = 'c' * 64
+    candidate = 'sha256:' + 'd' * 64
+    payload = f'{SOURCE} {TOOL} {CLUSTER} {candidate} {fingerprint} signed-v1:{digest}'
+    if case == 'unsigned':
+        payload = payload.split(' signed-v1:')[0]
+    if case == 'wrong-image':
+        candidate = IMAGE
+    receipt.write_text(payload + chr(10))
+    receipt.chmod(0o600)
+    if case == 'pending':
+        (tmp_path / 'publisher-web-switch.pending').touch()
+    if case == 'decision-drift':
+        decision.chmod(0o600)
+        decision.write_bytes(b'different-decision')
+        decision.chmod(0o444)
+    if case == 'symlink':
+        receipt.rename(tmp_path / 'elsewhere')
+        receipt.symlink_to(tmp_path / 'elsewhere')
+    assert transport.qualified_canonical_switch_receipt(
+        tmp_path, installed=SOURCE, revision=TOOL, cluster=CLUSTER, image=candidate, fingerprint=fingerprint,
+    ) is (case == 'valid')
+
+
+@pytest.mark.parametrize('case', [
+    'valid', 'compose-short-volumes', 'foreign-short-volume', 'duplicate-short-volume',
+    'wrong-command', 'wrong-image', 'foreign-mount', 'extra-bind', 'foreign-port',
+])
+def test_canonical_failed_workspace_restore_requires_exact_projection(case):
+    from scripts.devcontainer import inventory_editor_overlap_observation as observer
+    from scripts.devcontainer import portable_docker as transport
+
+    volume_names = {'private': {'name': transport.VOLUME}}
+    mounts = [{'source': 'private', 'target': '/run/kaori/editor-inventory-decision',
+               'read_only': True, 'volume': {'subpath': f'{TARGET}/fixture'}}]
+    command = list(observer._COMMAND)
+    command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
+    record = {
+        'Image': IMAGE, 'Config': {'Cmd': command, 'User': '1000:1000', 'Labels': {
+            'com.docker.compose.project': TARGET, 'com.docker.compose.service': 'workspace',
+        }},
+        'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False, 'PortBindings': observer._PORT,
+                       'NetworkMode': f'{TARGET}_default', 'Mounts': [
+                           {'Type': 'volume', 'Target': mounts[0]['target'], 'Source': transport.VOLUME,
+                            'ReadOnly': True, 'VolumeOptions': {'Subpath': f'{TARGET}/fixture'}},
+                       ]},
+    }
+    if case in ('compose-short-volumes', 'foreign-short-volume', 'duplicate-short-volume'):
+        for key, target in (
+            ('kaori_instance_data', '/workspace/kaori/instance'),
+            ('kaori_node_modules', '/workspace/kaori/node_modules'),
+        ):
+            volume_names[key] = {'name': f'{TARGET}_{key}'}
+            mounts.append({'type': 'volume', 'source': key, 'target': target})
+        record['HostConfig']['Binds'] = [
+            f'{TARGET}_kaori_instance_data:/workspace/kaori/instance:rw',
+            f'{TARGET}_kaori_node_modules:/workspace/kaori/node_modules:rw',
+        ]
+        record['Mounts'] = [
+            {'Type': 'volume', 'Name': f'{TARGET}_kaori_instance_data',
+             'Destination': '/workspace/kaori/instance', 'RW': True},
+            {'Type': 'volume', 'Name': f'{TARGET}_kaori_node_modules',
+             'Destination': '/workspace/kaori/node_modules', 'RW': True},
+        ]
+        if case == 'foreign-short-volume':
+            record['HostConfig']['Binds'][0] = '/foreign:/workspace/kaori/instance:rw'
+        elif case == 'duplicate-short-volume':
+            record['HostConfig']['Binds'].append(record['HostConfig']['Binds'][0])
+    elif case == 'wrong-command':
+        record['Config']['Cmd'] = observer._COMMAND
+    elif case == 'wrong-image':
+        record['Image'] = 'sha256:' + 'a' * 64
+    elif case == 'foreign-mount':
+        record['HostConfig']['Mounts'][0]['VolumeOptions']['Subpath'] = 'other/fixture'
+    elif case == 'extra-bind':
+        record['HostConfig']['Mounts'].append({'Type': 'bind', 'Target': '/workspace/kaori'})
+    elif case == 'foreign-port':
+        record['HostConfig']['PortBindings'] = {'5000/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '5443'}]}
+    assert transport.qualified_canonical_workspace_restore(
+        record, project=TARGET, image=IMAGE, mounts=mounts, volume_names=volume_names,
+    ) is (case in ('valid', 'compose-short-volumes'))
+
+
+
+
+@pytest.mark.parametrize('mode', ['normal', 'canonical', 'foreign'])
+def test_canonical_recovery_accepts_only_a_qualified_listener(mode):
+    from scripts.devcontainer import portable_docker as transport
+
+    def listener(*, canonical):
+        if mode == ('canonical' if canonical else 'normal'):
+            return ('exact-listener',)
+        raise ValueError('unqualified listener')
+
+    if mode == 'foreign':
+        with pytest.raises(ValueError):
+            transport.canonical_recovery_listener(listener)
+    else:
+        assert transport.canonical_recovery_listener(listener) == (mode == 'canonical', ('exact-listener',))
+
+
+@pytest.mark.parametrize('case', ['valid', 'history-denied', 'restore-denied', 'wrong-receipt', 'changed-container'])
+def test_recover_expired_canonical_review_preserves_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path
+    pending = state / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    stored = {**receipt, 'target': 'foreign'} if case == 'wrong-receipt' else receipt
+    raw = json.dumps(stored).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    snapshot = {'native-inventory-publisher': {'id': '1' * 64, 'exit': 0}}
+    calls = []
+    def qualify():
+        calls.append('qualify')
+        if case == 'changed-container' and calls.count('qualify') >= 2:
+            return {'changed': {}}
+        return snapshot
+
+    def history():
+        calls.append('history')
+        return None if case == 'history-denied' else 2181
+
+    def restore():
+        calls.append('restore')
+        return case != 'restore-denied'
+
+    def remove(evidence):
+        assert evidence == snapshot
+        calls.append('remove')
+        return True
+
+    args = dict(state=state, receipt=receipt, qualify=qualify, history=history, restore=restore,
+                remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        assert calls == ['qualify', 'history', 'qualify', 'restore', 'qualify', 'remove']
+        assert not pending.exists()
+        assert (state / 'failed-launch-receipts-2181' / pending.name).read_bytes() == raw
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls
+
+
+
+@pytest.mark.parametrize('case', ['valid', 'missing-archive', 'wrong-archive', 'unverified-archive', 'changed-container'])
+def test_canonical_recovery_archives_preswitch_orphan_only_after_prior_verified_cleanup(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    archive = tmp_path / 'failed-launch-receipts-2218'
+    if case != 'missing-archive':
+        archive.mkdir(mode=0o700)
+        archived = archive / pending.name
+        archived.write_bytes(raw if case != 'wrong-archive' else b'{}')
+        archived.chmod(0o600)
+        if case != 'unverified-archive':
+            checked = archive / 'cleanup.verified'
+            checked.write_text(json.dumps({
+                'schema': 'kaori.inventory.canonical_failed_launch.v1', 'request_event': 2218,
+                'activation_sha256': transport.hashlib.sha256(raw).hexdigest(),
+                'containers': {'native-inventory-publisher': {'id': '1'*64, 'exit': 0}},
+            }))
+            checked.chmod(0o600)
+    calls = []
+    def qualify():
+        calls.append('qualify')
+        if case == 'changed-container' and len(calls) > 1:
+            return {'foreign': {}}
+        return {}
+    def remove(evidence):
+        assert evidence == {}
+        calls.append('remove')
+        return True
+    args = dict(state=tmp_path, receipt=receipt, qualify=qualify, history=lambda: 2218,
+                restore=lambda: True, remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        assert not pending.exists()
+        assert (archive / pending.name).read_bytes() == raw
+        assert (tmp_path / 'failed-launch-receipts-2218-prestart' / pending.name).read_bytes() == raw
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls
+
+def test_existing_signed_lifecycle_is_canonical_review_entry_not_legacy_authentication():
+    root = Path(__file__).resolve().parents[2]
+    lifecycle = (root / 'scripts/devcontainer/lifecycle.sh').read_text()
+    transport = (root / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    activation = lifecycle.split('  inventory-publisher-activation-plan|inventory-publisher-activate)', 1)[1]
+    canonical = activation.split('read_verified_publisher_runtime_source || abort', 1)[1].split('activation_receipt=', 1)[0]
+    assert 'publisher-canonical-enrollment-check' in canonical
+    assert 'publisher-canonical-review "$enrollment_image"' in canonical
+    assert '"$exclusive_tool_image" = "$candidate"' in canonical
+    assert 'read_verified_publisher_runtime_source' in canonical
+    assert 'publisher-exclusive-review' not in canonical
+    selected = transport.split('if [[ "$1" = publisher-canonical-review ]]; then', 1)[1].split(
+        'if [[ "$1" = publisher-exclusive-review ]]; then', 1
+    )[0]
+    assert 'flock -n 8 && flock -n 9' in selected
+    assert 'KAORI_PORTABLE_PENDING_PUBLICATION="canonical ' in selected
+
+
+def test_existing_canonical_installer_drives_one_review_and_restores_publisher(tmp_path, monkeypatch):
+    from scripts.devcontainer import inventory_editor_overlap_observation as observer
+    from scripts.devcontainer import portable_docker as transport
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import CHECKOUT, _workspace
+    from tests.unit.test_devcontainer_publisher_workspace_overlay import TARGET as OVERLAY_TARGET
+
+    state = tmp_path / TARGET
+    state.mkdir()
+    temporary = tmp_path / 'compose'
+    temporary.mkdir()
+    candidate = 'sha256:' + '9' * 64
+    verified = _verified_activation_input()
+    workspace = _workspace()
+    for mount in workspace['volumes']:
+        if mount.get('volume', {}).get('subpath'):
+            mount['volume']['subpath'] = mount['volume']['subpath'].replace(OVERLAY_TARGET, TARGET)
+    workspace['volumes'].append(transport.web_login_budget_overlap_fragment(TARGET)['services']['workspace']['volumes'][0])
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    monkeypatch.setattr(transport, 'qualified_activation_metadata', lambda *a, **k: {'verified': verified, 'version': 4})
+    monkeypatch.setattr(transport, 'qualified_canonical_switch_receipt', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda *a: None)
+    monkeypatch.setattr(transport, 'web_login_budget_overlap_available', lambda *a: True)
+    monkeypatch.setattr(transport, 'workspace_model', lambda *a, **k: {
+        'services': {'workspace': workspace}, 'volumes': {},
+    })
+    monkeypatch.setattr(transport, 'qualified_native_pending_material', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'qualified_pending_service_projection', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'qualified_canonical_workspace_restore', lambda *a, **k: True)
+    monkeypatch.setattr(transport, '_native_pending_service_ready', lambda *a, **k: True)
+    monkeypatch.setattr(transport, '_activation_service_ready', lambda *a, **k: True)
+    monkeypatch.setattr(transport, 'verify_pending_writer_grant', lambda *a, **k: {'review_event': 42})
+    monkeypatch.setattr(transport.time, 'sleep', lambda _: None)
+
+    events = []
+    services = {}
+    original_id, canonical_id, restored_id = ('1' * 64, '2' * 64, '3' * 64)
+    services['workspace'] = [original_id, True]
+    phase = 'normal'
+
+    def record(name):
+        cid, running = services[name]
+        return {'Id': cid, 'Config': {}, 'HostConfig': {'PortBindings': observer._PORT if name == 'workspace' else {}},
+                'State': {'Running': running, 'ExitCode': 0}}
+
+    def checked(argv, **kwargs):
+        if argv[-4:] == ['config', '--no-env-resolution', '--format', 'json']:
+            return b'{}'
+        if argv[:2] == ['docker', 'ps']:
+            if '--filter' in argv:
+                name = argv[-1].split('=')[-1]
+                return services[name][0] + chr(10) if name in services else ''
+            return chr(10).join(cid for cid, running in services.values() if running)
+        if argv[:2] == ['docker', 'inspect']:
+            return json.dumps([record(name) for name in services if services[name][0] in argv])
+        if argv[:2] == ['docker', 'top']:
+            return 'fixture process'
+        if argv[:2] == ['docker', 'exec']:
+            if 'observe_pending_review_expiry' in argv[-1]:
+                from datetime import UTC, datetime, timedelta
+
+                assert argv[2] == services[transport.PENDING_DEV_SERVICES[1]][0]
+                assert services[transport.PENDING_DEV_SERVICES[2]][1] is False
+                events.append('read_deadline')
+                return (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+            if argv[-1] == observer._KEYRING_STAT:
+                return '1 2 3 4'
+            if observer._MATERIAL_STAT in argv:
+                return 'a' * 64 + ' 1 2 3 4'
+            return ''
+        if argv[:2] == ['docker', 'stop']:
+            for name, item in services.items():
+                if item[0] == argv[-1]:
+                    item[1] = False
+                    events.append(('stop', name))
+                    return ''
+        raise AssertionError(argv)
+
+    def call(argv, **kwargs):
+        nonlocal phase
+        if 'config' in argv:
+            return 0
+        if argv[:2] == ['docker', 'run']:
+            events.append('stage')
+            return 0
+        if argv[-1] == 'workspace':
+            if phase == 'normal':
+                services['workspace'] = [canonical_id, True]
+                phase = 'canonical'
+                events.append('switch')
+            else:
+                services['workspace'] = [restored_id, True]
+                phase = 'restored'
+                events.append('restore')
+            return 0
+        if 'create' in argv:
+            name = argv[-1]
+            services[name] = [str(len(services) + 3) * 64, False]
+            events.append(('create', name))
+            return 0
+        if 'up' in argv:
+            name = argv[-1]
+            services[name][1] = True
+            events.append(('start', name))
+            if name == transport.PENDING_DEV_SERVICES[2]:
+                # Reviewer and receiver terminate only after their one decision.
+                for svc in transport.PENDING_DEV_SERVICES[1:3]:
+                    services[svc][1] = False
+            return 0
+        raise AssertionError(argv)
+
+    def qualify(row, *, canonical_enrollment=None, **kwargs):
+        if (canonical_enrollment is not None) != (phase == 'canonical'):
+            raise ValueError('wrong fixture phase')
+        return (row['Id'], 'start', 0, 123, False, 1000, '4')
+
+    monkeypatch.setattr(observer, '_qualify_workspace', qualify)
+    monkeypatch.setattr(transport.subprocess, 'check_output', checked)
+    monkeypatch.setattr(transport.subprocess, 'call', call)
+    assert transport.combine_canonical_pending_activation(
+        ['docker', 'compose'], TARGET, CHECKOUT, CHECKOUT, image=IMAGE, installed=SOURCE,
+        cluster=CLUSTER, canonical_image=candidate, revision=TOOL, fingerprint='c' * 64,
+        issuer_authority=False, temporary=temporary,
+    ) == 0
+    assert events[:2] == ['stage', 'switch']
+    assert [event[1] for event in events if isinstance(event, tuple) and event[0] == 'start'] == list(
+        transport.PENDING_DEV_SERVICES[:3]
+    )
+    assert events.index('read_deadline') < events.index(('start', transport.PENDING_DEV_SERVICES[2]))
+    assert events[-1] == 'restore'
+    assert transport.PENDING_DEV_SERVICES[-1] not in services
+    assert services[transport.PENDING_DEV_SERVICES[0]][1] is True
+    receipt = json.loads((state / 'local-pending-publication-activation.verified').read_text())
+    assert receipt['grant'] == {'review_event': 42} and receipt['publication_authorized'] is False
+
+
+@pytest.mark.parametrize('case', ['missing', 'existing', 'drift'])
+def test_existing_budget_projection_never_rotates_or_exposes_redis_password(tmp_path, monkeypatch, case):
+    import json
+
+    from scripts.devcontainer import portable_docker as transport
+
+    state = tmp_path / TARGET
+    for directory in (state, state / 'startup', state / 'redis'):
+        directory.mkdir(mode=0o700)
+    auth = {'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': 'a' * 64, 'password': 'b' * 64}
+    for path, data in ((state / 'redis/inventory-authentication-budget.json', auth),
+                       (state / 'startup/redis-clients.json', {'version': 4})):
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+    expected = {'version': 4, 'material': {'schema': 'kaori.login_budget.overlap.v1', 'budget_key': 'a' * 64}}
+    dest = state / 'startup/login-budget-overlap.json'
+    if case != 'missing':
+        dest.write_text(json.dumps(expected if case == 'existing' else {'version': 5}))
+        dest.chmod(0o600)
+    monkeypatch.setattr(transport, 'PARENT', tmp_path)
+    if case == 'drift':
+        with pytest.raises(transport.TransportRefusal):
+            transport.prepare_existing_web_budget_overlap(TARGET)
+        assert json.loads(dest.read_text()) == {'version': 5}
+    else:
+        transport.prepare_existing_web_budget_overlap(TARGET)
+        assert json.loads(dest.read_text()) == expected
+        assert dest.stat().st_mode & 0o777 == 0o600
+    assert json.loads((state / 'redis/inventory-authentication-budget.json').read_text()) == auth
+
+
+@pytest.mark.parametrize('case', ['successor', 'wrong-digest', 'pending', 'symlink'])
+def test_canonical_transport_resolves_exact_successor_decision_without_replacing_original(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    original = tmp_path / 'publisher-workspace-switch-decision.json'
+    original.write_bytes(b'original-signed-decision')
+    original.chmod(0o444)
+    raw = b'successor-signed-decision'
+    digest = sha256(raw).hexdigest()
+    decision = tmp_path / f'publisher-workspace-switch-decision.{digest}.json'
+    decision.write_bytes(raw if case != 'wrong-digest' else b'wrong')
+    decision.chmod(0o444)
+    receipt = tmp_path / 'publisher-web-switch.verified'
+    fingerprint = 'e' * 64
+    receipt.write_text(f'{SOURCE} {TOOL} {CLUSTER} {IMAGE} {fingerprint} signed-v1:{digest}\n')
+    receipt.chmod(0o600)
+    if case == 'pending':
+        (tmp_path / 'publisher-web-switch.pending').touch()
+    if case == 'symlink':
+        decision.rename(tmp_path / 'elsewhere')
+        decision.symlink_to(tmp_path / 'elsewhere')
+    assert transport.qualified_canonical_switch_receipt(
+        tmp_path, installed=SOURCE, revision=TOOL, cluster=CLUSTER, image=IMAGE, fingerprint=fingerprint,
+    ) is (case == 'successor')
+    assert original.read_bytes() == b'original-signed-decision'
+
+
+@pytest.mark.parametrize('case', ['qualified', 'history-denied', 'unqualified', 'restore-denied', 'changed-container'])
+def test_first_canonical_failure_before_sidecars_preserves_undecided_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps(receipt).encode()
+    pending.write_bytes(raw)
+    pending.chmod(0o600)
+    calls = []
+
+    def qualify():
+        calls.append('qualify')
+        return {'foreign': {}} if case == 'changed-container' and calls.count('qualify') > 1 else {}
+
+    def remove(evidence):
+        assert evidence == {}
+        calls.append('remove')
+        return True
+
+    args = dict(state=tmp_path, receipt=receipt, qualify=qualify,
+                history=lambda: None if case == 'history-denied' else 2273,
+                restore=lambda: case != 'restore-denied', remove=remove,
+                qualify_first_pre_sidecar=lambda: case != 'unqualified')
+    if case == 'qualified':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        archive = tmp_path / 'failed-launch-receipts-2273'
+        assert (archive / pending.name).read_bytes() == raw
+        assert json.loads((archive / 'cleanup.verified').read_text())['containers'] == {}
+        assert not pending.exists()
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert pending.read_bytes() == raw
+        assert 'remove' not in calls
+
+
+@pytest.mark.parametrize('case', ['exact', 'no_pending', 'wrong_checkout', 'non_descendant', 'bad_image'])
+def test_expired_canonical_recovery_qualifies_only_exact_descendant_tooling(case, tmp_path, monkeypatch):
+    from scripts.devcontainer import portable_docker as transport
+
+    original, revision = '1'*40, '2'*40
+    image = 'sha256:' + '3'*64
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    if case != 'no_pending':
+        pending.write_text('{}')
+    calls = []
+
+    def verify(candidate, source):
+        calls.append((candidate, source))
+        if case == 'bad_image':
+            raise ValueError('unqualified image')
+
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', verify)
+    monkeypatch.setattr(transport.subprocess, 'check_output', lambda *a, **kw: (
+        '4'*40 if case == 'wrong_checkout' else revision))
+    monkeypatch.setattr(transport.subprocess, 'call', lambda *a, **kw: int(case == 'non_descendant'))
+    if case == 'exact':
+        assert transport.qualified_canonical_recovery_tool(pending, original=original,
+                                                          image=image, revision=revision) == image
+        assert calls == [(image, revision)]
+    else:
+        with pytest.raises(ValueError):
+            transport.qualified_canonical_recovery_tool(pending, original=original, image=image, revision=revision)
+
+
+@pytest.mark.parametrize('case', ['valid', 'active', 'history-denied', 'changed-history', 'restore-denied', 'dispatch', 'ambiguous', 'changed-receipt'])
+def test_recover_expired_committed_canonical_publication(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    verified = tmp_path / 'local-pending-publication-activation.verified'
+    grant = {'review_event': 17, 'fingerprint': 'a' * 64,
+             'operation': '8f91b9a7-80fc-4cfe-b034-b0884fe8acbb',
+             'expires': int(transport.time.time()) + (600 if case == 'active' else -600)}
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps({**receipt, 'grant': grant}).encode()
+    verified.write_bytes(raw)
+    verified.chmod(0o600)
+    if case == 'dispatch':
+        (tmp_path / 'local-pending-publication-dispatch.verified').touch()
+    if case == 'ambiguous':
+        (tmp_path / 'local-pending-publication-activation.pending').touch()
+    evidence = {'native-inventory-publisher': {'id': '1' * 64, 'exit': 255}}
+    calls = []
+
+    def history(observed_grant):
+        assert observed_grant == grant
+        calls.append('history')
+        if case == 'history-denied' or (case == 'changed-history' and calls.count('history') > 1):
+            return None
+        return 12
+
+    def restore():
+        calls.append('restore')
+        if case == 'changed-receipt':
+            verified.write_bytes(b'{}')
+        return case != 'restore-denied'
+
+    def remove(observed):
+        calls.append('remove')
+        assert observed == evidence
+        return True
+
+    args = dict(state=tmp_path, receipt=receipt, qualify=lambda: evidence,
+                committed_history=history, restore=restore, remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        archive = tmp_path / 'failed-launch-receipts-12'
+        assert (archive / verified.name).read_bytes() == raw
+        assert json.loads((archive / 'cleanup.verified').read_text())['activation_sha256'] == transport.hashlib.sha256(raw).hexdigest()
+        assert not verified.exists()
+        assert calls == ['history', 'restore', 'history', 'remove']
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert verified.exists()
+        assert 'remove' not in calls
+
+
+@pytest.mark.parametrize('case', ['pending', 'committed', 'both', 'dispatch', 'no-tool'])
+def test_canonical_recovery_selects_only_one_qualified_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    verified = tmp_path / 'local-pending-publication-activation.verified'
+    if case in ('pending', 'both'):
+        pending.touch()
+    if case in ('committed', 'both', 'dispatch', 'no-tool'):
+        verified.touch()
+    if case == 'dispatch':
+        (tmp_path / 'local-pending-publication-dispatch.verified').touch()
+    if case in ('pending', 'committed'):
+        assert transport.canonical_recovery_receipt(tmp_path, has_recovery_tool=True) == (
+            pending if case == 'pending' else verified,
+            case == 'committed',
+        )
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.canonical_recovery_receipt(tmp_path, has_recovery_tool=case != 'no-tool')
+
+
+@pytest.mark.parametrize('case', ['empty', 'socket', 'attempted', 'foreign', 'wrong-mode'])
+def test_expired_committed_socket_only_accepts_exact_stale_socket(tmp_path, case):
+    import socket
+
+    from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket
+
+    path = tmp_path / 'socket'
+    path.mkdir(mode=0o750)
+    if case in ('socket', 'wrong-mode'):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path / 'publisher.sock'))
+            (path / 'publisher.sock').chmod(0o660 if case == 'socket' else 0o666)
+    elif case == 'attempted':
+        (path / ('a' * 36 + '.attempted')).touch()
+    elif case == 'foreign':
+        (path / 'publisher.sock').touch()
+    uid = path.stat().st_uid
+    if case in ('empty', 'socket'):
+        result = observe_expired_publisher_socket(path, uid=uid)
+        if case == 'empty':
+            assert result is None
+        else:
+            info = (path / 'publisher.sock').lstat()
+            assert result == (info.st_dev, info.st_ino)
+    else:
+        with pytest.raises(ValueError):
+            observe_expired_publisher_socket(path, uid=uid)

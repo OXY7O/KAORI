@@ -561,3 +561,91 @@ _serve_reviewer(app, Path(sys.argv[2]), Path(sys.argv[3]))
             if server.poll() is None:
                 os.killpg(server.pid, signal.SIGTERM)
                 server.wait(timeout=6)
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-user', 'mutable-root', 'wrong-request', 'wrong-key', 'missing-file'])
+def test_canonical_inventory_application_reuses_existing_pending_session_and_ipc(monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import app as canonical
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    pending = PendingReviewerRequest(
+        LocalInventoryStoreIntent(2, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16'),
+        8, 11, 19, 'b' * 64,
+    )
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1203 if case == 'wrong-user' else 1000)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1000)
+    monkeypatch.setattr(launch.os, 'statvfs', lambda _: SimpleNamespace(
+        f_flag=0 if case == 'mutable-root' else launch.os.ST_RDONLY,
+    ))
+    monkeypatch.setenv('KAORI_LOCAL_REVIEW_IMMUTABLE', '1')
+    monkeypatch.setenv('DATABASE_OPENBAO_VERSION', '1')
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: SimpleNamespace(web_uid=1000, writer_uid=1201))
+    monkeypatch.setattr(launch, 'read_pending_decision', lambda: pending)
+    payload = {
+        'schema': 'kaori.inventory.canonical_review_session.v1', 'connection': 2,
+        'checker_id': 11, 'request_event_id': 20 if case == 'wrong-request' else 19,
+        'request_fingerprint': 'b' * 64, 'session_key': ('p' if case == 'wrong-key' else 'a') * 64,
+    }
+    db_material = {'schema': 'kaori.inventory.editor_authentication_database.v1',
+                   'DATABASE_URL': 'postgresql://kaori_inventory_authentication:fixture@db:5432/kaori?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt'}
+    protected = Mock(side_effect=ValueError('missing') if case == 'missing-file' else [payload, db_material])
+    monkeypatch.setattr(launch, 'read_protected_material', protected)
+    from flask import Flask
+    canonical_app = Flask('fixture-canonical')
+    canonical_app.extensions['kaori_integration_keyring'] = object()
+    proof_app = Flask('fixture-restricted-proof')
+    monkeypatch.setattr(launch, '_create_qualified_authentication_database_app', Mock(return_value=proof_app))
+    create = Mock(return_value=canonical_app)
+    monkeypatch.setattr(canonical, 'create_app', create)
+    observe, deliver = Mock(), Mock()
+    monkeypatch.setattr(launch, 'observe_pending_inventory_snapshot', observe)
+    monkeypatch.setattr(launch, 'deliver_inventory_decision', deliver)
+    if case != 'valid':
+        with pytest.raises(ValueError):
+            launch.create_canonical_inventory_review_app()
+        create.assert_not_called()
+        return
+    assert launch.create_canonical_inventory_review_app() is create.return_value
+    kwargs = create.call_args.kwargs
+    session_context = kwargs['_protected_inventory_session']
+    authority = kwargs['_protected_inventory_authority']
+    assert session_context.session_key == bytes.fromhex('a' * 64)
+    assert session_context.request_event_id == authority.request_event_id == 19
+    assert authority.intent == pending.intent
+    assert authority.observe_snapshot.keywords['authentication_uid'] == 1000
+    assert authority.deliver_decision.keywords['reviewer_uid'] == 1202
+    assert authority.confirm_identity.args[0] is proof_app
+    assert proof_app.extensions['kaori_integration_keyring'] is canonical_app.extensions['kaori_integration_keyring']
+    observe.assert_not_called()
+    deliver.assert_not_called()
+
+
+def test_canonical_reviewer_launch_uses_only_immutable_web_peer(monkeypatch):
+    import signal
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'statvfs', lambda _: SimpleNamespace(f_flag=launch.os.ST_RDONLY))
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: SimpleNamespace(web_uid=1000, writer_uid=1201))
+    monkeypatch.setattr(launch, 'read_pending_decision', lambda: object())
+    monkeypatch.setattr(launch, 'create_pending_reviewer_database_app', lambda: object())
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', PROJECT)
+    monkeypatch.setattr(signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(launch, 'pending_publication_handoff', Mock(return_value=Mock()))
+    serve = Mock(return_value=True)
+    monkeypatch.setattr(launch, 'serve_pending_decision', serve)
+    assert launch.run('pending-decision-canonical-publication') == 0
+    assert serve.call_args.kwargs['authentication_uid'] == 1000
+    assert serve.call_args.kwargs['authentication_gid'] == 1000
+    assert serve.call_args.kwargs['reviewer_uid'] == 1202
+    assert launch.run('pending-decision-publication') == 0
+    assert serve.call_args.kwargs['authentication_uid'] == 1203
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: SimpleNamespace(web_uid=1201, writer_uid=1201))
+    with pytest.raises(ValueError):
+        launch.run('pending-decision-canonical-publication')

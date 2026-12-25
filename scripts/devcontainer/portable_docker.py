@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
@@ -479,6 +480,52 @@ def web_login_budget_overlap_available(project: str) -> bool:
     return True
 
 
+def prepare_existing_web_budget_overlap(project: str) -> None:
+    """Project only the already-provisioned budget key, never Redis credentials."""
+    require(PROJECT.fullmatch(project) is not None, 'invalid web budget project')
+    state = PARENT / project
+
+    def protected(path: Path, limit: int) -> dict:
+        parent = path.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+                and stat.S_IMODE(parent.st_mode) == 0o700 and path.parent.resolve() == path.parent,
+                'protected budget input directory required')
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit,
+                    'protected budget input required')
+            raw = stream.read(limit + 1)
+            require(len(raw) == info.st_size, 'protected budget input changed')
+        value = json.loads(raw)
+        require(type(value) is dict, 'invalid protected budget input')
+        return value
+
+    budget = protected(state / 'redis/inventory-authentication-budget.json', 4096)
+    version = protected(state / 'startup/redis-clients.json', 32768).get('version')
+    require(set(budget) == {'schema', 'budget_key', 'password'}
+            and budget['schema'] == 'kaori.login_budget.redis_acl.v1'
+            and all(isinstance(budget[key], str) and re.fullmatch(r'[a-f0-9]{64}', budget[key]) is not None
+                    for key in ('budget_key', 'password'))
+            and budget['budget_key'] != budget['password']
+            and type(version) is int and 0 < version < 2**31,
+            'existing protected budget or Redis version refused')
+    expected = {'version': version, 'material': {
+        'schema': 'kaori.login_budget.overlap.v1', 'budget_key': budget['budget_key'],
+    }}
+    dest = state / WEB_BUDGET_OVERLAP_SUBPATH
+    if os.path.lexists(dest):
+        require(protected(dest, 4096) == expected, 'existing overlap projection differs; preserve material')
+        return
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix='.web-budget-', mode='w', encoding='ascii') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(expected, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name, dest, follow_symlinks=False)
+    require(protected(dest, 4096) == expected, 'protected overlap projection readback failed')
+
+
 def web_login_budget_overlap_fragment(project: str) -> dict:
     return {'services': {'workspace': {
         'environment': {'AUTH_LOGIN_BUDGET_MATERIAL_FILE': WEB_BUDGET_OVERLAP_TARGET},
@@ -622,6 +669,7 @@ def workspace_model(
 def render_publisher_workspace_base(
     workspace: dict, *, checkout: str, target: str, image: str, https_runtime: bool = False,
     budget_overlap: bool = False,
+    canonical_pending: tuple[dict, str, int] | None = None,
 ) -> str:
     """Render only the immutable workspace delta, before the writer overlay."""
     if not PROJECT.fullmatch(target) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
@@ -667,6 +715,34 @@ def render_publisher_workspace_base(
     if not required <= seen:
         raise ValueError('Workspace is missing required mounts.')
     runtime = ''
+    canonical_env = ''
+    if canonical_pending is not None:
+        if not https_runtime or not budget_overlap:
+            raise ValueError('Canonical Authentication requires existing immutable HTTPS and protected login material.')
+        verified, enrolled_image, version = canonical_pending
+        review_plan = render_local_activation(
+            verified, expected_target=target, expected_image=enrolled_image, db_version=version,
+        )
+        root = f"inventory-publisher/{review_plan['enrollment_sha256']}"
+        canonical_root = f'{root}/editor-pending-review/canonical-authority'
+        for relative, destination in (
+            (f'{root}/authority', '/run/kaori/inventory-publication-authority'),
+            (f'{root}/editor-pending-review/config', '/run/kaori/editor-inventory-review'),
+            (f'{canonical_root}/canonical-session.json', '/run/kaori/inventory-authentication/canonical-session.json'),
+            (f'{canonical_root}/canonical-proof-db.json', '/run/kaori/inventory-authentication/canonical-proof-db.json'),
+            (f'{root}/trust/postgres-ca.crt', '/run/kaori/postgres-ca.crt'),
+            (f'{canonical_root}/decision-channel', '/run/kaori/editor-inventory-decision'),
+        ):
+            preserved.append({
+                'type': 'volume', 'source': VOLUME_KEY, 'target': destination, 'read_only': True,
+                'volume': {'nocopy': True, 'subpath': private_subpath(target, relative)},
+            })
+        scope = review_plan['scope']
+        canonical_env = (
+            f'      KAORI_LOCAL_INVENTORY_WRITER_TARGET: {json.dumps(target)}\n'
+            f'      KAORI_LOCAL_INVENTORY_PROVIDER_ID: {json.dumps(str(scope["provider_id"]))}\n'
+            '      KAORI_LOCAL_INVENTORY_KV_MOUNT: "kaori-automation"\n'
+        )
     if https_runtime:
         review_dir = '/run/kaori/local-review'
         preserved.append({
@@ -678,6 +754,8 @@ def render_publisher_workspace_base(
             '--host=0.0.0.0', '--port=5000', '--no-reload', '--no-debugger',
             f'--cert={review_dir}/localhost.crt', f'--key={review_dir}/localhost.key',
         ]
+        if canonical_pending is not None:
+            command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
         runtime = (
             '    user: "1000:1000"\n'
             '    read_only: true\n'
@@ -694,6 +772,7 @@ def render_publisher_workspace_base(
             '      KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"\n'
             '      KAORI_LOCAL_DEV_RELOAD: "0"\n'
             '      FLASK_DEBUG: "0"\n'
+            f'{canonical_env}'
             f'    command: !override {json.dumps(command)}\n'
         )
     return (
@@ -1140,6 +1219,98 @@ def plan_pending_inventory_publication(
 
 
 
+def plan_canonical_inventory_review(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+    workspace: dict, checkout: str, canonical_image: str,
+) -> dict:
+    """Reuse the exact canonical workspace and existing writer/Reviewer projection.
+
+    Source-only plan: the lifecycle caller must independently admit the
+    canonical image and workspace transition and verify the protected
+    request/session/socket before any container creation or start.
+    """
+    plan = plan_pending_inventory_publication(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    fragment = render_publisher_workspace_base(
+        workspace, checkout=checkout, target=expected_target, image=canonical_image,
+        https_runtime=True, budget_overlap=True,
+        canonical_pending=(verified, expected_image, db_version),
+    )
+    services = plan['compose']['services']
+    reviewer = services['editor-inventory-pending-reviewer']
+    reviewer['entrypoint'][-1] = 'pending-decision-canonical-publication'
+    # The existing transaction gate is required in this independently
+    # qualified Reviewer process, not in the writer or grant receiver.
+    reviewer['environment']['KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW'] = '1'
+    root = f"inventory-publisher/{plan['enrollment_sha256']}/editor-pending-review/canonical-authority"
+    channel = next(mount for mount in reviewer['volumes']
+                   if mount['target'] == '/run/kaori/editor-inventory-decision')
+    channel['volume']['subpath'] = private_subpath(expected_target, f'{root}/decision-channel')
+    for service in services.values():
+        service['image'] = canonical_image
+    return {**plan, 'schema': 'kaori.inventory.publisher.canonical_review_preview.v1',
+            'workspace_fragment': fragment}
+
+
+def run_canonical_inventory_review_transaction(
+    *, pending: Path, verified: Path, receipt: dict, stage: Callable[[], bool],
+    switch: Callable[[], bool], guard: Callable[[], bool], start: Callable[[], bool],
+    await_decision: Callable[[], dict], shutdown: Callable[[bool], bool],
+    restore: Callable[[dict | None], bool], verify_restored: Callable[[dict | None], bool],
+) -> dict:
+    """Execute one signed, scoped installer window; retain ambiguous evidence.
+
+    Stage only inside the lifecycle lock. The separately qualified writer
+    returns a grant, never a Publish result. Stop the reviewer before restoring
+    normal browser ingress; do not expose its socket to that browser.
+    """
+    require(not os.path.lexists(pending) and not os.path.lexists(verified),
+            'preserve existing canonical review receipt')
+    require(receipt.get('publication_authorized') is False, 'review cannot authorize publication')
+
+    def write(path: Path, payload: dict) -> None:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii') as out:
+            json.dump(payload, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    write(pending, receipt)
+    try:
+        require(stage() is True, 'canonical session staging unavailable')
+        require(switch() is True, 'canonical workspace transition unconfirmed')
+        require(guard() is True, 'immutable listener unavailable')
+        require(start() is True, 'independent reviewer startup unconfirmed')
+        require(guard() is True, 'immutable listener changed during startup')
+        grant = await_decision()
+        require(type(grant) is dict and bool(grant), 'committed grant unavailable')
+        require(guard() is True, 'immutable listener changed during review')
+    except BaseException:
+        # Shutdown and restore only exact admitted identities. If either is
+        # ambiguous, leave the pending receipt and do not retry automatically.
+        require(shutdown(False) is True, 'checker shutdown unconfirmed; preserve pending review')
+        require(restore(None) is True and verify_restored(None) is True,
+                'normal immutable workspace restore unconfirmed; preserve pending review')
+        raise
+    require(shutdown(True) is True, 'checker shutdown unconfirmed; preserve pending review')
+    require(restore(grant) is True and verify_restored(grant) is True,
+            'normal immutable workspace restore unconfirmed; preserve pending review')
+    write(verified, {**receipt, 'grant': grant})
+    pending.unlink()
+    directory = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return grant
+
+
 PENDING_DEV_SERVICES = (
     'native-inventory-publisher', 'editor-inventory-pending-grant-receiver',
     'editor-inventory-pending-reviewer', 'editor-inventory-pending-authentication',
@@ -1444,7 +1615,8 @@ def _native_pending_service_ready(project: str, image: str, service: str, plan: 
             path, uid, gid = (
                 ('/run/kaori/editor-pending-grant/grant.sock', 0, 1202)
                 if service == PENDING_DEV_SERVICES[1]
-                else ('/run/kaori/editor-inventory-decision/decision.sock', 1202, 1203)
+                else ('/run/kaori/editor-inventory-decision/decision.sock', 1202,
+                      1000 if expected['entrypoint'][-1] == 'pending-decision-canonical-publication' else 1203)
             )
             probe = (f'import stat; from pathlib import Path; p=Path({path!r}).lstat(); '
                      f'assert stat.S_ISSOCK(p.st_mode) and (p.st_uid,p.st_gid,stat.S_IMODE(p.st_mode)) == ({uid},{gid},0o660)')
@@ -1754,6 +1926,730 @@ def reconcile_failed_pending_launch(project: str, *, image: str, installed: str,
     sync(archive)
     sync(state)
     print('FAILED_LAUNCH_RECONCILED=PASS; original editor retained; no review or Publish.')
+    return 0
+
+
+def qualified_canonical_switch_receipt(
+    state: Path, *, installed: str, revision: str, cluster: str, image: str, fingerprint: str,
+) -> bool:
+    """Read the existing signed switch completion; never accept a pending or unsigned switch."""
+    def read(name: str, mode: int, maximum: int) -> bytes:
+        fd = os.open(state / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            st = os.fstat(stream.fileno())
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1
+                    and stat.S_IMODE(st.st_mode) == mode and 0 < st.st_size <= maximum,
+                    'unqualified signed workspace receipt')
+            raw = stream.read(maximum + 1)
+            require(len(raw) == st.st_size, 'signed workspace receipt changed')
+            return raw
+
+    try:
+        require(not os.path.lexists(state / 'publisher-web-switch.pending'), 'incomplete signed workspace switch')
+        receipt = read('publisher-web-switch.verified', 0o600, 512)
+        prefix = f'{installed} {revision} {cluster} {image} {fingerprint} signed-v1:'.encode('ascii')
+        require(receipt.startswith(prefix) and re.fullmatch(rb'[a-f0-9]{64}\n', receipt[len(prefix):]) is not None,
+                'unqualified signed workspace receipt')
+        digest = receipt[len(prefix):-1].decode('ascii')
+        successor = f'publisher-workspace-switch-decision.{digest}.json'
+        decision = read(successor if os.path.lexists(state / successor) else
+                        'publisher-workspace-switch-decision.json', 0o444, 4096)
+        return hashlib.sha256(decision).hexdigest() == digest
+    except (OSError, ValueError, TransportRefusal):
+        return False
+
+
+def qualified_canonical_workspace_restore(
+    record: dict, *, project: str, image: str, mounts: list[dict], volume_names: dict, review: bool = True,
+) -> bool:
+    """Identify even a stopped/failed canonical container before replacing it.
+
+    Reuse the exact rendered Compose mounts and command. No health claim is
+    made by this predicate; the normal immutable listener is verified after
+    restore. A foreign or mutable workspace is never selected for repair.
+    """
+    from scripts.devcontainer.inventory_editor_overlap_observation import _COMMAND, _PORT
+
+    command = list(_COMMAND)
+    if review:
+        command[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
+    try:
+        config, host = record['Config'], record['HostConfig']
+        expected = {(m['target'], volume_names[m['source']]['name'], m.get('read_only', False),
+                     m.get('volume', {}).get('subpath')) for m in mounts}
+        actual = host.get('Mounts') or []
+        volumes = [m for m in actual if m.get('Type') == 'volume']
+        observed = {(m['Target'], m['Source'], m.get('ReadOnly', False),
+                     (m.get('VolumeOptions') or {}).get('Subpath')) for m in volumes}
+        # Compose emits short-syntax named data volumes as HostConfig.Binds,
+        # not Mounts. Accept only the two exact project-owned writable data
+        # volumes, independently confirmed by Docker's resolved mount readback.
+        data_volumes = {
+            '/workspace/kaori/instance': f'{project}_kaori_instance_data',
+            '/workspace/kaori/node_modules': f'{project}_kaori_node_modules',
+        }
+        binds = host.get('Binds') or []
+        if not isinstance(binds, list) or len(binds) != len(set(binds)):
+            return False
+        for bind in binds:
+            matches = [(target, name) for target, name in data_volumes.items()
+                       if bind == f'{name}:{target}:rw']
+            if len(matches) != 1:
+                return False
+            target, name = matches[0]
+            identity = (target, name, False, None)
+            resolved = [m for m in record.get('Mounts', []) if m.get('Destination') == target]
+            if (identity not in expected or identity in observed or len(resolved) != 1
+                    or resolved[0].get('Type') != 'volume' or resolved[0].get('Name') != name
+                    or resolved[0].get('RW') is not True):
+                return False
+            observed.add(identity)
+        return (
+            record['Image'] == image and config['Cmd'] == command and config['User'] == '1000:1000'
+            and config['Labels']['com.docker.compose.project'] == project
+            and config['Labels']['com.docker.compose.service'] == 'workspace'
+            and host['ReadonlyRootfs'] is True and host['Privileged'] is False and not host.get('CapAdd')
+            and host['PortBindings'] == _PORT and host['NetworkMode'] == f'{project}_default'
+            and len(expected) == len(mounts) == len(volumes) + len(binds) and observed == expected
+            and all(m.get('Type') in ('volume', 'tmpfs') for m in actual)
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
+
+
+
+def recover_expired_canonical_review(
+    *, state: Path, receipt: dict, qualify: Callable[[], dict], history: Callable[[], int | None] | None = None,
+    restore: Callable[[], bool], remove: Callable[[dict], bool],
+    qualify_first_pre_sidecar: Callable[[], bool] | None = None,
+    committed_history: Callable[[dict], int | None] | None = None,
+) -> int:
+    """Recover an expired signed attempt only after independent history readback."""
+    committed = committed_history is not None
+    require(committed != (history is not None), 'exactly one recovery history verifier required')
+    pending = state / ('local-pending-publication-activation.verified' if committed else
+                       'local-pending-publication-activation.pending')
+    opposite = ('local-pending-publication-activation.pending' if committed else
+                'local-pending-publication-activation.verified')
+    journal = state / 'failed-launch-cleanup.pending'
+    denied = 'Unqualified expired canonical review; preserve target'
+    require(not any(os.path.lexists(state / name) for name in (
+        journal.name, opposite, 'local-pending-publication-dispatch.verified',
+    )), denied)
+    fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096, denied)
+        raw = stream.read(4097)
+    stored = json.loads(raw)
+    grant = stored.get('grant') if isinstance(stored, dict) else None
+    if committed:
+        require(type(grant) is dict and set(grant) == {'review_event', 'fingerprint', 'operation', 'expires'}
+                and type(grant['expires']) is int and 0 < grant['expires'] <= int(time.time())
+                and type(grant['review_event']) is int and grant['review_event'] > 0
+                and isinstance(grant['fingerprint'], str)
+                and re.fullmatch(r'[a-f0-9]{64}', grant['fingerprint']) is not None
+                and isinstance(grant['operation'], str)
+                and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', grant['operation']) is not None
+                and stored == {**receipt, 'grant': grant}, denied)
+    else:
+        require(stored == receipt, denied)
+    require(receipt['publication_authorized'] is False and receipt['execution_authorized'] is False, denied)
+    evidence = qualify()
+    if committed:
+        require(bool(evidence) and committed_history is not None and grant is not None, denied)
+        assert committed_history is not None
+        event = committed_history(grant)
+    else:
+        assert history is not None
+        event = history()
+    require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
+    archive = state / f'failed-launch-receipts-{event}'
+    first_pre_sidecar = not evidence and not os.path.lexists(archive)
+    if first_pre_sidecar:
+        # A review web workspace can fail and be restored before a single
+        # sidecar is created. Independently proved expired undecided history,
+        # empty protected channels and exact restored listener are mandatory.
+        require(qualify_first_pre_sidecar is not None and qualify_first_pre_sidecar(), denied)
+    elif not evidence:
+        # A staging refusal before workspace switch can leave one extra
+        # receipt for a generation whose launched attempt was already archived.
+        # Never infer that absence of containers alone is proof of no decision.
+        info = archive.lstat() if os.path.lexists(archive) else None
+        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700, denied)
+
+        def prior_receipt(path: Path) -> bytes:
+            require(os.path.lexists(path), denied)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                record = os.fstat(stream.fileno())
+                require(stat.S_ISREG(record.st_mode) and record.st_uid == os.getuid()
+                        and record.st_nlink == 1 and stat.S_IMODE(record.st_mode) == 0o600
+                        and 0 < record.st_size <= 16384, denied)
+                return stream.read(16385)
+
+        require(prior_receipt(archive / pending.name) == raw, denied)
+        prior = json.loads(prior_receipt(archive / 'cleanup.verified'))
+        require(type(prior) is dict and prior.get('schema') == 'kaori.inventory.canonical_failed_launch.v1'
+                and prior.get('request_event') == event
+                and prior.get('activation_sha256') == hashlib.sha256(raw).hexdigest()
+                and type(prior.get('containers')) is dict and bool(prior['containers']), denied)
+        archive = state / f'failed-launch-receipts-{event}-prestart'
+    require(not os.path.lexists(archive), denied)
+    def sync(path: Path) -> None:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def write(path: Path, data: bytes) -> None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    write(journal, json.dumps({'schema': 'kaori.inventory.canonical_failed_launch.v1',
+                              'request_event': event, 'activation_sha256': hashlib.sha256(raw).hexdigest(),
+                              'containers': evidence}, sort_keys=True).encode('ascii'))
+    sync(state)
+    require(restore() is True and qualify() == evidence and pending.read_bytes() == raw, denied)
+    if committed:
+        assert committed_history is not None and grant is not None
+        require(committed_history(grant) == event, denied)
+    if first_pre_sidecar:
+        require(qualify_first_pre_sidecar is not None and qualify_first_pre_sidecar(), denied)
+    archive.mkdir(mode=0o700)
+    write(archive / pending.name, raw)
+    sync(archive)
+    sync(state)
+    require(remove(evidence) is True, denied)
+    pending.unlink()
+    journal.rename(archive / 'cleanup.verified')
+    sync(archive)
+    sync(state)
+    print('CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; original review preserved; no publication authorized.' if committed
+          else 'CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; no decision or publication authorized.', flush=True)
+    return 0
+
+
+
+def canonical_recovery_listener(listener: Callable[..., tuple]) -> tuple[bool, tuple]:
+    """Recover either exact already-restored normal or still-canonical ingress."""
+    try:
+        return False, listener(canonical=False)
+    except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+        return True, listener(canonical=True)
+
+
+def canonical_recovery_receipt(state: Path, *, has_recovery_tool: bool) -> tuple[Path | None, bool]:
+    """Select one pending or completed receipt; completed recovery needs descendant tooling."""
+    pending = state / 'local-pending-publication-activation.pending'
+    verified = state / 'local-pending-publication-activation.verified'
+    candidates = [path for path in (pending, verified) if os.path.lexists(path)]
+    require(len(candidates) <= 1 and not any(os.path.lexists(state / name) for name in (
+        'local-pending-publication-dispatch.verified', 'failed-launch-cleanup.pending',
+    )), 'preserve prior pending publication evidence')
+    if not candidates:
+        require(not has_recovery_tool, 'recovery tooling cannot launch a new canonical review')
+        return None, False
+    selected = candidates[0]
+    require(selected.is_file() and not selected.is_symlink(), 'exact activation receipt required')
+    committed = selected == verified
+    require(not committed or has_recovery_tool, 'completed review requires exact descendant recovery tooling')
+    return selected, committed
+
+
+def qualified_canonical_recovery_tool(pending: Path, *, original: str, image: str, revision: str) -> str:
+    """A separate exact checkout tool may only observe an existing failed attempt."""
+    require(pending.is_file() and not pending.is_symlink(), 'existing canonical pending attempt required')
+    require(re.fullmatch(r'[a-f0-9]{40}', original) is not None
+            and re.fullmatch(r'[a-f0-9]{40}', revision) is not None
+            and subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == revision
+            and subprocess.call(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', original, revision],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0,
+            'recovery tooling must identify the exact descendant source')
+    require_publisher_workspace_image(image, revision)
+    return image
+
+
+def combine_canonical_pending_activation(
+    command: list[str], project: str, source: str, host_root: str, *,
+    image: str, installed: str, cluster: str, canonical_image: str, revision: str,
+    fingerprint: str, issuer_authority: bool, temporary: Path,
+    recovery_tool: tuple[str, str] | None = None,
+) -> int:
+    """Run the pending review only on the already signed immutable workspace.
+
+    The lifecycle caller validates the signed switch receipt and holds both
+    installer locks. This operation never enrolls or invokes Publish/Apply.
+    """
+    from scripts.devcontainer.inventory_editor_overlap_observation import (
+        _KEYRING_STAT,
+        _MATERIAL_STAT,
+        _TLS_PROBE,
+        _has_port,
+        _qualify_workspace,
+    )
+
+    require_publisher_workspace_image(image, installed)
+    require_publisher_workspace_image(canonical_image, revision)
+    metadata = qualified_activation_metadata(project, image, installed, cluster, observer_image=canonical_image)
+    verified, version = metadata['verified'], metadata['version']
+    state = PARENT / project
+    require(qualified_canonical_switch_receipt(
+        state, installed=installed, revision=revision, cluster=cluster, image=canonical_image, fingerprint=fingerprint,
+    ), 'exact completed signed canonical workspace required')
+    recovery_receipt, committed_recovery = canonical_recovery_receipt(state, has_recovery_tool=recovery_tool is not None)
+    recovering = recovery_receipt is not None
+    recovery_image = canonical_image
+    if recovery_tool is not None:
+        assert recovery_receipt is not None
+        recovery_image = qualified_canonical_recovery_tool(recovery_receipt,
+            original=revision, image=recovery_tool[0], revision=recovery_tool[1])
+    raw = subprocess.check_output([*command, 'config', '--no-env-resolution', '--format', 'json'], timeout=30)
+    normalized = workspace_model(json.loads(raw), project, source, host_root, issuer_authority=issuer_authority,
+                                 budget_overlap=web_login_budget_overlap_available(project))
+    normal = normalized['services']['workspace']
+    plan = plan_canonical_inventory_review(
+        verified, expected_target=project, expected_image=image, db_version=version, workspace=normal,
+        checkout=host_root, canonical_image=canonical_image,
+    )
+    require(qualified_native_pending_material(
+        project, canonical_image, plan, version, exclusive_workspace_image=image, precreate=True,
+    ), 'protected pending material unavailable')
+    services = tuple(PENDING_DEV_SERVICES[:3])
+    require(set(plan['compose']['services']) == set(services), 'unexpected canonical reviewer service')
+    digest = plan['enrollment_sha256']
+    scope = plan['scope']
+
+    def docker(*args: str) -> str:
+        return subprocess.check_output(['docker', *args], text=True, timeout=15)
+
+    def ids(service: str) -> list[str]:
+        values = docker('ps', '-a', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                        '--filter', f'label=com.docker.compose.service={service}').splitlines()
+        require(all(re.fullmatch(r'[a-f0-9]{64}', cid) for cid in values), 'unqualified service identity')
+        return values
+
+    def inspect(cid: str) -> dict:
+        rows = json.loads(docker('inspect', '--type', 'container', cid))
+        require(len(rows) == 1 and rows[0]['Id'] == cid, 'container identity changed')
+        return rows[0]
+
+    for service in PENDING_DEV_SERVICES:
+        if not recovering or service not in services:
+            require(not ids(service), 'preserve existing pending service')
+
+    def listener(*, canonical: bool, publication: bool = False) -> tuple:
+        running = docker('ps', '--no-trunc', '-q').splitlines()
+        require(0 < len(running) <= 64 and all(re.fullmatch(r'[a-f0-9]{64}', cid) for cid in running),
+                'unqualified listener inventory')
+        rows = json.loads(docker('inspect', '--type', 'container', *running))
+        require(sorted(r['Id'] for r in rows) == sorted(running), 'listener inventory changed')
+        matches = [r for r in rows if _has_port(r)]
+        require(len(matches) == 1 and ids('workspace') == [matches[0]['Id']], 'exclusive HTTPS listener unavailable')
+        row = matches[0]
+        found = _qualify_workspace(row, project=project, image=canonical_image,
+                                   top=docker('top', row['Id'], '-eo', 'pid,ppid,args'),
+                                   canonical_enrollment=digest if canonical else None,
+                                   publication_enrollment=digest if publication else None)
+        budget = docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _MATERIAL_STAT, found[-1]).split()
+        keyring = docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _KEYRING_STAT).split()
+        require(len(budget) == 5 and re.fullmatch(r'[a-f0-9]{64}', budget[0]) is not None
+                and all(s.isdecimal() for s in budget[1:]) and len(keyring) == 4
+                and all(s.isdecimal() for s in keyring)
+                and max(map(int, budget[-2:] + keyring[-2:])) < found[-2], 'protected web material changed')
+        docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _TLS_PROBE, fingerprint)
+        return (*found, *budget, *keyring)
+
+    needs_restore, original = (canonical_recovery_listener(listener) if recovering and not committed_recovery
+                               else (False, listener(canonical=False, publication=committed_recovery)))
+    immutable = temporary / 'canonical-review-workspace.yml'
+    ordinary = temporary / 'canonical-normal-workspace.yml'
+    projected = temporary / 'canonical-review-services.json'
+    publish = temporary / 'canonical-publish-socket.json'
+    immutable.write_text(plan['workspace_fragment'], encoding='utf-8')
+    ordinary.write_text(render_publisher_workspace_base(
+        normal, checkout=host_root, target=project, image=canonical_image, https_runtime=True, budget_overlap=True,
+    ), encoding='utf-8')
+    projected.write_text(json.dumps(plan['compose']), encoding='utf-8')
+    publication = render_local_activation(verified, expected_target=project, expected_image=image, db_version=version)
+    publish.write_text(json.dumps({'services': {'workspace': publication['compose']['services']['workspace']}}),
+                       encoding='utf-8')
+    review_argv = [*command, '-f', str(immutable), '-f', str(projected), '--profile', 'local-inventory-pending-review']
+    normal_argv = [*command, '-f', str(ordinary)]
+    require(subprocess.call([*review_argv, 'config', '--quiet']) == 0
+            and subprocess.call([*normal_argv, '-f', str(publish), 'config', '--quiet']) == 0,
+            'canonical Compose projection refused')
+    children: dict[str, str] = {}
+    observed: tuple | None = None
+    expires: datetime | None = None
+    monotonic_deadline: float | None = None
+    canonical_mounts = json.loads(plan['workspace_fragment'].split('volumes: !override ', 1)[1])
+    attempted = False
+    receipt = {
+        'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': project,
+        'installed_source': installed, 'installed_image': image, 'tooling_source': revision,
+        'tool_image': canonical_image, 'enrollment_sha256': digest, 'scope': scope,
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+    if recovering:
+        def qualify_expired_children() -> dict:
+            found = {}
+            existing = {service: ids(service) for service in services}
+            if not any(existing.values()):
+                require(not committed_recovery and not needs_restore and listener(canonical=False) == original,
+                        'prestart orphan requires unchanged normal workspace')
+                return found
+            for index, service in enumerate(services):
+                values = existing[service]
+                require(len(values) == 1, 'ambiguous canonical failed sidecar')
+                row = inspect(values[0])
+                status = row['State']
+                require(qualified_pending_service_projection(
+                    row, project=project, image=canonical_image, expected=plan['compose']['services'][service],
+                ) and row['Config']['Labels']['com.docker.compose.project'] == project
+                    and row['Config']['Labels']['com.docker.compose.service'] == service
+                    and row['RestartCount'] == 0 and status['Status'] == 'exited'
+                    and status['ExitCode'] in (((0, 255), (0,), (0,))[index] if committed_recovery
+                                               else ((0,), (2,), (2,))[index])
+                    and status['StartedAt'] < status['FinishedAt']
+                    and all(status[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')),
+                    'canonical failed sidecar identity or exit changed')
+                found[service] = {'id': row['Id'], 'image': row['Image'], 'exit': status['ExitCode'],
+                                  'started': status['StartedAt'], 'finished': status['FinishedAt']}
+            return found
+
+        socket_evidence: tuple[int, int] | None = None
+        socket_observed = False
+
+        def expired_history(grant_summary: dict | None = None) -> int:
+            nonlocal socket_evidence, socket_observed
+            # Reuse the existing installer custody in a read-only DB session,
+            # with the protected target mounted read-only and no daemon socket.
+            probe = '''import json, sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+import psycopg2
+from scripts.devcontainer.inventory_publisher_activation import read_protected
+from scripts.devcontainer.inventory_editor_material import _read_generation_material, verify_failed_request_history
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+state=Path('/state'); root=state/'inventory-publisher'/sys.argv[1]
+old=root/'editor-pending-review'
+scope=PublisherScope(**json.loads(sys.argv[2]))
+config=json.loads(_read_generation_material(old/'config/pending.json',uid=0,gid=0,mode=0o444))
+pending=PendingReviewerRequest(LocalInventoryStoreIntent(scope.connection,scope.provider_id,scope.cluster,
+    'kaori-automation',config['pod_cidr'],config['service_cidr']),config['maker_id'],config['checker_id'],
+    config['request_event_id'],config['request_fingerprint'])
+summary=json.loads(sys.argv[3])
+assert not any(list(path.iterdir()) for path in (old/'decision-channel',old/'grant-channel',
+    old/'canonical-authority/decision-channel'))
+socket_identity=None
+authority=old/'publish-authority'
+names={path.name for path in authority.iterdir()}
+pin_name='editor-publish-reviewer.pub'
+if summary is None:
+    assert not list((root/'socket').iterdir()) and names=={pin_name}
+else:
+    from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket, verify_expired_committed_review
+    socket_identity=observe_expired_publisher_socket(root/'socket',uid=scope.writer_uid)
+    grant_name='editor-publish-'+summary['operation']+'.json'
+    assert names=={pin_name,grant_name}
+    pin=_read_generation_material(authority/pin_name,uid=0,gid=0,mode=0o444)
+    grant=_read_generation_material(authority/grant_name,uid=0,gid=0,mode=0o444,limit=4096)
+    payload=json.loads(grant)['payload']
+    assert payload['operation']==summary['operation'] and payload['fingerprint']==summary['fingerprint']
+    assert payload['review_event']==summary['review_event']
+    assert int(datetime.fromisoformat(payload['expires_at']).timestamp())==summary['expires']
+raw,_=read_protected(state/'postgres-credentials','postgres-bootstrap.env',0o600)
+fields=dict(line.split('=',1) for line in raw.decode('ascii').splitlines())
+assert set(fields)=={'POSTGRES_PASSWORD','KAORI_RUNTIME_PASSWORD'}
+with closing(psycopg2.connect(host='db',port=5432,dbname='kaori',user='postgres',
+    password=fields['POSTGRES_PASSWORD'],sslmode='verify-full',sslrootcert=str(state/'ca/ca.crt'),
+    connect_timeout=5)) as owner:
+    owner.set_session(readonly=True)
+    with owner, owner.cursor() as cursor:
+        if summary is None:
+            verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
+        else:
+            assert verify_expired_committed_review(cursor,scope=scope,previous=pending,grant=grant,pin=pin,
+                now=datetime.now(UTC))==summary['review_event']
+print(json.dumps({'request_event':pending.request_event_id,'socket':socket_identity}))'''
+            value = docker('run', '--rm', '--pull', 'never', '--network', f'{project}_default', '--read-only',
+                           '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
+                           '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
+                           '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
+                           '--entrypoint', 'python', recovery_image, '-B', '-c', probe, digest, json.dumps(scope),
+                           json.dumps(grant_summary)).strip()
+            result = json.loads(value)
+            identity = result['socket']
+            require(type(result['request_event']) is int and (identity is None or
+                    (type(identity) is list and len(identity) == 2 and all(type(i) is int and i >= 0 for i in identity))),
+                    'expired request history could not be verified')
+            observed_socket = (identity[0], identity[1]) if identity is not None else None
+            require(not socket_observed or socket_evidence == observed_socket, 'publisher socket identity changed')
+            socket_evidence = observed_socket
+            socket_observed = True
+            return result['request_event']
+
+        def restore_expired() -> bool:
+            values = ids('workspace')
+            if committed_recovery:
+                normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+                normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
+                require(listener(canonical=False, publication=True) == original and len(values) == 1
+                        and qualified_canonical_workspace_restore(
+                            inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
+                            volume_names=normalized['volumes'], review=False,
+                        ), 'unknown publisher workspace; preserve committed attempt')
+                if subprocess.call([*normal_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
+                    return False
+                for _ in range(20):
+                    try:
+                        listener(canonical=False)
+                        restored = ids('workspace')
+                        return len(restored) == 1 and qualified_canonical_workspace_restore(
+                            inspect(restored[0]), project=project, image=canonical_image,
+                            mounts=json.loads(ordinary.read_text().split('volumes: !override ', 1)[1]),
+                            volume_names=normalized['volumes'], review=False)
+                    except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                        time.sleep(1)
+                return False
+            if not needs_restore:
+                normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+                return (listener(canonical=False) == original and len(values) == 1
+                        and qualified_canonical_workspace_restore(
+                            inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
+                            volume_names=normalized['volumes'], review=False,
+                        ))
+            require(listener(canonical=True) == original and len(values) == 1
+                    and qualified_canonical_workspace_restore(
+                        inspect(values[0]), project=project, image=canonical_image, mounts=canonical_mounts,
+                        volume_names=normalized['volumes'],
+                    ), 'unknown canonical workspace; preserve attempt')
+            if subprocess.call([*normal_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
+                return False
+            for _ in range(20):
+                try:
+                    listener(canonical=False)
+                    return True
+                except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                    time.sleep(1)
+            return False
+
+        def remove_expired(evidence: dict) -> bool:
+            require(qualify_expired_children() == evidence, 'canonical attempt changed')
+            listener(canonical=False)
+            for service in reversed(services):
+                if service in evidence:
+                    docker('rm', evidence[service]['id'])
+            if any(ids(service) for service in services):
+                return False
+            if committed_recovery and socket_evidence is not None:
+                # Only the exact previously observed Unix socket is disposable.
+                # No authority/grant/attempt file is mounted writable.
+                cleanup = """import json,sys
+from pathlib import Path
+from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket
+from scripts.inventory_native_publish import remove_bound_socket
+root=Path('/socket')
+identity=tuple(json.loads(sys.argv[1]))
+uid=int(sys.argv[2])
+assert observe_expired_publisher_socket(root,uid=uid)==identity
+remove_bound_socket(root/'publisher.sock',identity)
+assert observe_expired_publisher_socket(root,uid=uid) is None
+"""
+                docker('run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+                       '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
+                       '--security-opt', 'no-new-privileges:true',
+                       '--mount', f'type=volume,source={VOLUME},target=/socket,volume-nocopy,'
+                                  f'volume-subpath={project}/inventory-publisher/{digest}/socket',
+                       '--entrypoint', 'python', recovery_image, '-B', '-c', cleanup,
+                       json.dumps(socket_evidence), str(scope['writer_uid']))
+            return True
+
+        return recover_expired_canonical_review(
+            state=state, receipt=receipt, qualify=qualify_expired_children,
+            history=None if committed_recovery else expired_history,
+            committed_history=expired_history if committed_recovery else None,
+            restore=restore_expired, remove=remove_expired,
+            qualify_first_pre_sidecar=lambda: not needs_restore and not qualify_expired_children()
+            and restore_expired(),
+        )
+
+    def stage() -> bool:
+        root = f'/state/{project}/inventory-publisher/{digest}'
+        payload = """
+import json,sys
+from pathlib import Path
+from scripts.devcontainer.inventory_editor_material import stage_canonical_review_session, _read_generation_material
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+root=Path(sys.argv[1]); scope=PublisherScope(**json.loads(sys.argv[3]))
+config=json.loads(_read_generation_material(root/'editor-pending-review/config/pending.json',uid=0,gid=0,mode=0o444))
+pending=PendingReviewerRequest(LocalInventoryStoreIntent(scope.connection,scope.provider_id,scope.cluster,
+    'kaori-automation',config['pod_cidr'],config['service_cidr']),config['maker_id'],config['checker_id'],
+    config['request_event_id'],config['request_fingerprint'])
+stage_canonical_review_session(root,project=sys.argv[2],scope=scope,pending=pending,database_version=int(sys.argv[4]))
+"""
+        require(listener(canonical=False) == original, 'original immutable workspace changed')
+        return subprocess.call([
+            'docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+            '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'CHOWN',
+            '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
+            '--mount', f'type=volume,source={VOLUME},target={root},volume-nocopy,'
+                       f'volume-subpath={project}/inventory-publisher/{digest}',
+            '--entrypoint', 'python', canonical_image, '-B', '-c', payload, root, project,
+            json.dumps(scope), str(version),
+        ]) == 0
+
+    def switch() -> bool:
+        nonlocal observed, attempted
+        require(listener(canonical=False) == original, 'original immutable workspace changed')
+        attempted = True
+        if subprocess.call([*review_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
+            return False
+        for _ in range(20):
+            try:
+                observed = listener(canonical=True)
+                require(observed[-9:] == original[-9:], 'canonical budget or keyring identity changed')
+                return True
+            except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                time.sleep(1)
+        return False
+
+    def guard() -> bool:
+        return observed is not None and listener(canonical=True) == observed
+
+    def start() -> bool:
+        nonlocal expires, monotonic_deadline
+        require(guard(), 'canonical listener drift')
+        for service in services:
+            result = subprocess.call([*review_argv, 'create', '--no-build', '--pull', 'never', '--no-recreate', service])
+            values = ids(service)
+            if values:
+                require(len(values) == 1, 'ambiguous canonical sidecar')
+                row = inspect(values[0])
+                require(row['State']['Running'] is False and qualified_pending_service_projection(
+                    row, project=project, image=canonical_image, expected=plan['compose']['services'][service],
+                ), 'canonical sidecar projection differs')
+                children[service] = values[0]
+            require(result == 0 and service in children, 'canonical isolated service creation refused')
+        for service in services:
+            require(guard() and subprocess.call([*review_argv, 'up', '-d', '--no-deps', '--no-build',
+                                                 '--pull', 'never', '--no-recreate', service]) == 0,
+                    'canonical sidecar startup refused')
+            require(_native_pending_service_ready(project, canonical_image, service, plan), 'canonical sidecar not ready')
+            if service == services[1]:
+                # Read the committed deadline using only the qualified receiver
+                # identity before the reviewer starts accepting decisions.
+                probe = """from datetime import UTC, datetime
+from scripts.devcontainer.inventory_editor_launch import create_receiver_app, read_pending_decision
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import observe_pending_review_expiry
+print(observe_pending_review_expiry(create_receiver_app(), read_pending_decision(), now=datetime.now(UTC)).isoformat())"""
+                expires = datetime.fromisoformat(docker('exec', children[service], 'python', '-B', '-c', probe).strip())
+                require(expires.utcoffset() == UTC.utcoffset(None), 'exact canonical request deadline unavailable')
+                remaining = (expires - datetime.now(UTC)).total_seconds()
+                require(0 < remaining <= 15 * 60, 'exact canonical request deadline unavailable')
+                monotonic_deadline = time.monotonic() + remaining
+        return True
+
+    def await_decision() -> dict:
+        require(expires is not None and monotonic_deadline is not None, 'canonical request deadline unavailable')
+        assert expires is not None and monotonic_deadline is not None
+        require(time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires,
+                'canonical checker window expired; preserve attempt')
+        print(f'CANONICAL_CHECKER_READY: open https://localhost:5443 in KAORI; expires {expires.isoformat()}; '
+              'no publication authorized.', flush=True)
+        while time.monotonic() < monotonic_deadline and datetime.now(UTC) < expires:
+            require(guard(), 'canonical listener drift')
+            states = [inspect(children[service])['State'] for service in services[1:]]
+            require(all(row['Running'] or row['ExitCode'] == 0 for row in states), 'review decision or delivery unconfirmed')
+            if all(not row['Running'] for row in states):
+                return verify_pending_writer_grant(children[services[0]], scope)
+            time.sleep(1)
+        raise TransportRefusal('canonical checker window expired; preserve attempt')
+
+    def shutdown(keep_writer: bool) -> bool:
+        for service in reversed(services):
+            if service == services[0] and keep_writer:
+                continue
+            values = ids(service)
+            if not values:
+                continue
+            require(len(values) == 1 and children.get(service) == values[0], 'unknown canonical sidecar; preserve attempt')
+            row = inspect(values[0])
+            require(qualified_pending_service_projection(
+                row, project=project, image=canonical_image, expected=plan['compose']['services'][service],
+            ), 'canonical sidecar identity changed')
+            if row['State']['Running']:
+                docker('stop', '--time', '3', values[0])
+            require(inspect(values[0])['State']['Running'] is False, 'canonical checker shutdown unconfirmed')
+        return True
+
+    def restore(grant: dict | None) -> bool:
+        if not attempted:
+            return listener(canonical=False) == original
+        try:
+            if listener(canonical=False) == original:
+                return grant is None
+        except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+            pass
+        values = ids('workspace')
+        require(len(values) == 1 and qualified_canonical_workspace_restore(
+            inspect(values[0]), project=project, image=canonical_image, mounts=canonical_mounts,
+            volume_names=normalized['volumes'],
+        ), 'unknown canonical workspace; preserve attempt')
+        require(not any(_has_port(row) and row['Id'] != values[0] for row in
+                        json.loads(docker('inspect', '--type', 'container', *docker('ps', '-q', '--no-trunc').splitlines()))),
+                'foreign HTTPS listener; preserve attempt')
+        argv = normal_argv
+        if grant is not None:
+            require(verify_pending_writer_grant(children[services[0]], scope) == grant, 'writer grant changed')
+            argv = [*argv, '-f', str(publish)]
+        return subprocess.call([*argv, *PUBLISHER_WORKSPACE_OPERATION]) == 0
+
+    def verify_restored(grant: dict | None) -> bool:
+        if grant is not None:
+            if not _activation_service_ready(project, 'workspace', canonical_image, scope, fingerprint):
+                return False
+            values = ids('workspace')
+            if len(values) != 1:
+                return False
+            row = inspect(values[0])
+            normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+            normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
+            return (
+                qualified_canonical_workspace_restore(
+                    row, project=project, image=canonical_image, mounts=normal_mounts,
+                    volume_names=normalized['volumes'], review=False,
+                )
+                and verify_pending_writer_grant(children[services[0]], scope) == grant
+            )
+        for _ in range(20):
+            try:
+                listener(canonical=False)
+                return True
+            except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                time.sleep(1)
+        return False
+
+    run_canonical_inventory_review_transaction(
+        pending=state / 'local-pending-publication-activation.pending',
+        verified=state / 'local-pending-publication-activation.verified',
+        receipt=receipt,
+        stage=stage, switch=switch, guard=guard, start=start, await_decision=await_decision, shutdown=shutdown,
+        restore=restore, verify_restored=verify_restored,
+    )
+    print('CANONICAL_CHECKER_WINDOW_CLOSED; normal KAORI restored, verify committed review before Publish.')
     return 0
 
 
@@ -2131,6 +3027,98 @@ if sys.argv[2]:
     return False
 
 
+def collect_existing_publisher_review_material(workspace: str) -> dict[str, bytes]:
+    """Transfer only the existing local HTTPS pair and nonsecret inventory scope."""
+    require(re.fullmatch(r'[a-f0-9]{64}', workspace) is not None, 'exact workspace required')
+    probe = """
+import base64, json, os, stat
+from pathlib import Path
+paths = {
+    "localhost.crt": Path("/home/vscode/.config/kaori/dev-tls/localhost.crt"),
+    "localhost.key": Path("/home/vscode/.config/kaori/dev-tls/localhost.key"),
+    "inventory.env": Path("/workspace/kaori/.vscode/automation-inventory-review.local.env"),
+}
+result = {}
+for name, path in paths.items():
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        limit = 1024 if name == "inventory.env" else 16384
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == 1000 and info.st_nlink == 1
+        assert stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit
+        content = stream.read(limit + 1)
+        assert len(content) == info.st_size
+        result[name] = base64.b64encode(content).decode("ascii")
+print(json.dumps(result))
+"""
+    result = subprocess.run(
+        ['docker', 'exec', '-u', '1000:1000', workspace, 'python', '-B', '-c', probe],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=15,
+    )
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 48000, 'existing HTTPS and scope unavailable')
+    try:
+        data = json.loads(result.stdout)
+        require(set(data) == {'localhost.crt', 'localhost.key', 'inventory.env'}, 'unexpected review material')
+        return {name: base64.b64decode(value, validate=True) for name, value in data.items()}
+    except (ValueError, TypeError) as exc:
+        raise TransportRefusal('existing review material refused') from exc
+
+
+def verify_protected_publisher_review_material(
+    project: str, image: str, relative: str, fingerprint: str, provider: int,
+) -> None:
+    """Use exactly the same read-only volume and candidate launcher as the switched web service."""
+    probe = """
+import hashlib, runpy, ssl, sys
+from pathlib import Path
+loader = runpy.run_path(".vscode/automation-review.py")
+cert, _, scope = loader["load_immutable_review_bundle"](Path("/run/kaori/local-review"))
+assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest() == sys.argv[1]
+if sys.argv[2] != "0":
+    assert scope["KAORI_LOCAL_INVENTORY_PROVIDER_ID"] == sys.argv[2]
+    assert scope["KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID"] == sys.argv[2]
+"""
+    call = subprocess.run(
+        ['docker', 'run', '--rm', '--network', 'none', '--pull', 'never', '--read-only', '--user', '1000:1000',
+         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+         '--mount', f'type=volume,source={VOLUME},target=/run/kaori/local-review,readonly,volume-nocopy,'
+                    f'volume-subpath={private_subpath(project, relative)}',
+         '--entrypoint', 'python', image, '-B', '-c', probe, fingerprint, str(provider)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=30,
+    )
+    require(call.returncode == 0, 'protected HTTPS and enrolled OpenBao scope could not be verified')
+
+
+def prepare_publisher_review_material(
+    project: str, image: str, workspace: str, fingerprint: str, provider: int, *, allow_stage: bool = True,
+) -> None:
+    """Stage existing material once under installer locks; never replace any prior bundle."""
+    require(PROJECT.fullmatch(project) is not None and re.fullmatch(r'[a-f0-9]{64}', fingerprint) is not None,
+            'exact target and TLS fingerprint required')
+    state = PARENT / project
+    info = state.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            'protected target state required')
+    dest = state / 'publisher-web-review'
+    if os.path.lexists(dest):
+        verify_protected_publisher_review_material(project, image, dest.name, fingerprint, provider)
+        return
+    require(allow_stage and provider > 0, 'existing enrolled publisher web review bundle required')
+    material = collect_existing_publisher_review_material(workspace)
+    with tempfile.TemporaryDirectory(prefix='publisher-web-review-stage-', dir=state) as staging:
+        temporary = Path(staging)
+        for name, content in material.items():
+            limit = 1024 if name == 'inventory.env' else 16384
+            require(name in {'localhost.crt', 'localhost.key', 'inventory.env'} and 0 < len(content) <= limit,
+                    'invalid review material')
+            fd = os.open(temporary / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(content)
+        verify_protected_publisher_review_material(project, image, temporary.name, fingerprint, provider)
+        require(not os.path.lexists(dest), 'existing review bundle changed')
+        temporary.rename(dest)
+    verify_protected_publisher_review_material(project, image, dest.name, fingerprint, provider)
+
+
 def qualified_activation_metadata(project: str, image: str, installed: str, cluster: str, *,
                                   observer_image: str | None = None) -> dict:
     """Read the original enrollment using qualified source-bearing tooling when needed."""
@@ -2474,6 +3462,27 @@ def compose(args: list[str], project: str, source: str) -> int:
                         'KAORI_PORTABLE_PUBLISHER_PLAN', 'KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE',
                     )), 'invalid pending publisher activation transport')
             parts = pending.split()
+            if ((len(parts) == 7 and parts[0] == 'canonical')
+                    or (len(parts) == 9 and parts[0] == 'canonical-recovery')):
+                _, image, installed, cluster, canonical_image, revision, fingerprint, *recovery = parts
+                recovery_tool = None
+                if recovery:
+                    require(re.fullmatch(r'sha256:[a-f0-9]{64}', recovery[0]) is not None
+                            and re.fullmatch(r'[a-f0-9]{40}', recovery[1]) is not None,
+                            'invalid canonical recovery tooling bindings')
+                    recovery_tool = (recovery[0], recovery[1])
+                require(NATIVE_CLUSTER.fullmatch(cluster) is not None
+                        and all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) is not None
+                                for value in (image, canonical_image))
+                        and all(re.fullmatch(r'[a-f0-9]{40}', value) is not None for value in (installed, revision))
+                        and re.fullmatch(r'[a-f0-9]{64}', fingerprint) is not None,
+                        'invalid canonical publisher bindings')
+                return combine_canonical_pending_activation(
+                    command, project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'],
+                    image=image, installed=installed, cluster=cluster, canonical_image=canonical_image,
+                    revision=revision, fingerprint=fingerprint, issuer_authority=issuer_authority, temporary=tmp,
+                    recovery_tool=recovery_tool,
+                )
             if len(parts) == 6 and parts[0] == 'exclusive':
                 _, image, installed, cluster, tool_image, tooling_source = parts
                 require(NATIVE_CLUSTER.fullmatch(cluster) is not None
@@ -2578,6 +3587,66 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-web-review-material':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 9 and args[8] in ('prepare', 'verify')
+                and NATIVE_CLUSTER.fullmatch(args[5]) is not None, 'exact review material target required')
+        candidate, original, installed, revision, cluster, workspace, fingerprint, mode = args[1:]
+        require_publisher_workspace_image(candidate, revision)
+        provider = 0
+        if original != '-':
+            require_publisher_workspace_image(original, installed)
+            metadata = qualified_activation_metadata(project, original, installed, cluster, observer_image=candidate)
+            require(metadata['verified']['publication_authorized'] is False
+                    and metadata['verified']['execution_authorized'] is False, 'unexpected enrollment authority')
+            provider = metadata['verified']['scope']['provider_id']
+        prepare_publisher_review_material(project, candidate, workspace, fingerprint, provider,
+                                          allow_stage=mode == 'prepare')
+        print('PROTECTED_PUBLISHER_WEB_REVIEW=PASS')
+        return 0
+    if args[0] == 'publisher-web-budget-prepare':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 7 and NATIVE_CLUSTER.fullmatch(args[5]) is not None,
+                'exact signed enrolled budget target required')
+        candidate, original, installed, revision, cluster, fingerprint = args[1:]
+        require_publisher_workspace_image(candidate, revision)
+        require_publisher_workspace_image(original, installed)
+        require(qualified_canonical_switch_receipt(PARENT / project, installed=installed, revision=revision,
+                                                    cluster=cluster, image=candidate, fingerprint=fingerprint),
+                'exact signed workspace receipt required')
+        metadata = qualified_activation_metadata(project, original, installed, cluster, observer_image=candidate)
+        require(metadata['verified']['publication_authorized'] is False
+                and metadata['verified']['execution_authorized'] is False, 'unexpected enrollment authority')
+        prepare_existing_web_budget_overlap(project)
+        print('EXISTING_WEB_BUDGET_PROJECTION=PASS')
+        return 0
+    if args[0] == 'publisher-canonical-enrollment-check':
+        import fcntl
+
+        for fd, directory in ((8, PARENT), (9, PARENT / project)):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(directory / 'lifecycle.lock'),
+                    'exact inherited publisher lifecycle locks required')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(len(args) == 6 and NATIVE_CLUSTER.fullmatch(args[5]) is not None,
+                'exact completed enrollment and signed candidate required')
+        candidate, image, installed, revision, cluster = args[1:]
+        require_publisher_workspace_image(candidate, revision)
+        require_publisher_workspace_image(image, installed)
+        metadata = qualified_activation_metadata(project, image, installed, cluster, observer_image=candidate)
+        require(metadata['verified']['publication_authorized'] is False
+                and metadata['verified']['execution_authorized'] is False, 'unexpected enrollment authority')
+        print('EXISTING_CANONICAL_ENROLLMENT_VERIFIED=PASS')
+        return 0
     if args[0] == 'publisher-failed-launch-reconcile':
         import fcntl
 

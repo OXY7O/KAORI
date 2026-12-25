@@ -37,6 +37,8 @@ from scripts.devcontainer.inventory_editor_grant_ipc import (
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
     PendingReviewerRequest,
     create_bound_reviewer_confirmation_app,
+    observe_pending_review_expiry,
+    pending_review_cutoff,
 )
 from scripts.devcontainer.inventory_editor_reviewer_credential import _protected_bytes
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
@@ -113,10 +115,11 @@ def receiver_for_pending_review(
         reviewer_uid in (scope.web_uid, scope.writer_uid)
     ):
         raise ValueError('Pending grant receiver identity refused.')
-    deadline = ticks() + 300
+    cutoff = pending_review_cutoff(observe_pending_review_expiry(database_app, pending, now=clock()),
+                                   clock=clock, ticks=ticks)
 
     def stopping() -> bool:
-        return stop_requested() or ticks() >= deadline
+        return stop_requested() or cutoff()
 
     def current() -> tuple[PublicationIntent, int]:
         with database_app.app_context():

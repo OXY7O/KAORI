@@ -175,16 +175,40 @@ def submit(dispatch: PublicationDispatch) -> str | None:
         return fingerprint
 
 
+def publication_ready(dispatch: PublicationDispatch) -> bool:
+    """Check the live writer, not merely the existence of its Unix socket."""
+    try:
+        if publisher_scope() != dispatch.scope or not socket_ready(dispatch.scope):
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(2)
+            channel.connect(str(SOCKET_PATH))
+            if peer_uid(channel) != dispatch.scope.writer_uid or publisher_scope() != dispatch.scope:
+                return False
+            send_frame(channel, dispatch.request() | {'action': 'status'})
+            response = read_frame(channel)
+            return (type(response.get('review_event')) is int and response.get('ready') is True
+                    and response == {'action': 'status', 'review_event': dispatch.review_event, 'ready': True})
+    except (OSError, ValueError):
+        return False
+
+
 def serve_one(
     channel: socket.socket,
     scope: PublisherScope,
     *,
     publish: Callable[[PublicationDispatch], CommittedInventoryReceipt],
+    status: Callable[[PublicationDispatch], bool] | None = None,
 ) -> None:
     """Authenticate the peer and accept only canonical review references."""
     if os.geteuid() != scope.writer_uid or peer_uid(channel) != scope.web_uid or publisher_scope() != scope:
         raise ValueError('Inventory requester peer unqualified')
     frame = read_frame(channel)
+    is_status = frame.get('action') == 'status'
+    if is_status:
+        if status is None:
+            raise ValueError('Inventory readiness unavailable')
+        frame = {key: value for key, value in frame.items() if key != 'action'}
     if (
         set(frame) != {'actor', 'connection', 'review_event'}
         or any(not _positive(value) for value in frame.values())
@@ -193,6 +217,10 @@ def serve_one(
     ):
         raise ValueError('Inventory publication request unqualified')
     dispatch = PublicationDispatch(scope, int(str(frame['actor'])), int(str(frame['review_event'])))
+    if is_status:
+        assert status is not None
+        send_frame(channel, {'action': 'status', 'review_event': dispatch.review_event, 'ready': status(dispatch) is True})
+        return
     result = publish(dispatch)
     if (
         _FINGERPRINT.fullmatch(result.fingerprint) is None

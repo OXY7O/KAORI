@@ -15,9 +15,9 @@ import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -263,7 +263,9 @@ def serve_editor_ingress(context: str, project: str, workspace: str, directory: 
 
 
 @contextmanager
-def exclusive_ingress_lease(directory: Path) -> Iterator[None]:
+def exclusive_ingress_lease(
+    directory: Path, *, workspace_switch_committed: Callable[[], bool] | None = None,
+) -> Iterator[None]:
     original = _read_ready(directory)
     if original is None or not _busy(directory / 'instance.lock'):
         raise ValueError('Canonical Development ingress owner is not ready; reopen the DevContainer.')
@@ -289,14 +291,76 @@ def exclusive_ingress_lease(directory: Path) -> Iterator[None]:
         # original normal relay to regain 5443; never start a replacement editor.
         if owns_review:
             deadline = monotonic() + 15
+            retired = workspace_switch_committed is not None and workspace_switch_committed()
             while monotonic() < deadline:
-                if _read_ready(directory) == original:
-                    break
-                if not _busy(directory / 'instance.lock'):
+                ready = _read_ready(directory)
+                running = _busy(directory / 'instance.lock')
+                if retired:
+                    if ready is None and not running:
+                        break
+                elif ready == original or not running:
                     break
                 sleep(0.2)
-            if _read_ready(directory) != original or not _busy(directory / 'instance.lock'):
+            if retired:
+                if _read_ready(directory) is not None or _busy(directory / 'instance.lock'):
+                    raise ValueError('Committed workspace switch did not retire the original ingress owner.')
+            elif _read_ready(directory) != original or not _busy(directory / 'instance.lock'):
                 raise ValueError('Canonical normal ingress restoration was not verified.')
+
+
+def _direct_publisher_workspace(context: str, project: str) -> tuple[str, str]:
+    """Verify exactly one immutable workspace owns the canonical loopback port."""
+    workspace = _workspace(context, project)
+    ids = _docker(context, 'ps', '--no-trunc', '-q').splitlines()
+    if not 0 < len(ids) <= 64 or not all(re.fullmatch(_ID, value) for value in ids):
+        raise ValueError('Unqualified direct ingress inventory.')
+    rows = json.loads(_docker(context, 'inspect', '--type', 'container', *ids))
+    if sorted(row['Id'] for row in rows) != sorted(ids):
+        raise ValueError('Direct ingress inventory changed.')
+    owners = [row for row in rows if any(
+        item.get('HostPort') == '5443' for entries in (row['HostConfig'].get('PortBindings') or {}).values()
+        for item in entries or []
+    )]
+    if len(owners) != 1:
+        raise ValueError('Exact canonical direct ingress owner unavailable.')
+    owner = owners[0]
+    if (owner['Id'] != workspace or owner['State']['Running'] is not True or owner['State']['Paused'] is not False
+            or owner['HostConfig']['ReadonlyRootfs'] is not True or owner['HostConfig']['Privileged'] is not False
+            or owner['HostConfig']['PortBindings'] != {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '5443'}]}
+            or owner['Config']['User'] != '1000:1000' or not re.fullmatch(r'sha256:[a-f0-9]{64}', owner['Image'])):
+        raise ValueError('Canonical immutable workspace ingress differs.')
+    return workspace, owner['Image']
+
+
+@contextmanager
+def publisher_switch_ingress_lease(directory: Path, *, context: str, project: str, candidate: str,
+                                   workspace_switch_committed: Callable[[], bool]) -> Iterator[None]:
+    """Retire the normal relay once; a signed successor retains the same direct port."""
+    if not re.fullmatch(r'sha256:[a-f0-9]{64}', candidate):
+        raise ValueError('Exact publisher successor image required.')
+    if _read_ready(directory) is not None or _busy(directory / 'instance.lock'):
+        with exclusive_ingress_lease(directory, workspace_switch_committed=workspace_switch_committed):
+            yield
+        return
+    with ExitStack() as locks:
+        for name in ('review.lock', 'normal.lock', 'instance.lock'):
+            if not locks.enter_context(_lock(directory / name)):
+                raise ValueError('Canonical publisher ingress lock is busy.')
+        if os.path.lexists(directory / 'ready.json'):
+            raise ValueError('Original relay has not retired.')
+        predecessor = _direct_publisher_workspace(context, project)
+        if predecessor[1] == candidate:
+            raise ValueError('Publisher successor is already active.')
+        try:
+            # The private installer still validates the signed transition receipt,
+            # exact candidate, preserved predecessor and native lifecycle locks.
+            yield
+        finally:
+            observed = _direct_publisher_workspace(context, project)
+            if os.path.lexists(directory / 'ready.json') or (
+                workspace_switch_committed() and (observed[0] == predecessor[0] or observed[1] != candidate)
+            ) or (not workspace_switch_committed() and observed != predecessor):
+                raise ValueError('Signed publisher successor ingress outcome is unconfirmed.')
 
 
 def ensure_editor_ingress(*, context: str, project: str, root: Path) -> None:

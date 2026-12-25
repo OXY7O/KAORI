@@ -62,6 +62,8 @@ REVIEWER_GID = 1202
 AUTHENTICATION_UID = 1203
 AUTHENTICATION_STARTUP = Path('/run/kaori/inventory-authentication/startup')
 AUTHENTICATION_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/postgresql-runtime.json'
+CANONICAL_AUTHENTICATION_SESSION = '/run/kaori/inventory-authentication/canonical-session.json'
+CANONICAL_PROOF_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/canonical-proof-db.json'
 DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
 PENDING_SIGNER_CUSTODY = Path('/run/kaori/editor-pending-signer')
 PENDING_GRANT_SOCKET = Path('/run/kaori/editor-pending-grant/grant.sock')
@@ -314,6 +316,103 @@ def read_pending_decision() -> PendingReviewerRequest:
     )
 
 
+def create_canonical_inventory_review_app() -> Flask:
+    """Launch canonical KAORI in the installer-qualified immutable workspace.
+
+    Only the existing request-bound session material and decision socket are
+    delivered here. Canonical startup loads its own keyring; the Reviewer and
+    publisher never receive it. Deployment must independently qualify the
+    immutable source, exclusive listener and socket peer before serving.
+    """
+    from app import create_app
+    from app.access.authentication.protected_review_session import ProtectedInventoryReviewSession
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        CanonicalInventoryReviewAuthority,
+    )
+
+    scope = publisher_scope()
+    if (
+        scope is None or scope.web_uid != 1000 or scope.writer_uid == scope.web_uid
+        or (os.geteuid(), os.getegid()) != (scope.web_uid, scope.web_uid)
+        or os.getenv('KAORI_LOCAL_REVIEW_IMMUTABLE') != '1'
+        or not os.statvfs('/').f_flag & os.ST_RDONLY
+        or not os.statvfs(CANONICAL_AUTHENTICATION_SESSION).f_flag & os.ST_RDONLY
+    ):
+        raise ValueError('Immutable canonical Authentication runtime is not qualified.')
+    pending = read_pending_decision()
+    material = read_protected_material(
+        CANONICAL_AUTHENTICATION_SESSION, version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+    )
+    if (
+        type(material) is not dict
+        or set(material) != {'schema', 'connection', 'checker_id', 'request_event_id',
+                             'request_fingerprint', 'session_key'}
+        or material['schema'] != 'kaori.inventory.canonical_review_session.v1'
+        or any(type(material[field]) is not int for field in ('connection', 'checker_id', 'request_event_id'))
+        or (material['connection'], material['checker_id'], material['request_event_id'], material['request_fingerprint'])
+        != (pending.intent.connection_id, pending.checker_id, pending.request_event_id, pending.request_fingerprint)
+        or type(material['session_key']) is not str or re.fullmatch(r'[a-f0-9]{64}', material['session_key']) is None
+    ):
+        raise ValueError('Immutable canonical Authentication session binding is not qualified.')
+    if not os.statvfs(CANONICAL_PROOF_DATABASE_MATERIAL).f_flag & os.ST_RDONLY:
+        raise ValueError('Immutable canonical proof database material is required.')
+    proof_db = _create_qualified_authentication_database_app(qualify_pending_authentication_database_material(
+        read_protected_material(CANONICAL_PROOF_DATABASE_MATERIAL,
+                                version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))),
+    ))
+    observe = partial(
+        observe_pending_inventory_snapshot, DECISION_CHANNEL,
+        reviewer_uid=REVIEWER_UID, authentication_uid=scope.web_uid,
+    )
+    application = create_app(
+        _protected_inventory_session=ProtectedInventoryReviewSession(
+            session_key=bytes.fromhex(material['session_key']), connection_id=pending.intent.connection_id,
+            checker_id=pending.checker_id, request_event_id=pending.request_event_id,
+            request_fingerprint=pending.request_fingerprint,
+        ),
+        _protected_inventory_authority=CanonicalInventoryReviewAuthority(
+            intent=pending.intent, checker_id=pending.checker_id, request_event_id=pending.request_event_id,
+            request_fingerprint=pending.request_fingerprint,
+            observe_snapshot=observe,
+            confirm_identity=partial(confirm_canonical_inventory_identity, proof_db, pending, observe),
+            deliver_decision=partial(
+                deliver_inventory_decision, DECISION_CHANNEL,
+                reviewer_uid=REVIEWER_UID, authentication_uid=scope.web_uid,
+            ),
+        ),
+    )
+    # The canonical application is still the sole credential/keyring owner.
+    # Share its loaded keyring and login budget only with the internal,
+    # HTTP-less context for the existing restricted DB role.
+    for name in ('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'SECRET_KEY', 'AUTH_LOGIN_BUDGET_PHASE',
+                 'AUTH_LOGIN_BUDGET_KEY', 'RATELIMIT_STORAGE_URI', 'RATELIMIT_ENABLED',
+                 'RATELIMIT_SWALLOW_ERRORS', 'RATELIMIT_IN_MEMORY_FALLBACK_ENABLED',
+                 'RATELIMIT_IN_MEMORY_FALLBACK', 'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED'):
+        proof_db.config[name] = application.config.get(name)
+    proof_db.extensions['kaori_integration_keyring'] = application.extensions['kaori_integration_keyring']
+    return application
+
+
+def confirm_canonical_inventory_identity(database_app, pending, observe_snapshot, *, expected_observation, **arguments):
+    """Issue only a request-bound proof using the already-restricted Authentication role."""
+    from app.access.authentication.action_proof import ActionProofDenied
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        confirm_inventory_approval_identity,
+    )
+    from app.security.inventory_reviewer_locks import uses_authentication_lock_boundary
+
+    def observe_binding(**identity):
+        binding, expiry, _ = observe_snapshot(**identity)
+        if (binding, expiry) != expected_observation:
+            raise ActionProofDenied('Protected canonical reviewer observation changed.')
+        return binding, expiry
+
+    with database_app.app_context():
+        if not uses_authentication_lock_boundary():
+            raise ActionProofDenied('Protected Authentication database is required.')
+        return confirm_inventory_approval_identity(pending.intent, **arguments, observe_binding=observe_binding)
+
+
 def qualify_pending_authentication_database_material(payload: object) -> URL:
     """Match the dedicated installer envelope and exact bundled verified-TLS target."""
     error = 'Pending Authentication database material is unqualified.'
@@ -358,7 +457,10 @@ def read_pending_authentication_database_url() -> URL:
 
 def create_pending_authentication_database_app() -> Flask:
     """Build only the scoped database context, without exposing an HTTP service."""
-    uri = read_pending_authentication_database_url()
+    return _create_qualified_authentication_database_app(read_pending_authentication_database_url())
+
+
+def _create_qualified_authentication_database_app(uri: URL) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config.update(
         APP_ENV='development', SQLALCHEMY_DATABASE_URI=uri, SQLALCHEMY_TRACK_MODIFICATIONS=False,
@@ -559,10 +661,19 @@ def _run_pending_authentication(*, exclusive: bool = False) -> int:
     return 0
 
 
-def _run_pending_decision(*, with_publisher_handoff: bool = False) -> int:
+def _run_pending_decision(*, with_publisher_handoff: bool = False, canonical_authority: bool = False) -> int:
     pending = read_pending_decision()
     database_app = create_pending_reviewer_database_app()
     handoff = None
+    peer = AUTHENTICATION_UID
+    if canonical_authority:
+        scope = publisher_scope()
+        if scope is None or scope.web_uid != 1000 or scope.web_uid in (scope.writer_uid, REVIEWER_UID):
+            raise ValueError('Canonical reviewer peer is not independently qualified.')
+        # This role is projected only on the installer-owned canonical
+        # decision channel; the existing listener verifies the exact GID
+        # and each incoming kernel peer. The mutable editor has no mount.
+        peer = scope.web_uid
     if with_publisher_handoff:
         scope = publisher_scope()
         if scope is None or not os.statvfs(PENDING_SIGNER_CUSTODY).f_flag & os.ST_RDONLY:
@@ -579,8 +690,8 @@ def _run_pending_decision(*, with_publisher_handoff: bool = False) -> int:
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         return 0 if serve_pending_decision(
-            directory=DECISION_CHANNEL, reviewer_uid=REVIEWER_UID, authentication_uid=AUTHENTICATION_UID,
-            authentication_gid=AUTHENTICATION_UID, database_app=database_app, pending=pending,
+            directory=DECISION_CHANNEL, reviewer_uid=REVIEWER_UID, authentication_uid=peer,
+            authentication_gid=peer, database_app=database_app, pending=pending,
             stop_requested=stopping.is_set, after_commit=handoff,
         ) else 2
     finally:
@@ -596,13 +707,17 @@ def run(role: str) -> int:
         'pending-authentication-exclusive': (AUTHENTICATION_UID, AUTHENTICATION_UID),
         'pending-decision': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision-publication': (REVIEWER_UID, REVIEWER_GID),
+        'pending-decision-canonical-publication': (REVIEWER_UID, REVIEWER_GID),
     }
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
     if role in ('pending-authentication', 'pending-authentication-exclusive'):
         return _run_pending_authentication(exclusive=role == 'pending-authentication-exclusive')
-    if role in ('pending-decision', 'pending-decision-publication'):
-        return _run_pending_decision(with_publisher_handoff=role == 'pending-decision-publication')
+    if role in ('pending-decision', 'pending-decision-publication', 'pending-decision-canonical-publication'):
+        return _run_pending_decision(
+            with_publisher_handoff=role != 'pending-decision',
+            canonical_authority=role == 'pending-decision-canonical-publication',
+        )
     if role == 'pending-grant-receiver':
         scope = publisher_scope()
         if scope is None:

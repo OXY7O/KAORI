@@ -418,8 +418,51 @@ assert (src,cl)==(source.decode("ascii").strip(),cluster.decode("ascii").strip()
 raw,_=read_protected(p/"startup","postgresql-runtime.json",0o600)
 version=json.loads(raw)["version"]
 assert type(version) is int and 0<version<2**31
-print(json.dumps([src,tool,cl,image,version]))
+signed=None
+if (p/"publisher-web-switch.verified").exists() or (p/"publisher-web-switch.verified").is_symlink():
+    from scripts.devcontainer.portable_docker import qualified_canonical_switch_receipt
+    receipt,_=read_protected(p,"publisher-web-switch.verified",0o600,size=512)
+    original,revision,cluster,runtime,fingerprint,authority=receipt.decode("ascii").strip().split(" ")
+    assert (original,cluster)==(src,cl)
+    assert qualified_canonical_switch_receipt(p,installed=src,revision=revision,cluster=cl,image=runtime,fingerprint=fingerprint)
+    signed=[revision,runtime]
+print(json.dumps([src,tool,cl,image,version,signed]))
 """
+
+
+def _signed_pending_host_compatible(recorded: str, current: str) -> bool:
+    if not all(re.fullmatch(r'[a-f0-9]{40}', value) for value in (recorded, current)):
+        return False
+    if recorded == current:
+        return True
+    ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor', recorded, current],
+                              cwd=ROOT, check=False, timeout=10)
+    if ancestor.returncode != 0:
+        return False
+    changed = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', recorded, current],
+                                      cwd=ROOT, text=True, timeout=10).splitlines()
+    return set(changed) <= {
+        'scripts/devcontainer/inventory_publisher_handoff.py',
+        'scripts/devcontainer/lifecycle.sh',
+        'scripts/devcontainer/portable_docker.py',
+        'scripts/devcontainer/inventory_editor_overlap_observation.py',
+        'tests/unit/test_devcontainer_publisher_activation.py',
+        'tests/unit/test_publisher_web_overlap_observation.py',
+        'tests/unit/test_devcontainer_inventory_publisher_handoff.py',
+        'deploy/server/secret-store/INVENTORY_PUBLISHER.md',
+    }
+
+
+def _qualify_signed_pending_runtime(*, signed: list[str], current: str, observed: str, read_only: bool,
+                                    live_revision: str, reconcile: bool) -> str:
+    if len(signed) != 2:
+        raise ValueError('Exact signed workspace receipt required.')
+    recorded, image = signed
+    if (not reconcile or not read_only or observed != image or live_revision != recorded
+            or re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None
+            or not _signed_pending_host_compatible(recorded, current)):
+        raise ValueError('Exact immutable signed runtime required for existing-generation reconciliation.')
+    return image
 
 
 def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) -> int:
@@ -450,8 +493,8 @@ def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) 
     ], text=True, timeout=20)
     if not 0 < len(binding) <= 1024:
         raise ValueError('Protected pending installer binding unavailable.')
-    installed, tooling, cluster, installed_image, version = json.loads(binding)
-    if not _publisher_stage_source_compatible(installed, sha):
+    installed, tooling, cluster, installed_image, version, signed = json.loads(binding)
+    if signed is None and not _publisher_stage_source_compatible(installed, sha):
         raise ValueError('Exact reviewed publisher tooling transition required.')
     workspace = subprocess.check_output([
         *docker, 'ps', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={target}',
@@ -468,8 +511,22 @@ def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) 
     network = subprocess.check_output([
         *docker, 'network', 'inspect', '--format', '{{index .Labels "com.docker.compose.project"}}', target+'_default',
     ], text=True, timeout=10).strip()
-    if observed != installed_image or label != installed or network != target:
+    if label != installed or network != target:
         raise ValueError('Installed image or isolated target network differs.')
+    if signed is None:
+        if observed != installed_image:
+            raise ValueError('Installed image differs.')
+    else:
+        readonly = subprocess.check_output(
+            [*docker, 'inspect', '--format', '{{.HostConfig.ReadonlyRootfs}} {{.State.Running}}', workspace],
+            text=True, timeout=10,
+        ).strip() == 'true true'
+        revision = subprocess.check_output(
+            [*docker, 'image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}', observed],
+            text=True, timeout=10,
+        ).strip()
+        tool_image = _qualify_signed_pending_runtime(signed=signed, current=sha, observed=observed,
+                                                    read_only=readonly, live_revision=revision, reconcile=reconcile)
     def confirm_no_pending_services():
         from scripts.devcontainer.portable_docker import PENDING_DEV_SERVICES
 
@@ -492,7 +549,7 @@ def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) 
                                     key=custody / 'publisher.pem', reconcile=reconcile)
     phrase = f'{"RECONCILE" if reconcile else "STAGE"} {target} {connection}'
     if reconcile:
-        print(f'Preserve expired request evidence and rebind only existing protected identities for {target}, connection {connection}.')
+        print(f'Preserve expired request evidence, rebind only existing protected identities, and reconcile the exact canonical Authentication audit route for {target}, connection {connection}.')
         print('No new signer, roles, enrollment, provider grant, Publish, workspace switch, or Apply.')
     else:
         print(f'Prepare only isolated inventory publisher and pending checker material for {target}, connection {connection}.')
@@ -504,6 +561,18 @@ def stage_pending_material_handoff(connection: int, *, reconcile: bool = False) 
         raise ValueError('Reviewed tooling changed during confirmation.')
     if reconcile:
         confirm_no_pending_services()
+    if signed is not None:
+        current_workspace = subprocess.check_output([
+            *docker, 'ps', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={target}',
+            '--filter', 'label=com.docker.compose.service=workspace',
+        ], text=True, timeout=10).strip()
+        if current_workspace != workspace:
+            raise ValueError('Signed workspace changed during confirmation.')
+        current_identity = subprocess.check_output([
+            *docker, 'inspect', '--format', '{{.Image}} {{.HostConfig.ReadonlyRootfs}} {{.State.Running}}', workspace,
+        ], text=True, timeout=10).strip()
+        if current_identity != f'{tool_image} true true':
+            raise ValueError('Signed workspace changed during confirmation.')
     result = subprocess.run([*docker, *args], input=public, check=False)
     return result.returncode
 

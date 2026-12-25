@@ -259,3 +259,208 @@ def test_canonical_browser_rejects_session_copied_from_legacy_transport(protecte
     assert response.json['authenticated'] is False and 'snapshot' not in response.json
     protected.observe.assert_not_called()
     protected.approve.assert_not_called()
+
+
+def test_canonical_application_reuses_protected_cookie_without_editor_fallback(protected):
+    """Same origin is not the same signing authority; a forged editor cookie must fail."""
+    from app.access.authentication.protected_review_session import configure_protected_inventory_session
+
+    editor = Flask('mutable-editor')
+    editor.secret_key = 'editor-only-cookie-key'
+    old = editor.session_interface.get_signing_serializer(editor)
+    assert old is not None
+    forged = old.dumps({'_user_id': '11:7', '_fresh': True, 'auth_source': 'database'})
+    canonical = Flask('immutable-canonical-application')
+    canonical.secret_key = editor.secret_key
+    canonical.config['SECRET_KEY_FALLBACKS'] = [editor.secret_key]
+    canonical.config['WTF_CSRF_SECRET_KEY'] = editor.secret_key
+    canonical.config['REMEMBER_COOKIE_NAME'] = 'ordinary-editor-remember'
+    configure_protected_inventory_session(
+        canonical, editor_signing_key=editor.secret_key, session_key=b'p' * 32,
+        connection_id=2, checker_id=11, request_event_id=19, request_fingerprint='b' * 64,
+        canonical_browser=True,
+    )
+    assert canonical.config['SESSION_COOKIE_NAME'] == COOKIE
+    assert canonical.config['SECRET_KEY_FALLBACKS'] == []
+    assert canonical.config['WTF_CSRF_SECRET_KEY'] == canonical.secret_key
+    assert canonical.config['REMEMBER_COOKIE_NAME'] != 'ordinary-editor-remember'
+    assert canonical.secret_key != protected.app.secret_key
+    assert canonical.secret_key != editor.secret_key
+
+    @canonical.get('/session')
+    def read_session():
+        return {'admitted': session.get('_user_id') == '11:7'}
+
+    @canonical.get('/fixture-login')
+    def issue_session():
+        session.update(_user_id='11:7', _fresh=True, auth_source='database')
+        return {'admitted': True}
+
+    client = canonical.test_client()
+    client.set_cookie(COOKIE, forged, domain='localhost', secure=True)
+    assert client.get('/session', base_url='https://localhost:5443').json == {'admitted': False}
+    assert client.get('/fixture-login', base_url='https://localhost:5443').json == {'admitted': True}
+    assert client.get('/session', base_url='https://localhost:5443').json == {'admitted': True}
+    bound = client.get_cookie(COOKIE, domain='localhost')
+    assert bound is not None
+    next_request = Flask('next-canonical-review')
+    configure_protected_inventory_session(
+        next_request, editor_signing_key=editor.secret_key, session_key=b'p' * 32,
+        connection_id=2, checker_id=11, request_event_id=20, request_fingerprint='c' * 64,
+        canonical_browser=True,
+    )
+    next_request.add_url_rule('/session', view_func=read_session)
+    other = next_request.test_client()
+    other.set_cookie(COOKIE, bound.value, domain='localhost', secure=True)
+    assert other.get('/session', base_url='https://localhost:5443').json == {'admitted': False}
+
+
+@pytest.mark.parametrize('drift', ['shared-key', 'short-key', 'wrong-connection', 'wrong-checker',
+                                   'invalid-event', 'invalid-fingerprint', 'invalid-origin'])
+def test_protected_session_config_refuses_unqualified_material(drift):
+    from app.access.authentication.protected_review_session import configure_protected_inventory_session
+
+    args = dict(editor_signing_key=b'e' * 32, session_key=b'p' * 32, connection_id=2, checker_id=11,
+                request_event_id=19, request_fingerprint='b' * 64, canonical_browser=True)
+    name, value = {
+        'shared-key': ('session_key', b'e' * 32), 'short-key': ('session_key', b'x' * 31),
+        'wrong-connection': ('connection_id', True), 'wrong-checker': ('checker_id', 0),
+        'invalid-event': ('request_event_id', 0), 'invalid-fingerprint': ('request_fingerprint', 'invalid'),
+        'invalid-origin': ('canonical_browser', 'true'),
+    }[drift]
+    args[name] = value
+    app = Flask('fixture')
+    app.secret_key = 'unchanged'
+    with pytest.raises(ValueError, match='Protected reviewer session material'):
+        configure_protected_inventory_session(app, **args)
+    assert app.secret_key == 'unchanged'
+
+
+@pytest.mark.parametrize('case', ['immutable', 'mutable', 'writable-root', 'legacy-keyring',
+                                  'missing-authority', 'mismatched-authority'])
+def test_canonical_factory_selects_protected_session_before_extensions(monkeypatch, case):
+    """Use the real canonical factory; never initialize runtime DB in this fixture."""
+    import os
+    from types import SimpleNamespace
+
+    import app as factory
+    from app.access.authentication import protected_review_session as protected_session
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import CanonicalInventoryReviewAuthority
+    from app.security import credentials, flask_signing_key
+
+    class FixtureConfig:
+        SECRET_KEY_SOURCE = 'protected-file'
+        SECRET_KEY = ''
+        INTEGRATION_CREDENTIAL_KEY_SOURCE = 'env' if case == 'legacy-keyring' else 'protected-file'
+        APP_ENV = 'development'
+
+    class ExtensionsReached(Exception):
+        pass
+
+    monkeypatch.setitem(factory.CONFIG_MAP, 'development', FixtureConfig)
+    monkeypatch.setenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE', 'bundled')
+    monkeypatch.setenv('KAORI_LOCAL_REVIEW_IMMUTABLE', '0' if case == 'mutable' else '1')
+    monkeypatch.setenv('KAORI_LOCAL_DEV_RELOAD', '0')
+    monkeypatch.setenv('FLASK_DEBUG', '0')
+    monkeypatch.setattr(os, 'statvfs', lambda _: SimpleNamespace(
+        f_flag=0 if case == 'writable-root' else os.ST_RDONLY,
+    ))
+    monkeypatch.setattr(flask_signing_key, 'select_startup_signing_key', lambda _: 'editor-only-fixture-key')
+    events = []
+    monkeypatch.setattr(credentials, 'init_integration_keyring', lambda app: events.append('canonical-keyring'))
+
+    def observe(app):
+        assert events == ['canonical-keyring']
+        assert app.secret_key != 'editor-only-fixture-key'
+        assert app.config['SESSION_COOKIE_NAME'] == COOKIE
+        assert app.config['SECRET_KEY_FALLBACKS'] == []
+        assert app.extensions['kaori.inventory.canonical_review_authority'] is authority
+        raise ExtensionsReached()
+
+    monkeypatch.setattr(factory, '_initialize_extensions', observe)
+    context = protected_session.ProtectedInventoryReviewSession(
+        session_key=b'p' * 32, connection_id=2, checker_id=11, request_event_id=19, request_fingerprint='b' * 64,
+    )
+    intent = LocalInventoryStoreIntent(2, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+    authority = CanonicalInventoryReviewAuthority(
+        intent=intent, checker_id=11, request_event_id=20 if case == 'mismatched-authority' else 19,
+        request_fingerprint='b' * 64, observe_snapshot=Mock(), deliver_decision=Mock(), confirm_identity=Mock(),
+    )
+    if case == 'missing-authority':
+        authority = None
+    if case == 'immutable':
+        with pytest.raises(ExtensionsReached):
+            factory.create_app('development', _protected_inventory_session=context,
+                               _protected_inventory_authority=authority)
+    else:
+        with pytest.raises(ValueError, match='Immutable canonical Authentication'):
+            factory.create_app('development', _protected_inventory_session=context,
+                               _protected_inventory_authority=authority)
+        assert not events
+
+
+def test_immutable_canonical_session_disallows_other_mutations_and_wrong_checker(monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from app.access.authentication.protected_review_session import ProtectedInventoryReviewSession
+
+    canonical = Flask('fixture-canonical')
+    canonical.config.update(APP_ENV='development', SECRET_KEY='old-editor-fixture', SECRET_KEY_SOURCE='protected-file',
+                            INTEGRATION_CREDENTIAL_KEY_SOURCE='protected-file')
+    monkeypatch.setenv('KAORI_LOCAL_REVIEW_IMMUTABLE', '1')
+    monkeypatch.setenv('KAORI_LOCAL_DEV_RELOAD', '0')
+    monkeypatch.setenv('FLASK_DEBUG', '0')
+    monkeypatch.setattr(os, 'statvfs', lambda _: SimpleNamespace(f_flag=os.ST_RDONLY))
+    context = ProtectedInventoryReviewSession(b'p' * 32, 2, 11, 19, 'b' * 64)
+    context.install(canonical)
+
+    def sign_in():
+        session.update(_user_id='11:7', auth_source='database', _fresh=True)
+        return 'login'
+
+    canonical.add_url_rule('/auth/login', endpoint='auth.login', view_func=sign_in, methods=['POST'])
+    canonical.add_url_rule('/review', endpoint='platform_operations.infrastructure_automation_plan.inventory_publication_decision',
+                           view_func=lambda: 'review', methods=['POST'])
+    canonical.add_url_rule('/publish', endpoint='other.publish', view_func=lambda: 'unsafe', methods=['POST'])
+    canonical.add_url_rule('/dashboard', endpoint='other.dashboard', view_func=lambda: 'read', methods=['GET'])
+    client = canonical.test_client()
+    origin = 'https://localhost:5443'
+    assert client.post('/auth/login', base_url=origin).status_code == 200
+    review = client.post('/review', base_url=origin)
+    assert review.status_code == 200 and 'no-store' in review.headers['Cache-Control']
+    assert client.post('/publish', base_url=origin).status_code == 403
+    assert client.get('/dashboard', base_url=origin).status_code == 200
+
+    signed = canonical.session_interface.get_signing_serializer(canonical)
+    assert signed is not None
+    client.set_cookie(COOKIE, signed.dumps(dict(_user_id='8:7', auth_source='database', _fresh=True)),
+                      domain='localhost', secure=True)
+    assert client.get('/dashboard', base_url=origin).status_code == 403
+    assert client.post('/review', base_url=origin).status_code == 403
+
+
+def test_canonical_confirm_requires_scoped_proof_writer():
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    from app.access.authentication.action_proof import InventoryDecisionProofBinding
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        CanonicalInventoryReviewAuthority,
+        InventoryReviewSnapshot,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    intent = LocalInventoryStoreIntent(2, 1, 'fixture-cluster', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+    args = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b'*64)
+    binding = InventoryDecisionProofBinding(11, 7, 'a'*64)
+    expiry = datetime.now(UTC) + timedelta(minutes=3)
+    observation = Mock(return_value=(binding, expiry, InventoryReviewSnapshot('c'*64, 1, 2)))
+    issuer = Mock(return_value='q'*43)
+    deliver = Mock()
+    authority = CanonicalInventoryReviewAuthority(
+        intent, 11, 19, 'b'*64, observation, deliver, confirm_identity=issuer,
+    )
+    assert authority.confirm(**args, password='fixture', totp_code='123456') == 'q'*43
+    issuer.assert_called_once_with(**args, password='fixture', totp_code='123456',
+                                   expected_observation=(binding, expiry))
+    deliver.assert_not_called()

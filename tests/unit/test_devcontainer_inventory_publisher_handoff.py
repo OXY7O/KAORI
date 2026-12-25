@@ -169,3 +169,24 @@ def test_recovery_handoff_uses_same_restricted_installer_and_explicit_reconcile(
     assert '--prepare-authentication-budget' in args
     assert '--read-only' in args and '--privileged' not in args
     assert not any('docker.sock' in item for item in args)
+
+
+@pytest.mark.parametrize('case', ['exact', 'host_only', 'app_drift', 'foreign_image', 'mutable', 'initial'])
+def test_signed_pending_reconciliation_requires_exact_immutable_runtime(monkeypatch, case):
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    runtime = 'a' * 40
+    checked = runtime if case == 'exact' else 'b' * 40
+    runtime_image = 'sha256:' + 'c' * 64
+    monkeypatch.setattr(handoff, '_signed_pending_host_compatible',
+                        lambda recorded, current: recorded == runtime and current == checked and case != 'app_drift')
+    observed = runtime_image if case != 'foreign_image' else 'sha256:' + 'd' * 64
+    read_only = case != 'mutable'
+    valid = case in ('exact', 'host_only')
+    args = {'signed': [runtime, runtime_image], 'current': checked, 'observed': observed, 'read_only': read_only,
+            'live_revision': runtime, 'reconcile': case != 'initial'}
+    if valid:
+        assert handoff._qualify_signed_pending_runtime(**args) == runtime_image
+    else:
+        with pytest.raises(ValueError):
+            handoff._qualify_signed_pending_runtime(**args)

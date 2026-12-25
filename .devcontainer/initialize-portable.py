@@ -707,6 +707,25 @@ if __name__ == '__main__':
             action = ('publisher-web-switch' if switch else 'publisher-web-reconcile' if reconcile else
                       'publisher-web-repair-review' if repair_review else 'publisher-web-resume')
             args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
+            if switch:
+                # The ordinary Development bridge owns 5443. Drain it before
+                # the installer binds the immutable workspace to that address.
+                # Only a committed installer switch retires the old owner;
+                # any refusal restores the original normal ingress.
+                sys.path.insert(0, str(ROOT))
+                from scripts.devcontainer.inventory_editor_ingress_owner import (
+                    ingress_state_directory,
+                    publisher_switch_ingress_lease,
+                )
+                project = 'kaori-dev-fresh-vscode-' + identity[:16]
+                directory = ingress_state_directory(project)
+                committed = False
+                assert candidate is not None
+                with publisher_switch_ingress_lease(directory, context=context, project=project, candidate=candidate,
+                                                    workspace_switch_committed=lambda: committed):
+                    result = docker(context, args)
+                    committed = result.returncode == 0
+                raise SystemExit(result.returncode)
             raise SystemExit(docker(context, args).returncode)
         if sys.argv[1:] == ['--reconcile-failed-inventory-launch']:
             require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
@@ -721,7 +740,8 @@ if __name__ == '__main__':
             args = operator_args(socket_source, identity, operator, 'publisher-failed-launch-reconcile',
                                  workspace_image=tool_image)
             raise SystemExit(docker(context, args).returncode)
-        if sys.argv[1:] == ['--review-pending-inventory']:
+        canonical_review = len(sys.argv) == 3 and sys.argv[1] == '--review-pending-inventory'
+        if canonical_review or sys.argv[1:] == ['--review-pending-inventory']:
             require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
                     'private pending inventory checker terminal required')
             context, socket_source, identity, sha = preflight()
@@ -729,6 +749,28 @@ if __name__ == '__main__':
                                         STATE_VOLUME], capture_output=True, text=True)
             require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
                     'existing portable state volume is required')
+            if canonical_review:
+                tool_image = sys.argv[2]
+                require(re.fullmatch(r'sha256:[a-f0-9]{64}', tool_image) is not None,
+                        'exact signed canonical workspace image required')
+                project = 'kaori-dev-fresh-vscode-' + identity[:16]
+                observed = docker(context, ['ps', '--no-trunc', '-q',
+                                             '--filter', f'label=com.docker.compose.project={project}',
+                                             '--filter', 'label=com.docker.compose.service=workspace'],
+                                  capture_output=True, text=True)
+                workspace = observed.stdout.strip()
+                require(observed.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', workspace) is not None,
+                        'unique canonical workspace required')
+                inspected = docker(context, ['inspect', '--format',
+                                             '{{.Image}} {{.HostConfig.ReadonlyRootfs}} {{.State.Running}}',
+                                             workspace], capture_output=True, text=True)
+                require(inspected.returncode == 0 and inspected.stdout.strip() == f'{tool_image} true true',
+                        'canonical review requires the running immutable workspace')
+                operator = prepare_operator(context, sha)
+                args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
+                # The installer verifies the signed workspace receipt and
+                # exact listener. Never reserve a second browser bridge here.
+                raise SystemExit(docker(context, args).returncode)
             tool_image = prepare_publisher_tooling_image(context, sha)
             operator = prepare_operator(context, sha)
             args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)

@@ -28,25 +28,145 @@ def test_full_window_rejects_changed_identity_or_observation_gap(case):
             overlap._stable_window(read, clock=lambda: time, wall=wall, wait=wait)
 
 
-def test_immutable_role_requires_exact_process_and_material():
+@pytest.mark.parametrize('keyring_drift', [None, 'missing', 'writable', 'foreign-source', 'foreign-subpath',
+                                         'wrong-selector', 'legacy-key', 'bad-version',
+                                         'asset-writable', 'asset-foreign', 'budget-alias', 'canonical-valid',
+                                         'canonical-writable', 'canonical-foreign', 'canonical-missing', 'entrypoint-valid',
+                                         'publication-valid', 'publication-writable', 'publication-foreign',
+                                         'publication-missing', 'publication-unqualified'])
+def test_immutable_role_requires_exact_process_and_material(keyring_drift):
     project = 'kaori-dev-fresh-vscode-' + '1' * 16
     image = 'sha256:' + '2' * 64
     mount = {
-        'Type': 'volume', 'Target': overlap.WEB_BUDGET_OVERLAP_TARGET, 'Source': overlap.VOLUME_KEY,
-        'ReadOnly': True, 'VolumeOptions': {'Subpath': f'{project}/{overlap.WEB_BUDGET_OVERLAP_SUBPATH}'},
+        'Type': 'volume', 'Target': overlap.WEB_BUDGET_OVERLAP_TARGET, 'Source': 'kaori-dev-native-portable-state-v1',
+        'ReadOnly': True, 'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/{overlap.WEB_BUDGET_OVERLAP_SUBPATH}'},
     }
+    keyring = {
+        'Type': 'volume', 'Target': '/run/kaori/startup/integration-keyring.json', 'Source': 'kaori-dev-native-portable-state-v1',
+        'ReadOnly': True, 'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/startup/integration-keyring.json'},
+    }
+    assets = [
+        {'Type': 'volume', 'Target': f'/workspace/kaori/app/static/{name}',
+         'Source': 'kaori-dev-native-portable-state-v1', 'ReadOnly': True,
+         'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/frontend/{name}'}}
+        for name in ('fonts', 'vendor')
+    ]
     record = {
         'Id': '3' * 64, 'Image': image, 'RestartCount': 0,
         'State': {'Pid': 2100, 'StartedAt': '2026-12-22T10:00:01Z', 'Running': True,
                   'Paused': False, 'Restarting': False},
         'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False, 'PortBindings': overlap._PORT,
-                       'PublishAllPorts': False, 'Init': True, 'NetworkMode': f'{project}_default', 'Mounts': [mount]},
+                       'PublishAllPorts': False, 'Init': True, 'NetworkMode': f'{project}_default', 'Mounts': [mount, keyring, *assets]},
         'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'},
                    'User': '1000:1000', 'WorkingDir': '/workspace/kaori', 'Cmd': overlap._COMMAND,
-                   'Env': [f'{k}={v}' for k, v in overlap._REQUIRED_ENV.items()] + ['REDIS_OPENBAO_VERSION=1']},
+                   'Env': [f'{k}={v}' for k, v in overlap._REQUIRED_ENV.items()] + [
+                       'REDIS_OPENBAO_VERSION=1', 'INTEGRATION_CREDENTIAL_KEY_SOURCE=protected-file',
+                       'INTEGRATION_KEYRING_FILE=/run/kaori/startup/integration-keyring.json',
+                       'INTEGRATION_OPENBAO_VERSION=1', 'INTEGRATION_CREDENTIAL_KEY=',
+                       'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS=',
+                   ]},
     }
-    command = ' '.join(overlap._COMMAND)
+    canonical = keyring_drift is not None and keyring_drift.startswith('canonical-')
+    enrollment = 'c' * 64 if canonical else None
+    cmd = list(overlap._COMMAND)
+    if canonical:
+        cmd[4] = 'scripts.devcontainer.inventory_editor_launch:create_canonical_inventory_review_app'
+        record['Config']['Cmd'] = cmd
+        record['Config']['Env'].extend([
+            f'KAORI_LOCAL_INVENTORY_WRITER_TARGET={project}',
+            'KAORI_LOCAL_INVENTORY_PROVIDER_ID=1', 'KAORI_LOCAL_INVENTORY_KV_MOUNT=kaori-automation',
+        ])
+        root = f'inventory-publisher/{enrollment}'
+        canonical_mounts = [
+            {'Type': 'volume', 'Target': target, 'ReadOnly': True, 'Source': 'kaori-dev-native-portable-state-v1',
+             'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/{root}/{relative}'}}
+            for target, relative in (
+                ('/run/kaori/inventory-publication-authority', 'authority'),
+                ('/run/kaori/editor-inventory-review', 'editor-pending-review/config'),
+                ('/run/kaori/inventory-authentication/canonical-session.json',
+                 'editor-pending-review/canonical-authority/canonical-session.json'),
+                ('/run/kaori/inventory-authentication/canonical-proof-db.json',
+                 'editor-pending-review/canonical-authority/canonical-proof-db.json'),
+                ('/run/kaori/editor-inventory-decision', 'editor-pending-review/canonical-authority/decision-channel'),
+            )
+        ]
+        record['HostConfig']['Mounts'].extend(canonical_mounts)
+        if keyring_drift == 'canonical-writable':
+            canonical_mounts[-1]['ReadOnly'] = False
+        elif keyring_drift == 'canonical-foreign':
+            canonical_mounts[-1]['VolumeOptions']['Subpath'] = 'foreign/request'
+        elif keyring_drift == 'canonical-missing':
+            record['HostConfig']['Mounts'].remove(canonical_mounts[-1])
+    publication = keyring_drift is not None and keyring_drift.startswith('publication-')
+    if publication:
+        enrollment = 'c' * 64
+        publication_mounts = [
+            {'Type': 'volume', 'Target': target, 'ReadOnly': True, 'Source': 'kaori-dev-native-portable-state-v1',
+             'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/inventory-publisher/{enrollment}/{relative}'}}
+            for target, relative in (
+                ('/run/kaori/inventory-publication-authority', 'authority'),
+                ('/run/kaori/inventory-publication', 'socket'),
+            )
+        ]
+        record['HostConfig']['Mounts'].extend(publication_mounts)
+        if keyring_drift == 'publication-writable':
+            publication_mounts[-1]['ReadOnly'] = False
+        elif keyring_drift == 'publication-foreign':
+            publication_mounts[-1]['VolumeOptions']['Subpath'] = 'foreign/socket'
+        elif keyring_drift == 'publication-missing':
+            record['HostConfig']['Mounts'].remove(publication_mounts[-1])
+    command = ' '.join(cmd)
+    if keyring_drift == 'entrypoint-valid':
+        record['Config']['Entrypoint'] = ['kaori-entrypoint']
+        record['Config']['Env'].append('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=false')
+        top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- kaori-entrypoint {command}\n2101 2100 {command}'
+        assert overlap._qualify_workspace(record, project=project, image=image, top=top)[0] == record['Id']
+        return
     top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- {command}\n2101 2100 {command}'
+    if publication:
+        kwargs = {} if keyring_drift == 'publication-unqualified' else {'publication_enrollment': enrollment}
+        if keyring_drift == 'publication-valid':
+            assert overlap._qualify_workspace(record, project=project, image=image, top=top,
+                                              **kwargs)[0] == record['Id']
+        else:
+            with pytest.raises(ValueError, match='independently measured'):
+                overlap._qualify_workspace(record, project=project, image=image, top=top, **kwargs)
+        return
+    if canonical:
+        if keyring_drift == 'canonical-valid':
+            assert overlap._qualify_workspace(record, project=project, image=image, top=top,
+                                             canonical_enrollment=enrollment)[0] == record['Id']
+        else:
+            with pytest.raises(ValueError, match='independently measured'):
+                overlap._qualify_workspace(record, project=project, image=image, top=top, canonical_enrollment=enrollment)
+        return
+    if keyring_drift:
+        if keyring_drift == 'missing':
+            record['HostConfig']['Mounts'].remove(keyring)
+        elif keyring_drift == 'writable':
+            keyring['ReadOnly'] = False
+        elif keyring_drift == 'foreign-source':
+            keyring['Source'] = 'other-volume'
+        elif keyring_drift == 'foreign-subpath':
+            keyring['VolumeOptions']['Subpath'] = 'foreign-project/startup/integration-keyring.json'
+        elif keyring_drift == 'asset-writable':
+            assets[0]['ReadOnly'] = False
+        elif keyring_drift == 'asset-foreign':
+            assets[1]['VolumeOptions']['Subpath'] = 'foreign-project/frontend/vendor'
+        elif keyring_drift == 'budget-alias':
+            mount['Source'] = 'kaori_portable_state'
+        else:
+            name, value = {
+                'wrong-selector': ('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env'),
+                'legacy-key': ('INTEGRATION_CREDENTIAL_KEY', 'fixture-not-canonical'),
+                'bad-version': ('INTEGRATION_OPENBAO_VERSION', '0'),
+            }[keyring_drift]
+            record['Config']['Env'] = [
+                f'{name}={value}' if entry.startswith(f'{name}=') else entry for entry in record['Config']['Env']
+            ]
+        with pytest.raises(ValueError, match='independently measured'):
+            overlap._qualify_workspace(record, project=project, image=image, top=top)
+        return
     assert overlap._qualify_workspace(record, project=project, image=image, top=top)[0] == record['Id']
     with pytest.raises(ValueError):
         overlap._qualify_workspace(record, project=project, image=image, top=top + '\n2101 stray-process')

@@ -477,3 +477,103 @@ def test_exclusive_guard_failure_closes_all_parallel_browser_streams(monkeypatch
         finally:
             stop.set()
             server.join(5)
+
+
+def test_ingress_lease_accepts_only_a_committed_workspace_retirement(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    record = {'workspace': 'a' * 64}
+    retired = False
+    ready = record
+    locked = True
+
+    @contextmanager
+    def lock(path):
+        nonlocal ready, locked
+        if path.name == 'review.lock':
+            ready = None
+            try:
+                yield True
+            finally:
+                locked = not retired
+                ready = None if retired else record
+        else:
+            yield True
+
+    monkeypatch.setattr(owner, '_read_ready', lambda _: ready)
+    monkeypatch.setattr(owner, '_busy', lambda _: locked)
+    monkeypatch.setattr(owner, '_lock', lock)
+    with owner.exclusive_ingress_lease(tmp_path, workspace_switch_committed=lambda: retired):
+        retired = True
+    assert ready is None and not locked
+
+
+@pytest.mark.parametrize('case', ['committed', 'refused', 'foreign', 'wrong_successor', 'busy'])
+def test_signed_successor_switch_holds_retired_ingress_locks(case, tmp_path, monkeypatch):
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    initial = ('a'*64, 'sha256:'+'1'*64)
+    successor = ('b'*64, IMAGE)
+    current = [initial]
+    committed = [False]
+    monkeypatch.setattr(owner, '_read_ready', lambda _: None)
+    monkeypatch.setattr(owner, '_busy', lambda _: False)
+    def direct(context, project):
+        assert (context, project) == ('fixture', PROJECT)
+        if case == 'foreign':
+            raise ValueError('foreign owner')
+        return current[0]
+    monkeypatch.setattr(owner, '_direct_publisher_workspace', direct, raising=False)
+    if case == 'busy':
+        from contextlib import contextmanager
+
+        @contextmanager
+        def lock(_):
+            yield False
+        monkeypatch.setattr(owner, '_lock', lock)
+    entered = []
+    def switch():
+        with owner.publisher_switch_ingress_lease(tmp_path, context='fixture', project=PROJECT,
+                candidate=IMAGE, workspace_switch_committed=lambda: committed[0]):
+            entered.append(True)
+            if case in ('committed', 'wrong_successor'):
+                committed[0] = True
+                current[0] = successor if case == 'committed' else ('c'*64, 'sha256:'+'3'*64)
+    if case in ('committed', 'refused'):
+        switch()
+        assert entered == [True]
+    else:
+        with pytest.raises(ValueError):
+            switch()
+        assert entered == ([True] if case == 'wrong_successor' else [])
+
+
+@pytest.mark.parametrize('case', ['exact', 'foreign', 'mutable', 'wrong_port', 'paused'])
+def test_direct_publisher_ingress_requires_unique_immutable_loopback_owner(case, monkeypatch):
+    import json
+    from copy import deepcopy
+
+    from scripts.devcontainer import inventory_editor_ingress_owner as owner
+
+    row = {'Id': 'a'*64, 'Image': IMAGE, 'State': {'Running': True, 'Paused': False},
+           'Config': {'User': '1000:1000'}, 'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False,
+               'PortBindings': {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '5443'}]}}}
+    rows = [row]
+    if case == 'foreign':
+        rows.append(dict(deepcopy(row), Id='b'*64))
+    elif case == 'mutable':
+        row['HostConfig']['ReadonlyRootfs'] = False
+    elif case == 'wrong_port':
+        row['HostConfig']['PortBindings']['5000/tcp'][0]['HostIp'] = '0.0.0.0'
+    elif case == 'paused':
+        row['State']['Paused'] = True
+    monkeypatch.setattr(owner, '_workspace', lambda *_: 'a'*64)
+    monkeypatch.setattr(owner, '_docker', lambda _ctx, operation, *_args: (
+        '\n'.join(r['Id'] for r in rows) if operation == 'ps' else json.dumps(rows)))
+    if case == 'exact':
+        assert owner._direct_publisher_workspace('fixture', PROJECT) == ('a'*64, IMAGE)
+    else:
+        with pytest.raises(ValueError):
+            owner._direct_publisher_workspace('fixture', PROJECT)
