@@ -13,6 +13,7 @@ import json
 import ntpath
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -587,6 +588,82 @@ def publish_approved_issuer(connection: str) -> int:
     return 0
 
 
+
+def publish_initial_issuer_access_intent(deployment_ref: str, plan_digest: str) -> int:
+    """Qualify and sign one exact role intent with existing host-side custody only."""
+    require(os.name == 'posix' and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (deployment_ref, plan_digest)),
+            'invalid initial issuer Access selectors')
+    require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)), 'private terminal required')
+    context, _, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(), 'existing signer custody required')
+    ensure_deployment_signer(custody)
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None, 'unique existing workspace required')
+    source = docker(context, ['exec', '--workdir', '/workspace/kaori', container, 'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
+    require(source.returncode == 0 and source.stdout.decode('ascii').strip() == sha, 'workspace source changed')
+    nonce = secrets.token_hex(32)
+    command = ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'flask', '--app', 'run',
+               'prepare-initial-issuer-access-intent', '--deployment-ref', deployment_ref, '--plan-sha256', plan_digest, '--nonce', nonce]
+    prepared = docker(context, command, stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'exact current role assignment plan unavailable')
+    statement = prepared.stdout
+    payload = json.loads(statement)
+    require(set(payload) == {'schema','state','plan_sha256','deployment_ref','deployment_evidence_ref','nonce','issued_at','expires_at'} and
+            payload['schema'] == 'kaori.access.initial_issuer_role_assignment.v1' and payload['state'] == 'active' and
+            payload['deployment_ref'] == deployment_ref and payload['plan_sha256'] == plan_digest and payload['nonce'] == nonce and
+            json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement,
+            'exact intent payload is invalid')
+    print('Issue one bounded initial issuer Access assignment intent only; no role change, grant or enrollment.')
+    require(input('Type AUTHORIZE ' + plan_digest + ': ') == 'AUTHORIZE ' + plan_digest, 'operator authorization refused')
+    # Re-qualify the plan after prompt, regenerate fresh bounded statement and
+    # retain the exact same selectors. No arbitrary statement submitted to signer.
+    prepared = docker(context, command, stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'current plan unavailable')
+    statement = prepared.stdout
+    refreshed = json.loads(statement)
+    require({k:v for k,v in refreshed.items() if k not in {'issued_at','expires_at'}} == {k:v for k,v in payload.items() if k not in {'issued_at','expires_at'}} and
+            json.dumps(refreshed, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement,
+            'intent changed after authorization')
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL required')
+    with tempfile.TemporaryDirectory(prefix='kaori-access-intent-') as private_directory:
+        path = Path(private_directory) / 'statement'
+        path.write_bytes(statement)
+        signed = subprocess.run([openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(path)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False)
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'signer failed')
+    envelope = json.dumps({'payload': refreshed, 'signature': signed.stdout.hex()}, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local' and not items[0].get('Options') and
+            (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project, 'unqualified authority volume')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024, 'verified source unavailable')
+    publisher = docker(context, [
+        'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges:true', '--tmpfs', '/source:rw,nosuid,nodev,size=96m', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+        '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy', '--entrypoint', 'sh', image, '-ec',
+        'tar xf - -C /source; cd /source; printf %s "$1" | base64 -d > approved.json; printf %s "$2" | base64 -d > signed.json; '
+        'exec python -m scripts.devcontainer.issuer_access_intent approved.json signed.json',
+        'access-intent-publisher', base64.b64encode(statement).decode('ascii'), base64.b64encode(envelope).decode('ascii')], input=archive.stdout, stdout=subprocess.PIPE)
+    digest = hashlib.sha256(envelope).hexdigest()
+    require(publisher.returncode == 0 and publisher.stdout.decode('ascii').strip() == 'INITIAL_ISSUER_ACCESS_INTENT_INSTALLED=' + digest,
+            'intent installation not verified; retain evidence')
+    verified = docker(context, [*command, '--verify'], stdout=subprocess.PIPE)
+    require(verified.returncode == 0 and verified.stdout.decode('ascii').strip() == 'INITIAL_ISSUER_ACCESS_INTENT_VERIFIED=' + digest,
+            'runtime intent readback unavailable; no assignment')
+    print('INITIAL_ISSUER_ACCESS_INTENT=VERIFIED; no roles changed')
+    print('INTENT_NONCE=' + nonce)
+    return 0
+
 def ensure_canonical_editor_ingress(context: str, identity: str) -> None:
     sys.path.insert(0, str(ROOT))
     from scripts.devcontainer.inventory_editor_ingress_owner import ensure_editor_ingress
@@ -632,6 +709,8 @@ if __name__ == '__main__':
             raise SystemExit(private_main(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
         if len(sys.argv) == 4 and sys.argv[1] == '--stage-issuer-root':
             raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
+        if len(sys.argv) == 4 and sys.argv[1] == '--authorize-initial-issuer-access':
+            raise SystemExit(publish_initial_issuer_access_intent(sys.argv[2], sys.argv[3]))
         if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
             raise SystemExit(publish_approved_issuer(sys.argv[2]))
         if sys.argv[1:] == ['--requalify-native-recovery']:
