@@ -779,6 +779,11 @@ def test_kubespray_metadata_self_request_and_independent_super_approval(scope_st
         expected_revision=1,
     )
     assert approved.current_revision == 2
+    active = ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=2).one()
+    draft = ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=1).one()
+    assert active.effective_from == active.approved_at
+    assert active.effective_until - active.approved_at == timedelta(minutes=15)
+    assert draft.effective_until - draft.effective_from == timedelta(minutes=15)
     assert (
         ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=2).one().lifecycle_status
         == 'active'

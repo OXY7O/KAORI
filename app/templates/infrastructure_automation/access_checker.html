@@ -45,10 +45,10 @@
         <div class="space-y-3">
         <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
             {% set metadata_actions %}{{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}{% endset %}
-            {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Pending 15-minute visibility requests.',
+            {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Review requests within 15 minutes.',
                 'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions,
                 guide=info_tip.render('checker-metadata-guide', 'OpenBao Metadata Review', 'Review reference visibility only.',
-                ['Review the requester and expiry before approving.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide')) }}
+                ['Approval starts a new 15-minute metadata-only visibility window.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination.per_page, page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params, aria_label='Filter metadata reviews') %}
                     <input type="hidden" name="credential_q" value="{{ credential_registry.query }}">

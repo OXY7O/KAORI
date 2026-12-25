@@ -196,3 +196,32 @@ def test_access_checker_registry_filters_expiry_and_credential_state():
     rows = [{'state': 'draft'}, {'state': 'active'}]
     assert _checker_registry(rows, 'credential', ('state',), args={'credential_state': 'active'})['rows'] == rows[1:]
     assert _checker_registry(rows, 'credential', ('state',), args={'credential_state': 'unknown'})['rows'] == rows
+
+def test_reference_picker_has_one_form_and_explicit_credential_selection():
+    import re
+
+    root = Path(__file__).resolve().parents[2] / "app/templates"
+    env = Environment(loader=FileSystemLoader(root), autoescape=select_autoescape())
+    env.globals.update(url_for=lambda view, **_: "/" + view, csrf_token=lambda: "test-token")
+    choices = [
+        {"provider": "openbao", "mount": "lab", "fingerprint_hint": f"ref-{index}",
+         "ssh_enrollment": index == 2, "version": index, "scope_ref": f"scope-{index}", "secret_identity_id": f"identity-{index}"}
+        for index in (1, 2)
+    ]
+    html = env.get_template("infrastructure_automation/_access_reference_content.html").render(
+        choices=choices, connection_id=2, host_id="test-host", host_name="master", host_revision="test",
+        ssh_reference_modal=True,
+    )
+    assert html.count("<form ") == 1
+    assert html.count('name="host_key_digest"') == 1
+    assert html.count('type="submit"') == 1
+    assert "<details " not in html
+    options = re.findall(r"<option[^>]+data-scope-ref[^>]*>", html)
+    assert len(options) == 2
+    assert 'data-secret-identity-id="identity-1"' in options[0]
+    assert 'data-secret-version="2"' in options[1]
+    assert not any("selected" in option for option in options)
+    assert re.search(r'<button type="submit"[^>]+disabled', html)
+    assert "Select a reference and confirm the reviewed host fingerprint." in html
+    assert "SSH Enrollment · Ref ref-2" in html
+    assert "Provider Metadata · Ref ref-1" in html

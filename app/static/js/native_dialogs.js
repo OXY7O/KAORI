@@ -188,6 +188,26 @@
         button?.form?.querySelector('[data-kaori-ssh-public-file]')?.click()
     })
 
+    // Keep the existing exact POST contract: only the explicitly selected
+    // reference's scope, identity and version are submitted.
+    document.addEventListener('change', (event) => {
+        const select = event.target
+        if (!(select instanceof HTMLSelectElement) || !select.matches('[data-kaori-ssh-reference-choice]')) return
+        const form = select.form
+        const option = select.selectedOptions[0]
+        const fields = {
+            scope_ref: option?.dataset.scopeRef || '',
+            secret_identity_id: option?.dataset.secretIdentityId || '',
+            secret_version: option?.dataset.secretVersion || '',
+        }
+        for (const [name, value] of Object.entries(fields)) {
+            const input = form?.elements.namedItem(name)
+            if (input instanceof HTMLInputElement) input.value = value
+        }
+        const submit = form?.querySelector('[data-kaori-ssh-reference-submit]')
+        if (submit instanceof HTMLButtonElement) submit.disabled = !Object.values(fields).every(Boolean)
+    })
+
     document.addEventListener('change', async (event) => {
         const input = event.target
         if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-ssh-public-file]')) return
