@@ -848,7 +848,9 @@ def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
     assert 'hx-target="#automation-issuer-receipt-result"' in dialog
     assert 'role="status"' in dialog and 'aria-atomic="true"' in dialog
     assert 'components/operational_callout.html' in notice
-    assert 'KAORI has not verified a receipt' in notice
+    assert 'For local review, the receipt must match the approved requester and Super Admin.' in notice
+    assert 'KAORI has not verified a receipt' not in notice
+    assert 'data-kaori-issuer-receipt-header' in dialog
     assert 'Signed deployment receipt verified' in notice
     assert 'Enrollment and Run are separate checks.' in notice
     assert 'View Setup Status' not in dialog
@@ -862,6 +864,18 @@ def test_issuer_review_explains_the_out_of_band_deployment_step():
     assert 'components/action_button.html' in source
     assert "action_button.classes('primary')" in source
     assert "action_button.classes('secondary')" in source
+
+
+def test_pending_issuer_review_keeps_expiry_in_status_column():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    with app.test_request_context():
+        html = render_template(template, setup={'state': 'pending', 'expires_at': '2026-12-26T12:30:00Z'}, connection_id=2)
+    assert 'data-kaori-issuer-review-meta' in html
+    assert html.index('data-kaori-issuer-review-meta') < html.index('data-kaori-issuer-review-status') < html.index('data-kaori-issuer-review-expiry')
+    assert '<time' in html and '2026-12-26 12:30' in html
+    assert 'Request sent to the Super Admin Inbox.' in html
+    assert 'data-kaori-issuer-review-form' not in html
 
 
 def test_issuer_review_explains_stale_checker_session_before_submission():

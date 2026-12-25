@@ -411,10 +411,15 @@
                                 {% endif %}
                                 <section class="border-t border-outline-subtle p-4 sm:p-5"
                                          aria-label="Deployment Receipt">
-                                    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                        <div class="min-w-0">
-                                            <h3 class="text-sm font-semibold text-content-primary">Deployment Receipt</h3>
-                                            <p class="mt-1 text-xs text-content-muted">Review the current signed deployment evidence.</p>
+                                    <div data-kaori-issuer-receipt-header
+                                         class="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                                        <div class="flex min-w-0 flex-1 items-start gap-3">
+                                            <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                                  aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
+                                            <div class="min-w-0">
+                                                <h3 class="text-sm font-semibold text-content-primary">Deployment Receipt</h3>
+                                                <p class="mt-1 text-xs leading-5 text-content-secondary">Review the current signed deployment evidence.</p>
+                                            </div>
                                         </div>
                                         {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
                                             {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
