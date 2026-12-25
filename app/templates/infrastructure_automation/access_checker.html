@@ -2,6 +2,7 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
+{% import "components/table_label.html" as table_label %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/section_intro.html" as section_intro %}
@@ -121,7 +122,7 @@
             {{ table_ui.inventory_block_header('shield-check', 'Credential Review Records', 'Independent local records; your own requests are excluded.',
                 'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items,
                 guide=info_tip.render('checker-credential-guide', 'Local Credential & SSH Trust', 'Review independent local records.',
-                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Neither action admits cluster execution.'], placement='right', variant='guide')) }}
+                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Record Exists indicates trust evidence presence, not current SSH authorization.', 'Neither action admits cluster execution.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination.per_page, page_param='credential_page', per_page_param='credential_per_page', path_params=path_params, aria_label='Filter credential reviews') %}
                     <input type="hidden" name="metadata_q" value="{{ metadata_registry.query }}">
@@ -143,10 +144,10 @@
                 {% endcall %}
             </div>
                 <div class="overflow-x-auto">
-                    <table class="{{ table_ui.table_classes('min-w-[640px]') }}">
+                    <table class="{{ table_ui.table_classes('min-w-[920px]') }}" data-kaori-credential-review-table>
                         <thead class="{{ table_ui.head_classes() }}">
                             <tr>
-                                {% for heading in ['Host', 'Principal', 'Credential State', 'Expires'] %}
+                                {% for heading in ['Host', 'Principal', 'Credential State', 'Revision', 'SSH Trust Record', 'Expires'] %}
                                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">{{ heading }}</th>
                                 {% endfor %}
                                 <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Manage</th>
@@ -156,12 +157,31 @@
                             {% for row in credential_registry.rows %}
                                 <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.host, 'Registered Host', 'server') }}</th>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ row.principal }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.principal, 'Credential Principal', 'user-round') }}</td>
                                     <td class="{{ table_ui.cell_classes() }}">
-                                        {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
-                                        <p class="text-xs text-content-muted">Revision {{ row.revision }}</p>
+                                        <div class="space-y-1">
+                                            {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ 'Awaiting Approval' if row.state == 'draft' else 'Local Record' }}</p>
+                                        </div>
                                     </td>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ row.expires|user_datetime }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {{ table_label.metadata_label('v' ~ row.revision, 'history') }}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {% if not row.trust_revision %}
+                                            {{ integration_status('unknown', 'Not Recorded', display='indicator') }}
+                                        {% elif row.trust_available %}
+                                            {{ integration_status('warning', 'Revoked', display='indicator') }}
+                                        {% else %}
+                                            {{ integration_status('info', 'Record Exists', display='indicator') }}
+                                        {% endif %}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <div class="flex items-center gap-2 whitespace-nowrap">
+                                            <i data-lucide="clock" class="h-3.5 w-3.5 shrink-0 text-content-muted" aria-hidden="true"></i>
+                                            <span class="text-xs font-medium text-content-primary">{{ row.expires|user_datetime }}</span>
+                                        </div>
+                                    </td>
                                     <td class="{{ table_ui.cell_classes(true) }}">
                                         {% if fresh and (row.state == 'draft' or row.trust_available) %}
                                             <form method="post"
@@ -173,17 +193,19 @@
                                                 <input type="hidden"
                                                        name="operation"
                                                        value="{{ 'approve' if row.state == 'draft' else 'trust' }}">
-                                                <button type="submit" class="{{ table_ui.action_classes() }}">
+                                                <button type="submit" class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                        aria-label="{{ 'Approve Local Draft' if row.state == 'draft' else 'Record Console Trust' }} for {{ row.host }}">
+                                                    <i data-lucide="{{ 'check-circle' if row.state == 'draft' else 'shield-check' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
                                                     {{ 'Approve Local Draft' if row.state == 'draft' else 'Record Console Trust' }}
                                                 </button>
                                             </form>
                                         {% else %}
-                                            <span class="text-sm text-content-secondary">No action available</span>
+                                            <span class="text-xs text-content-muted">{{ 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' }}</span>
                                         {% endif %}
                                     </td>
                                 </tr>
                             {% else %}
-                                <tr><td colspan="5">
+                                <tr><td colspan="7" class="p-0">
                                     {% with empty_state_icon='shield-check', empty_state_label='No Results', empty_state_title='No Local Credential Records', empty_state_description='Independent credential drafts and SSH trust records will appear here.' %}
                                         {% include "components/states/_empty_state.html" %}
                                     {% endwith %}
