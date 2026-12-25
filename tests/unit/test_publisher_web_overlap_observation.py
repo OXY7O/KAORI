@@ -31,7 +31,9 @@ def test_full_window_rejects_changed_identity_or_observation_gap(case):
 @pytest.mark.parametrize('keyring_drift', [None, 'missing', 'writable', 'foreign-source', 'foreign-subpath',
                                          'wrong-selector', 'legacy-key', 'bad-version',
                                          'asset-writable', 'asset-foreign', 'budget-alias', 'canonical-valid',
-                                         'canonical-writable', 'canonical-foreign', 'canonical-missing', 'entrypoint-valid'])
+                                         'canonical-writable', 'canonical-foreign', 'canonical-missing', 'entrypoint-valid',
+                                         'publication-valid', 'publication-writable', 'publication-foreign',
+                                         'publication-missing', 'publication-unqualified'])
 def test_immutable_role_requires_exact_process_and_material(keyring_drift):
     project = 'kaori-dev-fresh-vscode-' + '1' * 16
     image = 'sha256:' + '2' * 64
@@ -95,6 +97,24 @@ def test_immutable_role_requires_exact_process_and_material(keyring_drift):
             canonical_mounts[-1]['VolumeOptions']['Subpath'] = 'foreign/request'
         elif keyring_drift == 'canonical-missing':
             record['HostConfig']['Mounts'].remove(canonical_mounts[-1])
+    publication = keyring_drift is not None and keyring_drift.startswith('publication-')
+    if publication:
+        enrollment = 'c' * 64
+        publication_mounts = [
+            {'Type': 'volume', 'Target': target, 'ReadOnly': True, 'Source': 'kaori-dev-native-portable-state-v1',
+             'VolumeOptions': {'NoCopy': True, 'Subpath': f'{project}/inventory-publisher/{enrollment}/{relative}'}}
+            for target, relative in (
+                ('/run/kaori/inventory-publication-authority', 'authority'),
+                ('/run/kaori/inventory-publication', 'socket'),
+            )
+        ]
+        record['HostConfig']['Mounts'].extend(publication_mounts)
+        if keyring_drift == 'publication-writable':
+            publication_mounts[-1]['ReadOnly'] = False
+        elif keyring_drift == 'publication-foreign':
+            publication_mounts[-1]['VolumeOptions']['Subpath'] = 'foreign/socket'
+        elif keyring_drift == 'publication-missing':
+            record['HostConfig']['Mounts'].remove(publication_mounts[-1])
     command = ' '.join(cmd)
     if keyring_drift == 'entrypoint-valid':
         record['Config']['Entrypoint'] = ['kaori-entrypoint']
@@ -103,6 +123,15 @@ def test_immutable_role_requires_exact_process_and_material(keyring_drift):
         assert overlap._qualify_workspace(record, project=project, image=image, top=top)[0] == record['Id']
         return
     top = f'PID PPID COMMAND\n2100 7 /sbin/docker-init -- {command}\n2101 2100 {command}'
+    if publication:
+        kwargs = {} if keyring_drift == 'publication-unqualified' else {'publication_enrollment': enrollment}
+        if keyring_drift == 'publication-valid':
+            assert overlap._qualify_workspace(record, project=project, image=image, top=top,
+                                              **kwargs)[0] == record['Id']
+        else:
+            with pytest.raises(ValueError, match='independently measured'):
+                overlap._qualify_workspace(record, project=project, image=image, top=top, **kwargs)
+        return
     if canonical:
         if keyring_drift == 'canonical-valid':
             assert overlap._qualify_workspace(record, project=project, image=image, top=top,

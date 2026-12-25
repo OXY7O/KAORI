@@ -2244,7 +2244,7 @@ def combine_canonical_pending_activation(
         if not recovering or service not in services:
             require(not ids(service), 'preserve existing pending service')
 
-    def listener(*, canonical: bool) -> tuple:
+    def listener(*, canonical: bool, publication: bool = False) -> tuple:
         running = docker('ps', '--no-trunc', '-q').splitlines()
         require(0 < len(running) <= 64 and all(re.fullmatch(r'[a-f0-9]{64}', cid) for cid in running),
                 'unqualified listener inventory')
@@ -2255,7 +2255,8 @@ def combine_canonical_pending_activation(
         row = matches[0]
         found = _qualify_workspace(row, project=project, image=canonical_image,
                                    top=docker('top', row['Id'], '-eo', 'pid,ppid,args'),
-                                   canonical_enrollment=digest if canonical else None)
+                                   canonical_enrollment=digest if canonical else None,
+                                   publication_enrollment=digest if publication else None)
         budget = docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _MATERIAL_STAT, found[-1]).split()
         keyring = docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _KEYRING_STAT).split()
         require(len(budget) == 5 and re.fullmatch(r'[a-f0-9]{64}', budget[0]) is not None
@@ -2266,7 +2267,7 @@ def combine_canonical_pending_activation(
         return (*found, *budget, *keyring)
 
     needs_restore, original = (canonical_recovery_listener(listener) if recovering and not committed_recovery
-                               else (False, listener(canonical=False)))
+                               else (False, listener(canonical=False, publication=committed_recovery)))
     immutable = temporary / 'canonical-review-workspace.yml'
     ordinary = temporary / 'canonical-normal-workspace.yml'
     projected = temporary / 'canonical-review-services.json'
@@ -2403,7 +2404,7 @@ print(json.dumps({'request_event':pending.request_event_id,'socket':socket_ident
             if committed_recovery:
                 normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
                 normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
-                require(listener(canonical=False) == original and len(values) == 1
+                require(listener(canonical=False, publication=True) == original and len(values) == 1
                         and qualified_canonical_workspace_restore(
                             inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
                             volume_names=normalized['volumes'], review=False,

@@ -68,8 +68,12 @@ def _deny() -> ValueError:
 
 def _qualify_workspace(
     record: dict, *, project: str, image: str, top: str, canonical_enrollment: str | None = None,
+    publication_enrollment: str | None = None,
 ) -> tuple[str, str, int, int, bool, int, str]:
     command = list(_COMMAND)
+    if publication_enrollment is not None and (canonical_enrollment is not None
+            or re.fullmatch(r'[a-f0-9]{64}', publication_enrollment) is None):
+        raise _deny()
     if canonical_enrollment is not None:
         if re.fullmatch(r'[a-f0-9]{64}', canonical_enrollment) is None:
             raise _deny()
@@ -148,7 +152,17 @@ def _qualify_workspace(
             raise _deny()
         protected.update({target: f'inventory-publisher/{canonical_enrollment}/{relative}'
                           for target, relative in canonical_targets.items()})
-    elif set(canonical_targets) & set(by_target):
+    elif publication_enrollment is not None:
+        # A committed, stopped publisher retains the exact two read-only
+        # mounts until the installer archives the expired attempt. It is
+        # not the checker and must not inherit any checker-only mount.
+        if (set(canonical_targets) - {'/run/kaori/inventory-publication-authority'}) & set(by_target):
+            raise _deny()
+        protected.update({
+            '/run/kaori/inventory-publication-authority': f'inventory-publisher/{publication_enrollment}/authority',
+            '/run/kaori/inventory-publication': f'inventory-publisher/{publication_enrollment}/socket',
+        })
+    elif (set(canonical_targets) | {'/run/kaori/inventory-publication'}) & set(by_target):
         raise _deny()
 
     def exact_protected_mount(target: str, subpath: str) -> bool:
