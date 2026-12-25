@@ -1603,6 +1603,18 @@ def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
     assert 'root.pub' in source and 'custody-&lt;challenge_sha256&gt;.json' in source
 
 
+def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    panel = source.index('data-kaori-issuer-enrollment-panel')
+    intro = source.index("section_intro.render('Key & Evidence Custody'")
+    custody = source.index('data-kaori-issuer-custody-guide')
+    assert panel < intro < custody
+    assert '</section>' in source[panel:intro]
+    assert 'data-kaori-issuer-custody-records' in source[custody:]
+    assert 'data-kaori-issuer-roles-header' in source[panel:intro]
+    assert 'aria-label="Scoped issuer roles"' in source[panel:intro]
+
+
 def test_issuer_custody_guide_is_permanent_and_has_readable_file_rows():
     source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
     start = source.index('data-kaori-issuer-custody-guide')

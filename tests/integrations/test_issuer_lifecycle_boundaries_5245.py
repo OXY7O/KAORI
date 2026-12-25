@@ -564,4 +564,4 @@ def test_issuer_receipt_check_reloads_only_the_configured_deployment(sqlite_app,
         assert response.headers['Cache-Control'] == 'no-store'
         text = response.get_data(as_text=True)
         assert ('Signed deployment receipt verified' in text) is entry['receipt_verified']
-        assert ('KAORI has not verified a receipt' in text) is not entry['receipt_verified']
+        assert ('Waiting for signed deployment receipt' in text) is not entry['receipt_verified']
