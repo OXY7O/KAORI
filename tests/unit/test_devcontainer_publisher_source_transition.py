@@ -34,6 +34,10 @@ def test_verified_publisher_runtime_can_use_only_narrow_host_tooling(tmp_path):
     script = r"""
 set -eu -o pipefail
 state=$1; mode=$2; root=$state; project=local; action=inventory-publisher-stage
+[[ "$mode" != return_recovery && "$mode" != return_bad_pin ]] || action=inventory-publisher-workspace-return-editor
+installed_sha=$(printf 'd%.0s' {1..40})
+portable_editor_source_compatible() { [[ "$mode" == return_recovery && "$1" = "$installed_sha" && "$2" = "$source_sha" ]]; }
+
 source_sha=$(printf 'a%.0s' {1..40})
 image=sha256:$(printf 'b%.0s' {1..64})
 recorded=$(printf 'c%.0s' {1..40})
@@ -59,6 +63,8 @@ git() {
         ls-files) : ;;
         diff)
            if [[ "$mode" = app_changed ]]; then printf 'app/run.py\n'
+           elif [[ "$mode" = return_recovery || "$mode" = return_bad_pin || "$mode" = stage_recovery ]]; then
+               printf 'scripts/devcontainer/inventory_editor_material.py\n'
            else printf 'scripts/devcontainer/lifecycle.sh\n'; fi ;;
         *) return 1 ;;
     esac
@@ -68,13 +74,14 @@ verify_ready_publisher_workspace() { [[ "$mode" != image_drift && "$1 $2" = "$im
 """
     script += '\nread_verified_publisher_runtime_source()' + helper
     script += '\nrequire_publisher_enrollment_source\nprintf "%s\\n" "$publisher_admitted_workspace_image"'
-    for mode in ('valid', 'legacy', 'bad_receipt', 'unrelated', 'app_changed', 'image_drift'):
+    for mode in ('valid', 'legacy', 'bad_receipt', 'unrelated', 'app_changed', 'image_drift',
+                 'return_recovery', 'return_bad_pin', 'stage_recovery'):
         result = subprocess.run(
             ['bash', '-c', script, 'fixture', str(tmp_path), mode],
             capture_output=True, text=True, check=False,
         )
-        assert (result.returncode == 0) == (mode in {'valid', 'legacy'}), (mode, result.stderr)
-        if mode == 'valid':
+        assert (result.returncode == 0) == (mode in {'valid', 'legacy', 'return_recovery'}), (mode, result.stderr)
+        if mode in ('valid', 'return_recovery'):
             assert result.stdout.strip() == 'sha256:' + 'b' * 64
         elif mode == 'legacy':
             assert not result.stdout.strip()
