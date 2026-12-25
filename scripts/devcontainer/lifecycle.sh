@@ -120,8 +120,14 @@ require_installed() {
     case "$action" in
       doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-review-decision|inventory-publisher-workspace-stage-decision|inventory-publisher-workspace-switch|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate|inventory-publisher-authentication-overlap-observe) ;;
       inventory-publisher-failed-launch-reconcile)
-        [[ -f "$state/local-pending-publication-activation.pending" &&
-           ! -L "$state/local-pending-publication-activation.pending" ]] || abort 'exact failed canonical attempt required' ;;
+        [[ ( -f "$state/local-pending-publication-activation.pending" &&
+             ! -L "$state/local-pending-publication-activation.pending" &&
+             ! -e "$state/local-pending-publication-activation.verified" &&
+             ! -L "$state/local-pending-publication-activation.verified" ) ||
+           ( -f "$state/local-pending-publication-activation.verified" &&
+             ! -L "$state/local-pending-publication-activation.verified" &&
+             ! -e "$state/local-pending-publication-activation.pending" &&
+             ! -L "$state/local-pending-publication-activation.pending" ) ]] || abort 'exact canonical recovery receipt required' ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -1781,10 +1787,7 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
       # Recovery only: preserve the already signed predecessor and use exact
       # descendant tooling for the read-only history probe, never to start web.
-      [[ "$(cat "$state/install-mode")" = native && -f "$state/local-pending-publication-activation.pending" &&
-         ! -L "$state/local-pending-publication-activation.pending" &&
-         ! -e "$state/local-pending-publication-activation.verified" &&
-         ! -L "$state/local-pending-publication-activation.verified" &&
+      [[ "$(cat "$state/install-mode")" = native &&
          ! -e "$state/local-pending-publication-dispatch.verified" &&
          ! -L "$state/local-pending-publication-dispatch.verified" ]] || abort 'exact failed canonical attempt required'
       read -r _ recorded _ < "$state/publisher-web-switch.verified" || abort 'signed predecessor unavailable'
@@ -1801,7 +1804,7 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
       docker_local publisher-canonical-enrollment-check "$candidate" "$enrollment_image" "$installed_sha" \
         "$recorded" "$cluster_id" || abort 'existing completed enrollment not qualified'
       observed=$(publisher_workspace_identity) || abort 'unique signed immutable workspace required'
-      confirm 'Recover only the expired undecided canonical review with exact descendant read-only tooling; preserve proof and same signed workspace; no Publish or Apply'
+      confirm 'Recover only the expired canonical review with exact descendant tooling; preserve proof and same signed workspace; no Publish or Apply'
       [[ "$(publisher_workspace_identity)" = "$observed" && "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
         abort 'workspace or source changed during confirmation'
       require_clean

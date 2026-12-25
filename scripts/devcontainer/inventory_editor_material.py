@@ -769,6 +769,34 @@ def verify_failed_request_history(cursor, *, scope: PublisherScope, pending: Pen
         raise ValueError(denied)
 
 
+def observe_expired_publisher_socket(directory: Path, *, uid: int) -> tuple[int, int] | None:
+    """Allow only the empty channel or its exact stale listener, never an attempt marker.
+
+    Caller must independently prove the publisher and checker are stopped before
+    inspecting this protected directory. This function never removes material.
+    """
+    denied = 'Expired publisher socket custody is not qualified.'
+    if directory.resolve(strict=True) != directory:
+        raise ValueError(denied)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o750):
+            raise ValueError(denied)
+        names = os.listdir(fd)
+        if not names:
+            return None
+        if names != ['publisher.sock']:
+            raise ValueError(denied)
+        info = os.stat('publisher.sock', dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISSOCK(info.st_mode) or
+                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, 0o660)):
+            raise ValueError(denied)
+        return info.st_dev, info.st_ino
+    finally:
+        os.close(fd)
+
+
 def verify_expired_committed_review(
     cursor, *, scope: PublisherScope, previous: PendingReviewerRequest, grant: bytes, pin: bytes,
     now: datetime, successor: PendingReviewerRequest | None = None,

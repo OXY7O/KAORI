@@ -1812,3 +1812,54 @@ def test_recover_expired_committed_canonical_publication(tmp_path, case):
             transport.recover_expired_canonical_review(**args)
         assert verified.exists()
         assert 'remove' not in calls
+
+
+@pytest.mark.parametrize('case', ['pending', 'committed', 'both', 'dispatch', 'no-tool'])
+def test_canonical_recovery_selects_only_one_qualified_receipt(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    pending = tmp_path / 'local-pending-publication-activation.pending'
+    verified = tmp_path / 'local-pending-publication-activation.verified'
+    if case in ('pending', 'both'):
+        pending.touch()
+    if case in ('committed', 'both', 'dispatch', 'no-tool'):
+        verified.touch()
+    if case == 'dispatch':
+        (tmp_path / 'local-pending-publication-dispatch.verified').touch()
+    if case in ('pending', 'committed'):
+        assert transport.canonical_recovery_receipt(tmp_path, has_recovery_tool=True) == (
+            pending if case == 'pending' else verified,
+            case == 'committed',
+        )
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.canonical_recovery_receipt(tmp_path, has_recovery_tool=case != 'no-tool')
+
+
+@pytest.mark.parametrize('case', ['empty', 'socket', 'attempted', 'foreign', 'wrong-mode'])
+def test_expired_committed_socket_only_accepts_exact_stale_socket(tmp_path, case):
+    import socket
+
+    from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket
+
+    path = tmp_path / 'socket'
+    path.mkdir(mode=0o750)
+    if case in ('socket', 'wrong-mode'):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path / 'publisher.sock'))
+            (path / 'publisher.sock').chmod(0o660 if case == 'socket' else 0o666)
+    elif case == 'attempted':
+        (path / ('a' * 36 + '.attempted')).touch()
+    elif case == 'foreign':
+        (path / 'publisher.sock').touch()
+    uid = path.stat().st_uid
+    if case in ('empty', 'socket'):
+        result = observe_expired_publisher_socket(path, uid=uid)
+        if case == 'empty':
+            assert result is None
+        else:
+            info = (path / 'publisher.sock').lstat()
+            assert result == (info.st_dev, info.st_ino)
+    else:
+        with pytest.raises(ValueError):
+            observe_expired_publisher_socket(path, uid=uid)

@@ -2145,6 +2145,24 @@ def canonical_recovery_listener(listener: Callable[..., tuple]) -> tuple[bool, t
         return True, listener(canonical=True)
 
 
+def canonical_recovery_receipt(state: Path, *, has_recovery_tool: bool) -> tuple[Path | None, bool]:
+    """Select one pending or completed receipt; completed recovery needs descendant tooling."""
+    pending = state / 'local-pending-publication-activation.pending'
+    verified = state / 'local-pending-publication-activation.verified'
+    candidates = [path for path in (pending, verified) if os.path.lexists(path)]
+    require(len(candidates) <= 1 and not any(os.path.lexists(state / name) for name in (
+        'local-pending-publication-dispatch.verified', 'failed-launch-cleanup.pending',
+    )), 'preserve prior pending publication evidence')
+    if not candidates:
+        require(not has_recovery_tool, 'recovery tooling cannot launch a new canonical review')
+        return None, False
+    selected = candidates[0]
+    require(selected.is_file() and not selected.is_symlink(), 'exact activation receipt required')
+    committed = selected == verified
+    require(not committed or has_recovery_tool, 'completed review requires exact descendant recovery tooling')
+    return selected, committed
+
+
 def qualified_canonical_recovery_tool(pending: Path, *, original: str, image: str, revision: str) -> str:
     """A separate exact checkout tool may only observe an existing failed attempt."""
     require(pending.is_file() and not pending.is_symlink(), 'existing canonical pending attempt required')
@@ -2185,16 +2203,13 @@ def combine_canonical_pending_activation(
     require(qualified_canonical_switch_receipt(
         state, installed=installed, revision=revision, cluster=cluster, image=canonical_image, fingerprint=fingerprint,
     ), 'exact completed signed canonical workspace required')
-    recovering = os.path.lexists(state / 'local-pending-publication-activation.pending')
+    recovery_receipt, committed_recovery = canonical_recovery_receipt(state, has_recovery_tool=recovery_tool is not None)
+    recovering = recovery_receipt is not None
     recovery_image = canonical_image
     if recovery_tool is not None:
-        require(recovering, 'recovery tooling cannot launch a new canonical review')
-        recovery_image = qualified_canonical_recovery_tool(state / 'local-pending-publication-activation.pending',
+        assert recovery_receipt is not None
+        recovery_image = qualified_canonical_recovery_tool(recovery_receipt,
             original=revision, image=recovery_tool[0], revision=recovery_tool[1])
-    require(not any(os.path.lexists(state / name) for name in (
-        'local-pending-publication-dispatch.verified',
-        'local-pending-publication-activation.verified', 'failed-launch-cleanup.pending',
-    )), 'preserve prior pending publication evidence')
     raw = subprocess.check_output([*command, 'config', '--no-env-resolution', '--format', 'json'], timeout=30)
     normalized = workspace_model(json.loads(raw), project, source, host_root, issuer_authority=issuer_authority,
                                  budget_overlap=web_login_budget_overlap_available(project))
@@ -2250,7 +2265,8 @@ def combine_canonical_pending_activation(
         docker('exec', '-u', '1000:1000', row['Id'], 'python', '-B', '-c', _TLS_PROBE, fingerprint)
         return (*found, *budget, *keyring)
 
-    needs_restore, original = canonical_recovery_listener(listener) if recovering else (False, listener(canonical=False))
+    needs_restore, original = (canonical_recovery_listener(listener) if recovering and not committed_recovery
+                               else (False, listener(canonical=False)))
     immutable = temporary / 'canonical-review-workspace.yml'
     ordinary = temporary / 'canonical-normal-workspace.yml'
     projected = temporary / 'canonical-review-services.json'
@@ -2285,7 +2301,7 @@ def combine_canonical_pending_activation(
             found = {}
             existing = {service: ids(service) for service in services}
             if not any(existing.values()):
-                require(not needs_restore and listener(canonical=False) == original,
+                require(not committed_recovery and not needs_restore and listener(canonical=False) == original,
                         'prestart orphan requires unchanged normal workspace')
                 return found
             for index, service in enumerate(services):
@@ -2298,14 +2314,20 @@ def combine_canonical_pending_activation(
                 ) and row['Config']['Labels']['com.docker.compose.project'] == project
                     and row['Config']['Labels']['com.docker.compose.service'] == service
                     and row['RestartCount'] == 0 and status['Status'] == 'exited'
-                    and status['ExitCode'] == (0, 2, 2)[index]
+                    and status['ExitCode'] in (((0, 255), (0,), (0,))[index] if committed_recovery
+                                               else ((0,), (2,), (2,))[index])
+                    and status['StartedAt'] < status['FinishedAt']
                     and all(status[key] is False for key in ('Running', 'Paused', 'Restarting', 'OOMKilled')),
                     'canonical failed sidecar identity or exit changed')
                 found[service] = {'id': row['Id'], 'image': row['Image'], 'exit': status['ExitCode'],
                                   'started': status['StartedAt'], 'finished': status['FinishedAt']}
             return found
 
-        def expired_history() -> int:
+        socket_evidence: tuple[int, int] | None = None
+        socket_observed = False
+
+        def expired_history(grant_summary: dict | None = None) -> int:
+            nonlocal socket_evidence, socket_observed
             # Reuse the existing installer custody in a read-only DB session,
             # with the protected target mounted read-only and no daemon socket.
             probe = '''import json, sys
@@ -2325,9 +2347,26 @@ config=json.loads(_read_generation_material(old/'config/pending.json',uid=0,gid=
 pending=PendingReviewerRequest(LocalInventoryStoreIntent(scope.connection,scope.provider_id,scope.cluster,
     'kaori-automation',config['pod_cidr'],config['service_cidr']),config['maker_id'],config['checker_id'],
     config['request_event_id'],config['request_fingerprint'])
-assert not any(list(path.iterdir()) for path in (root/'socket',old/'decision-channel',old/'grant-channel',
+summary=json.loads(sys.argv[3])
+assert not any(list(path.iterdir()) for path in (old/'decision-channel',old/'grant-channel',
     old/'canonical-authority/decision-channel'))
-assert {path.name for path in (old/'publish-authority').iterdir()}=={'editor-publish-reviewer.pub'}
+socket_identity=None
+authority=old/'publish-authority'
+names={path.name for path in authority.iterdir()}
+pin_name='editor-publish-reviewer.pub'
+if summary is None:
+    assert not list((root/'socket').iterdir()) and names=={pin_name}
+else:
+    from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket, verify_expired_committed_review
+    socket_identity=observe_expired_publisher_socket(root/'socket',uid=scope.writer_uid)
+    grant_name='editor-publish-'+summary['operation']+'.json'
+    assert names=={pin_name,grant_name}
+    pin=_read_generation_material(authority/pin_name,uid=0,gid=0,mode=0o444)
+    grant=_read_generation_material(authority/grant_name,uid=0,gid=0,mode=0o444,limit=4096)
+    payload=json.loads(grant)['payload']
+    assert payload['operation']==summary['operation'] and payload['fingerprint']==summary['fingerprint']
+    assert payload['review_event']==summary['review_event']
+    assert int(datetime.fromisoformat(payload['expires_at']).timestamp())==summary['expires']
 raw,_=read_protected(state/'postgres-credentials','postgres-bootstrap.env',0o600)
 fields=dict(line.split('=',1) for line in raw.decode('ascii').splitlines())
 assert set(fields)=={'POSTGRES_PASSWORD','KAORI_RUNTIME_PASSWORD'}
@@ -2336,18 +2375,52 @@ with closing(psycopg2.connect(host='db',port=5432,dbname='kaori',user='postgres'
     connect_timeout=5)) as owner:
     owner.set_session(readonly=True)
     with owner, owner.cursor() as cursor:
-        verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
-print(pending.request_event_id)'''
+        if summary is None:
+            verify_failed_request_history(cursor,scope=scope,pending=pending,now=datetime.now(UTC))
+        else:
+            assert verify_expired_committed_review(cursor,scope=scope,previous=pending,grant=grant,pin=pin,
+                now=datetime.now(UTC))==summary['review_event']
+print(json.dumps({'request_event':pending.request_event_id,'socket':socket_identity}))'''
             value = docker('run', '--rm', '--pull', 'never', '--network', f'{project}_default', '--read-only',
                            '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
                            '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m',
                            '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
-                           '--entrypoint', 'python', recovery_image, '-B', '-c', probe, digest, json.dumps(scope)).strip()
-            require(value.isdecimal(), 'expired request history could not be verified')
-            return int(value)
+                           '--entrypoint', 'python', recovery_image, '-B', '-c', probe, digest, json.dumps(scope),
+                           json.dumps(grant_summary)).strip()
+            result = json.loads(value)
+            identity = result['socket']
+            require(type(result['request_event']) is int and (identity is None or
+                    (type(identity) is list and len(identity) == 2 and all(type(i) is int and i >= 0 for i in identity))),
+                    'expired request history could not be verified')
+            observed_socket = (identity[0], identity[1]) if identity is not None else None
+            require(not socket_observed or socket_evidence == observed_socket, 'publisher socket identity changed')
+            socket_evidence = observed_socket
+            socket_observed = True
+            return result['request_event']
 
         def restore_expired() -> bool:
             values = ids('workspace')
+            if committed_recovery:
+                normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
+                normal_mounts.extend(publication['compose']['services']['workspace']['volumes'])
+                require(listener(canonical=False) == original and len(values) == 1
+                        and qualified_canonical_workspace_restore(
+                            inspect(values[0]), project=project, image=canonical_image, mounts=normal_mounts,
+                            volume_names=normalized['volumes'], review=False,
+                        ), 'unknown publisher workspace; preserve committed attempt')
+                if subprocess.call([*normal_argv, *PUBLISHER_WORKSPACE_OPERATION]) != 0:
+                    return False
+                for _ in range(20):
+                    try:
+                        listener(canonical=False)
+                        restored = ids('workspace')
+                        return len(restored) == 1 and qualified_canonical_workspace_restore(
+                            inspect(restored[0]), project=project, image=canonical_image,
+                            mounts=json.loads(ordinary.read_text().split('volumes: !override ', 1)[1]),
+                            volume_names=normalized['volumes'], review=False)
+                    except (ValueError, OSError, subprocess.SubprocessError, TransportRefusal):
+                        time.sleep(1)
+                return False
             if not needs_restore:
                 normal_mounts = json.loads(ordinary.read_text().split('volumes: !override ', 1)[1])
                 return (listener(canonical=False) == original and len(values) == 1
@@ -2376,10 +2449,35 @@ print(pending.request_event_id)'''
             for service in reversed(services):
                 if service in evidence:
                     docker('rm', evidence[service]['id'])
-            return not any(ids(service) for service in services)
+            if any(ids(service) for service in services):
+                return False
+            if committed_recovery and socket_evidence is not None:
+                # Only the exact previously observed Unix socket is disposable.
+                # No authority/grant/attempt file is mounted writable.
+                cleanup = """import json,sys
+from pathlib import Path
+from scripts.devcontainer.inventory_editor_material import observe_expired_publisher_socket
+from scripts.inventory_native_publish import remove_bound_socket
+root=Path('/socket')
+identity=tuple(json.loads(sys.argv[1]))
+uid=int(sys.argv[2])
+assert observe_expired_publisher_socket(root,uid=uid)==identity
+remove_bound_socket(root/'publisher.sock',identity)
+assert observe_expired_publisher_socket(root,uid=uid) is None
+"""
+                docker('run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+                       '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
+                       '--security-opt', 'no-new-privileges:true',
+                       '--mount', f'type=volume,source={VOLUME},target=/socket,volume-nocopy,'
+                                  f'volume-subpath={project}/inventory-publisher/{digest}/socket',
+                       '--entrypoint', 'python', recovery_image, '-B', '-c', cleanup,
+                       json.dumps(socket_evidence), str(scope['writer_uid']))
+            return True
 
         return recover_expired_canonical_review(
-            state=state, receipt=receipt, qualify=qualify_expired_children, history=expired_history,
+            state=state, receipt=receipt, qualify=qualify_expired_children,
+            history=None if committed_recovery else expired_history,
+            committed_history=expired_history if committed_recovery else None,
             restore=restore_expired, remove=remove_expired,
             qualify_first_pre_sidecar=lambda: not needs_restore and not qualify_expired_children()
             and restore_expired(),
