@@ -161,12 +161,50 @@
                     </div>
                     {% set active_grants = projection.grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'active')|selectattr('blocks_request')|map(attribute='permission')|list %}
                     {% if projection.challenge %}
-                        <h2 class="text-sm font-semibold text-content-primary">Pending Possession Statement</h2>
-                        <p class="text-xs text-content-secondary">Expires {{ projection.challenge.expires }}. Independent provider signing and custody evidence are required.</p>
-                        <textarea readonly
-                                  rows="8"
-                                  aria-label="Canonical possession statement"
-                                  class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ projection.challenge.statement }}</textarea>
+                        <div data-kaori-issuer-possession-card
+                             data-kaori-copy-root
+                             class="min-w-0 overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+                            <div class="flex flex-wrap items-start justify-between gap-3 p-4">
+                                <div class="flex min-w-0 flex-1 items-start gap-3">
+                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                          aria-hidden="true"><i data-lucide="file-key-2" class="h-4 w-4"></i></span>
+                                    <div class="min-w-0">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <h3 class="text-sm font-semibold text-content-primary">Possession Challenge</h3>
+                                            {{ integration_status('warning', 'Pending', display='indicator') }}
+                                        </div>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Native signature, independent custody receipt and checker decision are required.</p>
+                                    </div>
+                                </div>
+                                <button type="button"
+                                        data-kaori-copy-button
+                                        data-copy-label="Copy Statement"
+                                        data-copied-label="Copied"
+                                        class="{{ action_button.classes('secondary') }} shrink-0"
+                                        aria-label="Copy canonical possession statement">
+                                    <i data-lucide="copy"
+                                       data-kaori-copy-icon
+                                       class="h-4 w-4"
+                                       aria-hidden="true"></i>
+                                    <span data-kaori-copy-label aria-live="polite">Copy Statement</span>
+                                </button>
+                            </div>
+                            <dl class="grid gap-3 border-t border-outline-subtle px-4 py-3 sm:grid-cols-3 sm:items-start">
+                                <div class="min-w-0 sm:col-span-2">
+                                    <dt class="text-xs font-medium text-content-muted">Challenge Fingerprint · SHA-256</dt>
+                                    <dd class="mt-1 break-all font-mono text-xs text-content-primary">
+                                        {{ projection.challenge.digest }}
+                                    </dd>
+                                </div>
+                                <div class="min-w-0 sm:border-l sm:border-outline-subtle sm:pl-4">
+                                    <dt class="text-xs font-medium text-content-muted">Expires</dt>
+                                    <dd class="mt-1 text-sm font-semibold text-content-primary">
+                                        {{ projection.challenge.expires.strftime("%d %b %Y %H:%M UTC") }}
+                                    </dd>
+                                </div>
+                            </dl>
+                            <code data-kaori-copy-source class="hidden" aria-hidden="true">{{ projection.challenge.statement }}</code>
+                        </div>
                     {% endif %}
                     {% if fresh and projection.revoker and 'Revoker' in active_grants and projection.state in ('draft', 'active') %}
                         <form method="post"
