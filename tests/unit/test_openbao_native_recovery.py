@@ -1952,15 +1952,25 @@ def test_operator_authentication_abort_diagnostic_is_bounded(monkeypatch, error,
     tty = Mock()
     tty.isatty.return_value = True
     monkeypatch.setattr(
-        recovery, 'sys', SimpleNamespace(argv=['operator', 'verify', '00000000-0000-0000-0000-000000000002'],
-                                          stdin=tty, stdout=tty, stderr=tty)
+        recovery,
+        'sys',
+        SimpleNamespace(
+            argv=['operator', 'verify', '00000000-0000-0000-0000-000000000002'], stdin=tty, stdout=tty, stderr=tty
+        ),
     )
     monkeypatch.setattr(recovery, 'recovery_target', Mock(return_value='kaori-app-uat-example'))
     monkeypatch.setenv('APP_ENV', 'production')
     monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
     monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
-    for key in ('BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
-                'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD'):
+    for key in (
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(recovery, 'confirm_recovery_input', Mock())
     monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock())
@@ -1979,3 +1989,68 @@ def test_operator_authentication_abort_diagnostic_is_bounded(monkeypatch, error,
     assert 'synthetic-password' not in message
     login.assert_called_once()
     proof.assert_not_called()
+
+
+def test_ssh_evidence_dispatch_collects_quorum_before_operator_login(monkeypatch):
+    """Exercise the actual dispatch, not just the recovery target allowlist."""
+    from types import SimpleNamespace
+
+    from scripts import ssh_evidence_delegation
+
+    tty = Mock()
+    tty.isatty.return_value = True
+    cluster = '00000000-0000-0000-0000-000000000002'
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    monkeypatch.setattr(
+        recovery,
+        'sys',
+        SimpleNamespace(
+            argv=['operator', 'delegate-ssh-evidence', cluster, 'fixture.verified'],
+            stdin=tty,
+            stdout=tty,
+            stderr=tty,
+        ),
+    )
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_LOCAL_RECOVERY_TARGET', project)
+    monkeypatch.setenv('KAORI_LOCAL_SSH_RECOVERY', '1')
+    monkeypatch.setenv('KAORI_NATIVE_SSH_RECOVERY', '1')
+    monkeypatch.setenv('KAORI_LOCAL_SSH_EVIDENCE_RECOVERY', '1')
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in (
+        'KAORI_SERVER_NATIVE_TARGET',
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(recovery.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock())
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    delegation = Mock(cluster=cluster)
+    monkeypatch.setattr(ssh_evidence_delegation, 'read_intake', Mock(return_value=delegation))
+    events = []
+    monkeypatch.setattr(recovery, 'confirm_recovery_input', lambda confirmation, message: events.append(confirmation))
+    shares = (b'fixture-share-1', b'fixture-share-2', b'fixture-share-3')
+    monkeypatch.setattr(recovery, 'collect_recovery_shares', lambda prompt: events.append('shares') or shares)
+    monkeypatch.setattr(recovery, 'hidden', lambda prompt: events.append('password') or 'fixture-only')
+    monkeypatch.setattr(recovery, 'operator_login', lambda *args: events.append('operator') or 'fixture-token')
+    monkeypatch.setattr(recovery, 'verify_operator_boundary', Mock())
+
+    def proof(*args, **kwargs):
+        events.append('proof')
+        assert kwargs['prepared_shares'] == shares
+        assert kwargs['ssh_evidence'] is delegation
+        assert kwargs['verify_identity'] is True
+
+    monkeypatch.setattr(recovery, 'prove_quorum', proof)
+    monkeypatch.setattr(recovery, 'revoke', lambda *args: events.append('revoke'))
+    delegation.write_handoff.side_effect = lambda: events.append('handoff')
+    recovery.main()
+    assert events == [project, 'PUBLISH-SSH-EVIDENCE', 'shares', 'password', 'operator', 'proof', 'revoke', 'handoff']
+    delegation.retire.assert_not_called()

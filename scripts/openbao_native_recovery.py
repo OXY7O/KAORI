@@ -53,6 +53,21 @@ _SSH_EVIDENCE_ACTION = 'delegate-ssh-evidence'
 _ISSUER_INSPECTION_ACTION = 'delegate-issuer-inspection'
 _ISSUER_POSSESSION_ACTION = 'sign-issuer-possession'
 _ISSUER_ACTIONS = (_ISSUER_INSPECTION_ACTION, _ISSUER_POSSESSION_ACTION)
+# One action set controls both pre-authentication share collection and proof dispatch.
+# An action must never reach operator login without the required quorum input.
+_QUORUM_ACTIONS = (
+    'rehearse',
+    'verify-recovery',
+    'recover-startup',
+    'recover-external-startup',
+    'recover-certificates',
+    'recover-certificates-negative',
+    _INVENTORY_RECOVERY_ACTION,
+    _SSH_RECOVERY_ACTION,
+    _SSH_METADATA_ACTION,
+    _SSH_EVIDENCE_ACTION,
+    *_ISSUER_ACTIONS,
+)
 _INVENTORY_RECOVERY_INTAKE = '/run/kaori/inventory-enrollment-admission.json'
 
 
@@ -1087,25 +1102,7 @@ def main() -> None:
         install_proof = action == 'verify-install-recovery'
         if install_proof:
             action = 'verify-recovery'
-        require(
-            action
-            in (
-                'enroll',
-                'enroll-installer-stdin',
-                'verify',
-                'rehearse',
-                'verify-recovery',
-                'recover-startup',
-                'recover-external-startup',
-                'recover-certificates',
-                'recover-certificates-negative',
-                _INVENTORY_RECOVERY_ACTION,
-                _SSH_RECOVERY_ACTION,
-                _SSH_METADATA_ACTION,
-                _SSH_EVIDENCE_ACTION,
-                *_ISSUER_ACTIONS,
-            )
-        )
+        require(action in ('enroll', 'enroll-installer-stdin', 'verify', *_QUORUM_ACTIONS))
         require(
             len(sys.argv)
             == (
@@ -1233,18 +1230,7 @@ def main() -> None:
                 negative_certificate_inputs(fingerprints)
         # Collect and validate input before scoped login or provider mutation.
         prepared_shares = None
-        if action in (
-            'rehearse',
-            'verify-recovery',
-            'recover-startup',
-            'recover-external-startup',
-            'recover-certificates',
-            'recover-certificates-negative',
-            _INVENTORY_RECOVERY_ACTION,
-            _SSH_RECOVERY_ACTION,
-            _SSH_METADATA_ACTION,
-            *_ISSUER_ACTIONS,
-        ):
+        if action in _QUORUM_ACTIONS:
             stage = 'independent recovery confirmation'
             confirmation = (
                 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
@@ -1306,19 +1292,7 @@ def main() -> None:
         try:
             stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
-            if action in (
-                'rehearse',
-                'verify-recovery',
-                'recover-startup',
-                'recover-external-startup',
-                'recover-certificates',
-                'recover-certificates-negative',
-                _INVENTORY_RECOVERY_ACTION,
-                _SSH_RECOVERY_ACTION,
-                _SSH_METADATA_ACTION,
-                _SSH_EVIDENCE_ACTION,
-                *_ISSUER_ACTIONS,
-            ):
+            if action in _QUORUM_ACTIONS:
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
                 ssh_receipt = prove_quorum(
