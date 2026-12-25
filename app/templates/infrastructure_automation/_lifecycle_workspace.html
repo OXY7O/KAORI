@@ -8,6 +8,7 @@
 {% import "components/operational_section_card.html" as section_card %}
 {% import "components/resource_posture_grid.html" as resource_posture_grid %}
 {% import "components/section_intro.html" as section_intro %}
+{% import "components/operational_callout.html" as operational_callout %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
 {% import "components/section_link_button.html" as section_link_button %}
@@ -378,15 +379,22 @@
                     {% endif %}
                 </section>
                 {% if active_tab == 'lifecycle' %}
-                    {% if details.checker_available is defined and details.checker_available %}
-                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
-                    {% endif %}
-                    {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
-                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
-                    {% endif %}
                     {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
                         {{ section_intro.render('Host Access & Trust', 'Review host references, credential records and SSH trust before preflight.', 'automation-host-access-heading') }}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
+                    {% elif details.checker_available|default(false) or details.runtime_preparation_available|default(false) %}
+                        {{ section_intro.render('Host Access & Trust', 'Review access checker and runtime preparation.', 'automation-host-access-heading') }}
+                        <section class="{{ table_ui.block_classes() }}">
+                            {% set host_navigation %}
+                                {% if details.checker_available|default(false) %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
+                                {% endif %}
+                                {% if details.runtime_preparation_available|default(false) %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
+                                {% endif %}
+                            {% endset %}
+                            {{ table_ui.inventory_block_header('shield-check', 'Host Access Tools', 'Review the available scoped access tools.', 'host-access-tools-loading', 'Loading access tools', none, header_actions=host_navigation) }}
+                        </section>
                     {% endif %}
                     {% if ssh_import_event %}
                         {% include "infrastructure_automation/_ssh_import_review_dialog.html" %}
@@ -429,7 +437,11 @@
                             </div>
                         {% endcall %}
                     {% endif %}
-                    {% if details.preflight_ui is defined %}
+                    {% if details.preflight_ui is defined and not details.preflight_ui.fresh %}
+                        <div role="status" data-kaori-preflight-controls>
+                            {{ operational_callout.render('Preflight Prerequisites', 'Sign in again before checking prerequisites. Checks use committed source, inventory and access evidence without contacting hosts.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                        </div>
+                    {% elif details.preflight_ui is defined %}
                         <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
                              data-kaori-preflight-controls>
                             <div class="min-w-0">
@@ -562,97 +574,128 @@
                     </section>
                     {{ section_intro.render('Readiness Evidence', 'Follow the committed source, remote review and immutable Plan checkpoints.', 'automation-readiness-evidence-heading') }}
                     {% set show_remote_review = details.can_jobs and details.remote_review %}
-                    <section class="grid min-w-0 gap-4 {{ 'xl:grid-cols-3' if show_remote_review else 'lg:grid-cols-2' }}"
+                    <section class="{{ table_ui.block_classes() }} @container"
                              aria-labelledby="automation-readiness-evidence-heading">
-                        <section class="{{ section_card.shell_classes('min-w-0') }}"
-                                 aria-label="Immutable Git Source">
-                            {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Reviewed Git revision.') }}
-                            <div class="px-5 py-4">
-                                {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
-                                <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
-                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
-                                <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
-                            </div>
-                        </section>
-                        {% if details.can_jobs and details.remote_review %}
-                            <section class="{{ section_card.shell_classes('min-w-0') }}"
-                                     aria-label="Remote Preflight Review"
-                                     data-kaori-remote-review-evidence>
-                                {% set remote_guide %}
-                                    {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
-                                                                        'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
-                                                                        ['Current credential grant, host trust and worker admission must be requalified independently.',
-                                                                        'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
-                                                                        variant='guide') }}
-                                {% endset %}
-                                {{ integration_ui.section_header('server-cog', 'Remote Preflight Review', 'Committed worker review receipt.', title_extra=remote_guide) }}
-                                <div class="px-5 py-4">
-                                    {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
-                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                        {{ table_ui.inventory_block_header('file-check-2', 'Committed Evidence', 'Review the immutable source, worker receipt and Plan records.', 'automation-readiness-evidence-loading', 'Loading committed evidence', none) }}
+                        <div class="grid gap-3 bg-surface-subtle p-4 sm:p-5 {{ '@4xl:grid-cols-3' if show_remote_review else 'md:grid-cols-2' }}"
+                             data-kaori-readiness-evidence-list>
+                            <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                     data-kaori-readiness-evidence-card
+                                     aria-label="Immutable Git Source">
+                                <div class="flex items-start gap-2.5">
+                                    <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true"><i data-lucide="git-commit-horizontal" class="h-4 w-4"></i></span>
+                                    <div class="min-w-0">
+                                        <h3 class="text-sm font-semibold text-content-primary">Immutable Git Source</h3>
+                                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Reviewed Git revision.</p>
+                                    </div>
+                                </div>
+                                <div class="flex-1 border-t border-outline-subtle pt-3">
+                                    {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
+                                    <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
+                                    <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
+                                    <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
                                 </div>
                             </section>
-                        {% endif %}
-                        <section class="{{ section_card.shell_classes('min-w-0') }}"
-                                 id="kubespray-plan-review"
-                                 aria-label="Immutable Plan">
-                            {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
-                            <div class="px-5 py-4">
-                                {{ integration_status(plan_tone, plan_label, display='indicator') }}
-                                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
-                                <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
-                                {% if details.inbox_plan_changed is defined and details.inbox_plan_changed %}
-                                    <p role="status" class="mt-3 text-xs font-semibold text-content-primary">This Inbox Plan changed or expired. No decision is available from this link.</p>
-                                {% endif %}
-                                {% set decision = details.plan_acknowledgement|default(none) %}
-                                {% if decision %}
-                                    <div class="mt-3 space-y-3 border-t border-outline-subtle pt-3"
-                                         data-kaori-plan-decision>
-                                        <p class="text-sm font-semibold text-content-primary">Independent Plan Review</p>
-                                        <p class="text-xs text-content-secondary">
-                                            {{ {'review_required': 'A separate Super Admin must review this Plan.',
-                                            'acknowledgement_recorded': 'Review acknowledged. Run is not admitted.',
-                                            'revoked': 'The acknowledgement was withdrawn.',
-                                            'expired': 'The acknowledgement expired.',
-                                            'different_plan_pending': 'Another Plan still has a current acknowledgement.',
-                                            'review_unavailable': 'The review decision could not be verified.'}.get(decision.state, 'No current decision.') }}
-                                        </p>
-                                        {% if (decision.can_acknowledge or decision.can_revoke) and not details.plan_acknowledgement_fresh %}
-                                            <p role="status" class="text-xs text-content-secondary">Sign in again before recording a decision.</p>
-                                        {% elif decision.can_acknowledge %}
-                                            <form method="post"
-                                                  action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}"
-                                                  class="space-y-2">
-                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                                <input type="hidden"
-                                                       name="plan_fingerprint"
-                                                       value="{{ details.plan.plan_fingerprint }}">
-                                                <label for="plan-window-minutes"
-                                                       class="block text-xs font-semibold text-content-primary">Review window from now</label>
-                                                <select id="plan-window-minutes"
-                                                        name="window_minutes"
-                                                        class="rounded-lg border border-outline-default bg-surface-default p-2 text-sm text-content-primary">
-                                                    <option value="5">5 minutes</option>
-                                                    <option value="10" selected>10 minutes</option>
-                                                    <option value="15">15 minutes</option>
-                                                </select>
-                                                <p class="text-xs text-content-secondary">Ends no later than this Plan expires.</p>
-                                                <button type="submit" class="{{ action_button.classes('secondary') }}">Acknowledge Plan</button>
-                                            </form>
-                                        {% elif decision.can_revoke %}
-                                            <form method="post"
-                                                  action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}">
-                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                                <input type="hidden"
-                                                       name="plan_fingerprint"
-                                                       value="{{ details.plan.plan_fingerprint }}">
-                                                <input type="hidden" name="operation" value="revoke">
-                                                <button type="submit" class="{{ action_button.classes('secondary') }}">Withdraw Acknowledgement</button>
-                                            </form>
-                                        {% endif %}
+                            {% if details.can_jobs and details.remote_review %}
+                                <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                         data-kaori-readiness-evidence-card
+                                         aria-label="Remote Preflight Review"
+                                         data-kaori-remote-review-evidence>
+                                    {% set remote_guide %}
+                                        {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
+                                                                                'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
+                                                                                ['Current credential grant, host trust and worker admission must be requalified independently.',
+                                                                                'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
+                                                                                variant='guide') }}
+                                    {% endset %}
+                                    <div class="flex items-start gap-2.5">
+                                        <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                              aria-hidden="true"><i data-lucide="server-cog" class="h-4 w-4"></i></span>
+                                        <div class="min-w-0">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <h3 class="text-sm font-semibold text-content-primary">Remote Preflight Review</h3>
+                                                {{ remote_guide }}
+                                            </div>
+                                            <p class="mt-0.5 text-xs leading-5 text-content-secondary">Committed worker review receipt.</p>
+                                        </div>
                                     </div>
-                                {% endif %}
-                            </div>
-                        </section>
+                                    <div class="flex-1 border-t border-outline-subtle pt-3">
+                                        {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
+                                        <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                    </div>
+                                </section>
+                            {% endif %}
+                            <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                     data-kaori-readiness-evidence-card
+                                     id="kubespray-plan-review"
+                                     aria-label="Immutable Plan">
+                                <div class="flex items-start gap-2.5">
+                                    <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
+                                    <div class="min-w-0">
+                                        <h3 class="text-sm font-semibold text-content-primary">Immutable Plan</h3>
+                                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Review-only Plan currentness.</p>
+                                    </div>
+                                </div>
+                                <div class="flex-1 border-t border-outline-subtle pt-3">
+                                    {{ integration_status(plan_tone, plan_label, display='indicator') }}
+                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
+                                    <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
+                                    {% if details.inbox_plan_changed is defined and details.inbox_plan_changed %}
+                                        <p role="status" class="mt-3 text-xs font-semibold text-content-primary">This Inbox Plan changed or expired. No decision is available from this link.</p>
+                                    {% endif %}
+                                    {% set decision = details.plan_acknowledgement|default(none) %}
+                                    {% if decision %}
+                                        <div class="mt-3 space-y-3 border-t border-outline-subtle pt-3"
+                                             data-kaori-plan-decision>
+                                            <p class="text-sm font-semibold text-content-primary">Independent Plan Review</p>
+                                            <p class="text-xs text-content-secondary">
+                                                {{ {'review_required': 'A separate Super Admin must review this Plan.',
+                                                'acknowledgement_recorded': 'Review acknowledged. Run is not admitted.',
+                                                'revoked': 'The acknowledgement was withdrawn.',
+                                                'expired': 'The acknowledgement expired.',
+                                                'different_plan_pending': 'Another Plan still has a current acknowledgement.',
+                                                'review_unavailable': 'The review decision could not be verified.'}.get(decision.state, 'No current decision.') }}
+                                            </p>
+                                            {% if (decision.can_acknowledge or decision.can_revoke) and not details.plan_acknowledgement_fresh %}
+                                                <p role="status" class="text-xs text-content-secondary">Sign in again before recording a decision.</p>
+                                            {% elif decision.can_acknowledge %}
+                                                <form method="post"
+                                                      action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}"
+                                                      class="space-y-2">
+                                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                    <input type="hidden"
+                                                           name="plan_fingerprint"
+                                                           value="{{ details.plan.plan_fingerprint }}">
+                                                    <label for="plan-window-minutes"
+                                                           class="block text-xs font-semibold text-content-primary">Review window from now</label>
+                                                    <select id="plan-window-minutes"
+                                                            name="window_minutes"
+                                                            class="rounded-lg border border-outline-default bg-surface-default p-2 text-sm text-content-primary">
+                                                        <option value="5">5 minutes</option>
+                                                        <option value="10" selected>10 minutes</option>
+                                                        <option value="15">15 minutes</option>
+                                                    </select>
+                                                    <p class="text-xs text-content-secondary">Ends no later than this Plan expires.</p>
+                                                    <button type="submit" class="{{ action_button.classes('secondary') }}">Acknowledge Plan</button>
+                                                </form>
+                                            {% elif decision.can_revoke %}
+                                                <form method="post"
+                                                      action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}">
+                                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                    <input type="hidden"
+                                                           name="plan_fingerprint"
+                                                           value="{{ details.plan.plan_fingerprint }}">
+                                                    <input type="hidden" name="operation" value="revoke">
+                                                    <button type="submit" class="{{ action_button.classes('secondary') }}">Withdraw Acknowledgement</button>
+                                                </form>
+                                            {% endif %}
+                                        </div>
+                                    {% endif %}
+                                </div>
+                            </section>
+                        </div>
                     </section>
                 {% elif active_tab == 'inventory' %}
                     {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}

@@ -335,7 +335,7 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'Local: 0/3 (Active records only)' in rendered
     assert 'Remote: 0/3 (Draft records only)' in rendered
     assert 'SSH trust: 0/3 (Active records only)' in rendered
-    assert 'Draft or active records' in rendered
+    assert 'Drafts do not grant access.' in rendered
     assert 'Active records only' in rendered
     assert 'No Current Record' in rendered
     assert 'No Record' in rendered
@@ -1541,3 +1541,25 @@ def test_issuer_enrollment_omits_redundant_intro_but_retains_accessible_panel():
     assert 'Manage independently reviewed access grants and deployment evidence.' not in source
     assert "section_intro.render('Issuer enrollment'" not in source
     assert 'aria-label="Enrollment &amp; Access"' in source
+
+
+def test_lifecycle_review_sections_share_readiness_card_layout_and_contextual_actions():
+    source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    pilot = (ROOT / 'app/templates/infrastructure_automation/_pilot_access_progress.html').read_text()
+    assert 'data-kaori-readiness-evidence-list' in source
+    assert 'data-kaori-readiness-evidence-card' in source
+    assert "operational_callout.render('Preflight Prerequisites'" in source
+    assert "tone='warning', variant='semantic'" in source
+    assert 'Access Checker' in pilot and 'Runtime Preparation' in pilot
+    assert 'data-kaori-host-access-reference-action' in pilot
+    assert "table_ui.action_classes()" in pilot
+
+
+def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    assert 'page_hero.metadata_row_classes()' in source
+    assert source.count('page_hero.meta_label(') >= 3
+    assert 'data-kaori-issuer-custody-guide' in source
+    assert 'data-kaori-issuer-lifecycle-summary' in source
+    assert 'operational_callout.render' in source
+    assert 'root.pub' in source and 'custody-&lt;challenge_sha256&gt;.json' in source
