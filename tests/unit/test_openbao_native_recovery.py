@@ -1937,3 +1937,45 @@ def test_retryable_password_rejection_requires_unambiguous_provider_response(cod
         recovery.operator_login(transport, 'private-test-input')
     assert isinstance(result.value, recovery.InvalidOperatorPassword) is retryable
     assert transport._request.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ('error', 'expected'),
+    [
+        (recovery.InvalidOperatorPassword, 'OpenBao recovery password rejected (no authority issued)'),
+        (recovery.SecretProviderError, 'independent operator authentication'),
+    ],
+)
+def test_operator_authentication_abort_diagnostic_is_bounded(monkeypatch, error, expected):
+    from types import SimpleNamespace
+
+    tty = Mock()
+    tty.isatty.return_value = True
+    monkeypatch.setattr(
+        recovery, 'sys', SimpleNamespace(argv=['operator', 'verify', '00000000-0000-0000-0000-000000000002'],
+                                          stdin=tty, stdout=tty, stderr=tty)
+    )
+    monkeypatch.setattr(recovery, 'recovery_target', Mock(return_value='kaori-app-uat-example'))
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in ('BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
+                'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(recovery, 'confirm_recovery_input', Mock())
+    monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock())
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    monkeypatch.setattr(recovery, 'hidden', Mock(return_value='synthetic-password'))
+    login = Mock(side_effect=error('synthetic-private-error'))
+    proof = Mock()
+    monkeypatch.setattr(recovery, 'operator_login', login)
+    monkeypatch.setattr(recovery, 'prove_quorum', proof)
+    with pytest.raises(SystemExit) as result:
+        recovery.main()
+    message = str(result.value)
+    assert expected in message
+    assert 'No automatic retry' in message
+    assert 'synthetic-private-error' not in message
+    assert 'synthetic-password' not in message
+    login.assert_called_once()
+    proof.assert_not_called()
