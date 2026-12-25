@@ -1470,6 +1470,28 @@ first prepare separate bounded non-root inspection tokens (only token
 self-lookup and read of the exact enrolled Transit key metadata), so the
 ten-minute challenge is not issued before the operator is ready. No inspection
 token may sign, access credential material, or be persisted by KAORI.
+When the original installer token has been retired, never reactivate it or
+ask an ordinary KAORI user for a root token. On the existing portable native
+Development target, the independent custodian may run
+`python3 scripts/devcontainer/portable_issuer_recovery.py --project <existing-project> --connection <connection-id> --mode inspect --prepare-only`
+to qualify the exact scope, signed receipt, independent Access grants and
+read-only mounted authority without recovery or provider mutation. Remove
+`--prepare-only` only for a separately authorized private ceremony. Reuse the
+existing recovery operator password and three distinct original recovery shares.
+The recovered root prepares two distinct non-renewable, 15-minute orphan
+inspection tokens with exact read-only policy and is retired before their
+private display. No token is printed through normal application or Docker logs.
+The owner uses the appropriate token for the existing enrollment form.
+
+Once exactly one unexpired committed challenge exists, repeat the same isolated
+operator command with `--mode sign` and the explicit challenge confirmation.
+A separate bounded quorum signs only that canonical possession statement with
+the existing exact key version; the generated root is retired before the public
+versioned proof is displayed. This preserves separation of native provider and
+deployment custody. The checker must independently approve; neither command
+creates an issuer decision, new signing key, or execution authority. The local
+qualification ceremony is not the stable customer-facing enrollment workflow.
+
 In the private operator terminal, run
 `python3 .devcontainer/initialize-portable.py --publish-pending-issuer-custody <connection-id>`.
 It re-reads the unique committed current challenge and prints the canonical
