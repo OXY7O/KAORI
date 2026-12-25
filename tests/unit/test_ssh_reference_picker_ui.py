@@ -117,3 +117,41 @@ def test_stale_picker_has_no_secret_lookup_and_varies_on_request(fragment, expec
         "_access_reference_content.html" if fragment else "_access_reference_picker.html"
     )
     lookup.assert_not_called()
+
+
+@pytest.mark.parametrize('fresh', [True, False])
+def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fresh):
+    template_root = Path(__file__).resolve().parents[2] / "app/templates"
+    env = Environment(
+        loader=ChoiceLoader([
+            DictLoader({"layouts/app.html": "{% block dashboard_content %}{% endblock %}"}),
+            FileSystemLoader(template_root),
+        ]),
+        autoescape=select_autoescape(),
+    )
+    env.globals.update(url_for=lambda view, **_: "/" + view, csrf_token=lambda: "test-token")
+    env.filters['user_datetime'] = lambda _: '25 Dec 2026 22:25 WIB'
+    env.filters['environment_name'] = lambda value, **_: value
+    html = env.get_template("infrastructure_automation/access_checker.html").render(
+        connection={"id": 2, "name": "Kubespray X300"},
+        metadata_rows=[{"id": "metadata-test", "username": "maker", "revision_number": 1,
+                        "effective_until": "raw-timestamp"}],
+        rows=[], fresh=fresh,
+    )
+    assert 'data-kaori-hero-header-accessory="status"' in html
+    assert 'Access Review' in html and 'Execution Not Admitted' in html
+    assert 'data-kaori-metadata-review-table' in html
+    assert '25 Dec 2026 22:25 WIB' in html and 'raw-timestamp' not in html
+    assert 'data-kaori-empty-state' in html
+    assert 'No Local Credential Records' in html
+    assert ('Approve Metadata Visibility</button>' in html) is fresh
+    assert ('name="csrf_token"' in html) is fresh
+    assert ('name="revision" value="1"' in ' '.join(html.split())) is fresh
+    assert ('Recent Sign-In Required' in html) is not fresh
+
+
+def test_access_checker_breadcrumb_matches_infrastructure_automation_navigation():
+    from app.common.navigation import build_navigation_breadcrumb
+
+    result = build_navigation_breadcrumb('platform_operations.infrastructure_automation_hosts.access_checker')
+    assert [item['label'] for item in result] == ['Operations Center', 'Infrastructure Automation', 'Access Checker']
