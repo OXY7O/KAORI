@@ -168,6 +168,55 @@ require_same_source() {
   fi
 }
 
+
+# #5245: issuer preparation remains an independent, read-only statement
+# operation. A completed, signed editor return can qualify the exact reviewed
+# renewal successor; it cannot change installation or publisher authority.
+issuer_receipt_source_compatible() {
+  local returned="$1" policy from pin extra
+  local reviewed_return=cf40c572df61541738beec5d6c08be467107d128
+  local reviewed_renewal=a0698fe3b8cc2ef6b929fc5dac5f6ae133b5cce4
+  [[ "$action" = issuer-receipt-prepare && "$returned" =~ ^[a-f0-9]{40}$ ]] || return 1
+  portable_editor_source_compatible "$installed_sha" "$returned" || return 1
+  git -C "$root" diff --quiet "$reviewed_return" "$returned" -- . &&
+    git -C "$root" merge-base --is-ancestor "$returned" "$source_sha" &&
+    git -C "$root" merge-base --is-ancestor "$reviewed_renewal" "$source_sha" || return 1
+  # The policy points to the exact tested implementation candidate. The
+  # candidate must extend the reviewed renewal only with this dedicated
+  # gate and regression; only the pin file itself may follow that candidate.
+  policy=$(git -C "$root" show "$source_sha:scripts/devcontainer/issuer-tooling-transition.tsv") || return 1
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from pin extra <<< "$policy"
+  [[ "$from" = "$reviewed_return" && "$pin" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$reviewed_renewal" "$pin" &&
+    git -C "$root" merge-base --is-ancestor "$pin" "$source_sha" &&
+    git -C "$root" diff --quiet "$reviewed_renewal" "$pin" -- . \
+      ':(exclude)scripts/devcontainer/lifecycle.sh' \
+      ':(exclude)tests/unit/test_devcontainer_issuer_source_qualification.py' &&
+    git -C "$root" diff --quiet "$pin" "$source_sha" -- . \
+      ':(exclude)scripts/devcontainer/issuer-tooling-transition.tsv'
+}
+
+require_issuer_receipt_source() {
+  require_installed
+  require_clean
+  [[ "$action" = issuer-receipt-prepare ]] || abort 'issuer preparation source scope required'
+  if [[ "$source_sha" = "$installed_sha" ]]; then
+    require_same_source
+    return 0
+  fi
+  [[ "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+     "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ &&
+     -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+    abort 'exact portable issuer preparation source required'
+  local observed
+  observed=$(publisher_workspace_identity) || abort 'unique returned editor required'
+  publisher_returned_predecessor "$observed" issuer >/dev/null ||
+    abort 'reviewed issuer renewal source or signed editor return unavailable'
+  publisher_original_workspace_intact "$observed" ||
+    abort 'returned editor identity changed or HTTPS unavailable'
+}
+
 require_publisher_stage_source() {
   require_installed
   require_clean
@@ -450,11 +499,14 @@ publisher_returned_predecessor() {
   local pointer="$state/publisher-editor-return.verified" returned_source returned_candidate extra
   local candidate fingerprint publisher_workspace_approval return_editor_image decision
   local -a archives
-  [[ "$mode" = verify || "$mode" = pin ]] || return 1
+  [[ "$mode" = verify || "$mode" = pin ||
+     ( "$mode" = issuer && "$action" = issuer-receipt-prepare ) ]] || return 1
   [[ ! -e "$state/publisher-editor-return.pending" && ! -L "$state/publisher-editor-return.pending" &&
      ! -e "$state/publisher-web-switch.pending" && ! -L "$state/publisher-web-switch.pending" &&
      ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]] || return 1
-  portable_editor_source_compatible "$installed_sha" "$source_sha" || return 1
+  if [[ "$mode" != issuer ]]; then
+    portable_editor_source_compatible "$installed_sha" "$source_sha" || return 1
+  fi
   require_editor_return_inactive
   read -r workspace editor_image _ <<< "$observed"
   [[ "$editor_image" =~ ^sha256:[a-f0-9]{64}$ &&
@@ -467,8 +519,13 @@ publisher_returned_predecessor() {
     [[ "$digest" =~ ^[a-f0-9]{64}$ && "$returned_source" =~ ^[a-f0-9]{40}$ &&
        "$returned_candidate" =~ ^sha256:[a-f0-9]{64}$ && "$return_editor_image" = "$editor_image" &&
        -z "$extra" ]] && git -C "$root" merge-base --is-ancestor "$returned_source" "$source_sha" || return 1
+    if [[ "$mode" = issuer ]]; then
+      issuer_receipt_source_compatible "$returned_source" || return 1
+    fi
     archive="$state/publisher-web-switch.returned-$digest.verified"
   else
+    # Issuer preparation needs the actual committed editor return binding.
+    [[ "$mode" != issuer ]] || return 1
     archives=("$state"/publisher-web-switch.returned-*.verified)
     [[ "${#archives[@]}" = 1 ]] || return 1
     archive="${archives[0]}"
@@ -2290,7 +2347,7 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
   issuer-receipt-prepare)
     [[ $# -eq 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "$(cat "$state/install-mode")" = native ]] ||
       abort 'issuer receipt preparation requires an exact native target and connection ID'
-    require_same_source
+    require_issuer_receipt_source
     verify_registration >&2
     start_native_proxy native-checkpoint-proxy >&2
     result=''
