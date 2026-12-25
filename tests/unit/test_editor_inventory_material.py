@@ -524,7 +524,8 @@ def test_expired_generation_archive_preserves_all_three_protected_objects(case, 
     assert all((archive / name / 'evidence').read_bytes() == name.encode() for name in names[:2])
 
 
-@pytest.mark.parametrize('case', ['success', 'grant', 'role_drift', 'changed_request', 'stage_failure'])
+@pytest.mark.parametrize('case', ['success', 'grant', 'role_drift', 'changed_request', 'stage_failure',
+                                  'committed', 'committed_attempted', 'committed_unqualified'])
 def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, tmp_path, monkeypatch):
     from contextlib import contextmanager
     from dataclasses import asdict
@@ -565,6 +566,16 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
     if case == 'grant':
         (root / 'editor-pending-review/grant-channel/old-grant').touch()
 
+    committed = case.startswith('committed')
+    grant_file = None
+    if committed:
+        grant_file = root / 'editor-pending-review/publish-authority/editor-publish-df78984f-e604-4c61-b339-3f5e5a5fc190.json'
+        material._write(grant_file, b'fixture historical grant', 0, 0, 0o444)
+        (root / 'socket').mkdir(mode=0o750)
+        os.chown(root / 'socket', scope.writer_uid, scope.writer_uid)
+        if case == 'committed_attempted':
+            (root / 'socket/df78984f-e604-4c61-b339-3f5e5a5fc190.attempted').write_bytes(b'attempted')
+
     class Owner:
         def __enter__(self):
             return self
@@ -582,7 +593,15 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
         return new if case != 'changed_request' or not checked else old
 
     def verify(cursor, *, scope, previous, pending, now):
+        assert not committed
         assert previous == old and pending == new
+
+    def verify_committed(cursor, *, scope, previous, grant, pin, now, successor):
+        assert previous == old and successor == new and grant == b'fixture historical grant'
+        assert pin == signer['root.pub'].strip() + b'\n'
+        if case == 'committed_unqualified':
+            raise ValueError('historical review denied')
+        return 43
 
     def qualify(values):
         assert values == credentials
@@ -595,6 +614,7 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
 
     monkeypatch.setattr(material, 'observe_native_pending_review', observe)
     monkeypatch.setattr(material, 'verify_expired_pending_generation', verify)
+    monkeypatch.setattr(material, 'verify_expired_committed_review', verify_committed)
     monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', never)
     monkeypatch.setattr(material, 'prepare_reviewer_tls', never)
     if case == 'stage_failure':
@@ -604,7 +624,7 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
         monkeypatch.setattr(material, 'stage_pending_review_material', fail)
     args = dict(owner=Owner(), project=project, scope=scope, pending=new, database_version=4, budget=budget,
                 qualify_existing_roles=qualify)
-    if case != 'success':
+    if case not in ('success', 'committed'):
         with pytest.raises((ValueError, OSError)):
             material.reconcile_native_pending_review_installation(root, **args)
         assert (root / 'editor-pending-install.verified').read_bytes() == raw
@@ -613,6 +633,9 @@ def test_recovery_reuses_original_roles_signer_and_tls_in_one_generation(case, t
     material.reconcile_native_pending_review_installation(root, **args)
     archive = root / 'expired-generation-42'
     assert (archive / 'editor-pending-install.verified').read_bytes() == raw
+    if grant_file is not None:
+        assert (archive / 'editor-pending-review/publish-authority' / grant_file.name).read_bytes() == b'fixture historical grant'
+        assert not grant_file.exists()
     assert (archive / 'installer-review-custody/root.key').read_bytes() == signer['root.key']
     for path in ('root.key', 'root.pub', 'reviewer-tls/tls.crt', 'reviewer-tls/tls.key'):
         assert (root / 'installer-review-custody' / path).read_bytes() == (

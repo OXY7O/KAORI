@@ -1368,9 +1368,25 @@ def reconcile_native_pending_review_installation(
             if _read_generation_material(old / 'authentication-startup' / name, uid=AUTHENTICATION_UID,
                                          gid=AUTHENTICATION_UID, mode=0o600) != raw:
                 raise ValueError(denied)
-        if _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
-                                     uid=0, gid=0, mode=0o444) != signer['root.pub'].strip() + b'\n':
+        pin = _read_generation_material(old / 'publish-authority/editor-publish-reviewer.pub',
+                                        uid=0, gid=0, mode=0o444)
+        if pin != signer['root.pub'].strip() + b'\n':
             raise ValueError(denied)
+        names = {entry.name for entry in (old / 'publish-authority').iterdir()}
+        candidates = names - {'editor-publish-reviewer.pub'}
+        grant_name = None
+        historical_grant = None
+        if candidates:
+            if len(candidates) != 1:
+                raise ValueError(denied)
+            grant_name = next(iter(candidates))
+            if re.fullmatch(r'editor-publish-[a-f0-9-]{36}\.json', grant_name) is None:
+                raise ValueError(denied)
+            directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
+            if list((enrollment_root / 'socket').iterdir()):
+                raise ValueError(denied)
+            historical_grant = _read_generation_material(old / 'publish-authority' / grant_name,
+                                                         uid=0, gid=0, mode=0o444, limit=4096)
         credentials = {
             role + '_db': _read_generation_material(old / (role + '-postgresql-runtime.json'), uid=uid, gid=gid,
                                                    mode=0o600)
@@ -1386,8 +1402,24 @@ def reconcile_native_pending_review_installation(
                 def check_current():
                     if observe_native_pending_review(cursor, scope=scope) != pending:
                         raise ValueError(denied)
-                    verify_expired_pending_generation(cursor, scope=scope, previous=previous,
-                                                      pending=pending, now=datetime.now(UTC))
+                    if historical_grant is None:
+                        verify_expired_pending_generation(cursor, scope=scope, previous=previous,
+                                                          pending=pending, now=datetime.now(UTC))
+                    else:
+                        directory(enrollment_root / 'socket', scope.writer_uid, scope.writer_uid, 0o750)
+                        if list((enrollment_root / 'socket').iterdir()) or grant_name is None:
+                            raise ValueError(denied)
+                        archive = enrollment_root / f'expired-generation-{previous.request_event_id}'
+                        original = archive / 'editor-pending-review' if archive.is_dir() else old
+                        if (set(entry.name for entry in (original / 'publish-authority').iterdir()) != names
+                                or _read_generation_material(original / 'publish-authority' / grant_name,
+                                                             uid=0, gid=0, mode=0o444, limit=4096) != historical_grant
+                                or _read_generation_material(original / 'publish-authority/editor-publish-reviewer.pub',
+                                                             uid=0, gid=0, mode=0o444) != pin):
+                            raise ValueError(denied)
+                        verify_expired_committed_review(cursor, scope=scope, previous=previous,
+                                                        grant=historical_grant, pin=pin, now=datetime.now(UTC),
+                                                        successor=pending)
                 check_current()
                 qualify_existing_roles(credentials)
                 # Make a fresh Authentication session context but retain the
