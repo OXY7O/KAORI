@@ -2019,16 +2019,22 @@ def qualified_canonical_workspace_restore(
 
 
 def recover_expired_canonical_review(
-    *, state: Path, receipt: dict, qualify: Callable[[], dict], history: Callable[[], int | None],
+    *, state: Path, receipt: dict, qualify: Callable[[], dict], history: Callable[[], int | None] | None = None,
     restore: Callable[[], bool], remove: Callable[[dict], bool],
     qualify_first_pre_sidecar: Callable[[], bool] | None = None,
+    committed_history: Callable[[dict], int | None] | None = None,
 ) -> int:
-    """Restore only an expired, undecided signed attempt; keep its exact evidence."""
-    pending = state / 'local-pending-publication-activation.pending'
+    """Recover an expired signed attempt only after independent history readback."""
+    committed = committed_history is not None
+    require(committed != (history is not None), 'exactly one recovery history verifier required')
+    pending = state / ('local-pending-publication-activation.verified' if committed else
+                       'local-pending-publication-activation.pending')
+    opposite = ('local-pending-publication-activation.pending' if committed else
+                'local-pending-publication-activation.verified')
     journal = state / 'failed-launch-cleanup.pending'
     denied = 'Unqualified expired canonical review; preserve target'
     require(not any(os.path.lexists(state / name) for name in (
-        journal.name, 'local-pending-publication-activation.verified', 'local-pending-publication-dispatch.verified',
+        journal.name, opposite, 'local-pending-publication-dispatch.verified',
     )), denied)
     fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
@@ -2036,10 +2042,28 @@ def recover_expired_canonical_review(
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096, denied)
         raw = stream.read(4097)
-    require(json.loads(raw) == receipt and receipt['publication_authorized'] is False
-            and receipt['execution_authorized'] is False, denied)
+    stored = json.loads(raw)
+    grant = stored.get('grant') if isinstance(stored, dict) else None
+    if committed:
+        require(type(grant) is dict and set(grant) == {'review_event', 'fingerprint', 'operation', 'expires'}
+                and type(grant['expires']) is int and 0 < grant['expires'] <= int(time.time())
+                and type(grant['review_event']) is int and grant['review_event'] > 0
+                and isinstance(grant['fingerprint'], str)
+                and re.fullmatch(r'[a-f0-9]{64}', grant['fingerprint']) is not None
+                and isinstance(grant['operation'], str)
+                and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', grant['operation']) is not None
+                and stored == {**receipt, 'grant': grant}, denied)
+    else:
+        require(stored == receipt, denied)
+    require(receipt['publication_authorized'] is False and receipt['execution_authorized'] is False, denied)
     evidence = qualify()
-    event = history()
+    if committed:
+        require(bool(evidence) and committed_history is not None and grant is not None, denied)
+        assert committed_history is not None
+        event = committed_history(grant)
+    else:
+        assert history is not None
+        event = history()
     require(type(event) is int and 0 < event < 2**63 and qualify() == evidence, denied)
     archive = state / f'failed-launch-receipts-{event}'
     first_pre_sidecar = not evidence and not os.path.lexists(archive)
@@ -2093,6 +2117,9 @@ def recover_expired_canonical_review(
                               'containers': evidence}, sort_keys=True).encode('ascii'))
     sync(state)
     require(restore() is True and qualify() == evidence and pending.read_bytes() == raw, denied)
+    if committed:
+        assert committed_history is not None and grant is not None
+        require(committed_history(grant) == event, denied)
     if first_pre_sidecar:
         require(qualify_first_pre_sidecar is not None and qualify_first_pre_sidecar(), denied)
     archive.mkdir(mode=0o700)
@@ -2104,7 +2131,8 @@ def recover_expired_canonical_review(
     journal.rename(archive / 'cleanup.verified')
     sync(archive)
     sync(state)
-    print('CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; no decision or publication authorized.', flush=True)
+    print('CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; original review preserved; no publication authorized.' if committed
+          else 'CANONICAL_EXPIRED_REVIEW_RECONCILED=PASS; no decision or publication authorized.', flush=True)
     return 0
 
 

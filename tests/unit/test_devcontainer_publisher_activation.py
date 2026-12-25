@@ -1758,3 +1758,57 @@ def test_expired_canonical_recovery_qualifies_only_exact_descendant_tooling(case
     else:
         with pytest.raises(ValueError):
             transport.qualified_canonical_recovery_tool(pending, original=original, image=image, revision=revision)
+
+
+@pytest.mark.parametrize('case', ['valid', 'active', 'history-denied', 'changed-history', 'restore-denied', 'dispatch', 'ambiguous', 'changed-receipt'])
+def test_recover_expired_committed_canonical_publication(tmp_path, case):
+    from scripts.devcontainer import portable_docker as transport
+
+    verified = tmp_path / 'local-pending-publication-activation.verified'
+    grant = {'review_event': 17, 'fingerprint': 'a' * 64,
+             'operation': '8f91b9a7-80fc-4cfe-b034-b0884fe8acbb',
+             'expires': int(transport.time.time()) + (600 if case == 'active' else -600)}
+    receipt = {'schema': 'kaori.inventory.publisher.canonical_pending_start.v1', 'target': TARGET,
+               'publication_authorized': False, 'execution_authorized': False}
+    raw = json.dumps({**receipt, 'grant': grant}).encode()
+    verified.write_bytes(raw)
+    verified.chmod(0o600)
+    if case == 'dispatch':
+        (tmp_path / 'local-pending-publication-dispatch.verified').touch()
+    if case == 'ambiguous':
+        (tmp_path / 'local-pending-publication-activation.pending').touch()
+    evidence = {'native-inventory-publisher': {'id': '1' * 64, 'exit': 255}}
+    calls = []
+
+    def history(observed_grant):
+        assert observed_grant == grant
+        calls.append('history')
+        if case == 'history-denied' or (case == 'changed-history' and calls.count('history') > 1):
+            return None
+        return 12
+
+    def restore():
+        calls.append('restore')
+        if case == 'changed-receipt':
+            verified.write_bytes(b'{}')
+        return case != 'restore-denied'
+
+    def remove(observed):
+        calls.append('remove')
+        assert observed == evidence
+        return True
+
+    args = dict(state=tmp_path, receipt=receipt, qualify=lambda: evidence,
+                committed_history=history, restore=restore, remove=remove)
+    if case == 'valid':
+        assert transport.recover_expired_canonical_review(**args) == 0
+        archive = tmp_path / 'failed-launch-receipts-12'
+        assert (archive / verified.name).read_bytes() == raw
+        assert json.loads((archive / 'cleanup.verified').read_text())['activation_sha256'] == transport.hashlib.sha256(raw).hexdigest()
+        assert not verified.exists()
+        assert calls == ['history', 'restore', 'history', 'remove']
+    else:
+        with pytest.raises(transport.TransportRefusal):
+            transport.recover_expired_canonical_review(**args)
+        assert verified.exists()
+        assert 'remove' not in calls
