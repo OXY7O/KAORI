@@ -447,31 +447,31 @@
                             {{ operational_callout.render('Preflight Prerequisites', 'Sign in again before checking prerequisites. Checks use committed source, inventory and access evidence without contacting hosts.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
                         </div>
                     {% elif details.preflight_ui is defined %}
-                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-card px-4 py-3"
                              data-kaori-preflight-controls>
-                            <div class="min-w-0">
-                                <p class="text-sm font-semibold text-content-primary">Preflight Prerequisites</p>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary">Check committed source, inventory, and access evidence. These actions do not connect to hosts.</p>
+                            <div class="flex min-w-0 flex-1 items-center gap-3" data-kaori-preflight-heading>
+                                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                      aria-hidden="true"><i data-lucide="clipboard-check" class="h-4 w-4"></i></span>
+                                <div class="min-w-0">
+                                    <p class="text-sm font-semibold text-content-primary">Preflight Prerequisites</p>
+                                    <p class="mt-0.5 text-xs leading-5 text-content-muted">Check committed evidence without connecting to hosts.</p>
+                                </div>
                             </div>
-                            {% if details.preflight_ui.fresh %}
-                                <form method="post"
-                                      action="{{ url_for('platform_operations.infrastructure_automation_plan.preflight_review', connection_id=details.connection.id) }}"
-                                      class="flex flex-wrap gap-2">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <form method="post"
+                                  action="{{ url_for('platform_operations.infrastructure_automation_plan.preflight_review', connection_id=details.connection.id) }}"
+                                  class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit"
+                                        name="action"
+                                        value="check"
+                                        class="{{ action_button.classes('secondary') }}"><i data-lucide="check-circle-2" class="h-3.5 w-3.5" aria-hidden="true"></i>Check Prerequisites</button>
+                                {% if details.preflight_ui.can_review %}
                                     <button type="submit"
                                             name="action"
-                                            value="check"
-                                            class="{{ action_button.classes('secondary') }}">Check Prerequisites</button>
-                                    {% if details.preflight_ui.can_review %}
-                                        <button type="submit"
-                                                name="action"
-                                                value="review"
-                                                class="{{ action_button.classes('secondary') }}">Queue Evidence Review</button>
-                                    {% endif %}
-                                </form>
-                            {% else %}
-                                <p role="status" class="text-xs text-content-secondary">Sign in again before checking prerequisites.</p>
-                            {% endif %}
+                                            value="review"
+                                            class="{{ action_button.classes('secondary') }}">Queue Evidence Review</button>
+                                {% endif %}
+                            </form>
                         </div>
                     {% endif %}
                     <section class="{{ table_ui.block_classes() }} @container"

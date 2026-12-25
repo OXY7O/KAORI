@@ -11,7 +11,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
     [
         ([], False, False, True, "approved", "Sign in again to continue", None),
         ([], False, False, False, None, "SSH credential not available", "Request SSH Import"),
-        ([], False, False, False, "approved", "Approved · Awaiting import", None),
+        ([], False, False, False, "approved", "Approved · Awaiting Import", None),
         ([], False, False, False, "pending", "SSH import review pending", None),
         ([], False, False, False, "expired", "SSH import review expired", "Request SSH Import"),
         ([], True, False, False, None, "Request visibility for this credential", "Request Metadata Review"),
@@ -42,6 +42,9 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     )
 
     assert title in html
+    if import_status == "approved" and not reauth and not choices:
+        assert "Reference available after OpenBao import." in html
+        assert "Super Admin approved your public key." not in html
     assert "k8s-master-01" in html
     assert "Do not upload or paste a private key" in html
     assert 'data-kaori-ssh-reference-content' in html

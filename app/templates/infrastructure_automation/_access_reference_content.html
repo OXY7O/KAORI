@@ -30,7 +30,7 @@
             </form>
         {% elif ssh_import_status == 'approved' %}
             <div role="status">
-                {{ operational_callout.render('Approved · Awaiting import', 'Super Admin approved your public key. A reference becomes available after the broker imports the credential into OpenBao.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+                {{ operational_callout.render('Approved · Awaiting Import', 'Reference available after OpenBao import.', icon='clock', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
             </div>
         {% elif ssh_import_status == 'pending' %}
             <div role="status">
