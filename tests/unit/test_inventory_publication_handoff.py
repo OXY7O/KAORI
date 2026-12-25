@@ -35,6 +35,61 @@ def test_writer_accepts_only_exact_frame_and_returns_exact_committed_receipt(mon
         assert seen[-1] == expected.receipt(committed.fingerprint)
 
 
+@pytest.mark.parametrize('case', ['ready', 'expired', 'wrong-peer', 'unknown-field'])
+def test_status_frame_cannot_dispatch_publication(monkeypatch, admission, case):
+    selected = handoff.PublicationDispatch(admission, 3, 5)
+    conn = object()
+    seen = []
+    frame = selected.request() | {'action': 'status'}
+    if case == 'unknown-field':
+        frame['extra'] = True
+    monkeypatch.setattr(handoff.os, 'geteuid', lambda: admission.writer_uid)
+    monkeypatch.setattr(handoff, 'peer_uid', lambda *_: 999 if case == 'wrong-peer' else admission.web_uid)
+    monkeypatch.setattr(handoff, 'read_frame', lambda *_: frame)
+    monkeypatch.setattr(handoff, 'send_frame', lambda _, data: seen.append(data))
+
+    def forbidden(_):
+        pytest.fail('status must never dispatch publication')
+
+    if case in ('wrong-peer', 'unknown-field'):
+        with pytest.raises(ValueError):
+            handoff.serve_one(conn, admission, publish=forbidden, status=lambda _: True)
+        assert not seen
+    else:
+        handoff.serve_one(conn, admission, publish=forbidden, status=lambda dispatch: dispatch == selected and case == 'ready')
+        assert seen == [{'action': 'status', 'review_event': 5, 'ready': case == 'ready'}]
+
+
+@pytest.mark.parametrize('case', ['ready', 'expired', 'wrong-review', 'writer-stopped'])
+def test_live_status_protocol_fails_closed_without_publish(monkeypatch, admission, tmp_path, case):
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    dispatch = handoff.PublicationDispatch(admission, 3, 5)
+    path = tmp_path / 'publisher.sock'
+    monkeypatch.setattr(handoff, 'SOCKET_PATH', path)
+    monkeypatch.setattr(handoff, 'socket_ready', lambda scope: True)
+    monkeypatch.setattr(handoff, 'peer_uid', lambda *_: admission.writer_uid)
+    if case == 'writer-stopped':
+        assert handoff.publication_ready(dispatch) is False
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        server.listen(1)
+        server.settimeout(3)
+
+        def observe():
+            with server.accept()[0] as channel:
+                assert handoff.read_frame(channel) == dispatch.request() | {'action': 'status'}
+                handoff.send_frame(channel, {'action': 'status', 'review_event': 6 if case == 'wrong-review' else 5,
+                                             'ready': case != 'expired'})
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(observe)
+            assert handoff.publication_ready(dispatch) is (case == 'ready')
+            result.result(timeout=3)
+
+
 def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(monkeypatch):
     from inspect import unwrap
 
@@ -227,8 +282,8 @@ def test_publication_status_distinguishes_stored_inventory_from_parser_verificat
     assert 'Publisher setup required' not in pending
 
 
-@pytest.mark.parametrize('old', [True, False])
-def test_publish_status_checks_exact_review_even_with_a_prior_receipt(monkeypatch, old):
+@pytest.mark.parametrize('old,ready,fresh', [(True, True, True), (False, True, True), (True, False, True), (True, True, False)])
+def test_publish_status_checks_exact_review_even_with_a_prior_receipt(monkeypatch, old, ready, fresh):
     from inspect import unwrap
 
     from app import create_app
@@ -249,8 +304,11 @@ def test_publish_status_checks_exact_review_even_with_a_prior_receipt(monkeypatc
     monkeypatch.setattr(plan_routes, 'committed_inventory_receipt_review', lambda *_: receipt)
     monkeypatch.setattr(plan_routes, '_current_publish_fingerprint', lambda *_: review_fingerprint)
     monkeypatch.setattr(handoff, 'for_review', lambda **kw: object())
+    monkeypatch.setattr(handoff, 'publication_ready', lambda _: ready, raising=False)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: fresh)
+    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *a, **kw: fresh)
     with app.test_request_context():
         html = unwrap(plan_routes.inventory_publication_status)(4)
-    assert ('>Publish Inventory<' in html) is old
+    assert ('>Publish Inventory<' in html) is (old and ready and fresh)
     assert ('Waiting for publication' in html) is old
     assert ('Ansible has not yet verified the stored inventory.' in html) is not old

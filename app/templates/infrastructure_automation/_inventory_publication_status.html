@@ -24,6 +24,10 @@
 {% set receipt_recorded = receipt_state in ('parser_unchecked', 'historical_aligned') and not reviewed_snapshot_needs_publish %}
 {% if publish_review_id %}
     {% set publication_badge = 'Ready to publish', 'info' %}
+{% elif publisher_status == 'fresh_authentication_required' %}
+    {% set publication_badge = 'Identity confirmation required', 'warning' %}
+{% elif publisher_status == 'unavailable' %}
+    {% set publication_badge = 'Publisher unavailable', 'warning' %}
 {% elif reviewed_snapshot_needs_publish %}
     {% set publication_badge = 'Publisher setup required', 'warning' %}
 {% elif receipt_recorded %}
@@ -47,6 +51,10 @@
     {% call status_row('database', 'Inventory publication', publication_badge[0], publication_badge[1]) %}
         {% if publish_review_id %}
             The approved snapshot is ready to publish to OpenBao.
+        {% elif publisher_status == 'fresh_authentication_required' %}
+            Your current sign-in is too old for publication. Renew your KAORI sign-in before publishing.
+        {% elif publisher_status == 'unavailable' %}
+            KAORI could not confirm current publication authority. Check the publisher before retrying.
         {% elif reviewed_snapshot_needs_publish %}
             Ask a deployment administrator to configure the authorized OpenBao publisher for this connection.
         {% elif receipt_recorded %}

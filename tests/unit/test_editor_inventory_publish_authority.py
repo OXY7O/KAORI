@@ -124,3 +124,22 @@ def test_writer_checks_editor_grant_before_reserving_or_publishing(mode, monkeyp
             ('reserve', INTENT.operation),
             ('publish', deadline if mode == 'editor_signed' else INTENT.expires),
         ]
+
+
+@pytest.mark.parametrize('case', ['ready', 'expired', 'attempted', 'invalid-review'])
+def test_status_is_readonly_and_requires_current_grant(monkeypatch, tmp_path, case):
+    from scripts import inventory_native_publish as writer
+
+    def resolve(_):
+        if case == 'invalid-review':
+            raise ValueError('review expired')
+        return INTENT, object()
+
+    monkeypatch.setattr(writer, 'resolve_operation', resolve)
+    monkeypatch.setattr(writer, 'editor_publication_deadline', lambda *a, **kw: None if case == 'expired' else NOW)
+    monkeypatch.setattr(writer, '_reserve', lambda *a: pytest.fail('status may not reserve'))
+    monkeypatch.setattr(writer, 'publish_once', lambda *a: pytest.fail('status may not write'))
+    if case == 'attempted':
+        (tmp_path / (INTENT.operation + '.attempted')).write_text('attempted')
+    assert writer.dispatch_ready(INTENT.dispatch, tmp_path, require_editor_grant=True) is (case == 'ready')
+    assert len(list(tmp_path.iterdir())) == (1 if case == 'attempted' else 0)

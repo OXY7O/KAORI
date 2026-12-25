@@ -227,6 +227,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         abort(404)
     status = None
     publish_review_id = None
+    publisher_status = None
     receipt_state = 'unavailable'
     receipt_matches_review = False
     reviewed_snapshot_needs_publish = False
@@ -256,14 +257,20 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
                 and receipt.fingerprint == expected
             )
             reviewed_snapshot_needs_publish = expected is not None and not receipt_matches_review
-            if (
-                reviewed_snapshot_needs_publish
-                and inventory_publication_handoff.for_review(
+            if reviewed_snapshot_needs_publish:
+                dispatch = inventory_publication_handoff.for_review(
                     actor=actor_id, connection=connection_id, review_event=snapshot[0]
                 )
-                is not None
-            ):
-                publish_review_id = snapshot[0]
+                if dispatch is not None:
+                    # Do not hold the web session transaction across writer IPC.
+                    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+                    db.session.rollback()
+                    if not inventory_publication_handoff.publication_ready(dispatch):
+                        publisher_status = 'unavailable'
+                    elif not fresh:
+                        publisher_status = 'fresh_authentication_required'
+                    else:
+                        publish_review_id = snapshot[0]
     except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
         status = 'unavailable'
     finally:
@@ -276,6 +283,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         reviewed_snapshot_needs_publish=reviewed_snapshot_needs_publish,
         connection_id=connection_id,
         publish_review_id=publish_review_id,
+        publisher_status=publisher_status,
         parser_fingerprint=parser_fingerprint,
     )
 
