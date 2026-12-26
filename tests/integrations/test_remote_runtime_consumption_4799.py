@@ -781,6 +781,8 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'post_checkpoint_drift',
         'post_receipt_drift',
         'local_failure',
+        'material_use',
+        'late_material',
     ],
 )
 def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
@@ -955,7 +957,15 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             .scalars()
             .all()
         )
-        if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift', 'local_failure'):
+        if failure in (
+            'none',
+            'post_target_drift',
+            'post_checkpoint_drift',
+            'post_receipt_drift',
+            'local_failure',
+            'material_use',
+            'late_material',
+        ):
             assert checkpoint is not None
             assert len(rows) == 3
             assert checkpoint.target_fingerprint == '9' * 64
@@ -970,7 +980,15 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             assert rows == [] and _jobs(scope) == [] and _audit(scope) == []
         assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
 
-    if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift', 'local_failure'):
+    if failure in (
+        'none',
+        'post_target_drift',
+        'post_checkpoint_drift',
+        'post_receipt_drift',
+        'local_failure',
+        'material_use',
+        'late_material',
+    ):
         with app.app_context(), db.session.begin():
             if failure == 'post_target_drift':
                 monkeypatch.setattr(paired, '_review_replaced_target', lambda **_: '0' * 64)
@@ -987,7 +1005,7 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             observed = paired._current_paired_remote_activation(
                 job_public_id=checkpoint.job_public_id, source_path='/synthetic', **scope
             )
-            if failure in ('none', 'local_failure'):
+            if failure in ('none', 'local_failure', 'material_use', 'late_material'):
                 assert observed is not None and observed.checkpoint == checkpoint
                 assert observed.authority.preparation == prep
                 from app.bootstrap.result_key_operator import _project
@@ -1044,6 +1062,50 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
                 assert running_context is not None and running_context.started_at is not None
                 assert running_context.start_fingerprint is not None
                 assert _project(p, {**result_scope, 'task_id': str(uuid4())}, '/synthetic') is None
+                if failure in ('material_use', 'late_material'):
+                    from app.bootstrap import remote_ssh_material_operator as material
+                    from tests.integrations.test_ssh_material_broker_5204 import material_plan
+
+                    _, _, _, candidate, _, _ = material_plan.__wrapped__(monkeypatch)
+                    candidate = replace(
+                        candidate,
+                        context_sha256=sha256(
+                            __import__('app.bootstrap.result_key_operator', fromlist=['context_wire']).context_wire(
+                                running_context
+                            )
+                        ).hexdigest(),
+                        expires_at=running_context.expires_at,
+                    )
+                    count = 0
+
+                    def resolve(*_):
+                        nonlocal count
+                        count += 1
+                        return None if failure == 'late_material' and count > 1 else candidate
+
+                    monkeypatch.setattr(material, '_resolve_plan', resolve)
+                    use = material.stage_material_use(p, running_context, source_path='/synthetic')
+                    markers = (
+                        db.session.execute(
+                            select(AuditEvent).where(
+                                AuditEvent.target_type == material._USE_TARGET, AuditEvent.target_id == job.public_id
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if failure == 'late_material':
+                        assert use is None and markers == []
+                    else:
+                        assert use is not None and len(markers) == 1
+                        assert 'ssh-enrollment/' not in str(markers[0].metadata_json)
+                        assert material.stage_material_use(p, running_context, source_path='/synthetic') is None
+                        assert material.current_material_use(p, running_context, source_path='/synthetic') == (
+                            candidate,
+                            use,
+                        )
+                    assert job.status == 'running' and job.result_summary_json is None
+                    return
                 if failure == 'local_failure':
                     from app.bootstrap import result_failure_operator as failure_owner
                     from app.bootstrap.result_failure_operator import ResultClosure, closure_ref, stage_result_failure

@@ -9,6 +9,7 @@ No HTTP route, CLI, Celery task or application caller is provided here.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -149,7 +150,11 @@ def _qualify_token(
 
 
 def _read_exact_native_ssh_credential(
-    selection: NativeCredentialSelection, *, token: str, deadline: datetime
+    selection: NativeCredentialSelection,
+    *,
+    token: str,
+    deadline: datetime,
+    operation_current: Callable[[], bool] | None = None,
 ) -> SSHCredentialMaterial:
     """Private provider transport adapter, deliberately not wired to any task.
 
@@ -159,8 +164,14 @@ def _read_exact_native_ssh_credential(
     token, infer permission from review evidence or try another provider.
     """
     try:
+
+        def current():
+            if operation_current is not None and operation_current() is not True:
+                raise _deny()
+            return _current(selection, deadline)
+
         metadata_path, data_path, policy = _paths(selection)
-        _current(selection, deadline)
+        current()
         root = _transport(selection.deployment.transit, root=True)
         transport = _transport(selection.deployment.transit)
         _active_cluster(root, selection.deployment.transit)
@@ -171,7 +182,7 @@ def _read_exact_native_ssh_credential(
         if code != 200:
             raise _deny()
         qualify_native_ssh_metadata(selection.selector, before)
-        _current(selection, deadline)
+        current()
         # Explicit positive version, never a latest-value fallback.
         code, response = transport._request(
             '/v1/' + data_path, token=token, kv2_version=selection.selector.credential.version
@@ -185,7 +196,7 @@ def _read_exact_native_ssh_credential(
         _qualify_token(
             transport, token, policy=policy, deadline=deadline, metadata_path=metadata_path, data_path=data_path
         )
-        now = _current(selection, deadline)
+        now = current()
         return qualify_exact_ssh_version(
             selection.selector, metadata_before=before, data_response=response, metadata_after=after, now=now
         )

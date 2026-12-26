@@ -44,6 +44,7 @@ _OPERATIONS = {
             'deliver-result-key',
             'confirm-result-start',
             'confirm-result-failure',
+            'authorize-material-read',
         }
     ),
     'observer': frozenset({'observe-worker', 'observe-worker-ee', 'observe-result-cessation'}),

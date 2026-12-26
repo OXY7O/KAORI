@@ -1,0 +1,189 @@
+"""Exact-version SSH material broker, synthetic provider and worker identities only."""
+
+from dataclasses import replace
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+
+from app.secrets_pki.issuer_authority import deployment_identity_ref
+from tests.integrations.test_native_credential_reader_5204 import _selection as fixture_selection
+
+
+def _selection():
+    selected, _ = fixture_selection('openbao')
+    deployment = selected.deployment
+    transit = replace(deployment.transit, endpoint='https://secret-store:8200', cluster_id=str(uuid4()))
+    scope = replace(deployment.scope, mount='kaori-automation')
+    scope = replace(scope, deployment_ref=deployment_identity_ref(scope, transit))
+    deployment = replace(deployment, scope=scope, transit=transit)
+    path = 'ssh-enrollment/' + str(uuid4())
+    selector = replace(
+        selected.selector,
+        deployment_ref=scope.deployment_ref,
+        credential=replace(
+            selected.selector.credential, mount=scope.mount, path_sha256=sha256(path.encode()).hexdigest()
+        ),
+    )
+    return replace(selected, selector=selector, deployment=deployment, path=path)
+
+
+def test_exact_native_policy_is_version_parameter_bounded():
+    from app.bootstrap.ssh_material_broker import material_broker_plan
+
+    selection = _selection()
+    plan = material_broker_plan(selection, project='kaori-dev-fresh-vscode-' + 'a' * 16)
+    assert plan.child_policy.startswith('kaori-ssh-read-')
+    assert 'required_parameters = ["version"]' in plan.child_acl
+    assert 'allowed_parameters = {"version" = ["' + str(selection.selector.credential.version) + '"]}' in plan.child_acl
+    assert 'auth/token/create/' + plan.child_policy in plan.parent_acl
+    assert '/data/' not in plan.parent_acl
+    assert 'auth/token/create"' not in plan.parent_acl
+    assert 'orphan' in plan.child_role and plan.child_role['orphan'] is False
+    assert plan.child_role['token_explicit_max_ttl'] == 60
+
+
+def test_native_broker_authentication_is_separate_and_service_scoped():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app.bootstrap.ssh_material_broker import material_broker_enrollment, material_broker_plan
+
+    selection = _selection()
+    plan = material_broker_plan(selection, project='kaori-dev-fresh-vscode-' + 'a' * 16)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    enrolled = material_broker_enrollment(
+        plan, cluster_id=selection.deployment.transit.cluster_id, public_key=key.public_key()
+    )
+    assert enrolled.role_config['token_policies'] == [plan.parent_policy]
+    assert enrolled.role_config['token_type'] == 'service'
+    assert enrolled.role_config['token_no_default_policy'] is True
+    assert enrolled.role_config['token_explicit_max_ttl'] == 120
+    assert enrolled.role_config['token_ttl'] == 120
+
+
+@pytest.fixture
+def material_plan(monkeypatch):
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.bootstrap import remote_ssh_material_operator as operator
+    from app.bootstrap.result_key_operator import context_wire
+    from tests.integrations.test_result_worker_delivery_5557 import context
+
+    p, keys, ctx, now = context.__wrapped__()
+    ctx = replace(ctx, started_at=now, start_fingerprint='b' * 64)
+    selected = _selection()
+    p = replace(p, cluster=selected.deployment.transit.cluster_id)
+    from scripts.devcontainer.worker_authority_principals import appointment_fingerprint
+
+    ctx = replace(ctx, appointment=appointment_fingerprint(p))
+    hosts = []
+    for i, target in enumerate(ctx.targets, 1):
+        public = (
+            Ed25519PrivateKey.generate()
+            .public_key()
+            .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+            .decode()
+        )
+        digest = 'sha256:' + sha256(base64.b64decode(public.split(' ')[1])).hexdigest()
+        hosts.append(
+            operator.MaterialHost(
+                target.alias,
+                target.asset_id,
+                f'192.168.1.{i}',
+                22,
+                public,
+                digest,
+                f'policy-{i}',
+                2,
+                'c' * 64,
+                'd' * 64,
+                ctx.expires_at,
+            )
+        )
+    plan = operator.MaterialReadPlan(sha256(context_wire(ctx)).hexdigest(), selected, tuple(hosts), ctx.expires_at)
+    receipt = operator.MaterialUseReceipt(
+        'e' * 64, sha256(operator._encoded(plan)).hexdigest(), ctx.binding.job_public_id, ctx.expires_at
+    )
+    monkeypatch.setattr(operator, 'resolve_deployment_authority', lambda *_, **__: selected.deployment)
+    return p, keys, ctx, plan, receipt, now
+
+
+@pytest.mark.parametrize('drift', ['none', 'wrong_host', 'wrong_key', 'duplicate_endpoint', 'expired', 'wrong_context'])
+def test_material_plan_is_exact_and_private(material_plan, drift):
+    from app.bootstrap import remote_ssh_material_operator as operator
+
+    p, keys, ctx, plan, receipt, now = material_plan
+    if drift == 'wrong_host':
+        plan = replace(plan, hosts=(replace(plan.hosts[0], asset_id=str(uuid4())), *plan.hosts[1:]))
+    elif drift == 'wrong_key':
+        plan = replace(plan, hosts=(replace(plan.hosts[0], host_key_digest='sha256:' + 'f' * 64), *plan.hosts[1:]))
+    elif drift == 'duplicate_endpoint':
+        plan = replace(plan, hosts=(replace(plan.hosts[0], address=plan.hosts[1].address), *plan.hosts[1:]))
+    elif drift == 'expired':
+        now = plan.expires_at
+    elif drift == 'wrong_context':
+        plan = replace(plan, context_sha256='0' * 64)
+    decoded = operator.decode_material_plan(operator._encoded(plan), ctx, now=now)
+    assert (decoded is not None) == (drift == 'none')
+    if decoded:
+        assert decoded == plan
+        assert 'ssh-enrollment/' not in str(operator._use_scope(plan, ctx))
+        assert '192.168.1.' not in str(operator._use_scope(plan, ctx))
+
+
+@pytest.mark.parametrize('failure', ['none', 'wrong_proof', 'wrong_namespace', 'stale'])
+def test_worker_material_is_only_after_current_signed_use_marker(material_plan, monkeypatch, failure):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.secret_provider_contracts import SSHCredentialMaterial
+    from scripts.devcontainer import worker_ssh_material as worker
+
+    p, keys, ctx, plan, receipt, now = material_plan
+    auth = worker.authorize_material_read(
+        p, keys['reviewer'], ctx, plan, receipt, nonce=ctx.scope['launch_nonce'], now=now
+    )
+    assert auth is not None
+    if failure == 'wrong_proof':
+        auth = replace(auth, signature=keys['observer'].sign(auth.statement))
+    monkeypatch.setattr(worker.os if hasattr(worker, 'os') else __import__('os'), 'geteuid', lambda: 1000)
+    monkeypatch.setattr(__import__('os'), 'getppid', lambda: 2 if failure == 'wrong_namespace' else 1)
+    monkeypatch.setattr(__import__('os'), 'getpid', lambda: 20)
+    calls = []
+    marker = SSHCredentialMaterial('fixture', Ed25519PrivateKey.generate())
+
+    def acquire(*_, **__):
+        calls.append('token')
+        return object(), 'fixture-token'
+
+    def read(*_, **kw):
+        calls.append('read')
+        assert kw['authority_current']()
+        return marker
+
+    monkeypatch.setattr(worker, 'acquire_material_broker_issuer', acquire)
+    monkeypatch.setattr(worker, 'read_material_with_issuer', read)
+    count = 0
+
+    def current(nonce):
+        nonlocal count
+        count += 1
+        if failure == 'stale' and count > 1:
+            return None
+        challenge = worker.authorize_material_read(p, keys['reviewer'], ctx, plan, receipt, nonce=nonce, now=now)
+        if failure == 'wrong_proof':
+            challenge = replace(challenge, signature=keys['observer'].sign(challenge.statement))
+        return challenge
+
+    out = worker.collect_worker_material(
+        p, ctx, plan, receipt, expected_broker_public_sha256='f' * 64, current_authorization=current, clock=lambda: now
+    )
+    if failure == 'none':
+        assert out is not None and len(out) == 3
+        assert all(h.credential is marker for h in out) and calls == ['token', 'read']
+    else:
+        assert out is None
+        if failure in ('wrong_proof', 'wrong_namespace'):
+            assert calls == []

@@ -112,3 +112,65 @@ def run_result_worker_namespace(
         lambda: run_result_worker(p, context, reader=reader, writer=writer, collect=collect, clock=clock),
         timeout_seconds=seconds,
     )
+
+
+def run_material_result_namespace(
+    p: PrincipalAppointment,
+    context: ResultKeyContext,
+    *,
+    reader: BinaryIO,
+    writer: BinaryIO,
+    expected_broker_public_sha256: str,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Never:
+    """Fixed worker-side material plan/currentness pipe; no generic run command.
+
+    The protected deployment owner supplies independently authenticated
+    fresh reviewer evidence for every broker check. Only after verified start
+    does the worker receive the exact private plan, never a token/key.
+    """
+    from app.bootstrap.remote_ssh_material_operator import MaterialUseReceipt, decode_material_plan
+    from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
+
+    def collect(session: ResultWorkerSession) -> bytes | None:
+        try:
+            start = session.started_context()
+            if start is None or not _digest(expected_broker_public_sha256):
+                return None
+            packet = _receive(reader, 'material-plan', {'plan', 'receipt'})
+            plan = decode_material_plan(bytes.fromhex(packet['plan']), start, now=clock())
+            data = packet['receipt']
+            if (
+                plan is None
+                or type(data) is not dict
+                or set(data) != {'fingerprint', 'plan_fingerprint', 'job_public_id', 'expires_at'}
+            ):
+                return None
+            expires = _time(data['expires_at'])
+            if expires is None or not _digest(data['fingerprint']) or not _digest(data['plan_fingerprint']):
+                return None
+            receipt = MaterialUseReceipt(data['fingerprint'], data['plan_fingerprint'], data['job_public_id'], expires)
+
+            def fresh(nonce: str) -> RoleProof | None:
+                _send(
+                    writer,
+                    {'kind': 'material-currentness-request', 'nonce': nonce, 'use_fingerprint': receipt.fingerprint},
+                )
+                response = _receive(reader, 'material-currentness-proof', {'statement', 'signature', 'nonce'})
+                if response['nonce'] != nonce:
+                    return None
+                return RoleProof(bytes.fromhex(response['statement']), bytes.fromhex(response['signature']), nonce)
+
+            return session.collect_with_material_broker(
+                appointment=p,
+                plan=plan,
+                receipt=receipt,
+                expected_broker_public_sha256=expected_broker_public_sha256,
+                current_authorization=fresh,
+                source_path='/run/kaori/remote-preflight-source',
+                clock=clock,
+            )
+        except Exception:
+            return None
+
+    run_result_worker_namespace(p, context, reader=reader, writer=writer, collect=collect, clock=clock)

@@ -36,6 +36,10 @@ listener "tcp" {
   tls_cert_file = "/fixture-tls/server.crt"
   tls_key_file = "/fixture-tls/server.key"
 }
+audit "file" "kaori-operator" {
+  description = "Restricted disposable audit evidence"
+  options { file_path = "/openbao/audit/audit.jsonl" }
+}
 """
 
 
@@ -50,7 +54,11 @@ def run(args, data=b'', timeout=45):
 
 def checked(args, stage, data=b''):
     result = run(args, data)
-    if result.returncode != 0 and stage == 'NATIVE_CANONICAL_CREATE_ONLY_PROVISION':
+    if result.returncode != 0 and stage in (
+        'NATIVE_CANONICAL_CREATE_ONLY_PROVISION',
+        'NATIVE_MATERIAL_BROKER_INSTALL',
+        'NATIVE_MATERIAL_BROKER_READ',
+    ):
         print(result.stderr.decode('utf-8', errors='replace')[-2500:], flush=True)
     require(result.returncode == 0, stage)
     return result.stdout
@@ -776,6 +784,152 @@ def runtime_metadata_fixture(purpose):
     print('NATIVE_' + purpose.upper() + '_DECISION_SIGNATURE=PASS', flush=True)
 
 
+def material_broker_fixture(mode):
+    """Actual provider-native token issuance and exact version read, synthetic material only."""
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    from unittest.mock import patch
+
+    from cryptography.hazmat.primitives import serialization
+
+    from app.access.scope_policy import CredentialIssuerScope
+    from app.bootstrap.ssh_material_broker import (
+        acquire_material_broker_issuer,
+        install_material_broker,
+        material_broker_plan,
+        read_material_with_issuer,
+    )
+    from app.common.credential_version_proof import CredentialVersionSelector, ProviderCredentialVersionSelector
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+    from app.secrets_pki.issuer_authority import DeploymentAuthority, deployment_identity_ref
+    from app.secrets_pki.native_credential_reader import NativeCredentialSelection
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    now = datetime.now(UTC)
+    transit = TransitIssuerBinding(
+        'openbao', 'https://secret-store:8200', m['cluster'], '', 'issuer', 'fixture', 1, 'a' * 64
+    )
+    scope = CredentialIssuerScope(1, 'openbao', '', 'kaori-automation', 'b' * 64)
+    scope = replace(scope, deployment_ref=deployment_identity_ref(scope, transit))
+    deployment = DeploymentAuthority(
+        scope, transit, 1, 2, now - timedelta(minutes=1), now + timedelta(minutes=5), 'c' * 64
+    )
+    path = m['broker_path']
+    selector = ProviderCredentialVersionSelector(
+        'openbao',
+        scope.deployment_ref,
+        1,
+        str(uuid4()),
+        1,
+        CredentialVersionSelector(
+            1,
+            '',
+            'kaori-automation',
+            sha256(path.encode()).hexdigest(),
+            1,
+            datetime.fromisoformat(m['broker_created'].replace('Z', '+00:00')).astimezone(UTC).isoformat(),
+        ),
+    )
+    selection = NativeCredentialSelection(selector, deployment, path)
+    plan = material_broker_plan(selection, project=m['project'])
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
+    )
+    if mode == 'broker-install':
+        root = sys.stdin.readline().strip()
+        public = serialization.load_pem_public_key(Path(MATERIAL + '/broker.pub').read_bytes())
+        try:
+            install_material_broker(
+                selection,
+                project=m['project'],
+                public_key=public,
+                transport=transport,
+                bootstrap_root=root,
+                authority_current=lambda _: False,
+            )
+        except ValueError:
+            pass
+        else:
+            # SecretProviderError is a ValueError.
+            raise ValueError('UNAPPROVED_BROKER_INSTALLED')
+        installed = install_material_broker(
+            selection,
+            project=m['project'],
+            public_key=public,
+            transport=transport,
+            bootstrap_root=root,
+            authority_current=lambda _: True,
+        )
+        require(installed == plan, 'BROKER_PLAN_READBACK')
+        try:
+            install_material_broker(
+                selection,
+                project=m['project'],
+                public_key=public,
+                transport=transport,
+                bootstrap_root=root,
+                authority_current=lambda _: True,
+            )
+        except ValueError:
+            pass
+        else:
+            raise ValueError('BROKER_REPEATED_CREATE')
+        print('NATIVE_MATERIAL_BROKER_INSTALL=PASS', flush=True)
+    else:
+        from app.common.secret_provider_contracts import SecretProviderError
+
+        transport, parent = acquire_material_broker_issuer(
+            plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
+        )
+        require(
+            transport._request('/v1/auth/token/renew-self', method='POST', token=parent, payload={})[0] == 403,
+            'BROKER_PARENT_RENEW_DENIED',
+        )
+        require(
+            transport._request('/v1/kaori-automation/data/' + path, token=parent, kv2_version=1)[0] == 403,
+            'BROKER_PARENT_DATA_DENIED',
+        )
+        with patch('app.secrets_pki.native_credential_reader.resolve_deployment_authority', return_value=deployment):
+            material = read_material_with_issuer(
+                selection,
+                project=m['project'],
+                transport=transport,
+                issuer_token=parent,
+                deadline=datetime.now(UTC) + timedelta(seconds=42),
+                authority_current=lambda: True,
+            )
+        require(
+            material.private_key.public_key().public_bytes_raw().hex() == m['broker_ssh_public'],
+            'BROKER_MATERIAL_PUBLIC_MATCH',
+        )
+        require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'BROKER_PARENT_RETIRED')
+        transport, parent = acquire_material_broker_issuer(
+            plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
+        )
+        try:
+            read_material_with_issuer(
+                selection,
+                project=m['project'],
+                transport=transport,
+                issuer_token=parent,
+                deadline=datetime.now(UTC) + timedelta(seconds=42),
+                authority_current=lambda: False,
+            )
+        except SecretProviderError:
+            pass
+        else:
+            raise ValueError('BROKER_STALE_READ_ACCEPTED')
+        require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'BROKER_STALE_PARENT_RETIRED')
+        print('NATIVE_MATERIAL_BROKER_READ=PASS; scoped parent/child retired', flush=True)
+
+
 def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False):
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
     checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
@@ -839,6 +993,8 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                         '--read-only',
                         '--tmpfs',
                         '/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777',
+                        '--tmpfs',
+                        '/openbao/audit:rw,noexec,nosuid,nodev,size=32m,mode=1777',
                         '--cap-drop',
                         'ALL',
                         '--security-opt',
@@ -904,6 +1060,29 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             health = command(['status', '-format=json'], expect_json=True)
             cluster = health['cluster_id']
             require(health['sealed'] is False, stage)
+            stage = 'EXACT_KV_VERSION_ACL'
+            write('sys/mounts/kaori-automation', {'type': 'kv', 'options': {'version': '2'}}, root_token)
+            path = 'kaori-automation/data/ssh-enrollment/fixture'
+            write(path, {'data': {'fixture': 'v1'}}, root_token)
+            write(path, {'data': {'fixture': 'v2'}}, root_token)
+            acl = (
+                'path "'
+                + path
+                + '" { capabilities = ["read"] required_parameters = ["version"] allowed_parameters = {"version" = ["1"]} }'
+            )
+            write('sys/policies/acl/qa-exact-version', {'policy': acl}, root_token)
+            t = write(
+                'auth/token/create',
+                {'policies': ['qa-exact-version'], 'no_default_policy': True, 'renewable': False, 'ttl': '30s'},
+                root_token,
+                True,
+            )['auth']['client_token']
+            # Deliberately test provider enforcement independently of client.
+            a = bao(['read', '-format=json', path, 'version=1'], t)
+            b = bao(['read', '-format=json', path, 'version=2'], t)
+            c = bao(['read', '-format=json', path], t)
+            print('NATIVE_EXACT_VERSION_ACL=PASS; wrong and omitted versions denied', flush=True)
+            require(a.returncode == 0 and b.returncode != 0 and c.returncode != 0, stage)
             metadata = {'project': 'kaori-dev-fresh-vscode-' + tag, 'cluster': cluster, 'pins': {}, 'workload_pins': {}}
             for purpose in (*PURPOSES, 'admission', 'transition') if runtime else PURPOSES:
                 private = identities / (purpose + '.pem')
@@ -987,6 +1166,82 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
             write_metadata()
             print('CANONICAL_NATIVE_CUSTODY_PROVISION=PASS; unauthorized and repeated create denied', flush=True)
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+            stage = 'NATIVE_MATERIAL_BROKER_SYNTHETIC_RECORD'
+            material_key = Ed25519PrivateKey.generate()
+            metadata['broker_path'] = 'ssh-enrollment/' + str(uuid4())
+            record_path = 'kaori-automation/data/' + metadata['broker_path']
+            write(
+                record_path,
+                {
+                    'options': {'cas': 0},
+                    'data': {
+                        'schema': 'kaori.secrets.kv2.ssh_private_key.v1',
+                        'username': 'fixture',
+                        'private_key': material_key.private_bytes(
+                            serialization.Encoding.PEM,
+                            serialization.PrivateFormat.OpenSSH,
+                            serialization.NoEncryption(),
+                        ).decode('ascii'),
+                    },
+                },
+                root_token,
+            )
+            obs = command(
+                ['read', '-format=json', 'kaori-automation/metadata/' + metadata['broker_path']],
+                root_token,
+                expect_json=True,
+            )
+            metadata['broker_created'] = obs['data']['versions']['1']['created_time']
+            metadata['broker_ssh_public'] = material_key.public_key().public_bytes_raw().hex()
+            stage = 'NATIVE_MATERIAL_BROKER_KEY'
+            private = identities / 'broker.pem'
+            checked(
+                ['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072', '-out', str(private)],
+                stage,
+            )
+            private.chmod(0o600)
+            checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-out', str(public / 'broker.pub')], stage)
+            (public / 'broker.pub').chmod(0o644)
+            metadata['broker_pin'] = hashlib.sha256(
+                checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-outform', 'DER'], stage)
+            ).hexdigest()
+            write_metadata()
+            broker_args = common + [
+                '-i',
+                '--network',
+                network,
+                '--mount',
+                f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                '-e',
+                'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                '-e',
+                'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+            ]
+            stage = 'NATIVE_MATERIAL_BROKER_INSTALL'
+            result = checked(
+                broker_args + [tool_image, '-m', module, 'broker-install'], stage, root_token.encode('ascii') + b'\n'
+            )
+            require(b'NATIVE_MATERIAL_BROKER_INSTALL=PASS' in result, stage)
+            print(result.decode('ascii').strip(), flush=True)
+            stage = 'NATIVE_MATERIAL_BROKER_READ'
+            result = checked(
+                broker_args
+                + [
+                    '--mount',
+                    f'type=bind,src={private},dst=/run/kaori/ssh-material-broker/identity.pem,readonly',
+                    tool_image,
+                    '-m',
+                    module,
+                    'broker-read',
+                ],
+                stage,
+            )
+            require(b'NATIVE_MATERIAL_BROKER_READ=PASS' in result, stage)
+            print(result.decode('ascii').strip(), flush=True)
+
             if runtime:
                 stage = 'NATIVE_RUNTIME_CREATE_ONLY_PROVISION'
                 old_pins = dict(metadata['pins'])
@@ -1109,6 +1364,8 @@ def main():
             'reader',
             'custodian-review',
             'custodian-measurement',
+            'broker-install',
+            'broker-read',
         ),
     )
     parser.add_argument('--runtime-authority', action='store_true')
@@ -1133,6 +1390,8 @@ def main():
         provision_fixture(runtime=args.mode == 'provision-runtime-fixture')
     elif args.mode.startswith('metadata-'):
         runtime_metadata_fixture(args.mode.removeprefix('metadata-'))
+    elif args.mode in ('broker-install', 'broker-read'):
+        material_broker_fixture(args.mode)
     elif args.mode == 'writer':
         isolated_writer()
     elif args.mode == 'reader':
