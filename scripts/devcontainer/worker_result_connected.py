@@ -42,8 +42,10 @@ from scripts.devcontainer.worker_result_key_transport import (
 from scripts.devcontainer.worker_result_launch import ResultWorkerLifecycle
 from scripts.devcontainer.worker_result_observer import capture_created, capture_removed
 from scripts.devcontainer.worker_result_parent import run_committed_attempt
+from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
 from scripts.devcontainer.worker_result_transaction_transport import (
     OwnerTransportBinding,
+    RoleExchange,
     call_failure_transport,
     call_owner_transport,
 )
@@ -56,6 +58,7 @@ def read_current_result(
     *,
     current: Callable[[], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    exchange: RoleExchange | None = None,
 ) -> ResultKeyContext | None:
     """Every challenge independently reads the committed context under its original deadline."""
     try:
@@ -90,14 +93,23 @@ def read_current_result(
                 review_scope=binding.review_scope if database else None,
             )
 
-        proof = subprocess.run(
-            ['docker', *args('result-prove', database=False)],
-            input=canonical_statement({'scope': scope}),
-            capture_output=True,
-            check=False,
-            timeout=remaining(),
-        )
-        reviewer = decode_read_proof(proof.stdout, expected_nonce=nonce) if proof.returncode == 0 else None
+        def invoke(operation: str, payload: bytes, *, database: bool) -> bytes:
+            timeout = remaining()
+            if exchange is not None:
+                return exchange(operation, nonce, payload, expected.expires_at)
+            response = subprocess.run(
+                ['docker', *args(operation, database=database)],
+                input=payload,
+                capture_output=True,
+                check=False,
+                timeout=timeout,
+            )
+            if response.returncode != 0:
+                raise ValueError('Protected result read role refused')
+            return response.stdout
+
+        proof_raw = invoke('result-prove', canonical_statement({'scope': scope}), database=False)
+        reviewer = decode_read_proof(proof_raw, expected_nonce=nonce)
         if (
             reviewer is None
             or not verify_role_proof(
@@ -113,22 +125,18 @@ def read_current_result(
             or not current()
         ):
             return None
-        response = subprocess.run(
-            ['docker', *args('result-read', database=True)],
-            input=canonical_statement({'scope': scope, 'proof': proof.stdout.hex()}),
-            capture_output=True,
-            check=False,
-            timeout=remaining(),
+        response_raw = invoke(
+            'result-read', canonical_statement({'scope': scope, 'proof': proof_raw.hex()}), database=True
         )
-        if response.returncode != 0 or not 0 < len(response.stdout) <= 65536 or not current():
+        if not 0 < len(response_raw) <= 65536 or not current():
             return None
-        obj = json.loads(response.stdout)
+        obj = json.loads(response_raw)
         if (
             set(obj) != {'schema', 'nonce', 'state', 'wire'}
             or obj['schema'] != 'kaori.automation.result_key_transport_result.v1'
             or obj['nonce'] != nonce
             or obj['state'] != 'current'
-            or canonical_statement(obj) != response.stdout
+            or canonical_statement(obj) != response_raw
         ):
             return None
         raw = bytes.fromhex(obj['wire'])
@@ -237,9 +245,11 @@ class ConnectedParentPorts:
         *,
         current: Callable[[], bool],
         clock: Callable[[], datetime],
+        exchange: RoleExchange | None = None,
     ):
         self.p, self.binding, self.worker, self.launch = p, binding, worker, launch
         self.capture, self.current, self.clock = capture, current, clock
+        self.exchange = exchange
 
     def open(self, context: ResultKeyContext, deadline: datetime) -> None:
         self.worker.open(context, deadline)
@@ -258,19 +268,23 @@ class ConnectedParentPorts:
             source=self.binding.source,
             image=self.binding.image,
             checkout=self.binding.checkout,
+            reviewer_exchange=self.exchange,
             current_context=lambda: read_current_result(
                 self.p,
                 self.binding,
                 context,
                 current=self.current,
                 clock=self.clock,
+                exchange=self.exchange,
             ),
         )
 
     def owner(self, request: OwnerRequest) -> OwnerOutcome:
         if request.launch != self.launch or request.operation == 'activate':
             return OwnerOutcome('refused')
-        return call_owner_transport(self.p, self.binding, request, current=self.current, clock=self.clock)
+        return call_owner_transport(
+            self.p, self.binding, request, current=self.current, clock=self.clock, exchange=self.exchange
+        )
 
     def _review(
         self,
@@ -292,13 +306,23 @@ class ConnectedParentPorts:
                 connection_id=self.binding.connection_id,
                 role=role,
             )
-            evidence = _role_call(args, reviewer_context_wire(context, nonce, material=material), context)
+            raw = reviewer_context_wire(context, nonce, material=material)
+            evidence = (
+                self.exchange(role, nonce, raw, context.expires_at)
+                if self.exchange is not None
+                else _role_call(args, raw, context)
+            )
             return decode_read_proof(evidence, expected_nonce=nonce) if self.current() else None
         except Exception:
             return None
 
     def start_proof(self, context: ResultKeyContext) -> RoleProof | None:
-        if read_current_result(self.p, self.binding, context, current=self.current, clock=self.clock) != context:
+        if (
+            read_current_result(
+                self.p, self.binding, context, current=self.current, clock=self.clock, exchange=self.exchange
+            )
+            != context
+        ):
             return None
         return self._review(context, 'reviewer-start', self.launch.launch_nonce)
 
@@ -348,7 +372,7 @@ class ConnectedParentPorts:
         )
 
 
-def run_connected_attempt(
+def _run_connected_attempt(
     p: PrincipalAppointment,
     binding: OwnerTransportBinding,
     projection: DecisionProjection,
@@ -356,6 +380,7 @@ def run_connected_attempt(
     *,
     current: Callable[[], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    prewarmed: PrewarmedLedger | None = None,
 ) -> OwnerOutcome:
     """Observe a closed launch, activate once, then use only its committed exact context.
 
@@ -378,6 +403,11 @@ def run_connected_attempt(
         launch = worker.observe_created()
         capture = capture_created(worker)
         request = OwnerRequest('activate', launch, projection.scope, encode_projection(projection))
+        if prewarmed is not None:
+            if prewarmed.binding != binding or prewarmed.launch != launch:
+                raise ValueError('Protected prewarmed binding mismatch')
+            prewarmed.bind(request_wire(request), projection.expires_at)
+        exchange = prewarmed.call if prewarmed is not None else None
         proof = observe_transport(
             p,
             binding,
@@ -392,7 +422,9 @@ def run_connected_attempt(
             raise ValueError('Protected activation refused')
         attempted = True
         outcome = OwnerOutcome('commit-unknown')
-        outcome = call_owner_transport(p, binding, request, current=current, observer=proof, clock=clock)
+        outcome = call_owner_transport(
+            p, binding, request, current=current, observer=proof, clock=clock, exchange=exchange
+        )
         if outcome.status != 'committed':
             if outcome.status not in ('refused', 'commit-unknown', 'committed-unverified'):
                 outcome = OwnerOutcome('commit-unknown')
@@ -428,7 +460,7 @@ def run_connected_attempt(
             return OwnerOutcome('teardown-unverified', outcome.fingerprint)
         return outcome
 
-    ports = ConnectedParentPorts(p, binding, worker, launch, capture, current=current, clock=clock)
+    ports = ConnectedParentPorts(p, binding, worker, launch, capture, current=current, clock=clock, exchange=exchange)
     try:
         outcome = run_committed_attempt(p, queued, launch, ports, clock=clock)
     except Exception:
@@ -452,4 +484,26 @@ def run_connected_attempt(
             return OwnerOutcome('failure-unverified', queued.checkpoint_fingerprint)
         except Exception:
             return OwnerOutcome('commit-unknown')
+    return outcome
+
+
+def run_connected_attempt(
+    p: PrincipalAppointment,
+    binding: OwnerTransportBinding,
+    projection: DecisionProjection,
+    worker: ResultWorkerLifecycle,
+    *,
+    current: Callable[[], bool],
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    prewarmed: PrewarmedLedger | None = None,
+) -> OwnerOutcome:
+    """When supplied, the one-attempt prewarmed role pair must be retired on every outcome."""
+    try:
+        outcome = _run_connected_attempt(
+            p, binding, projection, worker, current=current, clock=clock, prewarmed=prewarmed
+        )
+    except Exception:
+        outcome = OwnerOutcome('commit-unknown')
+    if prewarmed is not None and not prewarmed.close():
+        return OwnerOutcome('teardown-unverified', outcome.fingerprint)
     return outcome

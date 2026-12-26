@@ -39,6 +39,7 @@ from scripts.devcontainer.worker_authority_principals import (
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof, encode_read_proof
 
 MAX_PACKET = 200000
+RoleExchange = Callable[[str, str, bytes, datetime], bytes]
 
 
 def owner_packet(raw: bytes, reviewer: RoleProof, observer: RoleProof | None = None) -> bytes:
@@ -240,6 +241,7 @@ def call_owner_transport(
     current: Callable[[], bool],
     observer: RoleProof | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    exchange: RoleExchange | None = None,
 ) -> OwnerOutcome:
     """Fixed host-side reviewer -> DB-only transaction exchange.
 
@@ -308,14 +310,22 @@ def call_owner_transport(
                 review_scope=binding.review_scope if database else None,
             )
 
-        proof = subprocess.run(
-            ['docker', *args('owner-prove', database=False)],
-            input=raw,
-            capture_output=True,
-            check=False,
-            timeout=remaining(),
-        )
-        reviewer = decode_read_proof(proof.stdout, expected_nonce=nonce) if proof.returncode == 0 else None
+        def invoke(operation: str, payload: bytes, *, database: bool, timeout: float) -> bytes:
+            if exchange is not None:
+                return exchange(operation, nonce, payload, deadline)
+            response = subprocess.run(
+                ['docker', *args(operation, database=database)],
+                input=payload,
+                capture_output=True,
+                check=False,
+                timeout=timeout,
+            )
+            if response.returncode != 0:
+                raise ValueError('Protected owner role refused')
+            return response.stdout
+
+        proof_raw = invoke('owner-prove', raw, database=False, timeout=remaining())
+        reviewer = decode_read_proof(proof_raw, expected_nonce=nonce)
         if (
             reviewer is None
             or not verify_role_proof(
@@ -331,12 +341,11 @@ def call_owner_transport(
             or not current()
         ):
             return OwnerOutcome('refused')
-        command = ['docker', *args('owner-run', database=True)]
         packet = owner_packet(raw, reviewer, observer)
         timeout = remaining()
         attempted = request.operation != 'read-material'
-        response = subprocess.run(command, input=packet, capture_output=True, check=False, timeout=timeout)
-        outcome = decode_owner_outcome(response.stdout, expected_nonce=nonce) if response.returncode == 0 else None
+        response_raw = invoke('owner-run', packet, database=True, timeout=timeout)
+        outcome = decode_owner_outcome(response_raw, expected_nonce=nonce)
         if outcome is None:
             return OwnerOutcome('commit-unknown' if attempted else 'refused')
         if not current():

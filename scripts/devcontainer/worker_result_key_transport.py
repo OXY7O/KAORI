@@ -600,6 +600,7 @@ def deliver_result_key(
     image: str,
     checkout: str,
     current_context: Callable[[], ResultKeyContext | None],
+    reviewer_exchange: Callable[[str, str, bytes, datetime], bytes] | None = None,
 ) -> bool:
     """Connect isolated roles; caller supplies fresh authenticated DB readback.
 
@@ -626,7 +627,12 @@ def deliver_result_key(
 
     def refresh(nonce: str):
         fresh = current()
-        raw = _role_call(args('reviewer-current'), reviewer_context_wire(fresh, nonce), fresh)
+        wire = reviewer_context_wire(fresh, nonce)
+        raw = (
+            reviewer_exchange('reviewer-current', nonce, wire, fresh.expires_at)
+            if reviewer_exchange is not None
+            else _role_call(args('reviewer-current'), wire, fresh)
+        )
         if verify_current_response(raw, p, fresh, nonce=nonce, now=datetime.now(UTC)) != fresh:
             raise _deny()
         return raw
@@ -634,7 +640,12 @@ def deliver_result_key(
     try:
         current()
         req = DeliveryRequest(context, offer, secrets.token_hex(32), secrets.token_hex(32))
-        approved = _role_call(args('reviewer-key'), delivery_request_wire(req), context)
+        raw = delivery_request_wire(req)
+        approved = (
+            reviewer_exchange('reviewer-key', secrets.token_hex(32), raw, context.expires_at)
+            if reviewer_exchange is not None
+            else _role_call(args('reviewer-key'), raw, context)
+        )
         value = decode_authorized_delivery(approved, p, now=datetime.now(UTC))
         if value is None or value.request != req:
             raise _deny()
