@@ -1256,7 +1256,10 @@ def _exercise_transaction_owner(
 
     initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projection))
     if scenario == 'owner_prewarm':
-        from app.bootstrap import result_key_operator
+        from app.bootstrap import result_key_operator, runtime_decision_operator, worker_authority_ledger_operator
+        from app.bootstrap.runtime_decision_operator import decode_projection
+        from app.bootstrap.worker_authority_ledger_operator import _wire as ledger_wire
+        from app.bootstrap.worker_authority_ledger_operator import decode_bound_ledger
         from scripts.devcontainer.worker_ledger_transport import decode_read_proof
         from scripts.devcontainer.worker_result_ledger_session import (
             RoleSession,
@@ -1268,8 +1271,45 @@ def _exercise_transaction_owner(
         monkeypatch.setattr(result_key_operator, 'read_protected_appointment', lambda **_: p)
         sign_role = RoleSession(p, launch, 'reviewer')
         db_role = RoleSession(p, launch, 'owner')
+        monkeypatch.setattr(worker_authority_ledger_operator, 'read_protected_appointment', lambda **_: p)
+        monkeypatch.setattr(worker_authority_ledger_operator, 'discover_current_runtime_ledger', lambda **_: ledger)
+        monkeypatch.setattr(runtime_decision_operator, 'read_protected_appointment', lambda **_: p)
+        monkeypatch.setattr(runtime_decision_operator, 'discover_current_runtime_ledger', lambda **_: ledger)
+        monkeypatch.setattr(runtime_decision_operator, 'resolve_current_runtime_preparation', lambda **_: prep)
+        monkeypatch.setattr(runtime_decision_operator, 'review_remote_credential_transition', lambda **_: review)
+        previous_nonce = uuid4().hex * 2
+        previous_wire = ledger_wire(ledger, p, previous_nonce)
         for role_session in (sign_role, db_role):
-            role_session.bind(owner.request_wire(initial))
+            role_session.bind_predecessor(previous_wire, previous_nonce)
+
+        def preactivate():
+            nonlocal initial
+
+            # Real PostgreSQL reader transaction and rollback via the two
+            # prewarmed role-session functions. Synthetic predecessor/authority
+            # remain the same as this disposable transaction owner's fixture.
+            def fresh(prove, read, packet):
+                nonce = uuid4().hex * 2
+                op, challenge, raw = sign_role.accept(session_request(prove, nonce, canonical_statement(packet)))
+                proof = reviewer_response(sign_role, keys['reviewer'], op, challenge, raw, now=datetime.now(UTC))
+                assert decode_read_proof(proof, expected_nonce=nonce) is not None
+                op, challenge, body = db_role.accept(
+                    session_request(read, nonce, canonical_statement({**packet, 'proof': proof.hex()}))
+                )
+                output = json.loads(owner_response(db_role, native, op, challenge, body))
+                assert output['state'] == 'current' and output['nonce'] == nonce and not db.session().in_transaction()
+                return bytes.fromhex(output['wire']), nonce
+
+            raw, nonce = fresh(
+                'ledger-prove', 'ledger-read', {'request_fingerprint': decision_scope['request_fingerprint']}
+            )
+            assert decode_bound_ledger(raw, appointment=p, nonce=nonce, now=datetime.now(UTC)) == ledger
+            raw, nonce = fresh('decision-prove', 'decision-read', {'scope': decision_scope})
+            projected = decode_projection(raw, p, decision_scope, nonce=nonce, now=datetime.now(UTC))
+            assert projected is not None and projected.target_authority_ref == projection.target_authority_ref
+            initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projected))
+            for role_session in (sign_role, db_role):
+                role_session.bind(owner.request_wire(initial))
 
         def positive(req, observer=None):
             nonce = uuid4().hex * 2
@@ -1301,6 +1341,8 @@ def _exercise_transaction_owner(
             pass
 
     with app.app_context():
+        if scenario == 'owner_prewarm':
+            preactivate()
         assert invoke(initial).status == 'refused'
         assert not db.session().in_transaction()
         if scenario == 'owner_unverified':

@@ -93,7 +93,9 @@ def decision_job(
     ]
 
 
-def deliver_runtime_decisions(*, project, cluster, head, image, connection_id, measurement, current):
+def deliver_runtime_decisions(
+    *, project, cluster, head, image, connection_id, measurement, current, ledger_reader=None
+):
     from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
     from scripts.devcontainer.worker_evidence_launcher import guarded_writer
 
@@ -130,7 +132,11 @@ def deliver_runtime_decisions(*, project, cluster, head, image, connection_id, m
         # Cache metadata is checked against the previously independently
         # qualified immutable EE; no EE execution or image pull.
         obs._inspect_selected_ee(selected)
-        result = collect_current_ledger(project, connection_id, decision=scope)
+        result = (
+            ledger_reader(scope)
+            if ledger_reader is not None
+            else collect_current_ledger(project, connection_id, decision=scope)
+        )
         require(result['state'] == 'current', 'Current measured predecessor not qualified')
         return {'wire': result['wire'], 'nonce': result['nonce']}
 

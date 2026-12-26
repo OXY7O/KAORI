@@ -259,7 +259,46 @@ def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | No
                 calls = []
 
                 def absent():
+                    from app.bootstrap.runtime_decision_operator import decision_read_ref
+                    from app.bootstrap.worker_authority_ledger_operator import _wire, ledger_read_ref
+                    from app.common.credential_version_proof import canonical_statement
+
                     calls.append(True)
+                    _, _, ledger, _, _, scope, now, _ = getattr(current, '__wrapped__')()
+                    nonce = uuid4().hex * 2
+                    attempt.ledger.bind_predecessor(p, _wire(ledger, p, nonce), nonce)
+                    deadline = min(ledger.expires_at, datetime.now(UTC) + timedelta(seconds=40))
+                    started = time.monotonic()
+                    for operation, action, ref, packet in (
+                        (
+                            'ledger-prove',
+                            'read-ledger',
+                            ledger_read_ref(p),
+                            {'request_fingerprint': scope['request_fingerprint']},
+                        ),
+                        ('decision-prove', 'read-decisions', decision_read_ref(p, scope), {'scope': scope}),
+                    ):
+                        nonce = uuid4().hex * 2
+                        proof = decode_read_proof(
+                            attempt.ledger.clients['reviewer'].call(
+                                operation, nonce, canonical_statement(packet), deadline
+                            ),
+                            expected_nonce=nonce,
+                        )
+                        assert proof is not None and verify_role_proof(
+                            p,
+                            proof.statement,
+                            proof.signature,
+                            role='reviewer',
+                            operation=action,
+                            content_ref=ref,
+                            nonce=nonce,
+                            now=datetime.now(UTC),
+                        )
+                    print(
+                        f'NATIVE_PREACTIVATION_REVIEWER=PASS; bind predecessor + two exact real proofs; proof exchanges={time.monotonic() - started:.3f}s; inert database, no activation',
+                        flush=True,
+                    )
                     return None
 
                 outcome = attempt.execute(absent)
