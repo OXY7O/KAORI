@@ -182,3 +182,41 @@ def test_root_pair_append_only_preserves_existing_pins_and_receipts(tmp_path, mo
     assert (tmp_path / 'transition-root.pub').read_bytes() == pins.transition_root.hex().encode() + b'\n'
     with pytest.raises(ValueError):
         svc.install_runtime_roots(pins, old, context_current=lambda: True)
+
+
+def test_consumer_readback_python_command_compiles_and_exact_match():
+    from scripts.devcontainer.portable_runtime_authority_install import consumer_root_readback_command
+
+    command = consumer_root_readback_command('a' * 64)
+    assert command[:6] == ['docker', 'exec', '-i', '-u', '1000:1000', 'a' * 64]
+    probe = command[-1]
+    # Regression: the deployed subprocess argument contained a literal newline
+    # inside a Python string. Compile the exact argv, not an escaped representation.
+    compile(probe, 'consumer-readback', 'exec')
+    assert 'bytes([10])' in probe
+
+
+def test_recovery_readback_job_is_networkless_and_non_mutating():
+    from scripts.devcontainer.portable_runtime_authority_install import runtime_job
+
+    job = runtime_job(
+        project=PROJECT,
+        cluster=CLUSTER,
+        source='a' * 40,
+        old_source='c' * 40,
+        image='sha256:' + 'b' * 64,
+        checkout='/workspace/source',
+        action='readback',
+    )
+    assert job[job.index('--user') + 1] == '1000:1000' and job[job.index('--network') + 1] == 'none'
+    assert not any('.pem' in x or 'docker.sock' in x or 'postgresql-runtime.json' in x for x in job)
+    assert any('automation-worker-authority,target=' in x and x.endswith(',readonly') for x in job)
+
+
+def test_observe_runtime_authority_route_cannot_enter_private_recovery():
+    from tests.unit.test_devcontainer_portable_adapter import HOST
+
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'runtime-authority-observe')
+    assert args[args.index('--network') + 1] == 'none'
+    assert '--interactive' not in args and '--tty' not in args
+    assert args[-1] == 'runtime-authority-observe'
