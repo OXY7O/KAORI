@@ -1731,3 +1731,39 @@ actual scoped credential-material broker, exact production worker launch
 network boundary, current operator transaction transport and authorized
 live read-only dispatch before any remote host connection. No new root,
 recovery, live signing, grant activation, execution or Apply is implied.
+
+
+### Scoped SSH material broker and committed use intent
+
+The post-start material operator revalidates the committed paired checkpoint,
+the exact current job/start proof, all three active remote revision pairs,
+current issuer/version proof and independent console evidence. It derives the
+single enrolled credential representation and the exact three endpoint/public
+host-key records from locked canonical rows. A one-use material audit marker
+binds the job, checkpoint, start, plan hash, path hash and version, giving no
+authority by itself. The protected reviewer must confirm the committed marker
+and current plan, and attest it to the isolated worker. No private key, token,
+raw credential path or host address is written to ordinary audit.
+
+The independent provider installer plan uses one separate scoped JWT service
+identity and a native service-token issuer that cannot read credential data or
+renew itself. Only the exact version child role is available. The child policy
+requires the explicit version parameter and allows only the matching value,
+with exact metadata/data paths plus self-lookup, capabilities and revocation.
+The parent has a 120-second explicit maximum TTL (native JWT service login reports renewable, but the exact ACL denies renewal); child nonrenewable validity
+is at most 60 seconds and is further reduced to the current signed deadline.
+The qualified parent is revoked in every exit path; its non-orphan child must
+also become inaccessible. Any uncertain retirement fails closed. The fixed worker protocol requests a fresh challenge-correlated reviewer proof before each native check, rather than replaying a previous authorization. The worker
+acquires material in memory using the existing native exact-version reader,
+rechecks the independently authorized plan before the data read, retires the
+tokens, and passes the resulting three exact SSH targets only into its private
+collection context. No token or key is serialized to the result or UI.
+
+OpenBao 2.7.3 native disposable qualification exercises the exact-version ACL,
+including omitted and wrong versions, the separately scoped JWT broker,
+denial of direct parent data access/renewal, explicit child issuance and
+retirement. The existing signed deployment and immutable version evidence
+must remain current. No actual provider policy, role, credential read or
+VM contact is implied by the fixture. Actual restricted network attachment
+and deployment transaction/launch owner remain separately admitted work;
+no generic enable flag, retry or Apply is added.

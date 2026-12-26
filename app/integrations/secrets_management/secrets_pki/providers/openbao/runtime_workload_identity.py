@@ -65,6 +65,7 @@ _LDAP_PUBLISHER = re.compile(r'ldap-[1-9][0-9]{0,9}-publisher')
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
 _WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:review|measurement|admission|transition)-custodian')
+_SSH_BROKER_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-ssh-broker-[a-f0-9]{32}')
 _WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')
 _WORKER_CUSTODY_DIRECTORY = '/run/kaori/worker-authority-custody'
 _TOKEN_TTL = 300
@@ -91,6 +92,7 @@ def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
         and not runtime
         and _LDAP_PUBLISHER.fullmatch(authority) is None
         and _WORKER_CUSTODY_AUTHORITY.fullmatch(authority) is None
+        and _SSH_BROKER_AUTHORITY.fullmatch(authority) is None
     ) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
@@ -475,11 +477,16 @@ def _runtime_login(
     )
     auth = response.get('auth')
     publisher = authority.endswith('-publisher')
+    service_issuer = _SSH_BROKER_AUTHORITY.fullmatch(authority) is not None
     if (
         code != 200
         or not isinstance(auth, dict)
         or auth.get('policies') != [policy]
-        or (type(auth.get('renewable')) is not bool if publisher else auth.get('renewable') is not False)
+        or (
+            type(auth.get('renewable')) is not bool
+            if publisher or service_issuer
+            else auth.get('renewable') is not False
+        )
         or type(auth.get('lease_duration')) is not int
         or not 0 < auth['lease_duration'] <= _TOKEN_TTL
         or not _printable(auth.get('client_token'))

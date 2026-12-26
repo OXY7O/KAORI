@@ -170,3 +170,31 @@ class ResultWorkerSession:
             return None
         finally:
             self._key = None
+
+    def started_context(self) -> ResultKeyContext | None:
+        """Read only the independently confirmed context; no key or token."""
+        return self._start
+
+    def collect_with_material_broker(
+        self, *, appointment, plan, receipt, expected_broker_public_sha256, current_authorization, source_path, clock
+    ) -> bytes | None:
+        """Use only exact committed material authorization in the isolated worker."""
+        try:
+            if self._start is None or self._key is None or clock() >= self._start.expires_at:
+                return None
+            from scripts.devcontainer.worker_ssh_material import collect_worker_material
+
+            material = collect_worker_material(
+                appointment,
+                self._start,
+                plan,
+                receipt,
+                expected_broker_public_sha256=expected_broker_public_sha256,
+                current_authorization=current_authorization,
+                clock=clock,
+            )
+            if material is None:
+                return None
+            return self.collect(source_path=source_path, material=material, clock=clock)
+        finally:
+            self._key = None
