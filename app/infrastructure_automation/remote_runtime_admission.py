@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -26,7 +27,10 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     _digest,
     _time,
 )
-from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
+from app.infrastructure_automation.remote_runtime_preparation import (
+    RemoteRuntimePreparation,
+    resolve_current_runtime_preparation,
+)
 from app.security.authority_files import read_authority_file
 
 _ADMISSION_ROOT = 'runtime-admission-root.pub'
@@ -54,6 +58,9 @@ class RemoteRuntimeAdmissionEvidence:
     runtime_activation_authorized: bool = False
     execution_authorized: bool = False
     mutation_authorized: bool = False
+    issuer_id: int | None = None
+    source_acceptance_ref: str | None = None
+    target_authority_ref: str | None = None
 
 
 def read_current_remote_runtime_admission(
@@ -91,7 +98,26 @@ def read_current_remote_runtime_admission(
         return None
     try:
         prepared = resolve_current_runtime_preparation(**scope)
-        if prepared is None or not all(
+        if prepared is None:
+            return None
+        return _read_bound_runtime_admission(
+            prepared, scope, current=lambda: resolve_current_runtime_preparation(**scope) == prepared
+        )
+    except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
+        return None
+
+
+def _read_bound_runtime_admission(
+    prepared: RemoteRuntimePreparation, scope: _Scope, *, current: Callable[[], bool]
+) -> RemoteRuntimeAdmissionEvidence | None:
+    """Verify an exact receipt against previously qualified transaction context.
+
+    The locked owner must independently recheck its predecessor or replacement
+    state. This is neither a caller-supplied permit nor a transaction owner.
+    """
+    try:
+        maker_id, checker_id = scope['maker_id'], scope['checker_id']
+        if type(prepared) is not RemoteRuntimePreparation or not all(
             _digest(value) for value in (prepared.fingerprint, prepared.measurement.fingerprint)
         ):
             return None
@@ -175,11 +201,18 @@ def read_current_remote_runtime_admission(
         ):
             return None
         if (
-            resolve_current_runtime_preparation(**scope) != prepared
+            not current()
             or any(read_authority_file(_AUTHORITY_DIR, filename) != observed for filename, observed in evidence.items())
             or expires <= datetime.now(UTC)
         ):
             return None
-        return RemoteRuntimeAdmissionEvidence(sha256(raw).hexdigest(), prepared.fingerprint, expires)
+        return RemoteRuntimeAdmissionEvidence(
+            sha256(raw).hexdigest(),
+            prepared.fingerprint,
+            expires,
+            issuer_id=payload['issuer_id'],
+            source_acceptance_ref=payload['source_acceptance_ref'],
+            target_authority_ref=payload['target_authority_ref'],
+        )
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None

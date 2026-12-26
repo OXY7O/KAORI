@@ -274,8 +274,34 @@ def _attempt_from_ledger(
     return attempt
 
 
+def _authority_for_attempt(
+    scope: _Scope,
+    source_path: str,
+    job_public_id: str,
+    *,
+    require_paired: bool,
+    expected_terminal_result: str | None = None,
+) -> _AttemptAuthority | None:
+    if not require_paired:
+        return _authority(scope, source_path)
+    # The paired reader imports the existing attempt primitives. Resolve only
+    # here to keep the original source-only rehearsal independent.
+    from app.infrastructure_automation.remote_paired_activation import _current_paired_remote_activation
+
+    observed = _current_paired_remote_activation(
+        job_public_id=job_public_id, source_path=source_path, expected_terminal_result=expected_terminal_result, **scope
+    )
+    return observed.authority if observed is not None else None
+
+
 def _stage_claimed_remote_facts_result(
-    *, job_public_id: str, task_id: str, source_path: str, wire: bytes, **scope: Unpack[_Scope]
+    *,
+    job_public_id: str,
+    task_id: str,
+    source_path: str,
+    wire: bytes,
+    require_paired: bool = False,
+    **scope: Unpack[_Scope],
 ) -> str | None:
     """Stage partial evidence only for an independently started exact attempt."""
     try:
@@ -289,7 +315,7 @@ def _stage_claimed_remote_facts_result(
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        authority = _authority(scope, source_path)
+        authority = _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
         if authority is None:
             return None
         job = _lock_job(job_public_id)
@@ -312,7 +338,10 @@ def _stage_claimed_remote_facts_result(
                 wire=wire,
             )
             if (
-                _authority(scope, source_path) != authority
+                _authority_for_attempt(
+                    scope, source_path, job_public_id, require_paired=require_paired, expected_terminal_result=result
+                )
+                != authority
                 or _read_receipt(binding, authority.preparation.measurement, now=datetime.now(UTC)) != receipt
             ):
                 raise AutomationPilotDenied('Facts result authority changed before commit')
@@ -353,7 +382,13 @@ def _matches_start_record(job: JobExecution, task_id: str, receipt_fingerprint: 
 
 
 def _stage_remote_facts_started(
-    *, job_public_id: str, task_id: str, source_path: str, proof: bytes, **scope: Unpack[_Scope]
+    *,
+    job_public_id: str,
+    task_id: str,
+    source_path: str,
+    proof: bytes,
+    require_paired: bool = False,
+    **scope: Unpack[_Scope],
 ) -> str | None:
     """Record one independently launched worker's start; no dispatch or I/O.
 
@@ -376,7 +411,7 @@ def _stage_remote_facts_started(
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        authority = _authority(scope, source_path)
+        authority = _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
         if authority is None:
             return None
         job = _lock_job(job_public_id)
@@ -426,7 +461,7 @@ def _stage_remote_facts_started(
             )
             session.flush()
             if (
-                _authority(scope, source_path) != authority
+                _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired) != authority
                 or _read_receipt(binding, authority.preparation.measurement, now=datetime.now(UTC)) != receipt
             ):
                 raise AutomationPilotDenied('Worker start authority changed before commit')

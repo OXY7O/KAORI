@@ -1669,3 +1669,32 @@ fails. It never extends the existing 60-second measurement limit. Receipt
 delivery alone provides no credential replacement commit, runtime operation,
 SSH material use, Remote Preflight execution, or Kubespray Apply authorization.
 The final live activation/consumption path remains a distinct governed action.
+
+
+### Paired activation transaction and post-replacement currentness
+
+The independent runtime admission and credential-transition receipts must have
+different issuers, equal signed source/target authority references, matching
+validity, and the same locked predecessor preparation. The private paired
+transaction stages the one-use runtime ledger, one inert facts attempt, all
+three local-revoked/remote-active revision pairs, mandatory audit and a
+separate post-replacement target fingerprint together. A missing or changed
+receipt, source, inventory, assignment, trust, or audit aborts the savepoint.
+No connection enable flag changes and no dispatch occur.
+
+The checkpoint contains only redacted predecessor identities and fingerprints,
+not credential material. A post-replacement reader in a fresh transaction
+revalidates the original request/acknowledgement and measurement, both signed
+receipts, the exact replacement, current inventory/source, one-use markers and
+the canonical job binding. It does not reapply the invalidated local-active
+predicate. The facts start and result candidate paths can explicitly require
+that paired checkpoint; start still requires exact independent result-key
+possession and result intake still records only partial facts. Terminal
+readback is permitted only for the exact just-staged result fingerprint.
+
+These are unregistered domain transaction candidates, not a live operator or
+worker launch path. AuditEvent hot cleanup remains disallowed by the existing
+archive-only contract. A separately authorized deployment owner must connect
+protected result-key delivery, worker launch/cessation and safe recovery
+before committing live replacement or dispatching. No automatic renewal,
+credential access, SSH, full preflight, mutation or Kubespray Apply is implied.

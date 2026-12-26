@@ -62,6 +62,9 @@ class TransitionAdmissionReceipt:
     expires_at: datetime
     execution_authorized: bool = False
     mutation_authorized: bool = False
+    issuer_id: int | None = None
+    source_acceptance_ref: str | None = None
+    target_authority_ref: str | None = None
 
 
 def _digest(value: object) -> bool:
@@ -222,7 +225,14 @@ def read_transition_admission(
             )
         ):
             return None
-        return TransitionAdmissionReceipt(sha256(raw.strip()).hexdigest(), issued, expires)
+        return TransitionAdmissionReceipt(
+            sha256(raw.strip()).hexdigest(),
+            issued,
+            expires,
+            issuer_id=payload['issuer_id'],
+            source_acceptance_ref=payload['source_acceptance_ref'],
+            target_authority_ref=payload['target_authority_ref'],
+        )
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None
 
