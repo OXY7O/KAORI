@@ -684,3 +684,25 @@ it reconstructs the clean pinned source object, checks metadata and both
 read-only mounts, verifies source through the worker while review/execution
 remain disabled, and cleans only its generated fixture project. These are
 source/deployment-path QA, never live X300 admission or remote preflight.
+
+The one-time Development preparation now uses the existing portable installer
+entrypoint `.devcontainer/initialize-portable.py --prepare-worker-custody` in
+a private terminal, under the existing global and project lifecycle locks.
+It requires the installed source/cluster recovery receipt, clean reviewed
+source and exact running workspace image/network. It generates distinct
+protected operator-only workload identities inside the private portable
+state; the isolated recovery job mounts only public plan material and a
+protected handoff directory, never those private identities or Docker
+socket. The preflight plan job is networkless. The private recovery job
+requires explicit target and purpose confirmation, independently verified
+existing native recovery operator and quorum, and a current exact bound
+plan; only the existing temporary-root mechanism provisions custody. Root
+and scoped operator token are retired before publishing the public handoff.
+A partial attempt is preserved and cannot retry automatically.
+
+This is initial deployment preparation, requires explicit deployment
+authorization, and stops before installing trusted root pins, attaching
+authority/source, appointing review/observer/provenance principals, or
+enabling remote review. It does not require normal users to enter
+recovery credentials for each Run. Keep the actual independent signer,
+policy and activation boundaries separate.

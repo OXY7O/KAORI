@@ -118,6 +118,8 @@ def test_revoke_requires_authoritative_denial():
         'material-failure',
         'cert-success',
         'cert-failure',
+        'worker-success',
+        'worker-failure',
     ],
 )
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
@@ -138,6 +140,10 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     cert = Mock(side_effect=ValueError('certificate drift') if scenario == 'cert-failure' else None)
     monkeypatch.setattr(recovery, 'replace_native_certificate_roles', cert)
     monkeypatch.setattr(recovery, 'certificate_recovery_inputs', Mock())
+
+    worker = Mock(cluster=cluster) if scenario.startswith('worker-') else None
+    if scenario == 'worker-failure':
+        worker.enroll.side_effect = ValueError('worker custody refused')
 
     def request(path, *, method='GET', token=None, payload=None):
         if token is None:
@@ -209,10 +215,10 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     transport = Mock()
     transport._request.side_effect = request
     prompt = Mock(side_effect=shares)
-    verify_identity = scenario.startswith(('identity-', 'material-', 'cert-'))
+    verify_identity = scenario.startswith(('identity-', 'material-', 'cert-', 'worker-'))
     references = ['synthetic'] if scenario.startswith('material-') else None
     fingerprints = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64] if scenario.startswith('cert-') else None
-    if scenario in ('success', 'duplicate', 'insufficient', 'identity-success', 'material-success', 'cert-success'):
+    if scenario in ('success', 'duplicate', 'insufficient', 'identity-success', 'material-success', 'cert-success', 'worker-success'):
         assert (
             recovery.prove_quorum(
                 transport,
@@ -222,6 +228,7 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
                 verify_identity=verify_identity,
                 startup_references=references,
                 certificate_fingerprints=fingerprints,
+                worker_custody=worker,
             )
             is None
         )
@@ -236,9 +243,10 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
                 verify_identity=verify_identity,
                 startup_references=references,
                 certificate_fingerprints=fingerprints,
+                worker_custody=worker,
             )
-        assert state['revoked'] is (scenario in ('identity-failure', 'material-failure', 'cert-failure'))
-        assert (len(updates) == 3) is (scenario in ('identity-failure', 'material-failure', 'cert-failure'))
+        assert state['revoked'] is (scenario in ('identity-failure', 'material-failure', 'cert-failure', 'worker-failure'))
+        assert (len(updates) == 3) is (scenario in ('identity-failure', 'material-failure', 'cert-failure', 'worker-failure'))
     if verify_identity:
         identity.assert_called_once_with(transport, cluster, generated_root)
     else:
@@ -254,6 +262,10 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     assert not state['started']
     if scenario == 'provider-rejected':
         assert len(updates) == 1
+
+    if worker is not None:
+        worker.validate.assert_called_once_with()
+        worker.enroll.assert_called_once_with(transport, generated_root)
 
 
 def test_independent_operator_compose_only_mounts_public_ca():

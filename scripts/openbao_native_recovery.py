@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from scripts.ssh_evidence_delegation import SSHEvidenceDelegation
     from scripts.ssh_metadata_delegation import MetadataDelegation
     from scripts.ssh_native_enrollment import SSHRecoveryIntake
+    from scripts.worker_custody_recovery import WorkerCustodyRecovery
 
 _INVENTORY_RECOVERY_ACTION = 'recover-inventory-publisher'
 _SSH_RECOVERY_ACTION = 'recover-ssh-enrollment'
@@ -872,11 +873,22 @@ def prove_quorum(
     ssh_metadata: MetadataDelegation | None = None,
     issuer_recovery: IssuerRecovery | None = None,
     ssh_evidence: SSHEvidenceDelegation | None = None,
+    worker_custody: WorkerCustodyRecovery | None = None,
 ) -> SSHEnrollmentReceipt | None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
     require(not negative_proof or certificate_fingerprints is not None)
+    if worker_custody is not None:
+        require(
+            verify_identity and worker_custody.cluster == cluster_id
+            and all(value is None for value in (
+                inventory_enrollment, ssh_enrollment, ssh_metadata, issuer_recovery,
+                ssh_evidence, startup_references, certificate_fingerprints, external_source,
+            ))
+            and not negative_proof
+        )
+        worker_custody.validate()
     if ssh_evidence is not None:
         require(
             verify_identity
@@ -1012,6 +1024,8 @@ def prove_quorum(
             issuer_recovery.enroll(transport, generated)
         if ssh_evidence is not None:
             ssh_evidence.enroll(transport, generated)
+        if worker_custody is not None:
+            worker_custody.enroll(transport, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)
