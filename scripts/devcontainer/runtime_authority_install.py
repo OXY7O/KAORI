@@ -186,7 +186,7 @@ def install_runtime_roots(
 def main():
     require(len(sys.argv) == 7)
     action, project, cluster, source, image, old_source = sys.argv[1:]
-    require(os.geteuid() == (1000 if action in ROOTS else 0))
+    require(os.geteuid() == (1000 if action in ROOTS or action == 'readback' else 0))
     pins = runtime_context(project, cluster, source, image)
     if action in ROOTS:
         verify_native_runtime(pins, action)
@@ -199,6 +199,23 @@ def main():
                 runtime_context(project, cluster, source, image) == pins
                 and read_context(project, cluster, old_source, image) == old
             ),
+        )
+    elif action == 'readback':
+        from app.security.authority_files import read_authority_file
+
+        old = read_context(project, cluster, old_source, image)
+        roots = {
+            'root.pub': old.review_root,
+            'runtime-root.pub': old.measurement_root,
+            'runtime-admission-root.pub': pins.admission_root,
+            'transition-root.pub': pins.transition_root,
+        }
+        require(os.geteuid() == 1000 and os.statvfs(DEST).f_flag & os.ST_RDONLY != 0 and len(set(roots.values())) == 4)
+        require(
+            all(
+                read_authority_file(Path(DEST), name) == value.hex().encode('ascii') + bytes([10])
+                for name, value in roots.items()
+            )
         )
     else:
         raise ValueError()

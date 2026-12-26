@@ -1634,3 +1634,14 @@ consumers must read back exactly all four public pins. No signature,
 credential grant or replacement, source enablement, runtime transition,
 remote host access, worker refresh or execution is authorized here.
 Partial preparation or existing roots refuse; never rerun recovery blindly.
+
+
+If native provisioning and two public roots were already installed but the
+last consumer readback was interrupted, do not run provisioning again.
+Use the noninteractive protected read-only recovery check
+`python3 .devcontainer/initialize-portable.py --observe-runtime-authority`.
+It validates both protected public handoffs (including source ancestry and
+exact distinct pins), then reads four exact public pins from both existing
+read-only consumers. No identity mount, native provider access, write,
+signing or new recovery quorum is involved. An incomplete or mismatched root
+set still fails closed; do not infer success from file presence alone.
