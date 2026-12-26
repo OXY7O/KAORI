@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from flask import Flask, current_app
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import joinedload
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.access import scoped_grants
@@ -1264,6 +1265,14 @@ def test_source_only_credential_draft_persists_without_authority(request, monkey
     assert target.reference_fingerprint == intent.expected_reference_fingerprint
     assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
     assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
+    # Inventory receipt review eagerly loads the same assignments and retains
+    # them in the identity map before credential qualification.
+    assignment = (
+        AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
+        .filter_by(id=target.assignment_id)
+        .one()
+    )
+    assert assignment.host.id == target.host_id
     assert exact_source_only_credential_draft_current(policy, target, now=datetime.now(UTC), remote_candidate=remote)
     assert not exact_credential_target_current(policy, target, now=datetime.now(UTC))
     assert not exact_remote_credential_draft_current(policy, target, now=datetime.now(UTC))
