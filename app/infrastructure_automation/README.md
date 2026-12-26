@@ -633,7 +633,13 @@ signing API is exposed.
 Native smoke uses a disposable stock OpenBao TLS instance and synthetic
 separate JWT identities, keys and policies; real review and measurement
 native signatures are checked by the controller, cross-purpose sign, key
-rotation and provider administration are denied. Source-only tests use
+rotation and provider administration are denied. The connected smoke relays
+only public fixture statements and native signatures between distinct
+isolated custodian processes and a networkless root writer, then verifies
+the exact observed workspace and pinned automation-worker read-only mounts
+using the existing consumers. No JWT private identity enters the writer or
+either consumer. The host relay is fixture-only, not a deployed authentication
+transport. Source-only tests use
 ephemeral fixture keys and isolated disposable Docker volumes; actual live
 policy provisioning, independently authenticated observer/provenance and
 custody deployment, root pin installation, canonical Compose attachment,
