@@ -168,10 +168,15 @@ USER vscode
 
 FROM base AS automation-worker-build
 
+ARG SHADOW_MIN_VERSION=1:4.13.1+dfsg1-0+deb12u1
 RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade login passwd \
     && apt-get install -y --no-install-recommends \
         git \
         openssh-client \
+    && for shadow_package in login passwd; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$shadow_package")" ge "$SHADOW_MIN_VERSION" || exit 1; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt
@@ -196,6 +201,9 @@ FROM automation-worker-build AS automation-worker
 # Ansible creates private per-process directories beneath this writable root.
 # Keep application code read-only for the unprivileged parser.
 ENV ANSIBLE_LOCAL_TEMP=/tmp
+
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+COPY --chown=kaori:kaori LICENSE NOTICE /app/
 
 # The bundled review worker carries the same pinned Kubespray toolchain.
 COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
