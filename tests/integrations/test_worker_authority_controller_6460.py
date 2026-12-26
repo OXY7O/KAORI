@@ -651,3 +651,94 @@ def test_writer_authorization_binds_exact_canonical_statement_before_custody():
     assert policy == h.policy and purpose == 'review'
     assert payload['selector'] == h.observation.selector
     assert payload['target_authority_ref'] == h.deployment.target_authority_ref
+
+
+def test_native_workload_custody_purpose_contract_is_project_and_key_scoped():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        worker_custody_contract,
+        worker_custody_enrollment,
+        worker_custody_policy,
+    )
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    cluster = '12345678-1234-4234-8234-123456789abc'
+    review = worker_custody_contract(PROJECT, 'review')
+    runtime = worker_custody_contract(PROJECT, 'measurement')
+    assert review != runtime
+    review_enrollment = worker_custody_enrollment(
+        project=PROJECT, purpose='review', cluster_id=cluster, public_key=key.public_key()
+    )
+    runtime_enrollment = worker_custody_enrollment(
+        project=PROJECT, purpose='measurement', cluster_id=cluster, public_key=key.public_key()
+    )
+    assert review_enrollment.mount != runtime_enrollment.mount
+    assert review_enrollment.role_config['bound_subject'] != runtime_enrollment.role_config['bound_subject']
+    assert review_enrollment.role_config['token_policies'] == [review[1]]
+    assert review_enrollment.role_config['token_type'] == 'batch'
+    policy = worker_custody_policy(PROJECT, 'review')
+    assert f'path "{review[2]}/sign/{review[3]}" {{ capabilities = ["update"] }}' in policy
+    assert f'path "{runtime[2]}/sign/{runtime[3]}"' not in policy
+    assert '*' not in policy
+    with pytest.raises(ValueError):
+        worker_custody_contract(PROJECT, 'apply')
+
+
+def test_native_custody_rejects_unapproved_statement_before_native_auth(monkeypatch):
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+    h = Harness()
+    native_calls = []
+
+    def denied_login(**kwargs):
+        native_calls.append(kwargs)
+        raise AssertionError('unapproved custody must not authenticate')
+
+    monkeypatch.setattr('scripts.devcontainer.worker_authority_custody.acquire_worker_custody_token', denied_login)
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id='12345678-1234-4234-8234-123456789abc',
+        purpose='review',
+        key_version=1,
+        workload_public_sha256='a' * 64,
+        authorize_statement=lambda policy, purpose, statement: False,
+        clock=lambda: NOW,
+    )
+
+    def signer(statement):
+        return port.sign(statement)
+
+    controller = h.controller()
+    controller._request_worker_review = signer
+    assert controller.prepare_worker_review() is None
+    assert native_calls == []
+
+
+def test_native_custody_refuses_other_selector_shape_even_when_callback_would_allow(monkeypatch):
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+    h = Harness()
+    candidate = h.controller().prepare_worker_review()
+    assert candidate is not None
+    payload = json.loads(candidate.content)['payload']
+    payload['selector']['repository'] = 'not-the-reviewed-source'
+    seen = []
+
+    def denied_login(**kwargs):
+        seen.append(kwargs)
+        raise AssertionError('invalid selector must not authenticate')
+
+    monkeypatch.setattr('scripts.devcontainer.worker_authority_custody.acquire_worker_custody_token', denied_login)
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id='12345678-1234-4234-8234-123456789abc',
+        purpose='review',
+        key_version=1,
+        workload_public_sha256='a' * 64,
+        authorize_statement=lambda policy, purpose, statement: True,
+        clock=lambda: NOW,
+    )
+    with pytest.raises(ValueError):
+        port.sign(canonical_statement(payload))
+    assert seen == []

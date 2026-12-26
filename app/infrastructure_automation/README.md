@@ -617,9 +617,26 @@ evidence refuses; if final currentness changes, only this invocation's new
 exact file is revoked. The app and worker retain their read-only consumer
 mounts and existing reader checks, and cannot use the writer.
 
-Source-only tests use ephemeral fixture keys and isolated disposable Docker
-volumes; actual live policy provisioning, separately authenticated observer,
-provenance and custody ports, root pin installation, canonical Compose
-attachment, runtime admission/transition and transaction-owner contracts
-remain distinct. No provider access, real key creation, deployment, worker
-admission or dispatch is performed by these tests.
+The independent custody port uses the existing OpenBao workload JWT
+enrollment/login contract rather than user-entered or stored operator tokens.
+Each Development project and purpose has a separate JWT verification mount,
+workload identity, native Transit key, and exact policy limited to token
+self-lookup, that key's public metadata, and that key's sign endpoint. The
+custodian's protected read-only identity is matched to its enrolled public
+fingerprint, obtains a fresh non-renewable bounded token in memory, verifies
+native cluster, key version and policy root, and signs only the exact
+independently approved canonical statement. It verifies native signature and
+rechecks current approval and root before returning to the existing controller.
+No shared issuer/SSH root, application identity, key lifecycle or generic
+signing API is exposed.
+
+Native smoke uses a disposable stock OpenBao TLS instance and synthetic
+separate JWT identities, keys and policies; real review and measurement
+native signatures are checked by the controller, cross-purpose sign, key
+rotation and provider administration are denied. Source-only tests use
+ephemeral fixture keys and isolated disposable Docker volumes; actual live
+policy provisioning, independently authenticated observer/provenance and
+custody deployment, root pin installation, canonical Compose attachment,
+runtime admission/transition and transaction-owner contracts remain distinct.
+No real provider access, key creation, deployment, worker admission or
+dispatch is performed by these tests.

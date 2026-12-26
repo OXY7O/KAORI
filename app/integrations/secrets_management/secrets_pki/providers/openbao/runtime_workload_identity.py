@@ -64,6 +64,9 @@ REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
 _LDAP_PUBLISHER = re.compile(r'ldap-[1-9][0-9]{0,9}-publisher')
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
+_WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:review|measurement)-custodian')
+_WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')
+_WORKER_CUSTODY_DIRECTORY = '/run/kaori/worker-authority-custody'
 _TOKEN_TTL = 300
 _ASSERTION_TTL = 60
 
@@ -87,6 +90,7 @@ def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
         and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY, _ARCHIVE_PUBLISHER_AUTHORITY)
         and not runtime
         and _LDAP_PUBLISHER.fullmatch(authority) is None
+        and _WORKER_CUSTODY_AUTHORITY.fullmatch(authority) is None
     ) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
@@ -351,6 +355,94 @@ def acquire_ldap_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str
         )
     except Exception:
         raise SecretProviderError('LDAP publication workload authentication is unqualified.') from None
+
+
+def worker_custody_contract(project: str, purpose: str) -> tuple[str, str, str, str]:
+    """Fixed project/purpose JWT authority and separate native Transit key."""
+    match = _WORKER_CUSTODY_PROJECT.fullmatch(project) if type(project) is str else None
+    if match is None or type(purpose) is not str or purpose not in ('review', 'measurement'):
+        raise ValueError('Invalid worker custody scope.')
+    suffix = match.group(1)
+    return (
+        f'worker-{suffix}-{purpose}-custodian',
+        f'kaori-worker-{suffix}-{purpose}-custody',
+        f'kaori-worker-authority-{suffix}',
+        'worker-review' if purpose == 'review' else 'runtime-measurement',
+    )
+
+
+def worker_custody_policy(project: str, purpose: str) -> str:
+    """Exact native ACL: no key lifecycle, provider data or cross-purpose sign."""
+    _, _, mount, key = worker_custody_contract(project, purpose)
+    return (
+        '\n'.join(
+            (
+                'path "auth/token/lookup-self" { capabilities = ["read"] }',
+                f'path "{mount}/keys/{key}" {{ capabilities = ["read"] }}',
+                f'path "{mount}/sign/{key}" {{ capabilities = ["update"] }}',
+            )
+        )
+        + '\n'
+    )
+
+
+def worker_custody_enrollment(
+    *, project: str, purpose: str, cluster_id: str, public_key: rsa.RSAPublicKey
+) -> WorkloadEnrollment:
+    """Use existing native JWT operator contract; return public enrollment only."""
+    authority, policy, _, _ = worker_custody_contract(project, purpose)
+    if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size != 3072:
+        raise _deny()
+    return _enrollment(authority=authority, cluster_id=cluster_id, key=public_key, role='custodian', policy=policy)
+
+
+def acquire_worker_custody_token(
+    *, project: str, purpose: str, cluster_id: str, expected_public_sha256: str
+) -> tuple[KV2HTTPTransport, str]:
+    """Fresh purpose-scoped native auth from protected operator-only identity.
+
+    Keys and policy must be separately deployed by the independent authority.
+    No ambient tokens, issuer keys, AppRole fallback, application identity or
+    provider data access. The batch token stays in caller memory.
+    """
+    try:
+        authority, policy, _, _ = worker_custody_contract(project, purpose)
+        key = _protected_runtime_key(f'{_WORKER_CUSTODY_DIRECTORY}/{purpose}.pem')
+        public = key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        if (
+            type(expected_public_sha256) is not str
+            or re.fullmatch(r'[a-f0-9]{64}', expected_public_sha256) is None
+            or sha256(public).hexdigest() != expected_public_sha256
+        ):
+            raise _deny()
+        transport = KV2HTTPTransport(
+            endpoint='https://secret-store:8200',
+            policy=KV2TransportPolicy(
+                provider_label=OpenBaoClient.provider_label,
+                allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            ),
+        )
+        token = _runtime_login(
+            transport, cluster_id=cluster_id, key=key, authority=authority, role='custodian', policy=policy
+        )
+        status, response = transport._request('/v1/auth/token/lookup-self', token=token)
+        data = response.get('data')
+        if (
+            status != 200
+            or not isinstance(data, dict)
+            or data.get('policies') != [policy]
+            or data.get('identity_policies') not in (None, [])
+            or data.get('renewable') is not False
+            or type(data.get('ttl')) is not int
+            or not 0 < data['ttl'] <= _TOKEN_TTL
+        ):
+            raise _deny()
+        return transport, token
+    except Exception:
+        raise SecretProviderError('Independent worker custody workload authentication is unqualified.') from None
 
 
 def _runtime_login(
