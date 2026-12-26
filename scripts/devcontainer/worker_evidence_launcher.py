@@ -144,7 +144,13 @@ def producer_job(
     ]
 
 
-def guarded_writer(args: list[str], body: bytes, refresh) -> None:
+def guarded_writer(
+    args: list[str],
+    body: bytes,
+    refresh,
+    *,
+    success: bytes = b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
+) -> None:
     """Writer asks for a fresh protected read before each filesystem decision."""
     import select
     import time
@@ -174,10 +180,7 @@ def guarded_writer(args: list[str], body: bytes, refresh) -> None:
                 ready, _, _ = select.select([stdout], [], [], max(0, remaining))
                 require(bool(ready), 'Guarded writer deadline elapsed')
                 line = stdout.readline(8193)
-                if (
-                    line.strip()
-                    == b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority'
-                ):
+                if line.strip() == success:
                     stdin.close()
                     require(
                         process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0 and bool(seen),
@@ -221,7 +224,9 @@ def guarded_writer(args: list[str], body: bytes, refresh) -> None:
                         process.wait(timeout=5)
 
 
-def main(project: str, connection_id: int, *, measurement: bool = False, deliver: bool = False) -> None:
+def main(
+    project: str, connection_id: int, *, measurement: bool = False, deliver: bool = False, decisions: bool = False
+) -> None:
     require(
         PROJECT.fullmatch(project) is not None
         and os.environ.get('KAORI_PORTABLE_PROJECT') == project
@@ -437,6 +442,18 @@ def main(project: str, connection_id: int, *, measurement: bool = False, deliver
         guarded_writer(args, encoded(evidence), refresh)
         current()
         print('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
+        if decisions:
+            from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
+
+            deliver_runtime_decisions(
+                project=project,
+                cluster=cluster,
+                head=head,
+                image=image,
+                connection_id=connection_id,
+                measurement=evidence,
+                current=current,
+            )
         return
 
     # Independent remote verification can take time. Capture the live local
@@ -465,7 +482,7 @@ if __name__ == '__main__':
     try:
         if (
             len(sys.argv) not in (3, 4)
-            or (len(sys.argv) == 4 and sys.argv[3] not in ('measurement', 'delivery'))
+            or (len(sys.argv) == 4 and sys.argv[3] not in ('measurement', 'delivery', 'decisions'))
             or re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is None
         ):
             raise ValueError()
@@ -473,7 +490,8 @@ if __name__ == '__main__':
             sys.argv[1],
             int(sys.argv[2]),
             measurement=len(sys.argv) == 4,
-            deliver=len(sys.argv) == 4 and sys.argv[3] == 'delivery',
+            deliver=len(sys.argv) == 4 and sys.argv[3] in ('delivery', 'decisions'),
+            decisions=len(sys.argv) == 4 and sys.argv[3] == 'decisions',
         )
     except Exception:
         raise SystemExit('Independent producer qualification refused; preserve target.') from None

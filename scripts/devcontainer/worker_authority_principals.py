@@ -33,7 +33,7 @@ from scripts.devcontainer.worker_authority_observation import (
 
 Role = Literal['reviewer', 'observer', 'provenance']
 _OPERATIONS = {
-    'reviewer': frozenset({'read-ledger', 'authorize-statement', 'authorize-delivery'}),
+    'reviewer': frozenset({'read-ledger', 'read-decisions', 'authorize-statement', 'authorize-delivery'}),
     'observer': frozenset({'observe-worker', 'observe-worker-ee'}),
     'provenance': frozenset({'verify-registry'}),
 }

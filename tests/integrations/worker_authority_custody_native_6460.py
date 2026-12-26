@@ -662,6 +662,70 @@ def runtime_metadata_fixture(purpose):
     require(status == 403, 'KEY_LIFECYCLE_DENIED')
     print('NATIVE_' + purpose.upper() + '_RUNTIME_METADATA=PASS', flush=True)
 
+    # Actual purpose-specific signing using only disposable OpenBao identities.
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from app.bootstrap.runtime_decision_operator import project_current_decisions
+    from scripts.devcontainer.runtime_authority_install import RuntimeAuthorityPins
+    from scripts.devcontainer.runtime_decision_delivery import (
+        authorize_decision,
+        decision_candidates,
+        sign_decision,
+        verify_candidate_signature,
+        verify_decision_authorization,
+    )
+    from tests.integrations.test_runtime_decision_delivery_5562 import current
+
+    p, keys, ledger, prep, review, scope, now, h = current.__wrapped__()
+    p = replace(
+        p,
+        project=m['project'],
+        cluster=m['cluster'],
+        review_root=bytes.fromhex(m['pins']['review']),
+        runtime_root=bytes.fromhex(m['pins']['measurement']),
+        review_identity_ref=m['workload_pins']['review'],
+        measurement_identity_ref=m['workload_pins']['measurement'],
+    )
+    pins = RuntimeAuthorityPins(
+        p.project,
+        p.cluster,
+        p.source_revision,
+        'sha256:' + 'e' * 64,
+        '1' * 64,
+        '2' * 64,
+        bytes.fromhex(m['pins']['admission']),
+        bytes.fromhex(m['pins']['transition']),
+        m['workload_pins']['admission'],
+        m['workload_pins']['transition'],
+    )
+    projection = project_current_decisions(p, ledger, prep, review, scope, nonce='1' * 64, now=now)
+    require(projection is not None, 'RUNTIME_DECISION_PROJECTION')
+    candidates = decision_candidates(p, pins, projection, h.deployment.current.source, issued=now, now=now)
+    require(candidates is not None, 'RUNTIME_DECISION_CANDIDATES')
+    candidate = next(c for c in candidates if c.purpose == purpose)
+    proof = authorize_decision(
+        p, keys['reviewer'], candidate, statement_nonce='5' * 64, delivery_nonce='6' * 64, now=now
+    )
+
+    def authorized():
+        return verify_decision_authorization(
+            p, candidate, proof, statement_nonce='5' * 64, delivery_nonce='6' * 64, now=datetime.now(UTC)
+        )
+
+    try:
+        sign_decision(p, pins, candidate, current=lambda: False, clock=lambda: datetime.now(UTC))
+    except ValueError:
+        pass
+    else:
+        raise ValueError('UNAUTHORISED_RUNTIME_DECISION_SIGNATURE')
+    signature = sign_decision(p, pins, candidate, current=authorized, clock=lambda: datetime.now(UTC))
+    require(
+        verify_candidate_signature(candidate, root, signature, now=datetime.now(UTC)),
+        'NATIVE_RUNTIME_DECISION_SIGNATURE',
+    )
+    print('NATIVE_' + purpose.upper() + '_DECISION_SIGNATURE=PASS', flush=True)
+
 
 def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False):
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')

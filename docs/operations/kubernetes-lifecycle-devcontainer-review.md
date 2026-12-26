@@ -1645,3 +1645,27 @@ exact distinct pins), then reads four exact public pins from both existing
 read-only consumers. No identity mount, native provider access, write,
 signing or new recovery quorum is involved. An incomplete or mismatched root
 set still fails closed; do not infer success from file presence alone.
+
+
+### Combined independent runtime decision evidence (#5562, #4799)
+
+The explicit, deployment-authorized Development action
+`python3 .devcontainer/initialize-portable.py --deliver-runtime-evidence 2`
+is the measurement + paired decision evidence path. It requires the existing
+current maker request, independent checker acknowledgement, currently valid
+SSH/credential/trust evidence, exact worker and selected EE, and all four
+already provisioned public roots. It first delivers the independently signed
+measurement. A distinct reviewer challenge binds the DB-only reader to the
+exact measured runtime, request and receipt fingerprint. Both canonical
+preparation and three-host credential transition review must agree in a
+read-committed transaction that rolls back. Only the redacted selectors leave
+that reader. The separate appointed reviewer verifies the exact read-only source
+and authorizes each exact statement and delivery. Admission and transition use
+distinct native workload policies and Transit keys; the disconnected root
+writer stages both signed receipts and performs fresh independent predecessor
+readback before and after publication. It refuses drift, missing authority or
+expiry and rolls back only newly installed exact evidence if final currentness
+fails. It never extends the existing 60-second measurement limit. Receipt
+delivery alone provides no credential replacement commit, runtime operation,
+SSH material use, Remote Preflight execution, or Kubespray Apply authorization.
+The final live activation/consumption path remains a distinct governed action.
