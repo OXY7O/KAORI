@@ -105,6 +105,8 @@
                             {% set grants = projection.grants|selectattr('permission', 'equalto', role)|list %}
                             {% if projection.admin or grants %}
                                 {% set current = grants|selectattr('blocks_request', 'defined')|selectattr('blocks_request')|list %}
+                                {% set history = grants|rejectattr('blocks_request')|list %}
+                                {% set ordered_grants = current + history %}
                                 <div data-kaori-issuer-role-row
                                      class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
                                     <div class="flex min-w-0 items-start gap-3">
@@ -115,34 +117,42 @@
                                             <p class="mt-0.5 text-xs text-content-muted">{{ description }}</p>
                                         </div>
                                     </div>
-                                    {% for grant in grants %}
+                                    {% for grant in ordered_grants %}
                                         {% set state = grant.display_state|default(grant.state) %}
                                         <div data-kaori-issuer-grant-record
                                              class="border-t border-outline-subtle pt-3">
-                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
                                                 <p class="break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
                                                 {{ integration_status('normal' if state == 'active' else ('warning' if state in ('draft', 'expired', 'scheduled') else 'unknown'), state|title, display='indicator') }}
                                             </div>
                                             <p class="mt-1 text-xs text-content-muted">Revision {{ grant.revision }} · Expires {{ grant.expires_label|default(grant.expires) }}</p>
-                                            {% if fresh and grant.approve %}
-                                                <form method="post"
-                                                      class="mt-3"
-                                                      action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
-                                                    {{ form.csrf_token }}
-                                                    <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                                                    <input type="hidden" name="operation" value="grant_approve">
-                                                    <input type="hidden" name="policy_id" value="{{ grant.id }}">
-                                                    <input type="hidden" name="revision" value="{{ grant.revision }}">
-                                                    <button type="submit"
-                                                            class="{{ action_button.classes('secondary') }} w-full justify-center">Approve Scoped Grant</button>
-                                                </form>
-                                            {% elif state == 'draft' %}
-                                                <p class="mt-2 text-xs text-content-muted">Awaiting independent approval</p>
-                                            {% endif %}
                                         </div>
                                     {% endfor %}
                                     {% if not grants %}
                                         <p class="border-t border-outline-subtle pt-3 text-xs text-content-muted">No grant recorded</p>
+                                    {% endif %}
+                                    {% set pending = ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list %}
+                                    {% if pending %}
+                                        <div data-kaori-issuer-grant-actions class="mt-auto space-y-2 border-t border-outline-subtle pt-3">
+                                            {% for grant in pending %}
+                                                {% if grant.display_state|default(grant.state) == 'draft' %}
+                                                    {% if fresh and grant.approve %}
+                                                        <form method="post"
+                                                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
+                                                            {{ form.csrf_token }}
+                                                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                                            <input type="hidden" name="operation" value="grant_approve">
+                                                            <input type="hidden" name="policy_id" value="{{ grant.id }}">
+                                                            <input type="hidden" name="revision" value="{{ grant.revision }}">
+                                                            {% if pending|length > 1 %}<p class="mb-1 text-xs text-content-muted">{{ grant.principal_label }} · Revision {{ grant.revision }}</p>{% endif %}
+                                                            <button type="submit" class="{{ action_button.classes('secondary') }} w-full justify-center">Approve Scoped Grant</button>
+                                                        </form>
+                                                    {% else %}
+                                                        <p class="text-xs text-content-muted">Awaiting independent approval</p>
+                                                    {% endif %}
+                                                {% endif %}
+                                            {% endfor %}
+                                        </div>
                                     {% endif %}
                                     {% if projection.admin and fresh and not current %}
                                         <form method="post"

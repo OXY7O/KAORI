@@ -1731,6 +1731,9 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
             'approve': True,
         },
     ]
+    # A prior expired record must appear below the current role record regardless of storage order.
+    grants.insert(0, {**grants[0], 'id': 'old', 'principal_label': 'owner-history-fixture',
+                      'display_state': 'expired', 'blocks_request': False})
     html = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
             'admin': True,
@@ -1752,6 +1755,9 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert 'Request Revoker Grant' in html
     assert html.count('Approve Scoped Grant') == 1
     assert 'owner-fixture' in html and 'checker-fixture' in html
+    assert html.index('owner-fixture') < html.index('owner-history-fixture')
+    assert 'data-kaori-issuer-grant-actions' in html
+    assert html.index('checker-fixture') < html.index('data-kaori-issuer-grant-actions')
     assert 'Transient Inspection Token' in html
     assert 'development qualification' in html.lower()
 
@@ -1866,7 +1872,37 @@ def test_issuer_review_compact_error_and_next_action_are_separate():
         )
         assert 'Receipt not verified; requester not notified.' in html
         assert 'Install the signed receipt before verification.' in html
-        assert 'space-y-1' in html and 'role="alert"' in html and 'role="status"' in html
+        assert (
+            'data-kaori-issuer-review-callout' in html and 'role="alert"' in html and 'bg-status-warning-soft' in html
+        )
         assert 'Verify Receipt and Notify Requester' in html
         assert 'name="action" value="verify"' in html
         assert 'The deployment operator must sign and install' not in html
+
+
+def test_approved_issuer_review_uses_full_width_semantic_info_and_separate_action():
+    app = create_app('testing')
+    with app.test_request_context():
+        setup = {
+            'state': 'approved',
+            'receipt_verified': False,
+            'can_verify': False,
+            'deployment_ref': 'a' * 64,
+            'revision': 2,
+        }
+        html = render_template('infrastructure_automation/_issuer_setup_review.html', setup=setup, connection_id=2)
+        assert 'data-kaori-issuer-review-callout' in html and 'bg-status-info-soft' in html
+        assert 'Next Step: Signed Receipt' in html and 'Install the signed receipt before verification.' in html
+        assert 'data-kaori-issuer-review-action-row' not in html
+        setup['can_verify'] = True
+        checker = render_template('infrastructure_automation/_issuer_setup_review.html', setup=setup, connection_id=2)
+        assert checker.index('data-kaori-issuer-review-callout') < checker.index('data-kaori-issuer-review-action-row')
+        assert 'sm:justify-end' in checker and 'Verify Receipt and Notify Requester' in checker
+
+
+def test_host_credential_status_copy_is_compact_and_can_reflow():
+    source = (ROOT / 'app/templates/infrastructure_automation/_host_credential_dialog.html').read_text()
+    assert 'Independent runtime admission' in source
+    assert 'Independent Super Admin review' in source
+    assert 'Requires independent runtime admission.' not in source
+    assert 'flex-1 basis-40' in source
