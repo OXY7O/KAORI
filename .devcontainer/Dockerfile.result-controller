@@ -4,7 +4,8 @@ ARG PORTABLE_IMAGE
 FROM ${PORTABLE_IMAGE} AS portable
 FROM ${WORKSPACE_IMAGE}
 USER root
-COPY --from=portable /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=portable /usr/local/bin/docker /usr/local/bin/kaori-portable-operator /usr/local/bin/
+COPY --from=portable /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 USER vscode
 # The derived operator is not a Compose workspace/service.
 LABEL com.docker.compose.project="" com.docker.compose.service="" com.docker.compose.version=""

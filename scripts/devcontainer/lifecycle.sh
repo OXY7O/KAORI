@@ -2049,13 +2049,15 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
     python3 -m scripts.devcontainer.portable_worker_attachment_setup "$project"
     ;;
-  worker-producer-qualify|worker-measurement-qualify|worker-measurement-deliver|worker-runtime-evidence-deliver)
+  worker-producer-qualify|worker-measurement-qualify|worker-measurement-deliver|worker-runtime-evidence-deliver|worker-remote-preflight)
     [[ $# = 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && ! -t 0 ]] ||
       abort 'bound worker producer public bundle input required'
     require_installed
     require_clean
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
-    if [[ "$action" = worker-runtime-evidence-deliver ]]; then
+    if [[ "$action" = worker-remote-preflight ]]; then
+      python3 -m scripts.devcontainer.result_live_launcher "$project" "$1"
+    elif [[ "$action" = worker-runtime-evidence-deliver ]]; then
       python3 -m scripts.devcontainer.worker_evidence_launcher "$project" "$1" decisions
     elif [[ "$action" = worker-measurement-deliver ]]; then
       python3 -m scripts.devcontainer.worker_evidence_launcher "$project" "$1" delivery

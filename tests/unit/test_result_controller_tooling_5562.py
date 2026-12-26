@@ -42,7 +42,7 @@ def test_tooling_output_requires_exact_base_layers_and_labels(plan):
     }
     result = {
         'Id': 'sha256:' + 'f' * 64,
-        'RootFS': {'Layers': [*base['RootFS']['Layers'], 'sha256:' + '9' * 64]},
+        'RootFS': {'Layers': [*base['RootFS']['Layers'], 'sha256:' + '9' * 64, 'sha256:' + '8' * 64]},
         'Os': 'linux',
         'Architecture': 'amd64',
         'Config': {'User': 'vscode', 'Entrypoint': ['python'], 'WorkingDir': '/workspace/kaori', 'Labels': plan.labels},
