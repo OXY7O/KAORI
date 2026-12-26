@@ -2041,6 +2041,14 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
     ;;
 
+  worker-attachment-stage)
+    [[ $# = 0 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && -t 0 && -t 1 && -t 2 ]] ||
+      abort 'bound worker attachment private operator required'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
+    python3 -m scripts.devcontainer.portable_worker_attachment_setup "$project"
+    ;;
   worker-custody-prepare)
     [[ $# = 0 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && -t 0 && -t 1 && -t 2 ]] ||
       abort 'bound worker custody private operator required'
