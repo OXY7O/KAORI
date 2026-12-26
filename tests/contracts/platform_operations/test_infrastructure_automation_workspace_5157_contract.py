@@ -1610,7 +1610,7 @@ def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
     assert 'data-kaori-issuer-custody-guide' in source
     assert 'data-kaori-issuer-lifecycle-summary' in source
     assert 'operational_callout.render' in source
-    assert 'root.pub' in source and 'custody-&lt;challenge_sha256&gt;.json' in source
+    assert 'root.pub' in source and 'custody-<challenge_sha256>.json' in source
 
 
 def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
@@ -1621,6 +1621,9 @@ def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
     assert panel < intro < custody
     assert '</section>' in source[panel:intro]
     assert 'data-kaori-issuer-custody-records' in source[custody:]
+    assert 'data-kaori-issuer-public-file-registry' in source[custody:]
+    assert 'Read-only Directory' in source[custody:]
+    assert 'Public Verification Files' in source[custody:]
     assert 'data-kaori-issuer-roles-header' in source[panel:intro]
     assert 'aria-label="Scoped issuer roles"' in source[panel:intro]
 
@@ -1760,6 +1763,13 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert html.index('checker-fixture') < html.index('data-kaori-issuer-grant-actions')
     assert 'Transient Inspection Token' in html
     assert 'development qualification' in html.lower()
+    assert 'data-kaori-issuer-challenge-form' in html
+    assert 'data-kaori-issuer-challenge-fields' in html
+    assert 'sm:flex-row sm:items-end' in html
+    assert 'aria-describedby="issuer-inspection-help"' in html
+    assert 'type="password"' in html
+    assert 'Read-only Token' in html
+    assert 'Never use a root token' in html or 'never use a root token' in html
 
 
 def test_issuer_possession_statement_has_compact_copyable_evidence():
