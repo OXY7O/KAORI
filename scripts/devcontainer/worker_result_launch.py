@@ -27,6 +27,7 @@ from scripts.devcontainer.worker_result_process import ResultPipe
 
 _ID = re.compile(r'[a-f0-9]{64}')
 _TEMP = 'rw,nosuid,nodev,size=64m,mode=1777'
+_SHM_BYTES = 64 * 1024 * 1024
 _ENV = (
     'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
     'INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt',
@@ -198,8 +199,12 @@ def create_args(spec: WorkerLaunchContract) -> list[str]:
         '--no-healthcheck',
         '--pids-limit',
         '64',
+        # The private IPC namespace provides the verified ephemeral SSH and
+        # Runner tmpfs. IPC=none removes /dev/shm entirely. Never share IPC.
         '--ipc',
-        'none',
+        'private',
+        '--shm-size',
+        '64m',
         '--tmpfs',
         '/tmp:' + _TEMP,
         '--workdir',
@@ -287,7 +292,8 @@ def qualify_container(spec: WorkerLaunchContract, row: dict, identifier: str, *,
             and config['Healthcheck']['Test'] == ['NONE']
             and host['NetworkMode'] == spec.namespace
             and host['PidMode'] == ''
-            and host['IpcMode'] == 'none'
+            and host['IpcMode'] == 'private'
+            and host['ShmSize'] == _SHM_BYTES
             and host['CapDrop'] == ['ALL']
             and not host['CapAdd']
             and host['SecurityOpt'] == ['no-new-privileges:true']
