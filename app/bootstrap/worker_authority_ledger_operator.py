@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import Literal
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
@@ -130,7 +131,13 @@ def decode_bound_ledger(
         return None
 
 
-def read_bound_ledger(
+@dataclass(frozen=True, slots=True, repr=False)
+class BoundLedgerRead:
+    state: Literal['current', 'not_qualified']
+    wire: bytes | None
+
+
+def read_bound_ledger_result(
     *,
     project: str,
     cluster: str,
@@ -140,7 +147,7 @@ def read_bound_ledger(
     statement: bytes,
     signature: bytes,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-) -> bytes | None:
+) -> BoundLedgerRead | None:
     """Read the current canonical ledger via the registered reviewer identity.
 
     The deployment job must have a fresh app context and transaction. It owns
@@ -172,17 +179,43 @@ def read_bound_ledger(
         try:
             begin_security_review_transaction()
             ledger = discover_current_runtime_ledger(connection_id=p.connection_id)
-            if ledger is None or not current():
+            if not current():
                 return None
             if p != read_protected_appointment(
                 project=project, cluster=cluster, connection_id=connection_id, verified_native=verified_native
             ):
                 return None
+            if ledger is None:
+                return BoundLedgerRead('not_qualified', None)
             wire = _wire(ledger, p, nonce)
             if decode_bound_ledger(wire, appointment=p, nonce=nonce, now=clock()) is None:
                 return None
-            return wire
+            return BoundLedgerRead('current', wire)
         finally:
             session.rollback()
     except Exception:
         return None
+
+
+def read_bound_ledger(
+    *,
+    project: str,
+    cluster: str,
+    connection_id: int,
+    verified_native: tuple[str, str, bytes, bytes],
+    nonce: str,
+    statement: bytes,
+    signature: bytes,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> bytes | None:
+    result = read_bound_ledger_result(
+        project=project,
+        cluster=cluster,
+        connection_id=connection_id,
+        verified_native=verified_native,
+        nonce=nonce,
+        statement=statement,
+        signature=signature,
+        clock=clock,
+    )
+    return result.wire if result is not None else None

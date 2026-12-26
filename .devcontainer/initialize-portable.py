@@ -255,11 +255,11 @@ def operator_args(
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'worker-principal-prepare', 'worker-attachment-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'worker-principal-prepare', 'worker-ledger-observe', 'worker-attachment-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
-        (connection is None and action not in {'issuer-prepare', 'worker-principal-prepare'}) or (
-            action in {'issuer-prepare', 'worker-principal-prepare'} and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
+        (connection is None and action not in {'issuer-prepare', 'worker-principal-prepare', 'worker-ledger-observe'}) or (
+            action in {'issuer-prepare', 'worker-principal-prepare', 'worker-ledger-observe'} and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
         ), 'invalid portable issuer connection',
     )
     require(
@@ -277,7 +277,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'worker-principal-prepare', 'worker-attachment-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'worker-principal-prepare', 'worker-ledger-observe', 'worker-attachment-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -1051,6 +1051,16 @@ if __name__ == '__main__':
                     'existing portable state volume is required')
             operator = prepare_operator(context, sha)
             raise SystemExit(docker(context, operator_args(socket_source, identity, operator, 'worker-attachment-stage')).returncode)
+        if len(sys.argv) == 3 and sys.argv[1] == '--observe-worker-ledger':
+            require(re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
+                    'exact appointed connection required')
+            context, socket_source, identity, sha = preflight(worker_refresh=True)
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            raise SystemExit(docker(context, operator_args(socket_source, identity, operator, 'worker-ledger-observe', sys.argv[2])).returncode)
         if len(sys.argv) == 3 and sys.argv[1] == '--prepare-worker-principals':
             require(re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
                     'exact deployment connection required')

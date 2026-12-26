@@ -723,8 +723,19 @@ again, and always rolls back its transaction. The response carries the
 exact challenge and redacted canonical ledger; no browser route, arbitrary
 query, account impersonation, request creation or signing operation exists.
 A successful registration is not delivery authorization, runtime
-admission or execution. Isolated role producers and the live private
-transport must still be connected and measured before issuing any receipt.
+admission or execution. The portable `--observe-worker-ledger CONNECTION_ID` action now carries
+the registered reviewer proof through the existing private lifecycle locks
+into a separate database-only reader. The networkless signer reads only
+the reviewer identity and public registration; the reader receives only
+its challenge proof, the protected runtime database material and public
+authority pins. It checks the active official Debug review scope before
+starting. Canonical currentness is checked under read-committed locks and
+the transaction is rolled back. An authenticated but missing, expired or
+otherwise unqualified ledger reports `not_qualified`, not an admitted
+measurement or a transport failure. Only this status is printed, never
+ledger content, role proof or database material. Observer/provenance
+production and live current measurement remain separate; no receipt or
+execution is authorized.
 
 #### Optional portable deployment attachment and setup
 
