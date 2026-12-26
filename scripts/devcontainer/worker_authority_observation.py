@@ -476,3 +476,125 @@ def observe_local_worker(
         )
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ObservedWorkerAndEE:
+    """Paired exact worker and independently qualified selected EE metadata."""
+
+    worker: ObservedDeploymentWorker
+    ee_release: WorkerRelease
+    ee_registry_evidence_ref: str
+    request_fingerprint: str
+    acknowledgement_fingerprint: str
+    measured_at: datetime
+    measurement_evidence_ref: str
+    delivery_authorized: bool = field(default=False, init=False)
+    execution_authorized: bool = field(default=False, init=False)
+
+
+def _inspect_selected_ee(release: WorkerRelease) -> dict:
+    image = _json(_run(['docker', 'image', 'inspect', '--format', _IMAGE_TEMPLATE, release.reference], timeout=10))
+    if (
+        type(image) is not dict
+        or image.get('Id') not in (release.config_digest, release.manifest_digest)
+        or image.get('Os') != 'linux'
+        or image.get('Architecture') != 'amd64'
+        or image.get('Revision') != release.source_revision
+        or type(image.get('RepoDigests')) is not list
+        or release.reference not in image['RepoDigests']
+    ):
+        raise _deny()
+    return image
+
+
+def observe_local_worker_and_ee(
+    project: str,
+    worker_release: WorkerRelease,
+    verified_ee: VerifiedRegistryWorker,
+    *,
+    selected_digest: str,
+    request_fingerprint: str,
+    acknowledgement_fingerprint: str,
+    acknowledged_at: datetime,
+    expires_at: datetime,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> ObservedWorkerAndEE | None:
+    """Observe selected cached EE and running worker as one bounded snapshot.
+
+    The authenticated deployment caller supplies the exact locked ledger and
+    distinct registry qualification. Never start or pull the EE. A cached
+    identity does not replace verified registry evidence or actor authority.
+    """
+    try:
+        started = clock()
+        if (
+            type(project) is not str
+            or PROJECT.fullmatch(project) is None
+            or not _qualified(worker_release)
+            or type(verified_ee) is not VerifiedRegistryWorker
+            or not _qualified(verified_ee.release)
+            or selected_digest != verified_ee.release.manifest_digest
+            or not all(
+                type(v) is str and _ID.fullmatch(v) is not None
+                for v in (request_fingerprint, acknowledgement_fingerprint, verified_ee.evidence_ref)
+            )
+            or not all(
+                _utc(t) for t in (started, acknowledged_at, expires_at, verified_ee.verified_at, verified_ee.expires_at)
+            )
+            or not acknowledged_at <= started < expires_at
+            or not verified_ee.verified_at <= started < verified_ee.expires_at
+            or not timedelta(0) < verified_ee.expires_at - verified_ee.verified_at <= timedelta(minutes=15)
+        ):
+            return None
+        first_worker = _observe_consumers(project, worker_release)
+        first_ee = _inspect_selected_ee(verified_ee.release)
+        second_ee = _inspect_selected_ee(verified_ee.release)
+        second_worker = _observe_consumers(project, worker_release)
+        final = clock()
+        if (
+            first_worker != second_worker
+            or first_ee != second_ee
+            or not _utc(final)
+            or not started <= final < min(started + timedelta(seconds=30), expires_at, verified_ee.expires_at)
+        ):
+            return None
+        consumers, volume, image = second_worker
+        worker = consumers['automation-worker']
+        observed = ObservedDeploymentWorker(
+            worker_release,
+            project,
+            'automation@' + worker['Config']['Hostname'],
+            worker['Id'],
+            image['Revision'],
+            final,
+            [volume],
+            consumers,
+        )
+        evidence = _hash(
+            {
+                'schema': 'kaori.automation.selected_ee_observation.v1',
+                'project': project,
+                'runtime_id': observed.runtime_id,
+                'worker_digest': worker_release.manifest_digest,
+                'ee_reference': verified_ee.release.reference,
+                'ee_config_digest': verified_ee.release.config_digest,
+                'ee_source_revision': verified_ee.release.source_revision,
+                'ee_registry_evidence_ref': verified_ee.evidence_ref,
+                'cached_identity': second_ee['Id'],
+                'request_fingerprint': request_fingerprint,
+                'acknowledgement_fingerprint': acknowledgement_fingerprint,
+                'measured_at': final.isoformat(),
+            }
+        )
+        return ObservedWorkerAndEE(
+            observed,
+            verified_ee.release,
+            verified_ee.evidence_ref,
+            request_fingerprint,
+            acknowledgement_fingerprint,
+            final,
+            evidence,
+        )
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return None
