@@ -130,9 +130,13 @@ def qualify_console_artifact(
 ) -> ConsoleEvidence | None:
     """Shared exact detached public-envelope verifier; no storage or signing authority."""
     if (
-        not isinstance(target, ConsoleTarget) or not isinstance(now, datetime) or now.utcoffset() is None
-        or not isinstance(pin, bytes) or not isinstance(raw, bytes)
-        or not 0 < len(pin) <= 65 or not 0 < len(raw) <= 16384
+        not isinstance(target, ConsoleTarget)
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
+        or not isinstance(pin, bytes)
+        or not isinstance(raw, bytes)
+        or not 0 < len(pin) <= 65
+        or not 0 < len(raw) <= 16384
     ):
         return None
     try:

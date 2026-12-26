@@ -150,8 +150,11 @@ def _commit_verified_registration(
         identity = _identity(authority)
         verification_key = Ed25519PublicKey.from_public_bytes(authority.verification_key)
         receipt = read_claim_bound_api_identity(
-            evidence, task_id=task_id, statement=observation.statement,
-            signature=observation.signature, verification_key=verification_key,
+            evidence,
+            task_id=task_id,
+            statement=observation.statement,
+            signature=observation.signature,
+            verification_key=verification_key,
             independently_resolved_identity=identity,
         )
         if receipt is None:
@@ -163,8 +166,10 @@ def _commit_verified_registration(
             if session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed':
                 raise _RegistrationDenied
             current = _current_provision_launch_binding(
-                run_public_id=binding.run_public_id, task_id=task_id,
-                worker_fingerprint=binding.worker_fingerprint, provision_source=provision_source,
+                run_public_id=binding.run_public_id,
+                task_id=task_id,
+                worker_fingerprint=binding.worker_fingerprint,
+                provision_source=provision_source,
             )
             if current != (binding, evidence.grant.grant.approved_by):
                 raise _RegistrationDenied
@@ -172,7 +177,10 @@ def _commit_verified_registration(
             if inventory is None or inventory.nodes != observation.nodes:
                 raise _RegistrationDenied
             if not _lock_committed_provision_claim(
-                claim=evidence.claim, current=binding, task_id=task_id, expected_grant=evidence.grant,
+                claim=evidence.claim,
+                current=binding,
+                task_id=task_id,
+                expected_grant=evidence.grant,
             ):
                 raise _RegistrationDenied
             current_authority = read_locked_authority(binding)
@@ -185,36 +193,52 @@ def _commit_verified_registration(
                 or session.deleted
             ):
                 raise _RegistrationDenied
-            scope = {**identity, 'plan': binding.plan_fingerprint, 'run': binding.run_public_id,
-                     'claim': evidence.claim.fingerprint}
+            scope = {
+                **identity,
+                'plan': binding.plan_fingerprint,
+                'run': binding.run_public_id,
+                'claim': evidence.claim.fingerprint,
+            }
 
             def receipt_current() -> bool:
                 now = datetime.now(UTC)
                 return (
                     _matches_observation(observation, now)
                     and verify_preregistration_identity(
-                        observation.statement, signature=observation.signature,
-                        verification_key=verification_key, current=scope, now=now,
-                    ) == receipt
+                        observation.statement,
+                        signature=observation.signature,
+                        verification_key=verification_key,
+                        current=scope,
+                        now=now,
+                    )
+                    == receipt
                     and now < evidence.grant.grant.expires_at
                 )
 
             if not receipt_current():
                 raise _RegistrationDenied
             cluster = _stage_cluster_registration(
-                name=authority.name, environment=authority.environment, kubeconfig=authority.kubeconfig,
-                kube_verify_ssl=True, kube_allow_weak_tls=False,
+                name=authority.name,
+                environment=authority.environment,
+                kubeconfig=authority.kubeconfig,
+                kube_verify_ssl=True,
+                kube_allow_weak_tls=False,
             )
             session.flush()
             if canonical_pilot_target(cluster.kubernetes_connection, cluster_id=cluster.id) is None:
                 raise _RegistrationDenied
             cluster_id = cluster.id
             stage_preregistration_consumption_audit(
-                run_public_id=binding.run_public_id, actor_id=evidence.grant.grant.approved_by,
-                receipt_fingerprint=receipt, cluster_id=cluster_id,
+                run_public_id=binding.run_public_id,
+                actor_id=evidence.grant.grant.approved_by,
+                receipt_fingerprint=receipt,
+                cluster_id=cluster_id,
             )
             if not receipt_current() or not _lock_committed_provision_claim(
-                claim=evidence.claim, current=binding, task_id=task_id, expected_grant=evidence.grant,
+                claim=evidence.claim,
+                current=binding,
+                task_id=task_id,
+                expected_grant=evidence.grant,
             ):
                 raise _RegistrationDenied
         return cluster_id

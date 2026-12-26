@@ -6,6 +6,7 @@ import base64
 import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
+from typing import cast
 
 from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -478,7 +479,7 @@ def _metadata_post(fields: set[str]) -> None:
 def _metadata_review_connection(connection_id: int):
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -646,7 +647,7 @@ def ssh_import_request(connection_id: int, host_id) -> ResponseReturnValue:
 def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue:
     from app.access.rbac.policy import is_local_break_glass
 
-    if not is_local_break_glass(current_user) or current_user.username != 'super':
+    if not is_local_break_glass(cast(User, current_user)) or current_user.username != 'super':
         abort(403)
     if not local_security_review_enabled() or not 0 < review_id < 10**18:
         abort(404)
@@ -714,7 +715,7 @@ def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: 
 def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         return _render_ssh_reference_picker(
             reauth_required=True,
             choices=(),
@@ -757,7 +758,7 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
     """Link one pre-existing scoped identity, not a key, grant, trust decision or job."""
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
@@ -890,7 +891,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             message=(
                 'Local draft awaits independent Super Admin review in Work Inbox.'
                 if form.operation.data == 'local'
-                else 'Remote draft recorded.',
+                else 'Remote draft recorded.'
             ),
             detail='Credential proof and independent runtime admission remain required.',
             action_url=url_for(
@@ -1013,7 +1014,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         abort(404)
     form = AutomationCredentialCheckerForm()
     candidates = checker_candidates(connection_id, checker_id)
-    super_checker = is_local_super_checker(current_user)
+    super_checker = is_local_super_checker(cast(User, current_user))
     if len(candidates) > 32:
         abort(409)
     rows = []
@@ -1037,7 +1038,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 'trust_expires': latest.effective_until if latest else None,
             }
         )
-    fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
     if request.method == 'GET':
         # Offer a decision only when the writer's exact current proof can qualify.
         # Never perform an approval during rendering, or retain the read locks.
@@ -1187,7 +1188,7 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
     """Prepare a future independent console review by revoking only expired exact trust."""
     if not local_security_review_enabled():
         abort(404)
-    if not is_local_super_checker(current_user):
+    if not is_local_super_checker(cast(User, current_user)):
         abort(403)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -1195,7 +1196,10 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
     form = AutomationExpiredConsoleRenewalForm()
     if not form.validate_on_submit():
         abort(400)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+    assignment_id, expected_revision = form.assignment_id.data, form.expected_revision.data
+    if assignment_id is None or expected_revision is None:
+        abort(400)
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
         abort(403)
     actor_id = int(current_user.id)
     action_url = url_for(
@@ -1206,8 +1210,8 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
         revoke_host_trust(
             actor_id=actor_id,
             connection_id=connection_id,
-            assignment_id=form.assignment_id.data,
-            expected_revision=form.expected_revision.data,
+            assignment_id=assignment_id,
+            expected_revision=expected_revision,
             expired_console_renewal=True,
         )
     except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
@@ -1247,7 +1251,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     if request.method == 'POST':
         if not form.validate_on_submit():
             abort(400)
-        if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
             abort(403)
     actor_id = int(current_user.id)
     db.session.rollback()
@@ -1270,7 +1274,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 connection_name=name,
                 posture=posture,
                 form=form,
-                fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+                fresh=login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
             ),
             200,
             {'Cache-Control': 'no-store'},
@@ -1279,7 +1283,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     current = posture['request']
     if action == 'request' and guard != posture['selection']:
         abort(409)
-    if action == 'acknowledge' and not is_local_super_checker(current_user):
+    if action == 'acknowledge' and not is_local_super_checker(cast(User, current_user)):
         abort(403)
     if action == 'acknowledge' and (
         not posture['may_ack'] or current is None or guard != current['request_fingerprint']
@@ -1321,7 +1325,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             message=(
                 'Runtime review requested. An independent Super Admin can open the request in Work Inbox.'
                 if action == 'request'
-                else 'Decision recorded.',
+                else 'Decision recorded.'
             ),
             detail='Independent runtime admission remains required; no worker dispatch is authorized.',
             action_url=url_for(

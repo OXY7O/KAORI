@@ -62,8 +62,13 @@ def _expiry(data: dict) -> datetime:
 
 
 def require_reviewable(data: dict, *, actor: int, cluster: str, source: str, now: datetime) -> None:
-    if (data.get('requester') == actor or data.get('reviewer') != actor or data.get('cluster') != cluster
-            or data.get('source') != source or now >= _expiry(data)):
+    if (
+        data.get('requester') == actor
+        or data.get('reviewer') != actor
+        or data.get('cluster') != cluster
+        or data.get('source') != source
+        or now >= _expiry(data)
+    ):
         raise ImportReviewDenied('This SSH import request is no longer reviewable.')
 
 
@@ -73,8 +78,10 @@ def _binding(connection_id: int, *, lock: bool) -> tuple[str, str]:
         raise ImportReviewDenied('Choose a reviewed development Kubespray connection.')
     if lock:
         db.session.refresh(connection, with_for_update={'of': IntegrationInstance})
-    if (not is_source_only_inventory_preparation(connection)
-            or committed_source_state(connection.metadata_json) != 'checked'):
+    if (
+        not is_source_only_inventory_preparation(connection)
+        or committed_source_state(connection.metadata_json) != 'checked'
+    ):
         raise ImportReviewDenied('Choose a reviewed development Kubespray connection.')
     query = select(OpenBaoInstance.cluster_id).where(
         OpenBaoInstance.ownership == 'internal', OpenBaoInstance.internal_slot == 'bundled'
@@ -86,8 +93,12 @@ def _binding(connection_id: int, *, lock: bool) -> tuple[str, str]:
 
 
 def _latest(connection_id: int) -> AuditEvent | None:
-    return (AuditEvent.query.filter_by(target_type=_TARGET, target_id=str(connection_id))
-            .order_by(AuditEvent.id.desc()).populate_existing().first())
+    return (
+        AuditEvent.query.filter_by(target_type=_TARGET, target_id=str(connection_id))
+        .order_by(AuditEvent.id.desc())
+        .populate_existing()
+        .first()
+    )
 
 
 def _actor(user_id: int, *, lock: bool) -> User:
@@ -131,15 +142,29 @@ def ssh_import_review_status(connection_id: int, *, actor_id: int) -> str | None
 
 
 def _notice(actor: User, recipient_id: int, event: AuditEvent, *, pending: bool) -> None:
+    target_id = event.target_id
+    if pending and not isinstance(target_id, str):
+        raise ImportReviewDenied('The SSH import review target is not qualified.')
+    action = (
+        url_for(
+            'platform_operations.infrastructure_automation_hosts.ssh_import_review',
+            connection_id=int(target_id),
+            review_id=event.id,
+        )
+        if pending and isinstance(target_id, str)
+        else None
+    )
     persist_notification(
         user_id=recipient_id,
         event_type=_PENDING_NOTIFICATION if pending else 'automation_ssh_import_review_approved',
         status='info' if pending else 'success',
         title='Review SSH import request' if pending else 'SSH import review approved',
-        message=('Review the public key fingerprint for the selected lab connection.' if pending else
-                 'The request was approved. OpenBao import has not been performed.'),
-        action_url=url_for('platform_operations.infrastructure_automation_hosts.ssh_import_review',
-                           connection_id=int(event.target_id), review_id=event.id) if pending else None,
+        message=(
+            'Review the public key fingerprint for the selected lab connection.'
+            if pending
+            else 'The request was approved. OpenBao import has not been performed.'
+        ),
+        action_url=action,
         evidence=NotificationPersistenceEvidence(
             actor=actor_snapshot_for_user(actor), metadata={'ssh_import_event_id': event.id}
         ),
@@ -152,10 +177,18 @@ def request_import_review(connection_id: int, *, actor_id: int, public_key: str)
     begin_security_review_transaction()
     cluster, source = _binding(connection_id, lock=True)
     actor = _actor(actor_id, lock=True)
-    candidates = db.session.scalars(select(User.id).where(
-        User.id != actor_id, User.username == 'super', User.is_super_admin.is_(True),
-        User.auth_source == 'database', User.account_is_active.is_(True), User.deleted_at.is_(None),
-    ).limit(2)).all()
+    candidates = db.session.scalars(
+        select(User.id)
+        .where(
+            User.id != actor_id,
+            User.username == 'super',
+            User.is_super_admin.is_(True),
+            User.auth_source == 'database',
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+        .limit(2)
+    ).all()
     if len(candidates) != 1:
         raise ImportReviewDenied('An independent Super Admin account named super is required.')
     reviewer = _actor(candidates[0], lock=True)
@@ -166,12 +199,22 @@ def request_import_review(connection_id: int, *, actor_id: int, public_key: str)
     if previous is not None and now < _expiry(previous.metadata_json or {}):
         raise ImportReviewDenied('This connection already has a current SSH import review.')
     event = AuditEvent(
-        target_type=_TARGET, target_id=str(connection_id), action=_REQUESTED, actor_user_id=actor.id,
+        target_type=_TARGET,
+        target_id=str(connection_id),
+        action=_REQUESTED,
+        actor_user_id=actor.id,
         summary='Requested review of an SSH public key fingerprint. No import occurred.',
-        metadata_json={'requester': actor.id, 'reviewer': candidates[0], 'cluster': cluster,
-                       'source': source, 'fingerprint': fingerprint, 'maker_role': actor.role_id,
-                       'reviewer_role': reviewer.role_id,
-                       'expires': (now + timedelta(minutes=15)).isoformat(), 'provider_write': False},
+        metadata_json={
+            'requester': actor.id,
+            'reviewer': candidates[0],
+            'cluster': cluster,
+            'source': source,
+            'fingerprint': fingerprint,
+            'maker_role': actor.role_id,
+            'reviewer_role': reviewer.role_id,
+            'expires': (now + timedelta(minutes=15)).isoformat(),
+            'provider_write': False,
+        },
     )
     db.session.add(event)
     db.session.flush()
@@ -198,15 +241,23 @@ def review_import(connection_id: int, review_id: int, *, actor_id: int, approve:
         raise ImportReviewDenied('Request a new review after a role change.')
     if approve:
         decision = AuditEvent(
-            target_type=_TARGET, target_id=str(connection_id), action=_APPROVED, actor_user_id=actor_id,
+            target_type=_TARGET,
+            target_id=str(connection_id),
+            action=_APPROVED,
+            actor_user_id=actor_id,
             summary='Super Admin approved review of the SSH fingerprint. No import occurred.',
             metadata_json={**data, 'request_event_id': event.id, 'provider_write': False},
         )
         db.session.add(decision)
-        inbox_url = url_for('platform_operations.infrastructure_automation_hosts.ssh_import_review',
-                            connection_id=connection_id, review_id=review_id)
+        inbox_url = url_for(
+            'platform_operations.infrastructure_automation_hosts.ssh_import_review',
+            connection_id=connection_id,
+            review_id=review_id,
+        )
         for item in Notification.query.filter_by(
-            user_id=actor_id, event_type=_PENDING_NOTIFICATION, action_url=inbox_url,
+            user_id=actor_id,
+            event_type=_PENDING_NOTIFICATION,
+            action_url=inbox_url,
         ).all():
             item.deck_visible = False
             item.read_at = datetime.now(UTC)
@@ -229,25 +280,34 @@ def approved_broker_handoff(connection_id: int, *, fingerprint: str, now: dateti
         request_id = data.pop('request_event_id')
         maker_id, reviewer_id = data['requester'], data['reviewer']
         if (
-            type(request_id) is not int or not 0 < request_id < event.id
+            type(request_id) is not int
+            or not 0 < request_id < event.id
             or any(type(value) is not int or value <= 0 for value in (maker_id, reviewer_id))
-            or event.actor_user_id != reviewer_id or data.get('provider_write') is not False
-            or not isinstance(fingerprint, str) or not isinstance(data.get('fingerprint'), str)
+            or event.actor_user_id != reviewer_id
+            or data.get('provider_write') is not False
+            or not isinstance(fingerprint, str)
+            or not isinstance(data.get('fingerprint'), str)
             or data['fingerprint'] != fingerprint
         ):
             raise ValueError()
         require_reviewable(data, actor=reviewer_id, cluster=cluster, source=source, now=now)
         original = db.session.get(AuditEvent, request_id, populate_existing=True, with_for_update=True)
         if (
-            original is None or original.target_type != _TARGET or original.target_id != str(connection_id)
-            or original.action != _REQUESTED or original.actor_user_id != maker_id or original.metadata_json != data
+            original is None
+            or original.target_type != _TARGET
+            or original.target_id != str(connection_id)
+            or original.action != _REQUESTED
+            or original.actor_user_id != maker_id
+            or original.metadata_json != data
         ):
             raise ValueError()
         actors = {user_id: _actor(user_id, lock=True) for user_id in sorted({maker_id, reviewer_id})}
         maker, reviewer = actors[maker_id], actors[reviewer_id]
         if (
-            maker.role_id != data.get('maker_role') or reviewer.role_id != data.get('reviewer_role')
-            or reviewer.username != 'super' or not is_local_break_glass(reviewer)
+            maker.role_id != data.get('maker_role')
+            or reviewer.role_id != data.get('reviewer_role')
+            or reviewer.username != 'super'
+            or not is_local_break_glass(reviewer)
         ):
             raise ValueError()
         return {
