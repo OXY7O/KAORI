@@ -1808,11 +1808,24 @@ def test_host_credential_manage_dialog_keeps_draft_actions_scoped():
     app = create_app('testing')
     with app.test_request_context():
         rows = [
-            dict(name='pilot-a', role='control_plane', reference='Recorded',
-                 local_grant='No Current Record', remote_grant='Draft Recorded', trust='No Record',
-                 host_id='11111111-1111-4111-8111-111111111111', draft_guard='test-guard'),
-            dict(name='pilot-b', role='worker', reference='Recorded',
-                 local_grant='Draft Recorded', remote_grant='Draft Recorded', trust='No Record'),
+            dict(
+                name='pilot-a',
+                role='control_plane',
+                reference='Recorded',
+                local_grant='No Current Record',
+                remote_grant='Draft Recorded',
+                trust='No Record',
+                host_id='11111111-1111-4111-8111-111111111111',
+                draft_guard='test-guard',
+            ),
+            dict(
+                name='pilot-b',
+                role='worker',
+                reference='Recorded',
+                local_grant='Draft Recorded',
+                remote_grant='Draft Recorded',
+                trust='No Record',
+            ),
         ]
         html = render_template(
             'infrastructure_automation/_pilot_access_progress.html',
@@ -1822,8 +1835,7 @@ def test_host_credential_manage_dialog_keeps_draft_actions_scoped():
         triggers = re.findall(r'data-kaori-host-credential-manage\s+data-dialog-target="([^"]+)"', table)
         assert len(triggers) == 2
         assert '/credential-draft' not in table
-        dialogs = {target: html.split(f'<dialog id="{target}"', 1)[1].split('</dialog>', 1)[0]
-                   for target in triggers}
+        dialogs = {target: html.split(f'<dialog id="{target}"', 1)[1].split('</dialog>', 1)[0] for target in triggers}
         assert all('data-kaori-host-credential-panel' in dialog for dialog in dialogs.values())
         first = dialogs[triggers[0]]
         assert first.count('/credential-draft') == 1
@@ -1834,3 +1846,27 @@ def test_host_credential_manage_dialog_keeps_draft_actions_scoped():
         second = dialogs[triggers[1]]
         assert '<form' not in second
         assert 'Draft Recorded' in second
+
+
+def test_issuer_review_compact_error_and_next_action_are_separate():
+    app = create_app('testing')
+    with app.test_request_context():
+        html = render_template(
+            'infrastructure_automation/_issuer_setup_review.html',
+            setup={
+                'state': 'approved',
+                'receipt_verified': False,
+                'can_verify': True,
+                'deployment_ref': 'a' * 64,
+                'revision': 2,
+                'expires_at': '2026-12-27T21:23:00+00:00',
+                'message': 'Receipt not verified; requester not notified.',
+            },
+            connection_id=2,
+        )
+        assert 'Receipt not verified; requester not notified.' in html
+        assert 'Install the signed receipt before verification.' in html
+        assert 'space-y-1' in html and 'role="alert"' in html and 'role="status"' in html
+        assert 'Verify Receipt and Notify Requester' in html
+        assert 'name="action" value="verify"' in html
+        assert 'The deployment operator must sign and install' not in html

@@ -1050,9 +1050,9 @@ def issuer_setup_review(connection_id: int) -> ResponseReturnValue:
         if setup is None:
             raise
         setup['message'] = (
-            'No valid installed receipt was verified. Nothing was sent to the requester.'
+            'Receipt not verified; requester not notified.'
             if action == 'verify'
-            else 'This request changed. Check the current status before trying again.'
+            else 'This request changed; check its status before retrying.'
         )
     if is_htmx_request():
         if setup and setup['state'] == 'verified' and setup['receipt_verified']:
