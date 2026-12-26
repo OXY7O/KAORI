@@ -232,14 +232,15 @@ def available_host_access_references(*, actor_id: int, connection: IntegrationIn
         except HostAccessBindingDenied:
             continue
         provider = db.session.get(IntegrationInstance, policy.integration_instance_id)
-        if provider is None:
+        namespace, mount = policy.provider_namespace, policy.mount
+        if provider is None or not isinstance(namespace, str) or not isinstance(mount, str):
             continue
         if (
             policy.scope_level == 'openbao_mount'
             and local_inventory_deployment_ref(
                 provider,
-                namespace=policy.provider_namespace,
-                mount=policy.mount,
+                namespace=namespace,
+                mount=mount,
                 environment=connection.environment,
                 lock=False,
             )

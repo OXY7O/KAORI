@@ -96,20 +96,37 @@ def _pending_expiry(row, connection, maker, acknowledgement, *, now: datetime) -
     if issued is None or expiry is None or not issued <= now < expiry:
         return None
     metadata = connection.metadata_json
-    if (
-        metadata.get('source_sha') != record.get('profile_sha')
-        or metadata.get('execution_environment_digest') != record.get('execution_environment_digest')
+    if metadata.get('source_sha') != record.get('profile_sha') or metadata.get(
+        'execution_environment_digest'
+    ) != record.get('execution_environment_digest'):
+        return None
+    profile, ee, inventory, hosts, access = (
+        record.get(key)
+        for key in (
+            'profile_sha',
+            'execution_environment_digest',
+            'inventory_fingerprint',
+            'host_registry_fingerprint',
+            'access_fingerprint',
+        )
+    )
+    if not (
+        isinstance(profile, str)
+        and isinstance(ee, str)
+        and isinstance(inventory, str)
+        and isinstance(hosts, str)
+        and isinstance(access, str)
     ):
         return None
     try:
         intent = ledger.SourceOnlyActivationIntent(
             connection.id,
             maker.id,
-            record.get('profile_sha'),
-            record.get('execution_environment_digest'),
-            record.get('inventory_fingerprint'),
-            record.get('host_registry_fingerprint'),
-            record.get('access_fingerprint'),
+            profile,
+            ee,
+            inventory,
+            hosts,
+            access,
             expiry,
         )
         expected = ledger._record(intent, issued_at=issued, expires_at=expiry)

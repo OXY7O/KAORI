@@ -42,10 +42,13 @@ _REQUESTED = 'automation.inventory.publication_requested'
 _REVIEWED = 'automation.inventory.publication_reviewed'
 _PERMISSIONS = {'integrations.manage', 'inventory.view'}
 _AUDIT_OBSERVATION = load_only(
-    AuditEvent.id, AuditEvent.actor_user_id, AuditEvent.target_type, AuditEvent.target_id,
-    AuditEvent.action, AuditEvent.metadata_json,
+    AuditEvent.id,
+    AuditEvent.actor_user_id,
+    AuditEvent.target_type,
+    AuditEvent.target_id,
+    AuditEvent.action,
+    AuditEvent.metadata_json,
 )
-
 
 
 def _deny() -> InventoryPublicationReviewDenied:
@@ -349,7 +352,9 @@ def _stage_inventory_review_decision(
     if event is None or event.action != _REQUESTED:
         raise _deny()
     if expected_request_event_id is not None and (
-        type(expected_request_event_id) is not int or expected_request_event_id < 1 or event.id != expected_request_event_id
+        type(expected_request_event_id) is not int
+        or expected_request_event_id < 1
+        or event.id != expected_request_event_id
     ):
         raise _deny()
     pending = event.metadata_json or {}
@@ -415,9 +420,7 @@ def record_inventory_review_decision(
     committed = False
     try:
         begin_security_review_transaction()
-        decision = _stage_inventory_review_decision(
-            intent, actor_id=actor_id, expected_request=expected_request
-        )
+        decision = _stage_inventory_review_decision(intent, actor_id=actor_id, expected_request=expected_request)
         db.session.commit()
         committed = True
         return decision
@@ -440,8 +443,12 @@ def load_inventory_publication_approval(
     transaction and actor locks through the caller's bounded publication.
     """
     return _resolve_committed_inventory_approval(
-        reference, requester_id=requester_id, expected_review_id=expected_review_id,
-        expected_request_event_id=expected_request_event_id, now=now, lock=True,
+        reference,
+        requester_id=requester_id,
+        expected_review_id=expected_review_id,
+        expected_request_event_id=expected_request_event_id,
+        now=now,
+        lock=True,
     )
 
 
@@ -472,8 +479,12 @@ def observe_committed_inventory_approval(
     ):
         raise _deny()
     return _resolve_committed_inventory_approval(
-        reference, requester_id=requester_id, expected_review_id=expected_review_id,
-        expected_request_event_id=expected_request_event_id, now=now, lock=False,
+        reference,
+        requester_id=requester_id,
+        expected_review_id=expected_review_id,
+        expected_request_event_id=expected_request_event_id,
+        now=now,
+        lock=False,
     )
 
 
@@ -483,15 +494,19 @@ def _observe_review_actor(actor_id: int) -> _ObservedActor:
     actor = db.session.execute(
         select(User.role_id, User.auth_source, User.is_super_admin)
         .join(Role, Role.id == User.role_id)
-        .where(User.id == actor_id, User.account_is_active.is_(True), User.deleted_at.is_(None), Role.is_active.is_(True))
+        .where(
+            User.id == actor_id, User.account_is_active.is_(True), User.deleted_at.is_(None), Role.is_active.is_(True)
+        )
     ).one_or_none()
     if actor is None or actor.role_id is None:
         raise _deny()
-    keys = set(db.session.scalars(
-        select(Permission.key)
-        .join(RolePermission, RolePermission.permission_id == Permission.id)
-        .where(RolePermission.role_id == actor.role_id, Permission.key.in_(_PERMISSIONS))
-    ))
+    keys = set(
+        db.session.scalars(
+            select(Permission.key)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == actor.role_id, Permission.key.in_(_PERMISSIONS))
+        )
+    )
     if keys != _PERMISSIONS:
         raise _deny()
     return _ObservedActor(actor.role_id, actor.auth_source, actor.is_super_admin)
@@ -642,7 +657,8 @@ def project_inventory_review_notification(notification: Notification) -> dict[st
         event is None
         or event.action != (_REQUESTED if pending_notice else _REVIEWED)
         or event.target_type != _TARGET
-        or re.fullmatch(r'[1-9][0-9]{0,17}', event.target_id or '') is None
+        or not isinstance(event.target_id, str)
+        or re.fullmatch(r'[1-9][0-9]{0,17}', event.target_id) is None
     ):
         return unavailable
     record = event.metadata_json or {}

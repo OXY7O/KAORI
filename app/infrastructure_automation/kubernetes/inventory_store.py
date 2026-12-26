@@ -205,7 +205,11 @@ def reference_and_topology_for_inventory_review(
     """Return only the topology counts from the exact fingerprinted review document."""
     reference, inventory = _review_reference_and_document(intent)
     hosts = inventory['hosts']
-    return reference, sum(host['role'] == 'control_plane' for host in hosts), sum(host['role'] == 'worker' for host in hosts)
+    return (
+        reference,
+        sum(host['role'] == 'control_plane' for host in hosts),
+        sum(host['role'] == 'worker' for host in hosts),
+    )
 
 
 def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
@@ -216,25 +220,52 @@ def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> In
     """
     _require_scope(intent)
     instance = IntegrationInstance
-    connection = db.session.get(instance, intent.connection_id, populate_existing=True, options=(load_only(
-        instance.id, instance.enabled, instance.integration_type, instance.provider_key, instance.environment,
-        instance.lifecycle_status, instance.readiness_status, instance.metadata_json, raiseload=True,
-    ),))
+    connection = db.session.get(
+        instance,
+        intent.connection_id,
+        populate_existing=True,
+        options=(
+            load_only(
+                instance.id,
+                instance.enabled,
+                instance.integration_type,
+                instance.provider_key,
+                instance.environment,
+                instance.lifecycle_status,
+                instance.readiness_status,
+                instance.metadata_json,
+                raiseload=True,
+            ),
+        ),
+    )
     if connection is None or not is_source_only_inventory_preparation(connection):
         raise ValueError('An active source-only lab connection is required.')
     assignment = AutomationInventoryAssignment
     host = AutomationHostAsset
     assignments = (
         assignment.query.options(
-            load_only(assignment.id, assignment.integration_instance_id, assignment.enabled, assignment.host_id,
-                      assignment.role, raiseload=True),
-            joinedload(assignment.host).load_only(host.id, host.name, host.environment, host.address, host.ssh_port,
-                                                  host.lifecycle_status, raiseload=True),
+            load_only(
+                assignment.id,
+                assignment.integration_instance_id,
+                assignment.enabled,
+                assignment.host_id,
+                assignment.role,
+                raiseload=True,
+            ),
+            joinedload(assignment.host).load_only(
+                host.id, host.name, host.environment, host.address, host.ssh_port, host.lifecycle_status, raiseload=True
+            ),
         )
-        .filter_by(integration_instance_id=connection.id, enabled=True).populate_existing().limit(257).all()
+        .filter_by(integration_instance_id=connection.id, enabled=True)
+        .populate_existing()
+        .limit(257)
+        .all()
     )
     inventory = build_inventory_document(
-        connection, assignments, pod_cidr=intent.pod_cidr, service_cidr=intent.service_cidr,
+        connection,
+        assignments,
+        pod_cidr=intent.pod_cidr,
+        service_cidr=intent.service_cidr,
         allow_source_only_preparation=True,
     )
     provider = _provider(intent)

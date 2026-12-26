@@ -187,8 +187,11 @@ def publication_ready(dispatch: PublicationDispatch) -> bool:
                 return False
             send_frame(channel, dispatch.request() | {'action': 'status'})
             response = read_frame(channel)
-            return (type(response.get('review_event')) is int and response.get('ready') is True
-                    and response == {'action': 'status', 'review_event': dispatch.review_event, 'ready': True})
+            return (
+                type(response.get('review_event')) is int
+                and response.get('ready') is True
+                and response == {'action': 'status', 'review_event': dispatch.review_event, 'ready': True}
+            )
     except (OSError, ValueError):
         return False
 
@@ -219,7 +222,9 @@ def serve_one(
     dispatch = PublicationDispatch(scope, int(str(frame['actor'])), int(str(frame['review_event'])))
     if is_status:
         assert status is not None
-        send_frame(channel, {'action': 'status', 'review_event': dispatch.review_event, 'ready': status(dispatch) is True})
+        send_frame(
+            channel, {'action': 'status', 'review_event': dispatch.review_event, 'ready': status(dispatch) is True}
+        )
         return
     result = publish(dispatch)
     if (

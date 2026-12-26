@@ -219,8 +219,11 @@ def _observe_committed_provision_claim(
 
 
 def _matches_claim_audit(
-    run: JobExecution, receipt: AuditEvent, current: ProvisionLaunchBinding,
-    expected_grant: VerifiedProvisionGrant, claim: StagedProvisionLaunchClaim,
+    run: JobExecution,
+    receipt: AuditEvent,
+    current: ProvisionLaunchBinding,
+    expected_grant: VerifiedProvisionGrant,
+    claim: StagedProvisionLaunchClaim,
 ) -> bool:
     material = _claim_material(run, current, expected_grant)
     fingerprint = payload_fingerprint(material)
@@ -237,8 +240,11 @@ def _matches_claim_audit(
 
 
 def _lock_committed_provision_claim(
-    *, claim: StagedProvisionLaunchClaim, current: ProvisionLaunchBinding,
-    task_id: str, expected_grant: VerifiedProvisionGrant,
+    *,
+    claim: StagedProvisionLaunchClaim,
+    current: ProvisionLaunchBinding,
+    task_id: str,
+    expected_grant: VerifiedProvisionGrant,
 ) -> bool:
     """Recheck the already observed claim under caller-owned Run/target locks."""
     session = db.session()

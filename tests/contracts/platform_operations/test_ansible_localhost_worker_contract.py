@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from flask import Flask
 
 from app.infrastructure_automation.source import (
@@ -242,12 +243,30 @@ def test_portable_development_activation_rejects_topology_drift(drift):
 
 def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authority() -> None:
     workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
-    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
-    assert '      - kaori/issue-6394-worker-artifact-qualification' in workflow
-    assert 'permissions:\n  contents: read' in workflow
-    assert 'packages: write' not in workflow
-    assert 'id-token: write' not in workflow
-    assert 'docker push' not in workflow
+    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  publish-worker-image:', 1)[0]
+    spec = yaml.load(workflow, Loader=yaml.BaseLoader)
+    assert 'kaori/issue-6394-worker-artifact-qualification' in spec['on']['push']['branches']
+    assert spec['permissions'] == {'contents': 'read'}
+    publisher = spec['jobs']['publish-worker-image']
+    assert publisher['environment'] == 'worker-public-publish'
+    assert publisher['permissions']['packages'] == publisher['permissions']['id-token'] == 'write'
+    assert set(publisher['needs']) == {'automation-worker-image', 'native-linux-facts', 'localhost-celery-integration'}
+    for condition in (
+        "github.repository == 'OXY7O/KAORI'",
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/kaori/worker-image-build'",
+        "contains(github.event.head_commit.message, '[request-worker-publish]')",
+    ):
+        assert condition in publisher['if']
+    for name, job in spec['jobs'].items():
+        if name == 'publish-worker-image':
+            continue
+        permissions = job.get('permissions') or spec['permissions']
+        assert 'write' not in permissions.values()
+        assert all('docker push' not in step.get('run', '') for step in job['steps'])
+    assert 'packages: write' not in artifact_job
+    assert 'id-token: write' not in artifact_job
+    assert 'docker push' not in artifact_job
     assert 'ref: 63db48309cbb6d261c27cf54f60bfe885a21f770' in artifact_job
     assert 'org.opencontainers.image.revision=$GITHUB_SHA' in artifact_job
     assert 'docker save "$image" | gzip -n > worker-image.tar.gz' in artifact_job
