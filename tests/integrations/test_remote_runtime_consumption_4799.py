@@ -780,6 +780,7 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'post_target_drift',
         'post_checkpoint_drift',
         'post_receipt_drift',
+        'local_failure',
     ],
 )
 def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
@@ -800,6 +801,7 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
     from app.infrastructure_automation.remote_runtime_measurement import _selector as measurement_selector
 
     app, scope, evidence = atomic_preparation_context
+    scope['runtime_identity'] = '8' * 64
     now = datetime.now(UTC)
     prep = state_service.resolve_current_runtime_preparation(**scope)
     expiry = evidence.expires_at
@@ -953,7 +955,7 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             .scalars()
             .all()
         )
-        if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift'):
+        if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift', 'local_failure'):
             assert checkpoint is not None
             assert len(rows) == 3
             assert checkpoint.target_fingerprint == '9' * 64
@@ -968,7 +970,7 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             assert rows == [] and _jobs(scope) == [] and _audit(scope) == []
         assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
 
-    if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift'):
+    if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift', 'local_failure'):
         with app.app_context(), db.session.begin():
             if failure == 'post_target_drift':
                 monkeypatch.setattr(paired, '_review_replaced_target', lambda **_: '0' * 64)
@@ -985,9 +987,22 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             observed = paired._current_paired_remote_activation(
                 job_public_id=checkpoint.job_public_id, source_path='/synthetic', **scope
             )
-            if failure == 'none':
+            if failure in ('none', 'local_failure'):
                 assert observed is not None and observed.checkpoint == checkpoint
                 assert observed.authority.preparation == prep
+                from app.bootstrap.result_key_operator import _project
+                from tests.unit.test_worker_authority_principals_6460 import fixture
+
+                p, keys = fixture()
+                p = replace(p, connection_id=scope['connection_id'])
+                task_id_for_context = str(uuid4())
+                result_scope = {k: scope[k] for k in ('request_fingerprint', 'worker_identity', 'runtime_identity')}
+                result_scope.update(
+                    job_public_id=checkpoint.job_public_id, task_id=task_id_for_context, launch_nonce='9' * 64
+                )
+                result_context = _project(p, result_scope, '/synthetic')
+                assert result_context is not None and result_context.checkpoint_fingerprint == checkpoint.fingerprint
+                assert result_context.started_at is None
                 # A post-replacement worker must consume the new checkpoint;
                 # the old source-only authority is no longer current.
                 monkeypatch.setattr(state_service, '_authority', lambda *_: None)
@@ -995,7 +1010,7 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
                 attempt = state_service._attempt_from_ledger(job, scope, observed.authority, started=False)
                 stored = type('Stored', (), {'binding': attempt.binding(job.public_id)})()
                 worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
-                task_id = str(uuid4())
+                task_id = task_id_for_context
                 proof = worker.sign(
                     canonical_statement(
                         {
@@ -1025,6 +1040,46 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
                     )
                     is None
                 )
+                running_context = _project(p, result_scope, '/synthetic')
+                assert running_context is not None and running_context.started_at is not None
+                assert running_context.start_fingerprint is not None
+                assert _project(p, {**result_scope, 'task_id': str(uuid4())}, '/synthetic') is None
+                if failure == 'local_failure':
+                    from app.bootstrap import result_failure_operator as failure_owner
+                    from app.bootstrap.result_failure_operator import ResultClosure, closure_ref, stage_result_failure
+                    from scripts.devcontainer.worker_authority_principals import RoleProof, role_statement
+
+                    monkeypatch.setattr(failure_owner, 'read_protected_appointment', lambda **_: p)
+                    terminated = datetime.now(UTC)
+                    closure = ResultClosure('e' * 64, result_scope['launch_nonce'], 'timeout', terminated, True)
+                    ref = closure_ref(running_context, closure)
+                    proofs = []
+                    for role, operation, nonce in (
+                        ('observer', 'observe-result-cessation', 'a' * 64),
+                        ('reviewer', 'confirm-result-failure', 'b' * 64),
+                    ):
+                        statement = role_statement(
+                            p,
+                            role=role,
+                            operation=operation,
+                            content_ref=ref,
+                            nonce=nonce,
+                            issued_at=terminated,
+                            expires_at=terminated + timedelta(seconds=30),
+                        )
+                        proofs.append(RoleProof(statement, keys[role].sign(statement), nonce))
+                    native = (p.review_identity_ref, p.measurement_identity_ref, p.review_root, p.runtime_root)
+                    assert (
+                        stage_result_failure(
+                            p, running_context, replace(closure, local_removed=False), *proofs, verified_native=native
+                        )
+                        is None
+                    )
+                    assert stage_result_failure(p, running_context, closure, *proofs, verified_native=native)
+                    assert stage_result_failure(p, running_context, closure, *proofs, verified_native=native) is None
+                    assert job.status == 'expired' and job.result_summary_json['remote_cessation_verified'] is False
+                    assert job.result_summary_json['retry_authorized'] is False
+                    return
                 result_now = datetime.now(UTC)
                 wire = _wire(
                     worker,

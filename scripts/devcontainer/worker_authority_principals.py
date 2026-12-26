@@ -33,8 +33,20 @@ from scripts.devcontainer.worker_authority_observation import (
 
 Role = Literal['reviewer', 'observer', 'provenance']
 _OPERATIONS = {
-    'reviewer': frozenset({'read-ledger', 'read-decisions', 'authorize-statement', 'authorize-delivery'}),
-    'observer': frozenset({'observe-worker', 'observe-worker-ee'}),
+    'reviewer': frozenset(
+        {
+            'read-ledger',
+            'read-decisions',
+            'authorize-statement',
+            'authorize-delivery',
+            'read-result-key',
+            'authorize-result-key',
+            'deliver-result-key',
+            'confirm-result-start',
+            'confirm-result-failure',
+        }
+    ),
+    'observer': frozenset({'observe-worker', 'observe-worker-ee', 'observe-result-cessation'}),
     'provenance': frozenset({'verify-registry'}),
 }
 _HEX = re.compile(r'[0-9a-f]{64}')
