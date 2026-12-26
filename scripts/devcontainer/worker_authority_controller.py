@@ -2,9 +2,9 @@
 
 Ports must be supplied by independently authenticated deployment owners.
 The application, maker/checker, and worker must never control these ports or
-their trust pins. This module has no live entrypoint, key material, filesystem
-writer, provider/API client, mount installer or execution caller. Its output is
-an in-memory candidate for separately governed custody delivery.
+their trust pins. The caller may prepare an in-memory candidate, or invoke
+the existing independent deployment writer under an authenticated delivery
+policy. No key creation, mount installer, provider client or execution caller.
 """
 
 from __future__ import annotations
@@ -23,7 +23,11 @@ from app.common.credential_version_proof import canonical_statement, verify_stat
 from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
 from app.infrastructure_automation.remote_runtime_measurement import _selector, _time
 from scripts.devcontainer.portable_docker import PROJECT
-from scripts.devcontainer.worker_authority_delivery import review_worker_authority_delivery
+from scripts.devcontainer.worker_authority_delivery import (
+    install_worker_authority_candidate,
+    qualify_worker_authority_writer,
+    review_worker_authority_delivery,
+)
 from scripts.devcontainer.worker_authority_inputs import (
     RegistryProvenance,
     WorkerInputComparison,
@@ -311,7 +315,7 @@ class WorkerAuthorityController:
     """Coordinate purpose-bound evidence through separately authenticated ports.
 
     Re-read the exact snapshot after custody returns. No self-attestation,
-    publication, automatic retry, key installation, admission or dispatch.
+    automatic retry, key installation, admission or dispatch.
     """
 
     def __init__(
@@ -349,6 +353,7 @@ class WorkerAuthorityController:
         self,
         purpose: Literal['review', 'measurement'],
         read_measurement: Callable[[], MeasurementReview] | None,
+        authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool] | None = None,
     ) -> SignedArtifactCandidate | None:
         try:
             policy, started = self._read_policy(), self._clock()
@@ -371,6 +376,11 @@ class WorkerAuthorityController:
             if prepared is None or not issued < prepared.deadline:
                 return None
             statement = canonical_statement(prepared.payload)
+            if authorize_delivery is not None and (
+                authorize_delivery(policy, purpose, statement) is not True
+                or not qualify_worker_authority_writer(policy.project, policy.review_root, policy.runtime_root)
+            ):
+                return None
             signed = request(statement)
             if (
                 type(signed) is not CustodianSignature
@@ -411,7 +421,35 @@ class WorkerAuthorityController:
             content = canonical_statement({'payload': prepared.payload, 'signature': signed.signature.hex()})
             if len(content) > 16384:
                 return None
-            return SignedArtifactCandidate(prepared.name, content, prepared.deadline)
+            candidate = SignedArtifactCandidate(prepared.name, content, prepared.deadline)
+            if authorize_delivery is not None:
+
+                def verify_current() -> datetime:
+                    current = self._capture(read_measurement)
+                    current_policy = self._read_policy()
+                    timestamp = self._clock()
+                    if (
+                        current != snapshot
+                        or current_policy != policy
+                        or not _utc(timestamp)
+                        or not issued <= timestamp < prepared.deadline
+                        or authorize_delivery(policy, purpose, statement) is not True
+                        or _qualify(policy, current, purpose=purpose, now=timestamp) != comparison
+                    ):
+                        raise ValueError('Independent worker delivery context changed.')
+                    return timestamp
+
+                if not install_worker_authority_candidate(
+                    project=policy.project,
+                    purpose=purpose,
+                    name=candidate.name,
+                    content=candidate.content,
+                    review_root=policy.review_root,
+                    runtime_root=policy.runtime_root,
+                    verify_current=verify_current,
+                ):
+                    return None
+            return candidate
         except (AttributeError, KeyError, OSError, RecursionError, RuntimeError, TypeError, ValueError):
             # Neither failures nor external port diagnostics are returned or
             # logged; no partial signed candidate escapes on any refusal.
@@ -424,3 +462,18 @@ class WorkerAuthorityController:
         self, read_measurement: Callable[[], MeasurementReview]
     ) -> SignedArtifactCandidate | None:
         return self._prepare('measurement', read_measurement)
+
+    def deliver_worker_review(
+        self, *, authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool]
+    ) -> bool:
+        """Independently authorized root writer only; no deployment activation."""
+        return self._prepare('review', None, authorize_delivery) is not None
+
+    def deliver_runtime_measurement(
+        self,
+        read_measurement: Callable[[], MeasurementReview],
+        *,
+        authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool],
+    ) -> bool:
+        """Deliver only fresh request/ack-bound measurement through the same writer."""
+        return self._prepare('measurement', read_measurement, authorize_delivery) is not None

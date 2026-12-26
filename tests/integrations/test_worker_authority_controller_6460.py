@@ -622,3 +622,32 @@ def test_external_observer_failure_never_requests_custody():
     controller._read_observations = unavailable
     assert controller.prepare_worker_review() is None
     assert h.requests == []
+
+
+def test_delivery_without_independent_deployment_authorization_never_requests_custody():
+    h = Harness()
+    assert not h.controller().deliver_worker_review(authorize_delivery=lambda policy, purpose, statement: False)
+    assert h.requests == []
+
+
+def test_delivery_cannot_be_invoked_from_consumer_without_writer_mount():
+    h = Harness()
+    assert not h.controller().deliver_worker_review(authorize_delivery=lambda policy, purpose, statement: True)
+    assert h.requests == []
+
+
+def test_writer_authorization_binds_exact_canonical_statement_before_custody():
+    h = Harness()
+    seen = []
+
+    def deny(policy, purpose, statement):
+        seen.append((policy, purpose, json.loads(statement)))
+        return False
+
+    assert not h.controller().deliver_worker_review(authorize_delivery=deny)
+    assert h.requests == []
+    assert len(seen) == 1
+    policy, purpose, payload = seen[0]
+    assert policy == h.policy and purpose == 'review'
+    assert payload['selector'] == h.observation.selector
+    assert payload['target_authority_ref'] == h.deployment.target_authority_ref

@@ -605,9 +605,21 @@ or changed input, custodian error and wrong signature refuse without automatic
 retry or partial delivery. Existing consumer readers independently verify the
 result, and absent authority continues to block activation.
 
-Source-only tests use ephemeral fixture keys and simulated deployment ports;
-no deployment policy installation, actual root, key custody, Compose wiring,
-provider access, artifact publication, stack transition, worker admission or
-dispatch is performed. An independent deployment-approved authenticated port
-implementation, hardening of actual fixed authority delivery and separate
-runtime admission/transition and transaction-owner contracts remain required.
+The existing deployment controller also exposes explicit delivery methods for
+the independently authenticated deployment owner. They require a scoped
+authorization for the exact canonical statement, the pre-provisioned purpose
+pins and the root-owned writable mount of the exact project authority volume
+before requesting custody. The writer rechecks policy, scope, measurement and
+pin readback under a directory lock, atomically installs only the derived
+fixed-name signed artifact, and preserves authentic expired evidence before
+renewing that same selector. Live/conflicting, forged, stale or unqualified
+evidence refuses; if final currentness changes, only this invocation's new
+exact file is revoked. The app and worker retain their read-only consumer
+mounts and existing reader checks, and cannot use the writer.
+
+Source-only tests use ephemeral fixture keys and isolated disposable Docker
+volumes; actual live policy provisioning, separately authenticated observer,
+provenance and custody ports, root pin installation, canonical Compose
+attachment, runtime admission/transition and transaction-owner contracts
+remain distinct. No provider access, real key creation, deployment, worker
+admission or dispatch is performed by these tests.
