@@ -733,9 +733,21 @@ starting. Canonical currentness is checked under read-committed locks and
 the transaction is rolled back. An authenticated but missing, expired or
 otherwise unqualified ledger reports `not_qualified`, not an admitted
 measurement or a transport failure. Only this status is printed, never
-ledger content, role proof or database material. Observer/provenance
-production and live current measurement remain separate; no receipt or
-execution is authorized.
+ledger content, role proof or database material. `--qualify-worker-producers CONNECTION_ID` connects the deployed observer
+and provenance verifier to actual public evidence using the existing private
+operator locks. The native operator captures two exact projected Docker
+readbacks; networkless observer requalifies the ordered bounded capture
+before authenticating its typed result. The separate provenance producer
+receives only public signed bundles and pinned public CLI binaries. Its own
+anonymous registry requests verify the exact raw manifest/config digest,
+Cosign signature, and both signed bundles with independently fetched
+trusted roots and exact protected workflow/source/runner policy. No GitHub
+credential, Docker socket, database material or native custody key enters
+either role job. A third job with only the public registration rechecks
+the distinct challenges and proofs. The proof selector explicitly marks
+producer qualification only and cannot satisfy a canonical current
+request/ack measurement. The selected EE and live current measurement
+remain separate; no receipt or execution is authorized.
 
 #### Optional portable deployment attachment and setup
 
