@@ -159,3 +159,40 @@ def test_proof_must_be_contained_in_current_issuer_window():
     )
     assert not issuer_proof_window_qualified(active, issued_at=_NOW, expires_at=_NOW + timedelta(hours=2), now=_NOW)
     assert not issuer_proof_window_qualified(_record(3, 'revoked'), issued_at=_NOW, expires_at=expires, now=_NOW)
+
+
+def test_expired_active_local_renewal_requires_exact_binding_and_complete_nonrevoked_history():
+    past = _NOW - timedelta(hours=2)
+    window = {'effective_from': past - timedelta(hours=1), 'effective_until': past}
+    draft = _record(1, 'draft', recorded_at=past - timedelta(minutes=5), **window)
+    active = _record(
+        2, 'active', recorded_at=past - timedelta(minutes=4), approved_at=past - timedelta(minutes=4), **window
+    )
+    renewal = _record(3, 'draft', effective_from=_NOW, evidence_ref='c' * 64)
+    history = (draft, active)
+    assert not _qualify(renewal, active, key_history=history)
+    assert _qualify(renewal, active, key_history=history, allow_expired_renewal=True)
+    assert not _qualify(renewal, active, key_history=(active,), allow_expired_renewal=True)
+    assert not _qualify(renewal, active, key_history=history + (draft,), allow_expired_renewal=True)
+    assert not _qualify(
+        renewal, active, key_history=history, allow_expired_renewal=True, now=past - timedelta(seconds=1)
+    )
+    assert not _qualify(
+        _record(3, 'draft', effective_from=_NOW, requested_by_user_id=9, recorded_by_user_id=9),
+        active,
+        key_history=history,
+        allow_expired_renewal=True,
+    )
+    assert not _qualify(
+        _record(3, 'draft', effective_from=past - timedelta(seconds=1)),
+        active,
+        key_history=history,
+        allow_expired_renewal=True,
+    )
+    revoked = _record(3, 'revoked', recorded_at=past, approved_at=past, **window)
+    assert not _qualify(
+        _record(4, 'draft', effective_from=_NOW), revoked, key_history=history + (revoked,), allow_expired_renewal=True
+    )
+    approved = _record(4, 'active', effective_from=_NOW, evidence_ref='d' * 64)
+    assert _qualify(approved, renewal, key_history=history + (renewal,))
+    assert not issuer_proof_window_qualified(active, issued_at=_NOW, expires_at=_NOW + timedelta(minutes=1), now=_NOW)

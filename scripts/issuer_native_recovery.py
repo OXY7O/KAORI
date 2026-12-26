@@ -257,13 +257,13 @@ def read_intake(mode: str, cluster: str) -> IssuerRecovery:
 
 def prepare_inspection_bundle(connection: int) -> dict:
     """Rollback-only application-context preflight; never install a provider policy."""
-    from sqlalchemy import select
-
     from app.extensions.db import db
     from app.infrastructure_automation import issuer_setup_review as review
     from app.models.integration import IntegrationInstance
-    from app.models.secrets_pki import SecretCredentialIssuerRevision
+    from app.secrets_pki.credential_issuer_resolution import expired_issuer_history_qualified
     from app.secrets_pki.issuer_lifecycle import (
+        _history,
+        _latest,
         _scope_admission,
         begin_issuer_transaction,
         require_local_issuer_preparation,
@@ -274,7 +274,7 @@ def prepare_inspection_bundle(connection: int) -> dict:
     now = datetime.now(UTC)
     authority = resolve_deployment_authority(scope, now=now) if scope else None
     require(authority is not None and review.local_connection(db.session.get(IntegrationInstance, connection)))
-    assert authority is not None
+    assert authority is not None and scope is not None
     status, receipt = review._current_review(review._latest(connection, scope), scope)
     require(status == 'verified' and receipt == authority)
     db.session.rollback()
@@ -287,20 +287,17 @@ def prepare_inspection_bundle(connection: int) -> dict:
             (authority.checker_id, 'revoke_credential_issuer'),
         ):
             grant = _scope_admission(actor, scope, 'secrets_pki.' + permission, now)
-            require(grant.expires_at >= now + timedelta(seconds=TTL))
-        model = SecretCredentialIssuerRevision
-        require(
-            db.session.scalar(
-                select(model)
-                .where(
-                    model.integration_instance_id == scope.instance_id,
-                    model.provider_namespace == scope.provider_namespace,
-                    model.mount == scope.mount,
-                )
-                .limit(1)
+            require(grant.expires_at is not None and grant.expires_at >= now + timedelta(seconds=TTL))
+        latest = _latest(scope)
+        if latest is not None:
+            require(
+                latest.provider_key == scope.provider_key
+                and latest.deployment_ref == scope.deployment_ref
+                and latest.key_sha256 == authority.transit.key_sha256
+                and latest.requested_by_user_id == authority.source_owner_id
+                and latest.approved_by_user_id == authority.checker_id
+                and expired_issuer_history_qualified(latest, _history(latest.key_sha256), now=now)
             )
-            is None
-        )
         return {'scope': asdict(scope), 'deployment_evidence_ref': authority.evidence_ref}
     finally:
         db.session.rollback()

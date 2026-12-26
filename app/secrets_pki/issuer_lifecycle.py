@@ -166,9 +166,12 @@ def require_local_issuer_preparation(scope: CredentialIssuerScope) -> None:
     environment = os.getenv('KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT')
     if environment not in ('development', 'testing', 'laboratory', 'sandbox'):
         raise _deny()
-    if local_inventory_deployment_ref(
-        source, namespace=scope.provider_namespace, mount=scope.mount, environment=environment, lock=True
-    ) is None:
+    if (
+        local_inventory_deployment_ref(
+            source, namespace=scope.provider_namespace, mount=scope.mount, environment=environment, lock=True
+        )
+        is None
+    ):
         raise _deny()
     local = current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=True)
     if local is None or local.ownership != 'internal':
@@ -294,6 +297,8 @@ def _append(
     row: SecretCredentialIssuerRevision,
     expected_revision: int,
     now: datetime,
+    *,
+    allow_expired_renewal: bool = False,
 ) -> None:
     if not issuer_transition_shape_qualified(
         source=source,
@@ -303,6 +308,7 @@ def _append(
         current_deployment_ref=row.deployment_ref,
         key_history=_history(row.key_sha256),
         now=now,
+        allow_expired_renewal=allow_expired_renewal,
     ):
         raise _deny()
     db.session.add(row)
@@ -415,7 +421,19 @@ def request_issuer_enrollment(
         draft.effective_from = now
         draft.effective_until = intent.effective_until
         draft.evidence_ref = _evidence(authority.evidence_ref, _grant_ref(grant))
-        _append(source, latest, draft, intent.expected_revision, now)
+        _append(
+            source,
+            latest,
+            draft,
+            intent.expected_revision,
+            now,
+            allow_expired_renewal=(
+                local_preparation
+                and latest is not None
+                and latest.requested_by_user_id == authority.source_owner_id
+                and latest.approved_by_user_id == authority.checker_id
+            ),
+        )
         current = datetime.now(UTC)
         _revalidate(authority, observation, current)
         if min(grant.expires_at, draft.effective_until) <= current:
