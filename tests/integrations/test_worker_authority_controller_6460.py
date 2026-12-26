@@ -179,6 +179,36 @@ def test_worker_review_orchestrates_independent_evidence_and_verifies_exact_cano
     assert not result.runtime_activation_authorized
 
 
+@pytest.mark.parametrize('identity', ['config_digest', 'manifest_digest'])
+def test_worker_review_binds_classic_and_containerd_engine_image_identity(identity):
+    h = Harness()
+    # Actual X300 engine records the single-platform registry manifest as Image.
+    artifact = replace(h.deployment.current.artifact, index_digest=None)
+    h.deployment = replace(h.deployment, current=replace(h.deployment.current, artifact=artifact))
+    h.observation = replace(h.observation, artifact=artifact)
+    h.provenance = replace(h.provenance, artifact=artifact)
+    h.deployment.consumers['automation-worker']['Image'] = getattr(artifact, identity)
+    assert h.controller().prepare_worker_review() is not None
+    assert len(h.requests) == 1
+
+
+def test_worker_review_rejects_manifest_from_unverified_provenance():
+    h = Harness()
+    artifact = h.deployment.current.artifact
+    h.deployment.consumers['automation-worker']['Image'] = artifact.manifest_digest
+    h.provenance = replace(h.provenance, artifact=replace(artifact, config_digest='sha256:' + 'f' * 64))
+    assert h.controller().prepare_worker_review() is None
+    assert h.requests == []
+
+
+@pytest.mark.parametrize('identity', ['index_digest', 'manifest_digest'])
+def test_worker_review_rejects_unqualified_indexed_image_identity(identity):
+    h = Harness()
+    h.deployment.consumers['automation-worker']['Image'] = getattr(h.deployment.current.artifact, identity)
+    assert h.controller().prepare_worker_review() is None
+    assert h.requests == []
+
+
 @pytest.mark.parametrize(
     'case',
     [
@@ -303,9 +333,148 @@ def _measurement(h):
     )
 
 
+def _source_only_measurement(h):
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+    from app.infrastructure_automation.remote_runtime_measurement import _selector
+
+    current = h.deployment.current
+    target = current.target
+    intent = SourceOnlyActivationIntent(
+        target.connection_id,
+        target.actor_id,
+        target.source_sha,
+        target.ee_digest,
+        target.inventory_fingerprint,
+        target.host_registry_fingerprint,
+        target.access_fingerprint,
+        target.expires_at,
+    )
+    h.deployment = replace(h.deployment, current=replace(current, target=intent))
+    measurement = _measurement(h)
+    selector = _selector(
+        measurement.request,
+        measurement.acknowledgement,
+        connection_id=intent.connection_id,
+        maker_id=intent.actor_id,
+        checker_id=measurement.checker_id,
+        worker_identity=current.worker_identity,
+        runtime_identity=current.runtime_id,
+        request_fingerprint=measurement.request['request_fingerprint'],
+    )
+    assert selector is not None
+    h.observation = replace(h.observation, selector=selector)
+    return measurement
+
+
+def test_source_only_activation_measurement_precedes_runtime_admission():
+    h = Harness()
+    m = _source_only_measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: m)
+    assert result is not None
+    assert json.loads(result.content)['payload']['selector'] == h.observation.selector
+    assert not result.runtime_activation_authorized
+    assert not result.execution_authorized
+    assert h.controller().prepare_worker_review() is None
+    assert len(h.requests) == 1
+
+
+def test_source_only_controller_output_reaches_existing_runtime_preparation(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import remote_runtime_measurement as reader
+    from app.infrastructure_automation import remote_runtime_preparation as preparation
+    from app.infrastructure_automation.remote_preflight_target import _SourceOnlyRuntimeScope
+    from tests.integrations.test_remote_result_handoff_5555 import _TARGETS
+
+    h = Harness()
+    m = _source_only_measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: m)
+    assert result is not None
+    current = h.deployment.current
+    scope = _SourceOnlyRuntimeScope(current.target, _TARGETS)
+    state = SimpleNamespace(request=m.request, ack=m.acknowledgement)
+    files = {'runtime-root.pub': h.policy.runtime_root.hex().encode('ascii'), result.name: result.content}
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(preparation, 'datetime', FixtureClock)
+    monkeypatch.setattr(
+        preparation,
+        'db',
+        SimpleNamespace(
+            session=lambda: SimpleNamespace(
+                in_transaction=lambda: True,
+                new=set(),
+                dirty=set(),
+                deleted=set(),
+                get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                execute=lambda statement: SimpleNamespace(scalar_one=lambda: 'read committed'),
+            )
+        ),
+    )
+    for service in (reader, preparation):
+        monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
+        monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: state.ack)
+    monkeypatch.setattr(preparation, '_review_source_only_runtime_scope', lambda **kwargs: scope)
+    monkeypatch.setattr(reader, '_read_measurement_file', files.get)
+    args = {
+        'connection_id': current.target.connection_id,
+        'maker_id': current.target.actor_id,
+        'checker_id': m.checker_id,
+        'request_fingerprint': m.request['request_fingerprint'],
+        'worker_identity': current.worker_identity,
+        'runtime_identity': current.runtime_id,
+    }
+    prepared = preparation.resolve_current_runtime_preparation(**args)
+    assert prepared is not None
+    assert prepared.measurement.fingerprint == sha256(result.content).hexdigest()
+    assert prepared.targets == _TARGETS
+    assert not prepared.runtime_activation_authorized
+    assert not prepared.execution_authorized
+    assert not prepared.mutation_authorized
+    state.ack = None
+    assert preparation.resolve_current_runtime_preparation(**args) is None
+
+
+def test_measurement_rejects_enabled_target_review_as_activation_intent():
+    h = Harness()
+    m = _measurement(h)
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
+def test_measurement_refuses_observation_from_worker_review_selector_domain():
+    h = Harness()
+    old = h.observation
+    m = _source_only_measurement(h)
+    h.observation = old
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
+@pytest.mark.parametrize('case', ['expired', 'wrong-source', 'scope-drift'])
+def test_source_only_measurement_rejects_stale_or_changed_canonical_intent(case):
+    h = Harness()
+    m = _source_only_measurement(h)
+    current = h.deployment.current
+    target = current.target
+    if case == 'expired':
+        target = replace(target, expires_at=NOW)
+    elif case == 'wrong-source':
+        target = replace(target, source_sha='0' * 40)
+    else:
+        target = replace(target, access_fingerprint='0' * 64)
+    h.deployment = replace(h.deployment, current=replace(current, target=target))
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
 def test_measurement_binds_ack_and_fresh_observation_to_separate_pinned_key():
     h = Harness()
-    measurement = _measurement(h)
+    measurement = _source_only_measurement(h)
     result = h.controller().prepare_runtime_measurement(lambda: measurement)
     assert result is not None
     envelope = json.loads(result.content)
@@ -347,7 +516,7 @@ def test_measurement_binds_ack_and_fresh_observation_to_separate_pinned_key():
 )
 def test_measurement_refuses_invalid_or_changed_request_ack_and_evidence(case):
     h = Harness()
-    m = _measurement(h)
+    m = _source_only_measurement(h)
     if case == 'checker-is-custodian':
         m = replace(m, checker_id=13, acknowledgement=m.acknowledgement | {'acknowledged_by': 13})
     elif case == 'checker-is-maker':
@@ -416,7 +585,7 @@ def test_measurement_candidate_matches_existing_reader_and_expires_at_freshness_
     from app.infrastructure_automation import remote_runtime_measurement
 
     h = Harness()
-    m = _measurement(h)
+    m = _source_only_measurement(h)
     result = h.controller().prepare_runtime_measurement(lambda: m)
     assert result is not None
     selector = json.loads(result.content)['payload']['selector']
@@ -453,3 +622,123 @@ def test_external_observer_failure_never_requests_custody():
     controller._read_observations = unavailable
     assert controller.prepare_worker_review() is None
     assert h.requests == []
+
+
+def test_delivery_without_independent_deployment_authorization_never_requests_custody():
+    h = Harness()
+    assert not h.controller().deliver_worker_review(authorize_delivery=lambda policy, purpose, statement: False)
+    assert h.requests == []
+
+
+def test_delivery_cannot_be_invoked_from_consumer_without_writer_mount():
+    h = Harness()
+    assert not h.controller().deliver_worker_review(authorize_delivery=lambda policy, purpose, statement: True)
+    assert h.requests == []
+
+
+def test_writer_authorization_binds_exact_canonical_statement_before_custody():
+    h = Harness()
+    seen = []
+
+    def deny(policy, purpose, statement):
+        seen.append((policy, purpose, json.loads(statement)))
+        return False
+
+    assert not h.controller().deliver_worker_review(authorize_delivery=deny)
+    assert h.requests == []
+    assert len(seen) == 1
+    policy, purpose, payload = seen[0]
+    assert policy == h.policy and purpose == 'review'
+    assert payload['selector'] == h.observation.selector
+    assert payload['target_authority_ref'] == h.deployment.target_authority_ref
+
+
+def test_native_workload_custody_purpose_contract_is_project_and_key_scoped():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        worker_custody_contract,
+        worker_custody_enrollment,
+        worker_custody_policy,
+    )
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    cluster = '12345678-1234-4234-8234-123456789abc'
+    review = worker_custody_contract(PROJECT, 'review')
+    runtime = worker_custody_contract(PROJECT, 'measurement')
+    assert review != runtime
+    review_enrollment = worker_custody_enrollment(
+        project=PROJECT, purpose='review', cluster_id=cluster, public_key=key.public_key()
+    )
+    runtime_enrollment = worker_custody_enrollment(
+        project=PROJECT, purpose='measurement', cluster_id=cluster, public_key=key.public_key()
+    )
+    assert review_enrollment.mount != runtime_enrollment.mount
+    assert review_enrollment.role_config['bound_subject'] != runtime_enrollment.role_config['bound_subject']
+    assert review_enrollment.role_config['token_policies'] == [review[1]]
+    assert review_enrollment.role_config['token_type'] == 'batch'
+    policy = worker_custody_policy(PROJECT, 'review')
+    assert f'path "{review[2]}/sign/{review[3]}" {{ capabilities = ["update"] }}' in policy
+    assert f'path "{runtime[2]}/sign/{runtime[3]}"' not in policy
+    assert '*' not in policy
+    with pytest.raises(ValueError):
+        worker_custody_contract(PROJECT, 'apply')
+
+
+def test_native_custody_rejects_unapproved_statement_before_native_auth(monkeypatch):
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+    h = Harness()
+    native_calls = []
+
+    def denied_login(**kwargs):
+        native_calls.append(kwargs)
+        raise AssertionError('unapproved custody must not authenticate')
+
+    monkeypatch.setattr('scripts.devcontainer.worker_authority_custody.acquire_worker_custody_token', denied_login)
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id='12345678-1234-4234-8234-123456789abc',
+        purpose='review',
+        key_version=1,
+        workload_public_sha256='a' * 64,
+        authorize_statement=lambda policy, purpose, statement: False,
+        clock=lambda: NOW,
+    )
+
+    def signer(statement):
+        return port.sign(statement)
+
+    controller = h.controller()
+    controller._request_worker_review = signer
+    assert controller.prepare_worker_review() is None
+    assert native_calls == []
+
+
+def test_native_custody_refuses_other_selector_shape_even_when_callback_would_allow(monkeypatch):
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+    h = Harness()
+    candidate = h.controller().prepare_worker_review()
+    assert candidate is not None
+    payload = json.loads(candidate.content)['payload']
+    payload['selector']['repository'] = 'not-the-reviewed-source'
+    seen = []
+
+    def denied_login(**kwargs):
+        seen.append(kwargs)
+        raise AssertionError('invalid selector must not authenticate')
+
+    monkeypatch.setattr('scripts.devcontainer.worker_authority_custody.acquire_worker_custody_token', denied_login)
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id='12345678-1234-4234-8234-123456789abc',
+        purpose='review',
+        key_version=1,
+        workload_public_sha256='a' * 64,
+        authorize_statement=lambda policy, purpose, statement: True,
+        clock=lambda: NOW,
+    )
+    with pytest.raises(ValueError):
+        port.sign(canonical_statement(payload))
+    assert seen == []

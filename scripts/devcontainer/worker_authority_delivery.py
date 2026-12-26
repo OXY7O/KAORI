@@ -1,17 +1,32 @@
 """Pure review of proposed independent worker authority mount metadata (#6460).
 
-This deliberately has no Docker calls, volume creation, Compose renderer or
-caller in the deployment lifecycle. Metadata comparison is not trusted custody,
-proof authenticity, authority delivery permission or runtime admission.
+Metadata comparison is not trusted custody, proof authenticity, authority
+delivery permission or runtime admission. The independent deployment writer
+may publish only a current, signed controller result to the pre-provisioned
+project volume; no key or volume creation, application writes or dispatch.
 """
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import posixpath
 import re
+import secrets
+import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
 from typing import Literal
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.infrastructure_automation.remote_runtime_measurement import _time
+from scripts.devcontainer.issuer_receipt import _read_public_install_file, _write_once_public_receipt
 from scripts.devcontainer.portable_docker import PROJECT
 
 _VOLUME_SUFFIX = '-automation-worker-authority'
@@ -150,8 +165,12 @@ def _service_mount(record: object, *, project: str, service: str, volume: str, m
         raise _deny()
     state, config, host = (record.get(key) for key in ('State', 'Config', 'HostConfig'))
     cid = record.get('Id')
-    if any(type(value) is not dict for value in (state, config, host)) or (
-        type(cid) is not str or _ID.fullmatch(cid) is None
+    if (
+        type(state) is not dict
+        or type(config) is not dict
+        or type(host) is not dict
+        or type(cid) is not str
+        or _ID.fullmatch(cid) is None
     ):
         raise _deny()
     labels = config.get('Labels')
@@ -225,3 +244,267 @@ def review_worker_authority_delivery(
     if len(identities) != len(_SERVICES):
         raise _deny()
     return WorkerAuthorityDeliveryReview('mount_metadata_matched' if mountpoint is not None else 'absent', volume)
+
+
+def _writer_mount(project: str) -> bool:
+    if os.geteuid() != 0 or type(project) is not str or PROJECT.fullmatch(project) is None:
+        return False
+    # Docker's actual mount root carries the named local volume. A writable
+    # ordinary directory or alternate project/bind cannot serve as the writer.
+    suffix = '/volumes/' + project + _VOLUME_SUFFIX + '/_data'
+    records = [
+        fields
+        for line in Path('/proc/self/mountinfo').read_text(encoding='ascii').splitlines()
+        if len(fields := line.split()) > 8 and fields[4] == _DESTINATION
+    ]
+    if len(records) != 1:
+        return False
+    record = records[0]
+    return (
+        record[3].endswith(suffix)
+        and posixpath.normpath(record[3]) == record[3]
+        and 'rw' in record[5].split(',')
+        and 'ro' not in record[5].split(',')
+    )
+
+
+def _open_writer(project: str) -> int:
+    if not _writer_mount(project):
+        raise _deny()
+    fd = os.open(_DESTINATION, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0
+            or info.st_mode & 0o022
+            or os.fstatvfs(fd).f_flag & os.ST_RDONLY
+        ):
+            raise _deny()
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _pin_readback(fd: int, review_root: bytes, runtime_root: bytes) -> None:
+    if (
+        type(review_root) is not bytes
+        or type(runtime_root) is not bytes
+        or len(review_root) != 32
+        or len(runtime_root) != 32
+        or review_root == runtime_root
+    ):
+        raise _deny()
+    for name, key in (('root.pub', review_root), ('runtime-root.pub', runtime_root)):
+        raw = _read_public_install_file(fd, name, 65)
+        expected = key.hex().encode('ascii')
+        if raw not in (expected, expected + b'\n'):
+            raise _deny()
+
+
+def qualify_worker_authority_writer(project: str, review_root: bytes, runtime_root: bytes) -> bool:
+    """No root/volume creation; compare pre-provisioned pins with authenticated policy."""
+    try:
+        fd = _open_writer(project)
+        try:
+            _pin_readback(fd, review_root, runtime_root)
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def _candidate_payload(
+    name: str, raw: bytes, *, pin: bytes, purpose: Literal['review', 'measurement'], now: datetime
+) -> tuple[dict, datetime, datetime]:
+    if type(raw) is not bytes or not 0 < len(raw) <= 16384:
+        raise _deny()
+    try:
+        envelope = json.loads(raw)
+        if (
+            type(envelope) is not dict
+            or set(envelope) != {'payload', 'signature'}
+            or canonical_statement(envelope) != raw
+        ):
+            raise _deny()
+        payload, signature = envelope['payload'], envelope['signature']
+        if (
+            type(payload) is not dict
+            or type(signature) is not str
+            or re.fullmatch(r'[a-f0-9]{128}', signature) is None
+            or type(payload.get('selector')) is not dict
+            or payload.get('state') != 'active'
+        ):
+            raise _deny()
+        common = {
+            'schema',
+            'state',
+            'selector',
+            'target_authority_ref',
+            'provenance_evidence_ref',
+            'issued_at',
+            'expires_at',
+        }
+        if purpose == 'review':
+            prefix, schema, actor = 'worker-', 'kaori.automation.remote_worker_review.v1', 'reviewer_id'
+            extra = {actor}
+            maximum = timedelta(hours=1)
+        elif purpose == 'measurement':
+            prefix, schema, actor = 'measurement-', 'kaori.automation.remote_runtime_measurement.v1', 'measurer_id'
+            extra = {actor, 'measured_at', 'measured_image_digest', 'measurement_evidence_ref'}
+            maximum = timedelta(minutes=5)
+        else:
+            raise _deny()
+        if (
+            set(payload) != common | extra
+            or payload['schema'] != schema
+            or name != prefix + sha256(canonical_statement(payload['selector'])).hexdigest() + '.json'
+            or type(payload[actor]) is not int
+            or payload[actor] <= 0
+            or any(
+                type(payload[key]) is not str or _ID.fullmatch(payload[key]) is None
+                for key in ('target_authority_ref', 'provenance_evidence_ref')
+            )
+        ):
+            raise _deny()
+        issued, expires = _time(payload['issued_at']), _time(payload['expires_at'])
+        if (
+            issued is None
+            or expires is None
+            or not issued <= now < expires
+            or not timedelta(0) < expires - issued <= maximum
+        ):
+            raise _deny()
+        if purpose == 'measurement':
+            measured = _time(payload['measured_at'])
+            if (
+                measured is None
+                or not measured <= issued <= now < min(expires, measured + timedelta(seconds=60))
+                or expires > measured + timedelta(seconds=60)
+                or payload['measured_image_digest'] != payload['selector'].get('execution_environment_digest')
+                or type(payload['measurement_evidence_ref']) is not str
+                or _ID.fullmatch(payload['measurement_evidence_ref']) is None
+            ):
+                raise _deny()
+        if not verify_statement(
+            canonical_statement(payload),
+            issued_at=issued,
+            expires_at=expires,
+            signature=bytes.fromhex(signature),
+            verification_key=Ed25519PublicKey.from_public_bytes(pin),
+            now=now,
+        ):
+            raise _deny()
+        return payload, issued, expires
+    except (KeyError, TypeError, RecursionError, UnicodeError):
+        raise _deny() from None
+
+
+def install_worker_authority_candidate(
+    *,
+    project: str,
+    purpose: Literal['review', 'measurement'],
+    name: str,
+    content: bytes,
+    review_root: bytes,
+    runtime_root: bytes,
+    verify_current: Callable[[], datetime],
+) -> bool:
+    """Deploy one signed candidate from the independent, root-only controller.
+
+    The controller's authenticated policy and currentness callback are mandatory.
+    No arbitrary destination, signer, root installation or runtime activation.
+    Preserve a prior authentic expired file; never overwrite live or invalid proof.
+    """
+    fd = _open_writer(project)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        pin = review_root if purpose == 'review' else runtime_root
+
+        def context() -> datetime:
+            if not _writer_mount(project):
+                raise _deny()
+            current = os.stat(_DESTINATION, follow_symlinks=False)
+            opened = os.fstat(fd)
+            if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+                raise _deny()
+            _pin_readback(fd, review_root, runtime_root)
+            return verify_current()
+
+        now = context()
+        payload, issued, _ = _candidate_payload(name, content, pin=pin, purpose=purpose, now=now)
+        try:
+            previous = _read_public_install_file(fd, name, 16384)
+        except FileNotFoundError:
+            previous = None
+        if previous == content:
+            _candidate_payload(name, content, pin=pin, purpose=purpose, now=context())
+            return True
+
+        def before_write() -> None:
+            _candidate_payload(name, content, pin=pin, purpose=purpose, now=context())
+
+        if previous is not None:
+            old_issued = _time(json.loads(previous)['payload']['issued_at'])
+            if old_issued is None or old_issued > now:
+                raise _deny()
+            old, _, old_expires = _candidate_payload(name, previous, pin=pin, purpose=purpose, now=old_issued)
+            actor_field = 'reviewer_id' if purpose == 'review' else 'measurer_id'
+            if (
+                old_expires > now
+                or issued < old_expires
+                or old['selector'] != payload['selector']
+                or old['target_authority_ref'] != payload['target_authority_ref']
+                or old[actor_field] != payload[actor_field]
+            ):
+                raise _deny()
+
+            def verify_previous() -> None:
+                before_write()
+                if _read_public_install_file(fd, name, 16384) != previous:
+                    raise _deny()
+
+            archive = '.expired-' + name + '-' + sha256(previous).hexdigest()
+            if _write_once_public_receipt(fd, archive, previous, verify_previous) != previous:
+                raise _deny()
+            os.fsync(fd)
+
+        staging = '.worker-authority-' + secrets.token_hex(16)
+        output = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=fd)
+        installed = False
+        try:
+            with os.fdopen(output, 'wb') as stream:
+                stream.write(content)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o444)
+                os.fsync(stream.fileno())
+            before_write()
+            if previous is None:
+                os.link(staging, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            else:
+                verify_previous()
+                if _read_public_install_file(fd, archive, 16384) != previous:
+                    raise _deny()
+                os.replace(staging, name, src_dir_fd=fd, dst_dir_fd=fd)
+            installed = True
+            os.fsync(fd)
+            if _read_public_install_file(fd, name, 16384) != content:
+                raise _deny()
+            before_write()
+            return True
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            # Revoke only this invocation's exact newly installed candidate if
+            # final currentness failed, without touching other or expired evidence.
+            if installed and _read_public_install_file(fd, name, 16384) == content:
+                os.unlink(name, dir_fd=fd)
+                os.fsync(fd)
+            raise
+        finally:
+            try:
+                os.unlink(staging, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(fd)

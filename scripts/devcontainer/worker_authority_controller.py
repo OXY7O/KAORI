@@ -2,9 +2,9 @@
 
 Ports must be supplied by independently authenticated deployment owners.
 The application, maker/checker, and worker must never control these ports or
-their trust pins. This module has no live entrypoint, key material, filesystem
-writer, provider/API client, mount installer or execution caller. Its output is
-an in-memory candidate for separately governed custody delivery.
+their trust pins. The caller may prepare an in-memory candidate, or invoke
+the existing independent deployment writer under an authenticated delivery
+policy. No key creation, mount installer, provider client or execution caller.
 """
 
 from __future__ import annotations
@@ -20,15 +20,21 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
 from app.infrastructure_automation.remote_runtime_measurement import _selector, _time
 from scripts.devcontainer.portable_docker import PROJECT
-from scripts.devcontainer.worker_authority_delivery import review_worker_authority_delivery
+from scripts.devcontainer.worker_authority_delivery import (
+    install_worker_authority_candidate,
+    qualify_worker_authority_writer,
+    review_worker_authority_delivery,
+)
 from scripts.devcontainer.worker_authority_inputs import (
     RegistryProvenance,
     WorkerInputComparison,
     WorkerObservation,
     WorkerReviewInputs,
     compare_worker_authority_inputs,
+    compare_worker_measurement_inputs,
 )
 
 _HEX = re.compile(r'[a-f0-9]{64}')
@@ -140,7 +146,9 @@ def _policy_valid(policy: AuthorityPolicy) -> bool:
     )
 
 
-def _qualify(policy: AuthorityPolicy, snapshot: _Snapshot, *, now: datetime) -> WorkerInputComparison | None:
+def _qualify(
+    policy: AuthorityPolicy, snapshot: _Snapshot, *, purpose: Literal['review', 'measurement'], now: datetime
+) -> WorkerInputComparison | None:
     """Re-use accepted checks and bind the actual inspected worker configuration."""
     deployment = snapshot.deployment
     if type(deployment) is not DeploymentReview or type(deployment.current) is not WorkerReviewInputs:
@@ -157,14 +165,39 @@ def _qualify(policy: AuthorityPolicy, snapshot: _Snapshot, *, now: datetime) -> 
         or _CONFIG.fullmatch(current.artifact.config_digest) is None
     ):
         return None
-    comparison = compare_worker_authority_inputs(current, snapshot.observations, snapshot.provenance, now=now)
+    if purpose == 'review':
+        comparison = compare_worker_authority_inputs(current, snapshot.observations, snapshot.provenance, now=now)
+    else:
+        measurement = snapshot.measurement
+        if type(measurement) is not MeasurementReview:
+            return None
+        comparison = compare_worker_measurement_inputs(
+            current,
+            snapshot.observations,
+            snapshot.provenance,
+            request=measurement.request,
+            acknowledgement=measurement.acknowledgement,
+            checker_id=measurement.checker_id,
+            now=now,
+        )
     if comparison is None:
         return None
     mount = review_worker_authority_delivery(policy.project, deployment.volume, deployment.consumers)
     if mount.status != 'mount_metadata_matched':
         return None
-    worker = deployment.consumers['automation-worker']
-    if worker['Id'] != current.runtime_id or worker.get('Image') != current.artifact.config_digest:
+    consumers = deployment.consumers
+    if type(consumers) is not dict:
+        return None
+    worker = consumers['automation-worker']
+    # Classic image stores expose the config digest; the X300 containerd store
+    # exposes the exact single-platform manifest. The independent comparison
+    # above must qualify both digests together. Never accept an index digest.
+    artifact = current.artifact
+    image = worker.get('Image')
+    identities = (artifact.config_digest,)
+    if artifact.index_digest is None:
+        identities += (artifact.manifest_digest,)
+    if worker['Id'] != current.runtime_id or type(image) is not str or image not in identities:
         return None
     return comparison
 
@@ -201,7 +234,8 @@ def _prepare_measurement(
     checker = measurement.checker_id
     request, ack = measurement.request, measurement.acknowledgement
     if (
-        type(request) is not dict
+        type(target) is not SourceOnlyActivationIntent
+        or type(request) is not dict
         or type(ack) is not dict
         or not _actor(checker)
         or checker
@@ -249,6 +283,7 @@ def _prepare_measurement(
     measured = measurement.measured_at
     if (
         selector is None
+        or tuple(sorted(selector.items())) != comparison.selector
         or acknowledged is None
         or deadline is None
         or not acknowledged <= measured <= issued <= now < deadline
@@ -280,7 +315,7 @@ class WorkerAuthorityController:
     """Coordinate purpose-bound evidence through separately authenticated ports.
 
     Re-read the exact snapshot after custody returns. No self-attestation,
-    publication, automatic retry, key installation, admission or dispatch.
+    automatic retry, key installation, admission or dispatch.
     """
 
     def __init__(
@@ -318,6 +353,7 @@ class WorkerAuthorityController:
         self,
         purpose: Literal['review', 'measurement'],
         read_measurement: Callable[[], MeasurementReview] | None,
+        authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool] | None = None,
     ) -> SignedArtifactCandidate | None:
         try:
             policy, started = self._read_policy(), self._clock()
@@ -328,7 +364,7 @@ class WorkerAuthorityController:
             issued = self._clock()
             if not _policy_valid(current_policy) or current_policy != policy or not _utc(issued) or issued < started:
                 return None
-            comparison = _qualify(policy, snapshot, now=issued)
+            comparison = _qualify(policy, snapshot, purpose=purpose, now=issued)
             if comparison is None:
                 return None
             if purpose == 'review':
@@ -340,6 +376,11 @@ class WorkerAuthorityController:
             if prepared is None or not issued < prepared.deadline:
                 return None
             statement = canonical_statement(prepared.payload)
+            if authorize_delivery is not None and (
+                authorize_delivery(policy, purpose, statement) is not True
+                or not qualify_worker_authority_writer(policy.project, policy.review_root, policy.runtime_root)
+            ):
+                return None
             signed = request(statement)
             if (
                 type(signed) is not CustodianSignature
@@ -360,7 +401,7 @@ class WorkerAuthorityController:
                 or final != snapshot
             ):
                 return None
-            final_comparison = _qualify(policy, final, now=now)
+            final_comparison = _qualify(policy, final, purpose=purpose, now=now)
             if final_comparison is None:
                 return None
             final_prepared = (
@@ -380,7 +421,35 @@ class WorkerAuthorityController:
             content = canonical_statement({'payload': prepared.payload, 'signature': signed.signature.hex()})
             if len(content) > 16384:
                 return None
-            return SignedArtifactCandidate(prepared.name, content, prepared.deadline)
+            candidate = SignedArtifactCandidate(prepared.name, content, prepared.deadline)
+            if authorize_delivery is not None:
+
+                def verify_current() -> datetime:
+                    current = self._capture(read_measurement)
+                    current_policy = self._read_policy()
+                    timestamp = self._clock()
+                    if (
+                        current != snapshot
+                        or current_policy != policy
+                        or not _utc(timestamp)
+                        or not issued <= timestamp < prepared.deadline
+                        or authorize_delivery(policy, purpose, statement) is not True
+                        or _qualify(policy, current, purpose=purpose, now=timestamp) != comparison
+                    ):
+                        raise ValueError('Independent worker delivery context changed.')
+                    return timestamp
+
+                if not install_worker_authority_candidate(
+                    project=policy.project,
+                    purpose=purpose,
+                    name=candidate.name,
+                    content=candidate.content,
+                    review_root=policy.review_root,
+                    runtime_root=policy.runtime_root,
+                    verify_current=verify_current,
+                ):
+                    return None
+            return candidate
         except (AttributeError, KeyError, OSError, RecursionError, RuntimeError, TypeError, ValueError):
             # Neither failures nor external port diagnostics are returned or
             # logged; no partial signed candidate escapes on any refusal.
@@ -393,3 +462,18 @@ class WorkerAuthorityController:
         self, read_measurement: Callable[[], MeasurementReview]
     ) -> SignedArtifactCandidate | None:
         return self._prepare('measurement', read_measurement)
+
+    def deliver_worker_review(
+        self, *, authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool]
+    ) -> bool:
+        """Independently authorized root writer only; no deployment activation."""
+        return self._prepare('review', None, authorize_delivery) is not None
+
+    def deliver_runtime_measurement(
+        self,
+        read_measurement: Callable[[], MeasurementReview],
+        *,
+        authorize_delivery: Callable[[AuthorityPolicy, Literal['review', 'measurement'], bytes], bool],
+    ) -> bool:
+        """Deliver only fresh request/ack-bound measurement through the same writer."""
+        return self._prepare('measurement', read_measurement, authorize_delivery) is not None

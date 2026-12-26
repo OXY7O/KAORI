@@ -581,14 +581,20 @@ maker/checker ledger and custody ports. IDs and volume labels alone are not
 authentication. The controller pins distinct review and measurement public
 keys and distinct reviewer, observer, provenance verifier and custodian
 principals (also separate from maker/checker). It compares the actual named
-volume read-only/no-copy metadata, exact container ID and worker image config
-digest to the independently observed artifact; the worker config digest is not
-the EE digest. No automatic fallback to other mounts or shared issuer keys.
+volume read-only/no-copy metadata and exact container ID to the independently
+observed artifact. Classic image stores expose the verified config digest;
+containerd image stores may expose the verified single-platform manifest
+digest instead. Accept only those exact identities after independent artifact
+comparison, never an index digest or an unqualified indexed manifest. Neither
+worker digest is the EE digest. No fallback to other mounts or shared issuer keys.
 
 For review, it submits only the canonical bounded
 `kaori.automation.remote_worker_review.v1` statement to its specific custody
-port. For measurement, it binds the existing current request/acknowledgement
-selector, independent EE observation and evidence reference to
+port, using the enabled runtime's exact review target. Measurement instead
+requires the canonical source-only activation intent before runtime admission;
+it compares the independent observation against the existing request/ack
+selector, never an enabled-target review selector or a fabricated runtime
+target. It binds that selector, independent EE observation and evidence reference to
 `kaori.automation.remote_runtime_measurement.v1`; measurement must be after
 acknowledgement and expire no later than 60 seconds after observation. The
 deadline never extends target, provenance or request expiry. It verifies the
@@ -599,9 +605,44 @@ or changed input, custodian error and wrong signature refuse without automatic
 retry or partial delivery. Existing consumer readers independently verify the
 result, and absent authority continues to block activation.
 
-Source-only tests use ephemeral fixture keys and simulated deployment ports;
-no deployment policy installation, actual root, key custody, Compose wiring,
-provider access, artifact publication, stack transition, worker admission or
-dispatch is performed. An independent deployment-approved authenticated port
-implementation, hardening of actual fixed authority delivery and separate
-runtime admission/transition and transaction-owner contracts remain required.
+The existing deployment controller also exposes explicit delivery methods for
+the independently authenticated deployment owner. They require a scoped
+authorization for the exact canonical statement, the pre-provisioned purpose
+pins and the root-owned writable mount of the exact project authority volume
+before requesting custody. The writer rechecks policy, scope, measurement and
+pin readback under a directory lock, atomically installs only the derived
+fixed-name signed artifact, and preserves authentic expired evidence before
+renewing that same selector. Live/conflicting, forged, stale or unqualified
+evidence refuses; if final currentness changes, only this invocation's new
+exact file is revoked. The app and worker retain their read-only consumer
+mounts and existing reader checks, and cannot use the writer.
+
+The independent custody port uses the existing OpenBao workload JWT
+enrollment/login contract rather than user-entered or stored operator tokens.
+Each Development project and purpose has a separate JWT verification mount,
+workload identity, native Transit key, and exact policy limited to token
+self-lookup, that key's public metadata, and that key's sign endpoint. The
+custodian's protected read-only identity is matched to its enrolled public
+fingerprint, obtains a fresh non-renewable bounded token in memory, verifies
+native cluster, key version and policy root, and signs only the exact
+independently approved canonical statement. It verifies native signature and
+rechecks current approval and root before returning to the existing controller.
+No shared issuer/SSH root, application identity, key lifecycle or generic
+signing API is exposed.
+
+Native smoke uses a disposable stock OpenBao TLS instance and synthetic
+separate JWT identities, keys and policies; real review and measurement
+native signatures are checked by the controller, cross-purpose sign, key
+rotation and provider administration are denied. The connected smoke relays
+only public fixture statements and native signatures between distinct
+isolated custodian processes and a networkless root writer, then verifies
+the exact observed workspace and pinned automation-worker read-only mounts
+using the existing consumers. No JWT private identity enters the writer or
+either consumer. The host relay is fixture-only, not a deployed authentication
+transport. Source-only tests use
+ephemeral fixture keys and isolated disposable Docker volumes; actual live
+policy provisioning, independently authenticated observer/provenance and
+custody deployment, root pin installation, canonical Compose attachment,
+runtime admission/transition and transaction-owner contracts remain distinct.
+No real provider access, key creation, deployment, worker admission or
+dispatch is performed by these tests.

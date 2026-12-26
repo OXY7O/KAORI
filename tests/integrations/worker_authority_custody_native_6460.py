@@ -1,0 +1,848 @@
+"""Explicit disposable native JWT+Transit worker custody smoke (#6460).
+
+Use locally cached pinned OpenBao and a development fixture image. Every
+identity, root, token and Transit key is generated only for this disposable
+provider. Actual TLS/native ACL and the source controller's custody port are
+exercised; optional connected mode relays only public fixture statement and
+signature between isolated custodian and root writer, then reads both exact
+read-only containers. No production credentials, existing provider or hosts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from uuid import uuid4
+
+IMAGE = 'docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
+MATERIAL = '/fixture'
+PURPOSES = ('review', 'measurement')
+CONFIG = """
+disable_mlock = true
+api_addr = "https://secret-store:8200"
+storage "inmem" {}
+listener "tcp" {
+  address = "0.0.0.0:8200"
+  tls_cert_file = "/fixture-tls/server.crt"
+  tls_key_file = "/fixture-tls/server.key"
+}
+"""
+
+
+def require(condition, stage):
+    if not condition:
+        raise ValueError(stage)
+
+
+def run(args, data=b'', timeout=45):
+    return subprocess.run(args, input=data, capture_output=True, timeout=timeout, check=False)
+
+
+def checked(args, stage, data=b''):
+    result = run(args, data)
+    require(result.returncode == 0, stage)
+    return result.stdout
+
+
+def enroll():
+    from cryptography.hazmat.primitives import serialization
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        worker_custody_contract,
+        worker_custody_enrollment,
+        worker_custody_policy,
+    )
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    result = {}
+    for purpose in PURPOSES:
+        public_key = serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes())
+        enrollment = worker_custody_enrollment(
+            project=m['project'],
+            purpose=purpose,
+            cluster_id=m['cluster'],
+            public_key=public_key,
+        )
+        result[purpose] = {
+            'mount': enrollment.mount,
+            'role': enrollment.role,
+            'config': enrollment.config,
+            'role_config': enrollment.role_config,
+            'contract': worker_custody_contract(m['project'], purpose),
+            'hcl': worker_custody_policy(m['project'], purpose),
+        }
+    print(json.dumps(result))
+
+
+def sign(purpose):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        acquire_worker_custody_token,
+        worker_custody_contract,
+    )
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+    from tests.integrations import test_worker_authority_controller_6460 as fixture
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    fixture.NOW = datetime.now(UTC)
+    h = fixture.Harness()
+    h.policy = replace(
+        h.policy,
+        project=m['project'],
+        review_root=bytes.fromhex(m['pins']['review']),
+        runtime_root=bytes.fromhex(m['pins']['measurement']),
+    )
+    # Existing controller requires actual paired mount metadata. This provider
+    # smoke is about the native custody port; paired mount QA is separately real.
+    old = fixture.PROJECT
+    new = m['project']
+
+    def remap(value):
+        if isinstance(value, dict):
+            return {k: remap(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [remap(v) for v in value]
+        if isinstance(value, str):
+            return value.replace(old, new)
+        return value
+
+    h.deployment = replace(h.deployment, volume=remap(h.deployment.volume), consumers=remap(h.deployment.consumers))
+    approved = []
+
+    def authorize(policy, requested_purpose, statement):
+        payload = json.loads(statement)
+        if policy != h.policy or requested_purpose != purpose or payload['selector'] != h.observation.selector:
+            return False
+        approved.append(statement)
+        return True
+
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id=m['cluster'],
+        purpose=purpose,
+        key_version=1,
+        workload_public_sha256=m['workload_pins'][purpose],
+        authorize_statement=authorize,
+        clock=lambda: datetime.now(UTC),
+    )
+    controller = h.controller()
+    if purpose == 'review':
+        controller._request_worker_review = port.sign
+        result = controller.prepare_worker_review()
+    else:
+        measurement = fixture._source_only_measurement(h)
+        controller._request_runtime_measurement = port.sign
+        result = controller.prepare_runtime_measurement(lambda: measurement)
+    require(result is not None and approved, 'NATIVE_CONTROLLER_SIGN')
+    require(not result.execution_authorized and not result.delivery_authorized, 'NO_ACTIVATION')
+
+    # Real native ACL must deny signing the other purpose and writing key data.
+    transport, token = acquire_worker_custody_token(
+        project=m['project'],
+        purpose=purpose,
+        cluster_id=m['cluster'],
+        expected_public_sha256=m['workload_pins'][purpose],
+    )
+    other = 'measurement' if purpose == 'review' else 'review'
+    _, _, mount, other_key = worker_custody_contract(m['project'], other)
+    status, _ = transport._request(
+        f'/v1/{mount}/sign/{other_key}',
+        method='POST',
+        token=token,
+        payload={'input': base64.b64encode(b'fixture denial').decode('ascii'), 'key_version': 1},
+    )
+    require(status == 403, 'CROSS_PURPOSE_SIGN_DENIED')
+    _, _, mount, key = worker_custody_contract(m['project'], purpose)
+    status, _ = transport._request(f'/v1/{mount}/keys/{key}/rotate', method='POST', token=token, payload={})
+    require(status == 403, 'KEY_LIFECYCLE_DENIED')
+    status, _ = transport._request('/v1/sys/mounts', token=token)
+    require(status == 403, 'PROVIDER_ADMIN_DENIED')
+    # The port refuses a statement without exact independent authorization.
+    denied = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id=m['cluster'],
+        purpose=purpose,
+        key_version=1,
+        workload_public_sha256=m['workload_pins'][purpose],
+        authorize_statement=lambda *_: False,
+        clock=lambda: datetime.now(UTC),
+    )
+    try:
+        denied.sign(approved[0])
+    except ValueError:
+        pass
+    else:
+        raise ValueError('UNAUTHORIZED_STATEMENT_ACCEPTED')
+    print('NATIVE_' + purpose.upper() + '_CUSTODY=PASS')
+
+
+def integrated_harness():
+    from dataclasses import replace
+    from datetime import datetime
+
+    from app.infrastructure_automation.remote_worker_review import worker_review_selector
+    from scripts.devcontainer.worker_authority_inputs import WorkerArtifact
+    from tests.integrations import test_worker_authority_controller_6460 as fixture
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    fixture.NOW = datetime.fromisoformat(m['fixture_now'])
+    h = fixture.Harness()
+    h.policy = replace(
+        h.policy,
+        project=m['project'],
+        review_root=bytes.fromhex(m['pins']['review']),
+        runtime_root=bytes.fromhex(m['pins']['measurement']),
+    )
+    artifact = WorkerArtifact('linux/amd64', None, m['manifest'], m['config'])
+    current = replace(
+        h.deployment.current,
+        worker_identity='automation@' + m['consumers']['automation-worker']['Id'][:12],
+        runtime_id=m['consumers']['automation-worker']['Id'],
+        runtime_revision=m['revision'],
+        artifact=artifact,
+    )
+    h.deployment = replace(h.deployment, current=current, volume=m['volume'], consumers=m['consumers'])
+    h.observation = replace(
+        h.observation,
+        selector=worker_review_selector(current.source, current.target, worker_identity=current.worker_identity),
+        runtime_id=current.runtime_id,
+        runtime_revision=current.runtime_revision,
+        artifact=artifact,
+    )
+    h.provenance = replace(h.provenance, artifact=artifact)
+    return m, fixture, h
+
+
+def isolated_custodian(purpose):
+    from datetime import UTC, datetime
+
+    from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+    m, fixture, h = integrated_harness()
+    captured = []
+
+    def capture(statement):
+        captured.append(statement)
+        raise ValueError('Synthetic independent statement projection only.')
+
+    controller = h.controller()
+    if purpose == 'review':
+        controller._request_worker_review = capture
+        require(controller.prepare_worker_review() is None, 'FIXTURE_PROJECTION')
+    else:
+        measurement = fixture._source_only_measurement(h)
+        controller._request_runtime_measurement = capture
+        require(controller.prepare_runtime_measurement(lambda: measurement) is None, 'FIXTURE_PROJECTION')
+    require(len(captured) == 1, 'EXACT_APPROVED_STATEMENT')
+    statement = base64.b64decode(sys.stdin.buffer.readline(24000).strip(), validate=True)
+    require(statement == captured[0], 'INDEPENDENT_STATEMENT_MISMATCH')
+    port = OpenBaoWorkerCustody(
+        policy=h.policy,
+        cluster_id=m['cluster'],
+        purpose=purpose,
+        key_version=1,
+        workload_public_sha256=m['workload_pins'][purpose],
+        authorize_statement=lambda policy, selected, content: (
+            policy == h.policy and selected == purpose and content == captured[0]
+        ),
+        clock=lambda: datetime.now(UTC),
+    )
+    signed = port.sign(statement)
+    print(json.dumps({'custodian_id': signed.custodian_id, 'signature': signed.signature.hex()}), flush=True)
+
+
+def isolated_writer():
+    from scripts.devcontainer.worker_authority_controller import CustodianSignature
+
+    _, fixture, h = integrated_harness()
+    directory = Path('/run/kaori/automation-worker-authority')
+    require(os.geteuid() == 0, 'ROOT_WRITER')
+    require(not Path('/run/kaori/worker-authority-custody').exists(), 'NO_PRIVATE_CUSTODY_IN_WRITER')
+    # Public pins only, from synthetic fixture enrollment.
+    for name, key in (('root.pub', h.policy.review_root), ('runtime-root.pub', h.policy.runtime_root)):
+        fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(key.hex().encode())
+
+    def request(purpose):
+        def sign_statement(statement):
+            print(
+                json.dumps({'purpose': purpose, 'statement': base64.b64encode(statement).decode('ascii')}), flush=True
+            )
+            response = json.loads(sys.stdin.readline(1024))
+            return CustodianSignature(response['custodian_id'], bytes.fromhex(response['signature']))
+
+        return sign_statement
+
+    def authorized_delivery(policy, purpose, statement):
+        return (
+            policy == h.policy and purpose in PURPOSES and json.loads(statement)['selector'] == h.observation.selector
+        )
+
+    controller = h.controller()
+    controller._request_worker_review = request('review')
+    require(controller.deliver_worker_review(authorize_delivery=authorized_delivery), 'NATIVE_TO_WRITER_REVIEW')
+    measurement = fixture._source_only_measurement(h)
+    controller._request_runtime_measurement = request('measurement')
+    require(
+        controller.deliver_runtime_measurement(lambda: measurement, authorize_delivery=authorized_delivery),
+        'NATIVE_TO_WRITER_MEASUREMENT',
+    )
+    print('NATIVE_TO_ROOT_WRITER=PASS', flush=True)
+
+
+def isolated_reader():
+    from datetime import UTC, datetime, timedelta
+
+    from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+    from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
+    from app.infrastructure_automation.remote_preflight_target import RemoteTargetReview
+    from app.infrastructure_automation.remote_runtime_measurement import _selector, _verify_receipt
+    from app.infrastructure_automation.remote_worker_review import resolve_remote_worker_review
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    initial = datetime.fromisoformat(m['fixture_now'])
+    now = datetime.now(UTC)
+    runtime = m['consumers']['automation-worker']['Id']
+    identity = 'automation@' + runtime[:12]
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '1' * 64)
+    ee = 'sha256:' + '2' * 64
+    target = RemoteTargetReview(
+        7, 8, SOURCE_CANDIDATE_SHA, ee, '3' * 64, '4' * 64, '5' * 64, (), initial + timedelta(minutes=5)
+    )
+    require(
+        os.geteuid() == 1000 and os.statvfs('/run/kaori/automation-worker-authority').f_flag & os.ST_RDONLY,
+        'RO_CONSUMER',
+    )
+    require(not Path('/run/kaori/worker-authority-custody').exists(), 'NO_PRIVATE_CUSTODY_IN_CONSUMER')
+    review = resolve_remote_worker_review(source, target, worker_identity=identity, now=now)
+    require(review is not None and not review.execution_authorized, 'REAL_REVIEW_READBACK')
+    expiry = (initial + timedelta(minutes=2)).isoformat()
+    flags = {'runtime_activation_authorized': False, 'execution_authorized': False, 'mutation_authorized': False}
+    request = {
+        'connection_id': 7,
+        'requested_by': 8,
+        'request_fingerprint': 'd' * 64,
+        'profile_sha': SOURCE_CANDIDATE_SHA,
+        'remote_candidate_sha': REMOTE_CANDIDATE_SHA,
+        'expires_at': expiry,
+        'inventory_fingerprint': target.inventory_fingerprint,
+        'host_registry_fingerprint': target.host_registry_fingerprint,
+        'access_fingerprint': target.access_fingerprint,
+        'execution_environment_digest': ee,
+        **flags,
+    }
+    ack = {
+        'connection_id': 7,
+        'requested_by': 8,
+        'acknowledged_by': 14,
+        'request_fingerprint': 'd' * 64,
+        'acknowledgement_fingerprint': 'e' * 64,
+        'expires_at': expiry,
+        'acknowledged_at': (initial - timedelta(seconds=20)).isoformat(),
+        **flags,
+    }
+    selector = _selector(
+        request,
+        ack,
+        connection_id=7,
+        maker_id=8,
+        checker_id=14,
+        worker_identity=identity,
+        runtime_identity=runtime,
+        request_fingerprint='d' * 64,
+    )
+    require(selector is not None, 'MEASUREMENT_SELECTOR')
+    proof = _verify_receipt(
+        selector, acknowledged_at=initial - timedelta(seconds=20), deadline=initial + timedelta(minutes=2), now=now
+    )
+    require(proof is not None and not proof.execution_authorized, 'REAL_MEASUREMENT_READBACK')
+    print('ACTUAL_NATIVE_TO_RO_READER=PASS', flush=True)
+
+
+def connected_fixture(tool_image, worker_ref, config, revision, source, public, tls, identities, network, metadata):
+    from datetime import UTC, datetime
+
+    project = metadata['project']
+    volume = project + '-automation-worker-authority'
+    writer_name = project + '-writer-native-fixture'
+    require(run(['docker', 'inspect', '--type', 'container', writer_name]).returncode != 0, 'FRESH_WRITER_FIXTURE')
+    require(run(['docker', 'volume', 'inspect', volume]).returncode != 0, 'FRESH_FIXTURE_VOLUME')
+    checked(
+        [
+            'docker',
+            'volume',
+            'create',
+            '--label',
+            'org.kaori.automation-worker-authority.project=' + project,
+            '--label',
+            'org.kaori.automation-worker-authority.purpose=independent-review',
+            volume,
+        ],
+        'FIXTURE_VOLUME',
+    )
+    created = []
+    module = 'tests.integrations.worker_authority_custody_native_6460'
+    writer_process = None
+    try:
+        metadata['manifest'] = worker_ref.split('@', 1)[1]
+        metadata['config'] = config
+        metadata['revision'] = revision
+        consumers = {}
+        for service, image in [('workspace', tool_image), ('automation-worker', worker_ref)]:
+            name = project + '-' + service + '-native-fixture'
+            checked(
+                [
+                    'docker',
+                    'run',
+                    '-d',
+                    '--name',
+                    name,
+                    '--network',
+                    'none',
+                    '--read-only',
+                    '--user',
+                    '1000:1000',
+                    '--label',
+                    'com.docker.compose.project=' + project,
+                    '--label',
+                    'com.docker.compose.service=' + service,
+                    '--mount',
+                    f'type=volume,src={volume},dst=/run/kaori/automation-worker-authority,readonly,volume-nocopy',
+                    '--mount',
+                    f'type=bind,src={source},dst=/qa,readonly',
+                    '--mount',
+                    f'type=bind,src={public},dst=/fixture,readonly',
+                    '--workdir',
+                    '/qa',
+                    '-e',
+                    'PYTHONDONTWRITEBYTECODE=1',
+                    '--entrypoint',
+                    'sleep',
+                    image,
+                    '300',
+                ],
+                'FIXTURE_CONSUMER',
+            )
+            created.append(name)
+            row = json.loads(checked(['docker', 'inspect', '--type', 'container', name], 'OBSERVE_FIXTURE'))[0]
+            consumers[service] = {k: row[k] for k in ('Id', 'Image', 'State', 'Mounts')}
+            consumers[service]['Config'] = {'Labels': row['Config']['Labels']}
+            consumers[service]['HostConfig'] = {
+                k: row['HostConfig'].get(k) for k in ('Privileged', 'Binds', 'VolumesFrom', 'Mounts', 'Tmpfs')
+            }
+        require(consumers['automation-worker']['Image'] == metadata['manifest'], 'EXACT_FIXTURE_MANIFEST')
+        require(
+            consumers['automation-worker']['Config']['Labels']['org.opencontainers.image.revision'] == revision,
+            'EXACT_FIXTURE_REVISION',
+        )
+        metadata['consumers'] = consumers
+        metadata['volume'] = json.loads(checked(['docker', 'volume', 'inspect', volume], 'OBSERVE_VOLUME'))
+        metadata['fixture_now'] = datetime.now(UTC).isoformat()
+        (public / 'metadata.json').write_text(json.dumps(metadata))
+        common = [
+            'docker',
+            'run',
+            '--rm',
+            '--pull',
+            'never',
+            '--read-only',
+            '--tmpfs',
+            '/tmp:rw,nosuid,nodev,size=128m',
+            '-e',
+            'PYTHONDONTWRITEBYTECODE=1',
+            '--mount',
+            f'type=bind,src={source},dst=/qa,readonly',
+            '--mount',
+            f'type=bind,src={public},dst=/fixture,readonly',
+            '--workdir',
+            '/qa',
+            '--entrypoint',
+            'python',
+        ]
+        writer_process = subprocess.Popen(
+            common
+            + [
+                '-i',
+                '--name',
+                writer_name,
+                '--network',
+                'none',
+                '--user',
+                '0:0',
+                '--mount',
+                f'type=volume,src={volume},dst=/run/kaori/automation-worker-authority,volume-nocopy',
+                tool_image,
+                '-m',
+                module,
+                'writer',
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        # Fixture harness relays only public canonical statement and signature.
+        # The native custodian and writer share neither a JWT key nor a writable mount.
+        for expected in PURPOSES:
+            require(bool(select.select([writer_process.stdout], [], [], 25)[0]), 'WRITER_STATEMENT_TIMEOUT')
+            line = writer_process.stdout.readline(24000)
+            message = json.loads(line)
+            require(message['purpose'] == expected, 'PURPOSE_ORDER')
+            statement = base64.b64decode(message['statement'], validate=True)
+            private = identities / (expected + '.pem')
+            reply = checked(
+                common
+                + [
+                    '-i',
+                    '--network',
+                    network,
+                    '--user',
+                    '1000:1000',
+                    '--mount',
+                    f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                    '--mount',
+                    f'type=bind,src={private},dst=/run/kaori/worker-authority-custody/{expected}.pem,readonly',
+                    '-e',
+                    'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                    '-e',
+                    'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                    tool_image,
+                    '-m',
+                    module,
+                    'custodian-' + expected,
+                ],
+                'INDEPENDENT_NATIVE_SIGNATURE',
+                base64.b64encode(statement) + b'\n',
+            )
+            signed = json.loads(reply)
+            require(re.fullmatch(r'[a-f0-9]{128}', signed['signature']) is not None, 'SIGNATURE_SHAPE')
+            writer_process.stdin.write(json.dumps(signed) + '\n')
+            writer_process.stdin.flush()
+        output, stderr = writer_process.communicate(timeout=20)
+        require(writer_process.returncode == 0 and 'NATIVE_TO_ROOT_WRITER=PASS' in output, 'CONNECTED_WRITER')
+        print('NATIVE_TO_ROOT_WRITER=PASS', flush=True)
+        for name in created:
+            result = checked(
+                ['docker', 'exec', '-w', '/qa', name, 'python', '-m', module, 'reader'], 'CONNECTED_RO_READER'
+            )
+            require(b'ACTUAL_NATIVE_TO_RO_READER=PASS' in result, 'CONNECTED_RO_READER')
+            print('ACTUAL_NATIVE_TO_RO_READER=PASS', flush=True)
+        print('CONNECTED_NATIVE_CUSTODY_DELIVERY=PASS', flush=True)
+    finally:
+        if writer_process is not None and writer_process.poll() is None:
+            writer_process.terminate()
+            writer_process.wait(timeout=10)
+        if run(['docker', 'inspect', '--type', 'container', writer_name]).returncode == 0:
+            checked(['docker', 'rm', '-f', writer_name], 'FIXTURE_WRITER_CLEANUP')
+        for name in created:
+            checked(['docker', 'rm', '-f', name], 'FIXTURE_CONSUMER_CLEANUP')
+        checked(['docker', 'volume', 'rm', volume], 'FIXTURE_AUTHORITY_VOLUME_CLEANUP')
+        print('CONNECTED_FIXTURE_CLEANED', flush=True)
+
+
+def host(tool_image, worker_ref=None, config=None, revision=None):
+    checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
+    checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
+    tag = uuid4().hex[:16]
+    network = 'kaori-worker-custody-fixture-' + tag
+    provider = None
+    source = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix='kaori-worker-native-custody.') as directory:
+        root = Path(directory)
+        tls = root / 'tls'
+        tls.mkdir(mode=0o755)
+        public = root / 'public'
+        public.mkdir(mode=0o755)
+        identities = root / 'identities'
+        identities.mkdir(mode=0o700)
+        root.chmod(0o755)
+        stage = 'TLS_FIXTURE'
+        checked(
+            [
+                'openssl',
+                'req',
+                '-x509',
+                '-newkey',
+                'rsa:2048',
+                '-nodes',
+                '-keyout',
+                str(tls / 'server.key'),
+                '-out',
+                str(tls / 'server.crt'),
+                '-days',
+                '1',
+                '-subj',
+                '/CN=secret-store',
+                '-addext',
+                'subjectAltName=DNS:secret-store',
+                '-addext',
+                'basicConstraints=critical,CA:TRUE',
+            ],
+            stage,
+        )
+        # Only this ephemeral TLS pair is mounted in the disposable provider.
+        (tls / 'server.key').chmod(0o644)
+        (tls / 'server.crt').chmod(0o644)
+        os.chmod(tls, 0o755)
+        checked(['docker', 'network', 'create', '--internal', network], 'CREATE_ISOLATED_NETWORK')
+        try:
+            stage = 'DISPOSABLE_PROVIDER'
+            provider = (
+                checked(
+                    [
+                        'docker',
+                        'run',
+                        '-d',
+                        '--rm',
+                        '--pull',
+                        'never',
+                        '--network',
+                        network,
+                        '--network-alias',
+                        'secret-store',
+                        '--read-only',
+                        '--tmpfs',
+                        '/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777',
+                        '--cap-drop',
+                        'ALL',
+                        '--security-opt',
+                        'no-new-privileges:true',
+                        '--mount',
+                        f'type=bind,src={tls},dst=/fixture-tls,readonly',
+                        '--entrypoint',
+                        '/bin/sh',
+                        IMAGE,
+                        '-ec',
+                        'umask 077; printf "%s" "$1" > /tmp/native.hcl; exec bao server -config=/tmp/native.hcl',
+                        'fixture',
+                        CONFIG,
+                    ],
+                    stage,
+                )
+                .decode('ascii')
+                .strip()
+            )
+            require(re.fullmatch(r'[a-f0-9]{64}', provider) is not None, stage)
+
+            def bao(args, token='', payload=b''):
+                result = run(
+                    [
+                        'docker',
+                        'exec',
+                        '-i',
+                        provider,
+                        '/bin/sh',
+                        '-ec',
+                        'IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR=https://secret-store:8200 BAO_CACERT=/fixture-tls/server.crt; unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE; exec bao "$@"',
+                        'fixture',
+                        *args,
+                    ],
+                    token.encode('ascii') + b'\n' + payload,
+                )
+                return result
+
+            def command(args, token='', payload=b'', expect_json=False):
+                result = bao(args, token, payload)
+                require(result.returncode == 0, stage)
+                return json.loads(result.stdout) if expect_json else None
+
+            def write(path, data, token='', expect_json=False):
+                return command(
+                    ['write', '-format=json', path, '-'], token, json.dumps(data).encode('ascii'), expect_json
+                )
+
+            stage = 'SYNTHETIC_INIT'
+            deadline = time.monotonic() + 30
+            while True:
+                status = bao(['status', '-format=json'])
+                if status.returncode in (0, 2) and status.stdout:
+                    state = json.loads(status.stdout)
+                    if state.get('initialized') is False and state.get('sealed') is True:
+                        break
+                require(time.monotonic() < deadline, stage)
+                time.sleep(1)
+            require(state.get('version') == '2.7.3', stage)
+            init = command(['operator', 'init', '-key-shares=1', '-key-threshold=1', '-format=json'], expect_json=True)
+            root_token = init['root_token']
+            write('sys/unseal', {'key': init['unseal_keys_b64'][0]})
+            health = command(['status', '-format=json'], expect_json=True)
+            cluster = health['cluster_id']
+            require(health['sealed'] is False, stage)
+            metadata = {'project': 'kaori-dev-fresh-vscode-' + tag, 'cluster': cluster, 'pins': {}, 'workload_pins': {}}
+            for purpose in PURPOSES:
+                private = identities / (purpose + '.pem')
+                public_key = public / (purpose + '.pub')
+                checked(
+                    [
+                        'openssl',
+                        'genpkey',
+                        '-algorithm',
+                        'RSA',
+                        '-pkeyopt',
+                        'rsa_keygen_bits:3072',
+                        '-out',
+                        str(private),
+                    ],
+                    stage,
+                )
+                private.chmod(0o600)
+                checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-out', str(public_key)], stage)
+                public_key.chmod(0o644)
+                der = checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-outform', 'DER'], stage)
+                metadata['workload_pins'][purpose] = hashlib.sha256(der).hexdigest()
+
+            def write_metadata():
+                p = public / 'metadata.json'
+                p.write_text(json.dumps(metadata))
+                p.chmod(0o644)
+
+            write_metadata()
+            common = [
+                'docker',
+                'run',
+                '--rm',
+                '--pull',
+                'never',
+                '--read-only',
+                '--user',
+                '1000:1000',
+                '--tmpfs',
+                '/tmp:rw,nosuid,nodev,size=128m',
+                '-e',
+                'PYTHONDONTWRITEBYTECODE=1',
+                '--mount',
+                f'type=bind,src={source},dst=/qa,readonly',
+                '--mount',
+                f'type=bind,src={public},dst=/fixture,readonly',
+                '--workdir',
+                '/qa',
+                '--entrypoint',
+                'python',
+            ]
+            module = 'tests.integrations.worker_authority_custody_native_6460'
+            stage = 'NATIVE_JWT_ENROLLMENT'
+            enrollments = json.loads(checked(common + ['--network', 'none', tool_image, '-m', module, 'enroll'], stage))
+            transit = enrollments['review']['contract'][2]
+            require(enrollments['measurement']['contract'][2] == transit, stage)
+            command(['secrets', 'enable', '-path=' + transit, 'transit'], root_token)
+            for purpose in PURPOSES:
+                item = enrollments[purpose]
+                authority, policy, mount, key = item['contract']
+                require(mount == transit, stage)
+                write(
+                    f'{mount}/keys/{key}',
+                    {'type': 'ed25519', 'exportable': False, 'allow_plaintext_backup': False},
+                    root_token,
+                )
+                key_data = command(['read', '-format=json', f'{mount}/keys/{key}'], root_token, expect_json=True)[
+                    'data'
+                ]
+                raw = base64.b64decode(key_data['keys']['1']['public_key'], validate=True)
+                require(len(raw) == 32, stage)
+                metadata['pins'][purpose] = raw.hex()
+                command(['policy', 'write', policy, '-'], root_token, item['hcl'].encode('ascii'))
+                command(['auth', 'enable', '-path=' + item['mount'], 'jwt'], root_token)
+                write(f'auth/{item["mount"]}/config', item['config'], root_token)
+                write(f'auth/{item["mount"]}/role/{item["role"]}', item['role_config'], root_token)
+            require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
+            write_metadata()
+            print('ISOLATED_NATIVE_JWT_AND_DISTINCT_TRANSIT_KEYS=PASS', flush=True)
+            for purpose in PURPOSES:
+                stage = 'NATIVE_' + purpose.upper() + '_CONTROLLER_PORT'
+                private = identities / (purpose + '.pem')
+                result = checked(
+                    common
+                    + [
+                        '--network',
+                        network,
+                        '--mount',
+                        f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                        '--mount',
+                        f'type=bind,src={private},dst=/run/kaori/worker-authority-custody/{purpose}.pem,readonly',
+                        '-e',
+                        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                        '-e',
+                        'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                        tool_image,
+                        '-m',
+                        module,
+                        purpose,
+                    ],
+                    stage,
+                )
+                require(('NATIVE_' + purpose.upper() + '_CUSTODY=PASS').encode() in result, stage)
+                print(result.decode('ascii').strip(), flush=True)
+            print('DISPOSABLE_NATIVE_CUSTODY=PASS', flush=True)
+            if worker_ref is not None:
+                stage = 'CONNECTED_NATIVE_CUSTODY_DELIVERY'
+                connected_fixture(
+                    tool_image, worker_ref, config, revision, source, public, tls, identities, network, metadata
+                )
+        except Exception:
+            print('DISPOSABLE_NATIVE_CUSTODY=FAIL stage=' + stage, flush=True)
+            raise ValueError(stage) from None
+        finally:
+            if provider is not None:
+                checked(['docker', 'rm', '-f', provider], 'FIXTURE_PROVIDER_CLEANUP')
+            checked(['docker', 'network', 'rm', network], 'FIXTURE_NETWORK_CLEANUP')
+            print('FIXTURE_CLEANED', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        'mode',
+        choices=(
+            'host',
+            'enroll',
+            'review',
+            'measurement',
+            'writer',
+            'reader',
+            'custodian-review',
+            'custodian-measurement',
+        ),
+    )
+    parser.add_argument('--tool-image')
+    parser.add_argument('--worker-ref')
+    parser.add_argument('--config')
+    parser.add_argument('--revision')
+    args = parser.parse_args()
+    if args.mode == 'host':
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}', args.tool_image or ''):
+            parser.error('Exact locally cached fixture tool image required.')
+        if args.worker_ref is not None and not (
+            re.fullmatch(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}', args.worker_ref)
+            and re.fullmatch(r'sha256:[a-f0-9]{64}', args.config or '')
+            and re.fullmatch(r'[a-f0-9]{40}', args.revision or '')
+        ):
+            parser.error('Connected smoke requires exact verified worker identity.')
+        host(args.tool_image, args.worker_ref, args.config, args.revision)
+    elif args.mode == 'enroll':
+        enroll()
+    elif args.mode == 'writer':
+        isolated_writer()
+    elif args.mode == 'reader':
+        isolated_reader()
+    elif args.mode.startswith('custodian-'):
+        isolated_custodian(args.mode.removeprefix('custodian-'))
+    else:
+        sign(args.mode)
+
+
+if __name__ == '__main__':
+    main()
