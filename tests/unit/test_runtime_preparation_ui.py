@@ -64,6 +64,8 @@ def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, 
         fresh=fresh,
     )
     assert 'data-kaori-hero-header-accessory' in html
+    assert 'data-kaori-runtime-preparation-content' in html
+    assert 'data-kaori-runtime-review-panel' in html
     assert 'Runtime Review' in html and 'Execution Not Admitted' in html
     assert 'runtime-preparation-guide-tooltip' in html
     assert 'Independent Runtime Review' in html and 'Runtime Activation Request' in html
@@ -89,3 +91,19 @@ def test_runtime_preparation_breadcrumb():
         'Infrastructure Automation',
         'Runtime Preparation',
     ]
+
+
+def test_runtime_preparation_opens_standard_native_modal_from_plans():
+    root = Path(__file__).resolve().parents[2] / 'app/templates/infrastructure_automation'
+    plans = (root / '_pilot_access_progress.html').read_text()
+    dialog = (root / '_runtime_preparation_dialog.html').read_text()
+    assert 'data-kaori-dialog-open' in plans
+    assert 'data-dialog-target="automation-runtime-preparation-dialog"' in plans
+    assert 'hx-target="#automation-runtime-preparation-slot"' in plans
+    assert 'hx-select="[data-kaori-runtime-preparation-content]"' in plans
+    assert 'data-kaori-native-dialog' in dialog and 'data-kaori-dialog-close' in dialog
+    assert 'hx-boost="true"' in dialog and 'hx-push-url="false"' in dialog
+    assert 'No execution is authorized' in dialog
+    controller = (root.parents[1] / 'static/js/native_dialogs.js').read_text()
+    assert 'automation-runtime-preparation-slot' in controller
+    assert 'data-kaori-runtime-preparation-state' in controller
