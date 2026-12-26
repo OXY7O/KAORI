@@ -14,6 +14,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
 from app.bootstrap.result_failure_operator import ResultClosure
@@ -22,6 +23,12 @@ from app.bootstrap.result_transaction_operator import LaunchIdentity
 from scripts.devcontainer.portable_docker import PROJECT, VOLUME, private_subpath, source_path
 from scripts.devcontainer.worker_authority_observation import _inspect_selected_ee, selected_ee_release
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment
+from scripts.devcontainer.worker_result_identity import (
+    identity_volume_name,
+    prepare_identity_volume,
+    read_identity_volume,
+    remove_identity_volume,
+)
 from scripts.devcontainer.worker_result_network import ResultNetworkGate, _docker, _inspect
 from scripts.devcontainer.worker_result_process import ResultPipe
 
@@ -161,6 +168,12 @@ def launch_contract(
         volume('automation-worker-authority', '/run/kaori/automation-worker-authority'),
         volume('issuer-authority', '/run/kaori/issuer-authority'),
         volume('remote-review-source', '/run/kaori/remote-preflight-source'),
+        # Use an attempt-owned public identity volume, never an opaque Docker
+        # Desktop file-bind alias or an altered image/runtime UID.
+        *(
+            WorkerMount('volume', identity_volume_name(project, launch_nonce), '/etc/' + name, name)
+            for name in ('passwd', 'group')
+        ),
     )
     return WorkerLaunchContract(
         project,
@@ -379,18 +392,25 @@ class ResultWorkerLifecycle:
         instance = cls(p, gate, spec, current=current)
         if not current():
             raise _deny()
-        identifier = _docker(*create_args(spec))
-        if not _ID.fullmatch(identifier):
-            raise _deny()
-        instance.identity = LaunchIdentity(task_id, spec.launch_nonce, identifier)
+        prepare_identity_volume(spec.project, spec.launch_nonce, spec.image_id, Path('/workspace/kaori'))
         try:
+            if not current():
+                raise _deny()
+            identifier = _docker(*create_args(spec))
+            if not _ID.fullmatch(identifier):
+                raise _deny()
+            instance.identity = LaunchIdentity(task_id, spec.launch_nonce, identifier)
             instance.observe_created()
             return instance
         except Exception:
-            instance.remove('denied')
+            if instance.identity is None:
+                remove_identity_volume(spec.project, spec.launch_nonce)
+            else:
+                instance.remove('denied')
             raise
 
     def observe_created(self) -> LaunchIdentity:
+        read_identity_volume(self.spec.project, self.spec.launch_nonce)
         ident = self.identity
         if (
             ident is None
@@ -463,6 +483,7 @@ class ResultWorkerLifecycle:
                 return None
             if _docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + ident.container_id):
                 return None
+            remove_identity_volume(self.spec.project, self.spec.launch_nonce)
             gate_id = self.spec.namespace.removeprefix('container:')
             self.gate.close()
             if _docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + gate_id):

@@ -37,7 +37,20 @@ def test_fixed_worker_command_has_only_exact_read_only_mounts(spec):
     assert '--read-only' in args and '--interactive' in args
     assert args[args.index('--ipc') + 1] == 'private'
     assert args[args.index('--shm-size') + 1] == '64m'
-    assert all(m.target.startswith(('/workspace/kaori/', '/run/kaori/')) for m in spec.mounts)
+    assert all(
+        m.target.startswith(('/workspace/kaori/', '/run/kaori/')) or m.target in ('/etc/passwd', '/etc/group')
+        for m in spec.mounts
+    )
+    assert {m.target for m in spec.mounts if m.target.startswith('/etc/')} == {'/etc/passwd', '/etc/group'}
+    from scripts.devcontainer.worker_result_identity import identity_volume_name
+
+    assert all(
+        m.kind == 'volume'
+        and m.source == identity_volume_name(spec.project, spec.launch_nonce)
+        and m.subpath == m.target.split('/')[-1]
+        for m in spec.mounts
+        if m.target.startswith('/etc/')
+    )
     assert all('readonly' in m.cli() for m in spec.mounts)
     assert len([m for m in spec.mounts if m.target.endswith('identity.pem')]) == 1
     assert not any(
