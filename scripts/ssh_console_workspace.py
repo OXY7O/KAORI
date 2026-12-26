@@ -28,10 +28,16 @@ from app.models.automation import AutomationHostAccessBinding, AutomationInvento
 from app.models.user import User
 
 
+def console_checker_query(checker_id: int):
+    # User has eager joined relationships; PostgreSQL must lock only the
+    # canonical User row, as the existing permission checker already does.
+    return select(User).where(User.id == checker_id).with_for_update(of=User).execution_options(populate_existing=True)
+
+
 def prepare_targets(connection_id: int, checker_id: int) -> bytes:
     now = datetime.now(UTC)
     connection = get_enrollment_connection(connection_id)
-    checker = db.session.get(User, checker_id, populate_existing=True, with_for_update=True)
+    checker = db.session.execute(console_checker_query(checker_id)).scalar_one_or_none()
     if (
         not local_security_review_enabled() or connection is None
         or not is_source_only_inventory_preparation(connection)

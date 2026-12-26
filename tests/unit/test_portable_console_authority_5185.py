@@ -65,3 +65,12 @@ def test_public_checkpoint_preserves_attested_packets_without_rewriting(tmp_path
     path.chmod(0o644)
     with pytest.raises(RuntimeError):
         console.load_checkpoint(tmp_path, identifier, raw)
+
+
+def test_console_checker_postgresql_locks_only_user_row():
+    from sqlalchemy.dialects import postgresql
+
+    from scripts.ssh_console_workspace import console_checker_query
+
+    statement = str(console_checker_query(1).compile(dialect=postgresql.dialect()))
+    assert statement.rstrip().endswith('FOR UPDATE OF users')
