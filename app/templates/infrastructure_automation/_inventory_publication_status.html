@@ -1,0 +1,97 @@
+{% import "components/action_button.html" as action_button %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% macro status_row(icon, label, status, tone) %}
+    <div class="flex min-w-0 items-start gap-3 px-4 py-3"
+         data-kaori-publication-status-row>
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+              aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+        <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <p class="text-sm font-semibold text-content-primary">{{ label }}</p>
+                {{ integration_status(tone, status, display='text') }}
+            </div>
+            <p class="mt-1 text-xs leading-5 text-content-secondary">{{ caller() }}</p>
+        </div>
+    </div>
+{% endmacro %}
+{% set review_badge = {
+    'reviewed': ('Reviewed', 'success'),
+    'pending': ('Pending', 'info'),
+    'expired': ('Expired', 'warning'),
+    'changed': ('Changed', 'warning'),
+    'unavailable': ('Unavailable', 'unknown')
+}.get(review_status, ('No review', 'unknown')) %}
+{% set receipt_recorded = receipt_state in ('parser_unchecked', 'historical_aligned') and not reviewed_snapshot_needs_publish %}
+{% if publish_review_id %}
+    {% set publication_badge = 'Ready to publish', 'info' %}
+{% elif publisher_status == 'fresh_authentication_required' %}
+    {% set publication_badge = 'Identity confirmation required', 'warning' %}
+{% elif publisher_status == 'unavailable' %}
+    {% set publication_badge = 'Publisher unavailable', 'warning' %}
+{% elif reviewed_snapshot_needs_publish %}
+    {% set publication_badge = 'Publisher setup required', 'warning' %}
+{% elif receipt_recorded %}
+    {% set publication_badge = 'Recorded', 'success' %}
+{% elif receipt_state == 'not_recorded' %}
+    {% set publication_badge = 'Not recorded', 'unknown' %}
+{% else %}
+    {% set publication_badge = 'Needs review', 'warning' %}
+{% endif %}
+{% set verification_badge = ('Waiting for publication', 'unknown') if not receipt_recorded else (('Verified', 'success') if parser_verified else ('Pending', 'info')) %}
+<div class="divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface-card">
+    {% call status_row('clipboard-check', 'Inventory review', review_badge[0], review_badge[1]) %}
+        {% if review_status == 'reviewed' %}
+            Approval covers the current inventory snapshot, not the OpenBao write.
+        {% elif review_status == 'pending' %}
+            The assigned Super Admin can review this snapshot in Work Inbox.
+        {% else %}
+            Use Check Inventory Configuration to review the current host and network configuration.
+        {% endif %}
+    {% endcall %}
+    {% call status_row('database', 'Inventory publication', publication_badge[0], publication_badge[1]) %}
+        {% if publish_review_id %}
+            The approved snapshot is ready to publish to OpenBao.
+        {% elif publisher_status == 'fresh_authentication_required' %}
+            Your current sign-in is too old for publication. Renew your KAORI sign-in before publishing.
+        {% elif publisher_status == 'unavailable' %}
+            KAORI could not confirm current publication authority. Check the publisher before retrying.
+        {% elif reviewed_snapshot_needs_publish %}
+            Ask a deployment administrator to configure the authorized OpenBao publisher for this connection.
+        {% elif receipt_recorded %}
+            The inventory was stored and read back from OpenBao.
+        {% elif receipt_state == 'not_recorded' %}
+            No OpenBao receipt is recorded for this connection.
+        {% else %}
+            KAORI cannot confirm a matching OpenBao receipt for the current inventory.
+        {% endif %}
+    {% endcall %}
+    {% if publish_review_id %}
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_plan.publish_inventory_configuration', connection_id=connection_id) }}"
+              class="flex items-center justify-between gap-3 bg-surface-subtle px-4 py-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="review_event" value="{{ publish_review_id }}">
+            <p class="text-xs text-content-secondary">Publish this reviewed snapshot to OpenBao. This does not start Kubespray.</p>
+            <button type="submit" class="{{ action_button.classes('primary') }} shrink-0">Publish Inventory</button>
+        </form>
+    {% endif %}
+    {% call status_row('file-check-2', 'Ansible verification', verification_badge[0], verification_badge[1]) %}
+        {% if not receipt_recorded %}
+            A matching OpenBao receipt is required before checking the inventory with Ansible.
+        {% elif parser_verified %}
+            Ansible validated this stored inventory. This does not authorize execution.
+        {% else %}
+            Ansible has not yet verified the stored inventory.
+        {% endif %}
+    {% endcall %}
+    {% if receipt_recorded and not parser_verified and parser_fingerprint %}
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_parser_review', connection_id=connection_id) }}"
+              class="flex items-center justify-between gap-3 bg-surface-subtle px-4 py-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="fingerprint" value="{{ parser_fingerprint }}">
+            <p class="text-xs text-content-secondary">Validate the stored inventory offline without contacting hosts.</p>
+            <button type="submit" class="{{ action_button.classes('primary') }} shrink-0">Verify Ansible Inventory</button>
+        </form>
+    {% endif %}
+</div>

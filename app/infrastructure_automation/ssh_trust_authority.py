@@ -122,7 +122,18 @@ def resolve_console_evidence(target: ConsoleTarget, *, now: datetime) -> Console
     if not isinstance(target, ConsoleTarget) or not isinstance(now, datetime) or now.utcoffset() is None:
         return None
     pin, raw = _read_console_file('root.pub'), _read_console_file(console_evidence_name(target))
-    if pin is None or raw is None:
+    return qualify_console_artifact(target, pin, raw, now=now)
+
+
+def qualify_console_artifact(
+    target: ConsoleTarget, pin: bytes | None, raw: bytes | None, *, now: datetime
+) -> ConsoleEvidence | None:
+    """Shared exact detached public-envelope verifier; no storage or signing authority."""
+    if (
+        not isinstance(target, ConsoleTarget) or not isinstance(now, datetime) or now.utcoffset() is None
+        or not isinstance(pin, bytes) or not isinstance(raw, bytes)
+        or not 0 < len(pin) <= 65 or not 0 < len(raw) <= 16384
+    ):
         return None
     try:
         pin_text = pin.decode('ascii').strip()

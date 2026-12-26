@@ -9,12 +9,14 @@
 {% import "components/connection_validation_header.html" as connection_validation_header %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/action_button.html" as action_button %}
+{% import "components/view_more_content.html" as view_more %}
 {% block title %}{{ 'Edit Ansible Connection' if configure_mode|default(false) else 'Add Ansible Kubernetes Connection' }} · KAORI{% endblock title %}
 {% block dashboard_content %}
     {% set configure_mode = configure_mode|default(false) %}
     {% set read_only = configure_mode and not edit_allowed|default(false) %}
     {% set ee_reference_only = ee_reference_only|default(false) %}
     {% set identity_locked = read_only or ee_reference_only %}
+    {% set source_locked = identity_locked or not configure_mode %}
     <div class="kaori-integration-semantic space-y-6"
          data-kaori-ansible-connection-form>
         {% if configure_mode %}
@@ -150,7 +152,7 @@
                                     {% for field in [form.profile_key, form.repository] %}
                                         <div class="min-w-0">
                                             <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                            {{ field(class=form_field.select_classes() if field.name == 'profile_key' else form_field.input_classes(), disabled=identity_locked if field.name == 'profile_key' else false, readonly=identity_locked if field.name == 'repository' else false, aria_invalid="true" if field.errors else "false") }}
+                                            {{ field(class=form_field.select_classes() if field.name == 'profile_key' else form_field.input_classes(), disabled=identity_locked if field.name == 'profile_key' else false, readonly=source_locked if field.name == 'repository' else false, aria_invalid="true" if field.errors else "false") }}
                                             {% for error in field.errors %}
                                                 <p class="mt-1.5 text-xs text-status-critical-text">{{ error }}</p>
                                             {% endfor %}
@@ -158,7 +160,7 @@
                                     {% endfor %}
                                     <div class="min-w-0 md:col-span-2">
                                         <label for="{{ form.revision.id }}" class="block">{{ form_field.label_row(form.revision.label.text) }}</label>
-                                        {{ form.revision(class=form_field.input_classes() ~ ' font-mono', readonly=identity_locked, aria_invalid="true" if form.revision.errors else "false") }}
+                                        {{ form.revision(class=form_field.input_classes() ~ ' font-mono', readonly=source_locked, aria_invalid="true" if form.revision.errors else "false") }}
                                         {% for error in form.revision.errors %}
                                             <p class="mt-1.5 text-xs text-status-critical-text">{{ error }}</p>
                                         {% endfor %}
@@ -199,16 +201,24 @@
                                     </div>
                                 {% endfor %}
                             </div>
-                            <div class="mt-4 min-w-0">
+                            {% call view_more.render(
+                                "Ansible execution image",
+                                "Image reference recorded. Execution approval is separate." if form.execution_environment_digest.data else "No image reference recorded. A qualified image is needed for execution, not to register the Git source.",
+                                icon="package",
+                                open_by_default=form.execution_environment_digest.errors or (form.is_submitted() and form.execution_environment_digest.data),
+                                extra_classes="mt-4",
+                                dense=true) %}
                                 {% if ee_reference_only %}
                                     <p class="mb-2 text-xs leading-5 text-content-muted">Initial reference only. Use the independently verified registry manifest digest; saving does not admit the worker or authorize execution.</p>
+                                {% else %}
+                                    <p class="mb-2 text-xs leading-5 text-content-muted">The registry manifest digest identifies the image that runs Ansible. It is separate from the Git commit and is not execution approval.</p>
                                 {% endif %}
                                 <label for="{{ form.execution_environment_digest.id }}" class="block">{{ form_field.label_row(form.execution_environment_digest.label.text) }}</label>
-                                {{ form.execution_environment_digest(class=form_field.input_classes() ~ ' font-mono', placeholder="Not Provided" if configure_mode else "sha256:... (optional; not proof of image admission)", readonly=read_only, aria_invalid="true" if form.execution_environment_digest.errors else "false") }}
+                                {{ form.execution_environment_digest(class=form_field.input_classes() ~ ' font-mono', placeholder="Not recorded" if configure_mode else "sha256:... (optional)", readonly=read_only, aria_invalid="true" if form.execution_environment_digest.errors else "false") }}
                                 {% for error in form.execution_environment_digest.errors %}
                                     <p class="mt-1.5 text-xs text-status-critical-text">{{ error }}</p>
                                 {% endfor %}
-                            </div>
+                            {% endcall %}
                         </section>
                     </div>
                     {% if read_only %}
@@ -244,11 +254,11 @@
                 </section>
                 <aside class="{{ form_context.rail_classes() }}"
                        aria-label="{{ 'Ansible configuration guidance' if configure_mode else 'Ansible registration guidance' }}">
-                    {% set registration_steps = [('Define Connection Identity', 'Name this source and choose a non-production environment.'), ('Configure Pinned Git Source', 'Select the profile, repository and pinned commit.'), ('Validate Source', 'Verify Git revision and version policy before Save.'), ('Save Connection', 'Register the source; runtime and inventory admission remain separate.')] %}
+                    {% set registration_steps = [('Define Connection Identity', 'Name this source and choose a non-production environment.'), ('Review Pinned Git Source', 'KAORI fills in the reviewed repository and commit.'), ('Validate Source', 'Verify Git revision and version policy before Save.'), ('Save Connection', 'Register the source; runtime and inventory admission remain separate.')] %}
                     {% if read_only %}
                         {% set registration_steps = [('Review Current Configuration', 'Inspect the registered identity and immutable source.'), ('Register Replacement', 'Use the currently approved source and candidate version policy.'), ('Validate Source', 'Obtain fresh signed proof for the new connection.'), ('Qualify Runtime Separately', 'Re-enroll inventory and access references; old evidence is not transferred.')] %}
                     {% elif ee_reference_only %}
-                        {% set registration_steps = [('Review Current Configuration', 'Registered host identities and Git source are locked.'), ('Record EE Reference', 'Use the independently verified registry manifest digest.'), ('Validate Source', 'Verify the exact proposed reference and unchanged source.'), ('Save Changes', 'Archive the prior configuration; execution remains disabled.')] %}
+                        {% set registration_steps = [('Review Current Configuration', 'Registered host identities and Git source are locked.'), ('Record EE Reference', 'Open Ansible execution image and use an independently verified registry manifest digest.'), ('Validate Source', 'Verify the exact proposed reference and unchanged source.'), ('Save Changes', 'Archive the prior configuration; execution remains disabled.')] %}
                     {% elif configure_mode %}
                         {% set registration_steps = [('Review Current Configuration', 'Review the existing source and approved candidate.'), ('Update Connection', 'Change identity, source revision or compatibility references.'), ('Validate Source', 'Verify exact proposed inputs and obtain a fresh signed proof.'), ('Save Changes', 'Archive changes; admit runtime separately.')] %}
                     {% endif %}

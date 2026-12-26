@@ -66,6 +66,15 @@ project="$KAORI_COMPOSE_PROJECT"
 [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}" &&
    "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
   fail 'deployment configuration redirected Docker authority'
+# The installer manifest, not deploy.env or a local tag, selects the optional worker.
+# Qualification checks only the cached artifact; starting a worker is separately admitted.
+if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
+  bundled_worker_image="$(python3 -I "$ROOT_DIR/scripts/setup/deployment_bundle.py" verify-worker-image)" ||
+    fail 'Bundle-pinned automation worker image is missing or unqualified in local Docker'
+  if [[ "$bundled_worker_image" != disabled ]]; then
+    cli_evidence 'Bundled automation worker image verified' 'BUNDLED_AUTOMATION_WORKER_IMAGE=PASS; artifact only, not started or admitted'
+  fi
+fi
 security_options="$(docker info --format '{{json .SecurityOptions}}')" || fail 'Docker security options unavailable'
 [[ "$security_options" != *rootless* && "$security_options" != *userns* ]] || fail 'unqualified UID mapping'
 [[ "${KAORI_NATIVE_PROVIDER_USER:-}" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || fail 'measured provider UID/GID required'

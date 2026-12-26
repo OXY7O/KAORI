@@ -1,0 +1,11 @@
+{% extends "layouts/app.html" %}
+{% import "components/action_button.html" as action_button %}
+{% block title %}Choose Host Access Reference · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <section class="mx-auto max-w-3xl space-y-4 rounded-xl border border-outline-default bg-surface-card p-5">
+        <h1 class="text-xl font-semibold text-content-primary">Choose Host Access Reference</h1>
+        {% include "infrastructure_automation/_access_reference_content.html" %}
+        <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
+           class="{{ action_button.classes('secondary') }}">Back to Plans</a>
+    </section>
+{% endblock dashboard_content %}

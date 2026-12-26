@@ -183,3 +183,92 @@ def test_capsule_proof_tables_have_write_once_effective_acl() -> None:
         for operation in ('UPDATE', 'DELETE', 'TRUNCATE'):
             assert f"has_table_privilege(current_user, 'public.{table}', '{operation}')" in guard
             assert f"has_table_privilege('kaori_runtime', 'public.{table}', '{operation}')" in guard
+
+
+def test_pending_authentication_checker_views_reject_unqualified_context():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=True)
+    with pytest.raises(RuntimeError, match='owner transaction'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=11)
+    cursor.execute.assert_not_called()
+    cursor.connection.autocommit = False
+    with pytest.raises(RuntimeError, match='owner transaction'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=True)
+    cursor.execute.assert_not_called()
+    cursor.fetchone.return_value = (False,)
+    with pytest.raises(RuntimeError, match='not qualified'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=11)
+    assert cursor.execute.call_count == 1
+
+
+def test_pending_authentication_provisioner_refuses_wrong_owner_or_existing_role(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=False)
+    secret = Mock(side_effect=AssertionError('must not generate material'))
+    monkeypatch.setattr(boundary.secrets, 'token_urlsafe', secret)
+    with pytest.raises(RuntimeError, match='protected installer'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=True)
+    cursor.execute.assert_not_called()
+    cursor.fetchone.return_value = (False,)
+    with pytest.raises(RuntimeError, match='bundled database owner'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=4)
+    assert cursor.execute.call_count == 1
+    cursor.reset_mock()
+    cursor.fetchone.side_effect = [(True,), (1,)]
+    with pytest.raises(RuntimeError, match='Preserve the existing'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=4)
+    assert cursor.execute.call_count == 3
+    secret.assert_not_called()
+
+
+def test_pending_authentication_policy_lock_uses_only_dedicated_boundary(monkeypatch):
+    import pytest
+
+    from app.access.authentication import login_protection as policy
+
+    monkeypatch.setattr(policy, 'uses_authentication_lock_boundary', lambda: True)
+
+    def refuse_reviewer():
+        pytest.fail('Dedicated Authentication role must not use Reviewer authority.')
+
+    monkeypatch.setattr(policy, 'uses_reviewer_lock_boundary', refuse_reviewer)
+    monkeypatch.setattr(policy, 'authentication_locked_login_policy', lambda: ('enforced', 33))
+    assert policy.read_login_policy(lock=True) == (policy.LockoutMode.ENFORCED, 33)
+
+    monkeypatch.setattr(policy, 'authentication_locked_login_policy', lambda: None)
+    with pytest.raises(policy.LoginProtectionUnavailable, match='Protected Authentication'):
+        policy.read_login_policy(lock=True)
+
+
+def test_native_pending_role_installer_denies_unqualified_bootstrap_before_provisioning(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=False)
+    cursor.fetchone.return_value = (False,)
+    denied = Mock(side_effect=AssertionError('unqualified installer must not provision'))
+    monkeypatch.setattr(boundary, 'provision_editor_inventory_receiver', denied)
+    with pytest.raises(RuntimeError, match='bundled native bootstrap'):
+        boundary.provision_native_pending_inventory_roles(cursor, database_version=4,
+                                                           connection_id=2, maker_id=10, checker_id=11)
+    denied.assert_not_called()
+    assert cursor.execute.call_count == 1

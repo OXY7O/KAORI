@@ -30,6 +30,7 @@ def store(monkeypatch):
     monkeypatch.setattr(service, 'review_enabled', lambda: True)
     monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: state.events.append('begin'))
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: state.permitted)
+    monkeypatch.setattr(service, '_runtime_super_checker', lambda user_id: user_id == 9)
     monkeypatch.setattr(service, 'review_source_only_activation_intent', lambda **kwargs: state.intent)
     monkeypatch.setattr(service, '_latest_request', lambda *args: state.row)
     monkeypatch.setattr(service, 'AuditEvent', SimpleNamespace)
@@ -366,11 +367,13 @@ def test_handoff_only_exports_current_ack_to_participants(store, ack_store):
     now = datetime.now(UTC)
     posture = service.review_activation_handoff(connection_id=31, actor_id=9, now=now)
     assert posture['may_ack'] is True
+    assert posture['status'] == 'super_review_required'
     assert posture['handoff'] is None
     assert posture['request'] == ack_store.request
     record = _ack(ack_store)
     posture = service.review_activation_handoff(connection_id=31, actor_id=9, now=datetime.now(UTC))
     assert posture['handoff'] == {'request': ack_store.request, 'acknowledgement': record}
+    assert posture['status'] == 'authority_handoff_ready'
     assert posture['execution_authorized'] is False
     assert posture['mutation_authorized'] is False
     assert not posture['may_ack']
@@ -380,3 +383,31 @@ def test_handoff_only_exports_current_ack_to_participants(store, ack_store):
     stale = service.review_activation_handoff(connection_id=31, actor_id=9, now=datetime.now(UTC))
     assert stale['handoff'] is None and stale['request'] is None
     assert stale['withdrawal'] == record['acknowledgement_fingerprint']
+
+
+def test_runtime_request_non_super_cannot_acknowledge_or_view_other_maker(store, ack_store):
+    posture = service.review_activation_handoff(connection_id=31, actor_id=12, now=datetime.now(UTC))
+    assert posture['may_ack'] is False
+    assert posture['request'] is None
+    assert posture['status'] == 'request_unavailable'
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        _ack(ack_store, checker=12)
+
+
+def test_runtime_acknowledgement_loses_currentness_when_super_role_lost(store, ack_store, monkeypatch):
+    _ack(ack_store)
+    monkeypatch.setattr(service, '_runtime_super_checker', lambda _: False)
+    assert _ack_review(ack_store) is None
+    posture = service.review_activation_handoff(connection_id=31, actor_id=7, now=datetime.now(UTC))
+    assert posture['status'] == 'acknowledgement_not_current'
+    assert posture['handoff'] is None
+    assert posture['retry_after'] == ack_store.request['expires_at']
+
+
+def test_runtime_stale_maker_request_reports_bounded_retry_window(store, ack_store):
+    store.intent = replace(store.intent, access_fingerprint='9' * 64)
+    posture = service.review_activation_handoff(connection_id=31, actor_id=7, now=datetime.now(UTC))
+    assert posture['status'] == 'stale_request_window'
+    assert posture['retry_after'] == ack_store.request['expires_at']
+    assert posture['selection'] is None
+    assert posture['execution_authorized'] is False

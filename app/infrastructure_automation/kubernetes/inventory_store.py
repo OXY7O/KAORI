@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, load_only
 
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.common.local_provider_policy import require_local_inventory_provider_scope
@@ -22,9 +22,10 @@ from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStore
 from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
 from app.infrastructure_automation.provider_operations import require_automation_provider_operations
-from app.models.automation import AutomationInventoryAssignment
+from app.models.automation import AutomationHostAsset, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.platform_operations.notifications.service import stage_operational_activity
+from app.security.inventory_reviewer_locks import reviewer_lock_source, uses_reviewer_lock_boundary
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,10 @@ def _require_scope(intent: LocalInventoryStoreIntent) -> None:
 
 
 def _source(intent: LocalInventoryStoreIntent, *, lock: bool = False) -> tuple[IntegrationInstance, dict[str, Any]]:
+    if lock and uses_reviewer_lock_boundary():
+        if not reviewer_lock_source(intent.connection_id):
+            raise SecretProviderError('Ansible connection is unavailable.')
+        lock = False  # The fixed SQL boundary already holds the same canonical row lock.
     connection = db.session.get(IntegrationInstance, intent.connection_id, populate_existing=True, with_for_update=lock)
     if connection is None:
         raise SecretProviderError('Ansible connection is unavailable.')
@@ -99,6 +104,21 @@ def _commit_receipt(
     provider = _provider(intent)
     if _reference(intent, provider.provider_key, current) != reference or provider.endpoint != endpoint:
         raise SecretProviderError('Source or provider changed during readback; no receipt was committed.')
+    return _persist_locked_receipt(
+        connection, current, reference, endpoint, publish=publish, parser_verified=parser_verified
+    )
+
+
+def _persist_locked_receipt(
+    connection: IntegrationInstance,
+    current: dict[str, Any],
+    reference: InventoryStoreReference,
+    endpoint: str,
+    *,
+    publish: bool,
+    parser_verified: bool = False,
+) -> dict[str, Any]:
+    """Store verified readback while the caller owns the canonical connection lock."""
     receipt = {
         'schema_version': 1,
         'provider_origin_sha256': hashlib.sha256(endpoint.encode('utf-8')).hexdigest(),
@@ -164,12 +184,59 @@ def preview_inventory_configuration(
     }
 
 
-def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
-    """Re-derive exact source-only inventory under the caller's review transaction."""
+def _review_reference_and_document(intent: LocalInventoryStoreIntent) -> tuple[InventoryStoreReference, dict[str, Any]]:
+    """Re-derive the source-only inventory once under the caller's review transaction."""
     _require_scope(intent)
     connection, inventory = _source(intent, lock=True)
     if not is_source_only_inventory_preparation(connection):
         raise ValueError('An active source-only lab connection is required.')
+    provider = _provider(intent)
+    return _reference(intent, provider.provider_key, inventory), inventory
+
+
+def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Re-derive exact source-only inventory under the caller's review transaction."""
+    return _review_reference_and_document(intent)[0]
+
+
+def reference_and_topology_for_inventory_review(
+    intent: LocalInventoryStoreIntent,
+) -> tuple[InventoryStoreReference, int, int]:
+    """Return only the topology counts from the exact fingerprinted review document."""
+    reference, inventory = _review_reference_and_document(intent)
+    hosts = inventory['hosts']
+    return reference, sum(host['role'] == 'control_plane' for host in hosts), sum(host['role'] == 'worker' for host in hosts)
+
+
+def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Recompute the exact reference inside a receiver-owned read-only snapshot.
+
+    The provider resolver qualifies metadata only. Do not observe the provider,
+    reserve publication, or use this result instead of the writer's locks.
+    """
+    _require_scope(intent)
+    instance = IntegrationInstance
+    connection = db.session.get(instance, intent.connection_id, populate_existing=True, options=(load_only(
+        instance.id, instance.enabled, instance.integration_type, instance.provider_key, instance.environment,
+        instance.lifecycle_status, instance.readiness_status, instance.metadata_json, raiseload=True,
+    ),))
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        raise ValueError('An active source-only lab connection is required.')
+    assignment = AutomationInventoryAssignment
+    host = AutomationHostAsset
+    assignments = (
+        assignment.query.options(
+            load_only(assignment.id, assignment.integration_instance_id, assignment.enabled, assignment.host_id,
+                      assignment.role, raiseload=True),
+            joinedload(assignment.host).load_only(host.id, host.name, host.environment, host.address, host.ssh_port,
+                                                  host.lifecycle_status, raiseload=True),
+        )
+        .filter_by(integration_instance_id=connection.id, enabled=True).populate_existing().limit(257).all()
+    )
+    inventory = build_inventory_document(
+        connection, assignments, pod_cidr=intent.pod_cidr, service_cidr=intent.service_cidr,
+        allow_source_only_preparation=True,
+    )
     provider = _provider(intent)
     return _reference(intent, provider.provider_key, inventory)
 

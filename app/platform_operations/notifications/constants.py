@@ -22,6 +22,13 @@ ACTIVITY_CENTER_ATTENTION_STATUSES = ('warning', 'error')
 
 WORK_INBOX_EVENT_TYPES = frozenset(
     {
+        'automation_issuer_setup_pending',
+        'automation_inventory_review_pending',
+        'automation_ssh_import_review_pending',
+        'automation_ssh_import_review_approved',
+        'automation_inventory_review_completed',
+        'automation_issuer_setup_approved',
+        'automation_issuer_setup_verified',
         'alert_case_assigned',
         'alert_case_acknowledgement_overdue',
         'alert_case_silence_expired',

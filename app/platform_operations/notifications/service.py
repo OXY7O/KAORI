@@ -257,8 +257,9 @@ def create_transient_feedback(
     action_icon: str = 'arrow-up-right',
     queue_feedback: bool = False,
     completed_label: str = OperationalFeedbackSpec.completed_label,
+    committed_audit: bool = False,
 ) -> dict[str, Any]:
-    """Build immediate feedback without Activity Audit or Notification Deck persistence."""
+    """Build immediate feedback without creating a second audit or Notification Deck record."""
     normalized_status, normalized_title, normalized_message, normalized_detail = _normalize_notification_content(
         event_type='operational_feedback',
         status=status,
@@ -276,8 +277,8 @@ def create_transient_feedback(
             action_label=action_label,
             action_icon=action_icon,
             completed_label=completed_label,
-            activity_audit_saved=False,
-            activity_audit_expected=False,
+            activity_audit_saved=committed_audit,
+            activity_audit_expected=committed_audit,
             notification_deck_visible=False,
             delivery='toast',
             delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
@@ -297,8 +298,9 @@ def queue_transient_feedback(
     action_url: str | None = None,
     action_label: str = 'View details',
     action_icon: str = 'arrow-up-right',
+    committed_audit: bool = False,
 ) -> dict[str, Any]:
-    """Queue one non-persistent operational toast for the next rendered response."""
+    """Queue feedback; committed_audit is only for a writer that has already committed its mandatory audit."""
     return create_transient_feedback(
         status=status,
         title=title,
@@ -308,6 +310,7 @@ def queue_transient_feedback(
         action_label=action_label,
         action_icon=action_icon,
         queue_feedback=True,
+        committed_audit=committed_audit,
     )
 
 

@@ -24,6 +24,10 @@ from uuid import UUID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
+    TransitIssuerBinding,
+    qualify_transit_public_key,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
     KV2HTTPTransport,
     KV2TransportPolicy,
@@ -65,6 +69,9 @@ EXTERNAL_RECOVERY_AUTHORITY_SCHEMA = 'kaori.postgresql.external-recovery-authori
 CHECKPOINT_SCOPE = 'checkpoint-identity'
 CHECKPOINT_DATA_PATH = 'kaori-config/data/deployment/checkpoint-identity'
 CHECKPOINT_SCHEMA = 'kaori.secrets.kv2.checkpoint_identity.v1'
+LOCAL_ISSUER_MOUNT = 'kaori-x300-issuer'
+LOCAL_ISSUER_KEY = 'kubespray-issuer'
+LOCAL_ISSUER_READ_PATH = f'{LOCAL_ISSUER_MOUNT}/keys/{LOCAL_ISSUER_KEY}'
 SERVER_REDIS_INDICES = {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1, 'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}
 
 
@@ -314,19 +321,97 @@ def _enroll_checkpoint(
     _require(code == 403)
 
 
+def _checkpoint_proxy_policy(*, server: bool, include_issuer: bool = True) -> str:
+    rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
+    for path, _ in _startup_read_scopes(server=server).values():
+        rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
+    if not server and include_issuer:
+        rules.append((LOCAL_ISSUER_READ_PATH, ('read',)))
+    return bootstrap._policy(*rules)
+
+
+def _provision_local_issuer(transport: KV2HTTPTransport, root: str, cluster_id: str) -> None:
+    # Fresh local install already holds transient bootstrap authority. Never
+    # enable signing permissions on the checkpoint/operator identity.
+    _require(os.getenv('APP_ENV') == 'development')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    mounts = bootstrap._read_metadata(transport, root, '/v1/sys/mounts')
+    _require(LOCAL_ISSUER_MOUNT + '/' not in mounts)
+    bootstrap._write(transport, root, '/v1/sys/mounts/' + LOCAL_ISSUER_MOUNT, {'type': 'transit'})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    path = '/v1/' + LOCAL_ISSUER_READ_PATH
+    _require(bootstrap._data(transport, root, path) is None)
+    bootstrap._write(
+        transport,
+        root,
+        path,
+        {'type': 'ed25519', 'derived': False, 'exportable': False, 'allow_plaintext_backup': False},
+    )
+    _verify_local_issuer_key(transport, root, cluster_id)
+
+
+def _verify_local_issuer_key(transport: KV2HTTPTransport, root: str, cluster_id: str) -> None:
+    metadata = bootstrap._data(transport, root, '/v1/' + LOCAL_ISSUER_READ_PATH)
+    _require(isinstance(metadata, dict))
+    public_key = base64.b64decode(metadata['keys']['1']['public_key'], validate=True)
+    binding = TransitIssuerBinding(
+        'openbao',
+        bootstrap.ENDPOINT,
+        cluster_id,
+        '',
+        LOCAL_ISSUER_MOUNT,
+        LOCAL_ISSUER_KEY,
+        1,
+        hashlib.sha256(public_key).hexdigest(),
+    )
+    _require(qualify_transit_public_key(metadata, binding) is not None)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
+def reconcile_local_issuer_read(transport: KV2HTTPTransport, root: str, cluster_id: str) -> None:
+    """Update an existing exact local operator policy under native admin custody."""
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint as checkpoint
+
+    _require(os.getenv('APP_ENV') == 'development' and str(UUID(cluster_id)) == cluster_id)
+    _require(transport.endpoint == bootstrap.ENDPOINT)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    role = bootstrap._data(transport, root, f'/v1/auth/{checkpoint.MOUNT}/certs/{checkpoint.ROLE}')
+    _require(role is not None and role.get('token_policies') == [checkpoint.POLICY])
+    path = '/v1/sys/policies/acl/' + checkpoint.POLICY
+    current = bootstrap._data(transport, root, path)
+    previous = _checkpoint_proxy_policy(server=False, include_issuer=False)
+    expected = _checkpoint_proxy_policy(server=False)
+    _require(current is not None and any(bootstrap._policy_matches(current, p) for p in (previous, expected)))
+    mounts = bootstrap._read_metadata(transport, root, '/v1/sys/mounts')
+    mount = mounts.get(LOCAL_ISSUER_MOUNT + '/')
+    if mount is None:
+        _provision_local_issuer(transport, root, cluster_id)
+    else:
+        _require(isinstance(mount, dict) and mount.get('type') == 'transit')
+        _verify_local_issuer_key(transport, root, cluster_id)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    _require(bootstrap._data(transport, root, path) == current)
+    if not bootstrap._policy_matches(current, expected):
+        bootstrap._write(transport, root, path, {'policy': expected})
+    observed = bootstrap._data(transport, root, path)
+    _require(observed is not None and bootstrap._policy_matches(observed, expected))
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
 def _enroll_checkpoint_proxy(transport: KV2HTTPTransport, root: str, cluster_id: str, *, server: bool) -> None:
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint as checkpoint
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration as native
 
     certificate = native.read_public_leaf(checkpoint.PUBLIC_LEAF)
-    rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
-    for path, _ in _startup_read_scopes(server=server).values():
-        rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
-    policy = bootstrap._policy(*rules)
+    policy = _checkpoint_proxy_policy(server=server)
     mounts = bootstrap._data(transport, root, '/v1/sys/auth')
     _require(mounts is not None and checkpoint.MOUNT + '/' not in mounts and CHECKPOINT_MOUNT + '/' not in mounts)
     _require(bootstrap._data(transport, root, '/v1/sys/policies/acl/' + checkpoint.POLICY) is None)
     _require_current_cluster(transport, cluster_id=cluster_id)
+    if not server:
+        _provision_local_issuer(transport, root, cluster_id)
     _create_exact_policy(transport, root, checkpoint.POLICY, policy)
     bootstrap._write(transport, root, '/v1/sys/auth/' + checkpoint.MOUNT, {'type': 'cert'})
     role_path = f'/v1/auth/{checkpoint.MOUNT}/certs/{checkpoint.ROLE}'
@@ -1083,6 +1168,15 @@ def main() -> None:
             root = sys.stdin.readline(4098).removesuffix('\n')
             _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
             provision(cluster_id, root, server=True, native_proxy=True, external_authority=authority)
+            return
+        if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-local-issuer-read':
+            cluster_id = sys.argv[2]
+            _require(os.getenv('APP_ENV') == 'development' and str(UUID(cluster_id)) == cluster_id)
+            _require(sys.stdin.isatty() and sys.stderr.isatty())
+            transport = bootstrap._transport(cluster_id)
+            _require(input(f'Confirm local issuer reconciliation for {cluster_id}: ') == cluster_id)
+            reconcile_local_issuer_read(transport, getpass('Transient OpenBao administrator token: '), cluster_id)
+            print('LOCAL_ISSUER_OPERATOR_READ=PASS; no signing permission granted')
             return
         if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
             reconcile_runtime(parse_version(sys.argv[2]))

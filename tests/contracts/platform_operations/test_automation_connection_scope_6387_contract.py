@@ -214,7 +214,19 @@ def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_t
     assert 'data-kaori-table-header-actions' in rendered
     assert 'data-kaori-automation-current-selection' in rendered
     assert 'Separate worker admission' in rendered
-    assert 'Cancel' in rendered
+    hero_back = rendered.split('data-kaori-automation-scope-back', 1)
+    assert len(hero_back) == 2
+    assert hero_back[0].rfind('<aside') > hero_back[0].rfind('<h1')
+    assert 'aria-label="Infrastructure automation context"' in hero_back[0].rsplit('<aside', 1)[1]
+    assert 'Open Ansible Integrations' not in hero_back[1].split('</aside>', 1)[0]
+    assert hero_back[1].index('</a>') < hero_back[1].index('data-kaori-automation-selector-summary')
+    label = {'inventory': 'Hosts &amp; Inventories', 'plans': 'Plans', 'runs-evidence': 'Runs &amp; Evidence'}[
+        public_tab
+    ]
+    assert f'Back to {label}' in hero_back[1].split('</a>', 1)[0]
+    assert 'Cancel' not in rendered
+    back_link = hero_back[0].rsplit('href="', 1)[1].split('"', 1)[0]
+    assert parse_qs(urlsplit(unescape(back_link)).query) == {'tab': [public_tab], 'connection_id': ['11']}
     assert 'Add Connection' in rendered
     assert 'automation-select-connection-heading' in rendered
     assert 'Choose the automation scope for' in rendered
@@ -266,9 +278,9 @@ def test_multi_connection_entry_requires_explicit_selection(monkeypatch):
 @pytest.mark.parametrize(
     ('internal_tab', 'selected_id', 'expected_action'),
     [
-        ('inventory', 11, 'Cancel'),
-        ('lifecycle', 11, 'Cancel'),
-        ('executions', 11, 'Cancel'),
+        ('inventory', 11, 'Back to Hosts &amp; Inventories'),
+        ('lifecycle', 11, 'Back to Plans'),
+        ('executions', 11, 'Back to Runs &amp; Evidence'),
         ('connections', None, 'All Profiles'),
         ('inventory', None, None),
     ],
@@ -300,7 +312,7 @@ def test_unfiltered_registry_header_actions_render_with_public_component_api(
     if expected_action:
         assert expected_action in rendered
     else:
-        assert 'Cancel' not in rendered
+        assert 'data-kaori-automation-scope-back' not in rendered
         assert 'All Profiles' not in rendered
     assert ('data-kaori-automation-current-selection' in rendered) is (selected_id is not None)
     selecting = internal_tab != 'connections'

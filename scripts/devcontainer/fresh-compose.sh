@@ -20,19 +20,148 @@ port=$(cat "$state/web-port")
 # Never inherit the internal projection flag from the caller.
 unset KAORI_PORTABLE_EDITOR
 if [[ "$1" = editor-config ]]; then
+  for marker in "$state/publisher-web-switch.pending" "$state/publisher-web-switch.verified" "$state/publisher-editor-return.pending"; do
+    [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve separately managed publisher workspace'
+  done
   [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
   export KAORI_PORTABLE_EDITOR=1
   set -- config --no-env-resolution --format json
 fi
+unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION
+unset KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE KAORI_PORTABLE_PENDING_PUBLICATION
+if [[ "$1" = native-transition-image ]]; then
+  [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = migrate || "$2" = workspace ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[a-f0-9-]{36}$ && "$6" =~ ^[a-f0-9]{64}$ && ( "$7" = signed || "$7" = local-dev ) ]] ||
+    abort 'exact portable transition phase, image, source and operation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for native transition'
+  [[ "$(git -C "$root" rev-parse HEAD)" = "$4" ]] &&
+    git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'native transition source drift'
+  [[ -f "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" ]] || abort "missing native transition checkpoint"
+  checkpoint=$(cat "$state/latest-checkpoint")
+  [[ "$checkpoint" == "$state/backups/checkpoint."* && "${checkpoint#"$state/backups/"}" != */* ]] ||
+    abort "checkpoint does not belong to target"
+  manifest_pin=$(sha256sum -- "$checkpoint/SHA256SUMS")
+  python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
+    --verify-transition-state "$state" --operation "$5" --approval-sha256 "$6" \
+    --candidate-sha "$4" --authority-kind "$7" --checkpoint "$checkpoint" --manifest-sha256 "${manifest_pin%% *}" \
+    --source-project "$project" --source-sha "$(cat "$state/installed-source")" \
+    --cluster-id "$(cat "$state/cluster-id")" --web-port "$port" --provider-image "$image"
+  export KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE="$2 $3 $4"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-activation ]]; then
+  [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = plan || "$2" = apply ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[a-f0-9]{40}$ &&
+     "$6" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$7" =~ ^[a-f0-9]{64}$ ]] || abort 'exact bound publisher activation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher activation'
+  export KAORI_PORTABLE_PUBLISHER_ACTIVATION="$2 $3 $4 $5 $6 $7"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-canonical-review ]]; then
+  [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ && "$7" =~ ^[a-f0-9]{64}$ ]] ||
+    abort 'exact bound signed canonical publisher review required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for canonical review'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="canonical $2 $3 $4 $5 $6 $7"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-canonical-recovery ]]; then
+  [[ $# = 9 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ && "$7" =~ ^[a-f0-9]{64}$ &&
+     "$8" =~ ^sha256:[a-f0-9]{64}$ && "$9" =~ ^[a-f0-9]{40}$ ]] ||
+    abort 'exact bound canonical failed-attempt recovery required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for canonical recovery'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="canonical-recovery $2 $3 $4 $5 $6 $7 $8 $9"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-exclusive-review ]]; then
+  [[ $# = 6 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && "$3" =~ ^[a-f0-9]{40}$ &&
+     "$4" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$5" =~ ^sha256:[a-f0-9]{64}$ && "$6" =~ ^[a-f0-9]{40}$ ]] ||
+    abort 'exact bound exclusive publisher review required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for exclusive review'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="exclusive $2 $3 $4 $5 $6"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-pending-activation ]]; then
+  [[ $# = 5 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = plan || "$2" = apply ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'exact bound pending publisher activation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for pending activation'
+  export KAORI_PORTABLE_PENDING_PUBLICATION="$2 $3 $4 $5"
+  set -- config --quiet
+fi
+if [[ "$1" = publisher-workspace-switch ]]; then
+  [[ $# = 3 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$2" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$3" =~ ^[a-f0-9]{40}$ ]] || abort 'bound portable operator and exact image/source required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher workspace switch'
+  export KAORI_PORTABLE_PUBLISHER_SWITCH="$2:$3"
+  set -- up -d --no-deps --no-build --pull never --force-recreate workspace
+fi
+if [[ "$1" = publisher-workspace-plan ]]; then
+  [[ $# = 2 && -n "${KAORI_PORTABLE_PROJECT:-}" && "$2" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    abort 'bound portable operator and exact image required'
+  export KAORI_PORTABLE_PUBLISHER_PLAN="$2"
+  set -- config --no-env-resolution --format json
+fi
+# Recovery operator overlay is selected only for the two bootstrap actions.
+# Ordinary editor projections, lifecycle starts and service builds never load it.
+recovery_overlay=()
+if [[ "$1" = local-recovery-bootstrap ]]; then
+  [[ $# = 3 && "$3" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'exact recovery bootstrap action and cluster required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for recovery bootstrap'
+  recovery_overlay=(-f "$root/scripts/devcontainer/recovery-operator.compose.yml")
+  tty_args=()
+  case "$2" in
+    enroll-installer-stdin) tty_args=(-T) ;;
+    verify-install-recovery) [[ -t 0 && -t 1 ]] || abort 'private recovery terminal required' ;;
+    *) abort 'unsupported local recovery action' ;;
+  esac
+  [[ ! -e "$state/installed-source" && ! -L "$state/installed-source" && -f "$state/native-schema-ready" &&
+     ! -L "$state/native-schema-ready" ]] || abort 'fresh local bootstrap required for recovery enrollment'
+  set -- run --rm --no-deps --pull never "${tty_args[@]}" native-local-recovery-operator "$2" "$3"
+fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
+  automation-build)
+    [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
+      abort 'portable automation build requires the bound operator'
+    set -- build automation-worker
+    ;;
   editor-build)
     [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
       abort 'portable editor build requires the bound operator'
     set -- build workspace inventory-worker registry-security-worker maintenance-worker runtime-worker \
       validation-worker analytics-worker reports-worker forecasting-worker resolver-execution-worker \
-      resolver-maintenance-worker beat
+      resolver-maintenance-worker beat automation-worker
     ;;
   build)
     [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
@@ -40,7 +169,7 @@ case "$1" in
     ;;
   *) abort 'use a target-scoped command; no global flags or destructive teardown' ;;
 esac
-if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && ( $# -ne 2 || "$2" != --quiet ) ]]; then
+if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && -z "${KAORI_PORTABLE_PUBLISHER_PLAN:-}" && ( $# -ne 2 || "$2" != --quiet ) ]]; then
   abort 'config is allowed only with --quiet; resolved ENV contains credentials'
 fi
 # Global target flags are excluded by the command allowlist. Only inspect
@@ -67,6 +196,16 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   done
 fi
 
+# Keep this consumer opt-in even when inspecting or building the normal fleet.
+if [[ "$1" = ps || "$1" = logs || "$1" = stop || "$1" = restart || "$1" = start || "$1" = exec ]]; then
+  for argument in "$@"; do
+    if [[ "$argument" = automation-worker ]]; then
+      profile=(--profile local-automation)
+      break
+    fi
+  done
+fi
+
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -86,4 +225,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
   -f "$root/.devcontainer/compose.fresh-native.yml" \
-  "${profile[@]}" "$@"
+  "${recovery_overlay[@]}" "${profile[@]}" "$@"

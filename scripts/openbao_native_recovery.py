@@ -19,10 +19,12 @@ import time
 import warnings
 from collections.abc import Callable
 from contextlib import contextmanager, redirect_stdout
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from getpass import GetPassWarning, getpass
 from io import StringIO
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
@@ -36,6 +38,130 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     _verify_internal_audit,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+
+if TYPE_CHECKING:
+    from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
+    from scripts.issuer_native_recovery import IssuerRecovery
+    from scripts.ssh_evidence_delegation import SSHEvidenceDelegation
+    from scripts.ssh_metadata_delegation import MetadataDelegation
+    from scripts.ssh_native_enrollment import SSHRecoveryIntake
+
+_INVENTORY_RECOVERY_ACTION = 'recover-inventory-publisher'
+_SSH_RECOVERY_ACTION = 'recover-ssh-enrollment'
+_SSH_METADATA_ACTION = 'delegate-ssh-metadata'
+_SSH_EVIDENCE_ACTION = 'delegate-ssh-evidence'
+_ISSUER_INSPECTION_ACTION = 'delegate-issuer-inspection'
+_ISSUER_POSSESSION_ACTION = 'sign-issuer-possession'
+_ISSUER_ACTIONS = (_ISSUER_INSPECTION_ACTION, _ISSUER_POSSESSION_ACTION)
+# One action set controls both pre-authentication share collection and proof dispatch.
+# An action must never reach operator login without the required quorum input.
+_QUORUM_ACTIONS = (
+    'rehearse',
+    'verify-recovery',
+    'recover-startup',
+    'recover-external-startup',
+    'recover-certificates',
+    'recover-certificates-negative',
+    _INVENTORY_RECOVERY_ACTION,
+    _SSH_RECOVERY_ACTION,
+    _SSH_METADATA_ACTION,
+    _SSH_EVIDENCE_ACTION,
+    *_ISSUER_ACTIONS,
+)
+_INVENTORY_RECOVERY_INTAKE = '/run/kaori/inventory-enrollment-admission.json'
+
+
+def _inventory_recovery_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryRecoveryAdmission:
+    target: str
+    source: str
+    image: str
+    cluster: str
+    raw: str
+    local: bool = False
+
+    def validate(self):
+        from scripts.inventory_native_enrollment import parse_admission
+
+        return parse_admission(
+            self.raw,
+            target=self.target,
+            source=self.source,
+            image=self.image,
+            cluster=self.cluster,
+            now=_inventory_recovery_now(),
+            local=self.local,
+        )
+
+    def enroll(self, transport: KV2HTTPTransport, temporary_root: str) -> None:
+        from scripts.inventory_native_enrollment import run_installer_enrollment
+
+        reference, public_key = self.validate()
+        run_installer_enrollment(transport, reference, public_key, bootstrap_root=temporary_root)
+
+
+def inventory_recovery_admission(target: str, cluster: str) -> InventoryRecoveryAdmission:
+    require(os.getenv('KAORI_NATIVE_INVENTORY_RECOVERY') == '1')
+    local = target == os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+    if local:
+        require(
+            not os.getenv('KAORI_SERVER_NATIVE_TARGET')
+            and os.geteuid() == 1000
+            and os.getenv('KAORI_LOCAL_INVENTORY_RECOVERY') == '1'
+        )
+    else:
+        require(target.startswith('kaori-app-uat-'))
+    fd = os.open(_INVENTORY_RECOVERY_INTAKE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == (1000 if local else 0)
+            and stat.S_IMODE(info.st_mode) == 0o444
+            and info.st_nlink == 1
+            and 0 < info.st_size <= 32768
+            and bool(os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY)
+        )
+        raw = stream.read(32769).decode('ascii')
+    admission = InventoryRecoveryAdmission(
+        target,
+        os.getenv('APP_BUILD_SHA', ''),
+        os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
+        cluster,
+        raw,
+        local=local,
+    )
+    admission.validate()
+    return admission
+
+
+def ssh_recovery_admission(target: str, cluster: str):
+    from scripts.ssh_native_enrollment import SSHRecoveryIntake
+
+    server = os.getenv('KAORI_SERVER_NATIVE_TARGET', '')
+    local_target = os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+    local = bool(local_target)
+    require(
+        os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1'
+        and recovery_target(server, local_target, _SSH_RECOVERY_ACTION, local_ssh=_local_ssh_recovery_enabled())
+        == target
+        and os.geteuid() == (1000 if local else 0)
+    )
+    intake = SSHRecoveryIntake(
+        target=target,
+        source=os.getenv('APP_BUILD_SHA', ''),
+        image=os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
+        cluster=cluster,
+        digest=os.getenv('KAORI_NATIVE_SSH_ADMISSION_DIGEST', ''),
+        local=local,
+    )
+    intake.validate()
+    return intake
+
 
 MOUNT = 'kaori-operator-userpass'
 POLICY = 'kaori-operator-root-recovery'
@@ -118,6 +244,10 @@ def revoke(transport, token: str) -> None:
     require(code == 403)
 
 
+class InvalidOperatorPassword(SecretProviderError):
+    """OpenBao explicitly rejected a login without issuing authority."""
+
+
 def operator_login(transport, password: str) -> str:
     code, body = transport._request(
         f'/v1/auth/{MOUNT}/login/{USER}',
@@ -125,6 +255,16 @@ def operator_login(transport, password: str) -> str:
         payload={'password': password},
     )
     auth = body.get('auth')
+    if (
+        code == 400
+        and auth is None
+        and body.get('errors')
+        in (
+            ['invalid credentials'],
+            ['invalid username or password'],
+        )
+    ):
+        raise InvalidOperatorPassword('Independent OpenBao operator password rejected.')
     token = auth.get('client_token') if isinstance(auth, dict) else None
     require(code == 200 and valid_token(token))
     try:
@@ -143,6 +283,19 @@ def operator_login(transport, password: str) -> str:
         revoke(transport, token)
         raise
     return token
+
+
+def install_operator_login(transport) -> str:
+    # Fresh local verification only. Do not retry ambiguous responses, token
+    # validation, retired authority, quorum submissions, or privilege changes.
+    for attempt in range(3):
+        try:
+            return operator_login(transport, hidden('Re-enter the OpenBao recovery password (not the KAORI login): '))
+        except InvalidOperatorPassword:
+            if attempt == 2:
+                raise
+            print('OpenBao rejected the recovery password. Please try again.', file=sys.stderr, flush=True)
+    raise AssertionError('unreachable')
 
 
 def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None:
@@ -673,6 +826,12 @@ def replace_native_certificate_roles(
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+# Pinned OpenBao 2.7.3 recovery endpoint: AES barrier maximum key
+# length plus one Shamir share byte (verified native provider contract).
+_MIN_RECOVERY_SHARE_BYTES = 16
+_MAX_RECOVERY_SHARE_BYTES = 33
+
+
 def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
     """Validate local input before creating an attempt; never echo secrets."""
     shares: list[bytes] = []
@@ -685,8 +844,8 @@ def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
         except (ValueError, binascii.Error):
             raw = b''
         del share
-        if not 16 <= len(raw) <= 128:
-            print('Invalid share format. Enter the original recovery share again.', file=sys.stderr, flush=True)
+        if not _MIN_RECOVERY_SHARE_BYTES <= len(raw) <= _MAX_RECOVERY_SHARE_BYTES:
+            print('Invalid share format or length. Enter the original recovery share again.', file=sys.stderr, flush=True)
             continue
         if raw in shares:
             print('That share was already entered. Use a different original share.', file=sys.stderr, flush=True)
@@ -708,11 +867,65 @@ def prove_quorum(
     external_source: str | None = None,
     negative_proof: bool = False,
     prepared_shares: tuple[bytes, ...] | None = None,
-) -> None:
+    inventory_enrollment: InventoryRecoveryAdmission | None = None,
+    ssh_enrollment: SSHRecoveryIntake | None = None,
+    ssh_metadata: MetadataDelegation | None = None,
+    issuer_recovery: IssuerRecovery | None = None,
+    ssh_evidence: SSHEvidenceDelegation | None = None,
+) -> SSHEnrollmentReceipt | None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
     require(not negative_proof or certificate_fingerprints is not None)
+    if ssh_evidence is not None:
+        require(
+            verify_identity
+            and ssh_evidence.cluster == cluster_id
+            and inventory_enrollment is None
+            and ssh_enrollment is None
+            and ssh_metadata is None
+            and issuer_recovery is None
+            and startup_references is None
+            and certificate_fingerprints is None
+        )
+        ssh_evidence.validate()
+    if issuer_recovery is not None:
+        require(
+            verify_identity
+            and issuer_recovery.cluster == cluster_id
+            and inventory_enrollment is None
+            and ssh_enrollment is None
+            and ssh_metadata is None
+            and startup_references is None
+            and certificate_fingerprints is None
+        )
+        issuer_recovery.validate()
+    if ssh_metadata is not None:
+        require(
+            verify_identity
+            and ssh_enrollment is None
+            and inventory_enrollment is None
+            and startup_references is None
+            and certificate_fingerprints is None
+            and ssh_metadata.expected.cluster_id == cluster_id
+        )
+    if ssh_enrollment is not None:
+        require(
+            verify_identity
+            and inventory_enrollment is None
+            and startup_references is None
+            and certificate_fingerprints is None
+            and ssh_enrollment.cluster == cluster_id
+        )
+        ssh_enrollment.validate()
+    if inventory_enrollment is not None:
+        require(
+            verify_identity
+            and startup_references is None
+            and certificate_fingerprints is None
+            and inventory_enrollment.cluster == cluster_id
+        )
+        inventory_enrollment.validate()
     if startup_references is not None:
         require(verify_identity)
         if external_source is None:
@@ -733,7 +946,10 @@ def prove_quorum(
     require(
         len(shares) == 3
         and len(set(shares)) == 3
-        and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares)
+        and all(
+            isinstance(share, bytes) and _MIN_RECOVERY_SHARE_BYTES <= len(share) <= _MAX_RECOVERY_SHARE_BYTES
+            for share in shares
+        )
     )
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     print('Verifying independent recovery with OpenBao...', flush=True)
@@ -741,6 +957,7 @@ def prove_quorum(
     nonce = started.get('nonce')
     require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
     generated = None
+    ssh_receipt = None
     try:
         require(
             started.get('started') is True
@@ -785,6 +1002,16 @@ def prove_quorum(
                 certificate_fingerprints,
                 **({'negative_proof': True} if negative_proof else {}),
             )
+        if inventory_enrollment is not None:
+            inventory_enrollment.enroll(transport, generated)
+        if ssh_enrollment is not None:
+            ssh_receipt = ssh_enrollment.enroll(transport, generated)
+        if ssh_metadata is not None:
+            ssh_metadata.enroll(transport, generated)
+        if issuer_recovery is not None:
+            issuer_recovery.enroll(transport, generated)
+        if ssh_evidence is not None:
+            ssh_evidence.enroll(transport, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -804,6 +1031,7 @@ def prove_quorum(
             code, _ = transport._request(ATTEMPT, method='DELETE', token=operator_token)
             require(code == 204)
             require_idle(transport, operator_token)
+    return ssh_receipt
 
 
 def hidden(prompt: str) -> str:
@@ -842,28 +1070,48 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     return root, password
 
 
+def _local_ssh_recovery_enabled() -> bool:
+    return os.getenv('KAORI_LOCAL_SSH_RECOVERY') == '1' and os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1'
+
+
+def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = False) -> str | None:
+    """Keep local installer custody separate from server and recovery actions."""
+    if local:
+        if (
+            not server
+            and re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local)
+            and (
+                action in {'enroll-installer-stdin', 'verify-install-recovery', _INVENTORY_RECOVERY_ACTION}
+                or (action in (_SSH_RECOVERY_ACTION, _SSH_METADATA_ACTION) and local_ssh)
+                or (
+                    action == _SSH_EVIDENCE_ACTION
+                    and local_ssh
+                    and os.getenv('KAORI_LOCAL_SSH_EVIDENCE_RECOVERY') == '1'
+                )
+                or (action in _ISSUER_ACTIONS and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1')
+            )
+        ):
+            return local
+        return None
+    if action in (_SSH_METADATA_ACTION, _SSH_EVIDENCE_ACTION) or action in _ISSUER_ACTIONS:
+        return None
+    if re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', server):
+        if action in (_INVENTORY_RECOVERY_ACTION, _SSH_RECOVERY_ACTION) and not server.startswith('kaori-app-uat-'):
+            return None
+        return server
+    return None
+
+
 def main() -> None:
     stage = 'recovery command validation'
     try:
-        require(len(sys.argv) in (3, 7, 8, 9))
+        require(len(sys.argv) in (3, 4, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
+        requested_action = action
         install_proof = action == 'verify-install-recovery'
         if install_proof:
             action = 'verify-recovery'
-        require(
-            action
-            in (
-                'enroll',
-                'enroll-installer-stdin',
-                'verify',
-                'rehearse',
-                'verify-recovery',
-                'recover-startup',
-                'recover-external-startup',
-                'recover-certificates',
-                'recover-certificates-negative',
-            )
-        )
+        require(action in ('enroll', 'enroll-installer-stdin', 'verify', *_QUORUM_ACTIONS))
         require(
             len(sys.argv)
             == (
@@ -873,6 +1121,8 @@ def main() -> None:
                 if action == 'recover-startup'
                 else 7
                 if action in ('recover-certificates', 'recover-certificates-negative')
+                else 4
+                if action in (_SSH_METADATA_ACTION, _SSH_EVIDENCE_ACTION)
                 else 3
             )
         )
@@ -897,10 +1147,16 @@ def main() -> None:
         else:
             require(sys.stdin.isatty() and sys.stdout.isatty())
         stage = 'isolated recovery environment validation'
+        local_target = os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+        target = recovery_target(
+            os.getenv('KAORI_SERVER_NATIVE_TARGET', ''),
+            local_target,
+            requested_action,
+            local_ssh=_local_ssh_recovery_enabled(),
+        )
         require(
             os.getenv('APP_ENV') == 'production'
-            and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
-            is not None
+            and target is not None
             and os.getenv(OpenBaoClient.allowed_origins_env) == 'https://secret-store:8200'
             and os.getenv(OpenBaoClient.ca_bundle_env) == '/run/kaori/operator-ca.crt'
             and not any(
@@ -916,9 +1172,9 @@ def main() -> None:
                 )
             )
         )
-        target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+        assert target is not None
         if install_proof:
-            require(target.startswith('kaori-app-uat-') or target == 'kaori-app-cloud')
+            require(bool(local_target) or target.startswith('kaori-app-uat-') or target == 'kaori-app-cloud')
             print(f'Installation recovery verification: {target.removeprefix("kaori-app-uat-")}', flush=True)
         elif not installer:
             confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
@@ -946,6 +1202,32 @@ def main() -> None:
             return
         stage = 'provider identity and recovery input verification'
         _require_current_cluster(transport, cluster_id=cluster_id)
+        enrollment = inventory_recovery_admission(target, cluster_id) if action == _INVENTORY_RECOVERY_ACTION else None
+        ssh_enrollment = ssh_recovery_admission(target, cluster_id) if action == _SSH_RECOVERY_ACTION else None
+        ssh_metadata = None
+        if action == _SSH_METADATA_ACTION:
+            from scripts.ssh_metadata_delegation import from_verified_receipt
+
+            require(
+                bool(local_target) and os.geteuid() == 1000 and os.getenv('KAORI_LOCAL_SSH_METADATA_RECOVERY') == '1'
+            )
+            ssh_metadata = from_verified_receipt(cluster_id, sys.argv[3])
+        ssh_evidence = None
+        if action == _SSH_EVIDENCE_ACTION:
+            from scripts.ssh_evidence_delegation import read_intake as read_evidence_intake
+
+            require(
+                bool(local_target) and os.geteuid() == 1000 and os.getenv('KAORI_LOCAL_SSH_EVIDENCE_RECOVERY') == '1'
+            )
+            ssh_evidence = read_evidence_intake(cluster_id, sys.argv[3])
+        issuer_recovery = None
+        if action in _ISSUER_ACTIONS:
+            from scripts.issuer_native_recovery import read_intake
+
+            require(bool(local_target) and os.geteuid() == 1000)
+            issuer_recovery = read_intake('inspect' if action == _ISSUER_INSPECTION_ACTION else 'sign', cluster_id)
+        ssh_receipt = None
+
         if references is not None:
             if external_source is None:
                 startup_recovery_preflight(references)
@@ -957,48 +1239,72 @@ def main() -> None:
                 negative_certificate_inputs(fingerprints)
         # Collect and validate input before scoped login or provider mutation.
         prepared_shares = None
-        if action in (
-            'rehearse',
-            'verify-recovery',
-            'recover-startup',
-            'recover-external-startup',
-            'recover-certificates',
-            'recover-certificates-negative',
-        ):
+        if action in _QUORUM_ACTIONS:
             stage = 'independent recovery confirmation'
             confirmation = (
                 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
             )
             message = 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.'
-            if install_proof:
+            if enrollment is not None:
+                reference, _key = enrollment.validate()
+                confirm_recovery_input(
+                    'ENROLL-WRITER',
+                    f'Enroll only the approved writer for connection {reference.connection_id}, '
+                    f'inventory {reference.fingerprint}. Do not publish or run. {message}',
+                )
+            elif ssh_enrollment is not None:
+                preview = ssh_enrollment.validate()
+                confirm_recovery_input(
+                    'ENROLL-SSH', f'Enroll only SSH record {preview.scope.record_id}; no host access. {message}'
+                )
+            elif ssh_metadata is not None:
+                confirm_recovery_input('READ-SSH-METADATA', 'Delegate metadata only, never key material. ' + message)
+            elif ssh_evidence is not None:
+                ssh_evidence.validate()
+                confirm_recovery_input(
+                    'PUBLISH-SSH-EVIDENCE',
+                    'Delegate two exact five-minute proof credentials for the verified SSH version. No key change or host access. '
+                    + message,
+                )
+            elif issuer_recovery is not None:
+                issuer_recovery.validate()
+                if issuer_recovery.mode == 'inspect':
+                    confirm_recovery_input(
+                        'INSPECT-ISSUER',
+                        'Prepare two bounded read-only inspection tokens for the exact current signed issuer. '
+                        + message,
+                    )
+                else:
+                    confirm_recovery_input(
+                        'SIGN-ISSUER ' + issuer_recovery.bundle['possession']['challenge_sha256'],
+                        'Sign only the exact committed possession statement with the existing key. ' + message,
+                    )
+            elif install_proof:
                 print(message, flush=True)
             else:
                 confirm_recovery_input(confirmation, message)
             stage = 'private recovery share input'
             prepared_shares = collect_recovery_shares(hidden)
         stage = 'independent operator authentication'
-        password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
+            password = hidden('Independent OpenBao operator password: ')
             require(password == hidden('Confirm independent operator password: '))
             enroll(transport, cluster_id, hidden('Transient initial root: '), password)
             print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
-        token = operator_login(transport, password)
-        del password
+        if install_proof and local_target:
+            token = install_operator_login(transport)
+        else:
+            password = hidden('OpenBao recovery operator password (not KAORI login or signer passphrase): ')
+            token = operator_login(transport, password)
+            del password
         try:
             stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
-            if action in (
-                'rehearse',
-                'verify-recovery',
-                'recover-startup',
-                'recover-external-startup',
-                'recover-certificates',
-                'recover-certificates-negative',
-            ):
+            if action in _QUORUM_ACTIONS:
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
-                prove_quorum(
+                ssh_receipt = prove_quorum(
                     transport,
                     cluster_id,
                     token,
@@ -1009,9 +1315,39 @@ def main() -> None:
                     certificate_fingerprints=fingerprints,
                     **({'external_source': external_source} if external_source is not None else {}),
                     **({'negative_proof': True} if negative_proof else {}),
+                    **({'inventory_enrollment': enrollment} if enrollment is not None else {}),
+                    **({'ssh_enrollment': ssh_enrollment} if ssh_enrollment is not None else {}),
+                    **({'ssh_metadata': ssh_metadata} if ssh_metadata is not None else {}),
+                    **({'issuer_recovery': issuer_recovery} if issuer_recovery is not None else {}),
+                    **({'ssh_evidence': ssh_evidence} if ssh_evidence is not None else {}),
                 )
+        except BaseException:
+            if ssh_evidence is not None:
+                ssh_evidence.retire(transport)
+            raise
         finally:
-            revoke(transport, token)
+            try:
+                revoke(transport, token)
+            except BaseException:
+                if ssh_evidence is not None:
+                    ssh_evidence.retire(transport)
+                raise
+        if ssh_enrollment is not None:
+            require(ssh_receipt is not None)
+            ssh_enrollment.write_recovery_readback(ssh_receipt)
+        if ssh_metadata is not None:
+            ssh_metadata.write_handoff()
+        if ssh_evidence is not None:
+            try:
+                ssh_evidence.write_handoff()
+            except BaseException:
+                ssh_evidence.retire(transport)
+                raise
+            print('NATIVE_SSH_EVIDENCE_DELEGATION=PASS; temporary recovery authority retired; no publication.')
+            return
+        if issuer_recovery is not None:
+            issuer_recovery.present(transport)
+            return
         if install_proof and os.getenv('KAORI_TECHNICAL_OUTPUT') == '0':
             print('Recovery verification completed.')
             return
@@ -1020,12 +1356,20 @@ def main() -> None:
                 'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
                 'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
                 'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
+                _INVENTORY_RECOVERY_ACTION: 'NATIVE_RECOVERY_INVENTORY_ENROLLMENT=PASS; tokens retired; no publish',
+                _SSH_RECOVERY_ACTION: 'NATIVE_RECOVERY_SSH_ENROLLMENT=PASS; temporary authority retired; no SSH',
+                _SSH_METADATA_ACTION: 'NATIVE_SSH_METADATA_DELEGATION=PASS; no credential data access',
                 'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
                 'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
             }[action]
         )
+    except InvalidOperatorPassword:
+        raise SystemExit(
+            'ABORT: OpenBao recovery password rejected (no authority issued). '
+            'Preserve target and independent custody. No automatic retry.'
+        ) from None
     except RecoveryStageError as exc:
         raise SystemExit(
             f'ABORT: native recovery incomplete at {exc}. Preserve target and independent custody. No automatic retry.'

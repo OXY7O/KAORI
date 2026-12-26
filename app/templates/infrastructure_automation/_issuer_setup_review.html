@@ -1,0 +1,125 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as operational_callout %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set can_continue = setup.state == 'verified' and setup.receipt_verified and setup.enrollment_entry_available %}
+<section id="automation-issuer-setup-review"
+         class="p-4 sm:p-5"
+         aria-label="Setup Review">
+    <div data-kaori-issuer-review-summary
+         class="flex flex-col gap-3 sm:flex-row sm:items-start">
+        <div class="flex min-w-0 flex-1 items-start gap-3">
+            <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                  aria-hidden="true">
+                <i data-lucide="clipboard-check" class="h-4 w-4"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+                <h3 class="text-sm font-semibold text-content-primary">Setup Review</h3>
+                {% if setup.state == 'verified' %}
+                    <p class="mt-1 text-xs leading-5 text-content-secondary">Review the independent approval for issuer setup.</p>
+                {% else %}
+                    <p class="mt-1 text-xs leading-5 text-content-secondary">Approval does not sign a receipt. No request file is uploaded to OpenBao.</p>
+                {% endif %}
+            </div>
+        </div>
+        <div data-kaori-issuer-review-meta
+             class="flex min-w-0 flex-col items-start gap-2 sm:shrink-0 sm:items-end sm:text-right">
+            <span data-kaori-issuer-review-status>{{ integration_status('normal' if setup.state in ('approved', 'verified') else ('warning' if setup.state in ('pending', 'expired', 'access_changed', 'receipt_expired') else 'unknown'), (setup.state|replace('_', ' ')|title) if setup.state else 'Not Requested', display='indicator') }}</span>
+            {% if setup.state in ('pending', 'approved') and setup.expires_at %}
+                <div data-kaori-issuer-review-expiry
+                     class="flex flex-wrap items-center gap-1 text-xs text-content-muted">
+                    <i data-lucide="clock-3" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Request expires</span>
+                    <time class="font-medium tabular-nums text-content-primary"
+                          datetime="{{ setup.expires_at }}">{{ setup.expires_at[:16] | replace('T', ' ') }} UTC</time>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+    {% set review_copy %}
+        {% if setup.message %}
+            <p role="alert" class="text-sm text-content-primary">{{ setup.message }}</p>
+        {% endif %}
+        {% if setup.state == 'expired' %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">This request expired. Submit a new request to start a new review.</p>
+        {% elif setup.state == 'access_changed' %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">The requester or Super Admin access changed. Submit a new request.</p>
+        {% elif setup.state == 'receipt_expired' %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">The previously verified receipt is no longer current. A new review is required.</p>
+        {% elif setup.state == 'verified' %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">Receipt verification recorded. Enrollment and Run remain separate.</p>
+            {% if setup.receipt_verified and not setup.enrollment_entry_available %}
+                <p class="mt-1 text-sm text-content-secondary">Enrollment requires the configured Development issuer scope and applicable Access permissions. The verified setup request does not need to be submitted again.</p>
+            {% endif %}
+        {% elif setup.state == 'approved' %}
+            {% if setup.receipt_verified %}
+                <p role="status" class="text-sm leading-5 text-content-primary">Signed evidence is available. Verify the receipt and notify the requester.</p>
+            {% else %}
+                <p role="status" class="text-sm leading-5 text-content-secondary">The deployment operator must sign and install the receipt. The Super Admin can then verify it and notify the requester.</p>
+            {% endif %}
+        {% elif setup.state == 'pending' %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">Request sent to the Super Admin Inbox.</p>
+        {% elif setup.reviewer_missing %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">Assign a single active Local Database Super Admin before requesting review.</p>
+        {% elif not setup.can_request %}
+            <p role="status" class="text-sm leading-5 text-content-secondary">No setup request yet. It will appear in your Inbox after an operator submits it.</p>
+        {% endif %}
+    {% endset %}
+    {% set has_action = can_continue or (not (setup.recent_sign_in_required and (setup.can_approve or setup.can_verify)) and (setup.can_request or setup.can_approve or setup.can_verify)) %}
+    {% if review_copy|trim or has_action %}
+        <div data-kaori-issuer-review-action-row
+             class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+                <span class="w-9 shrink-0" aria-hidden="true"></span>
+                <div class="min-w-0 flex-1">{{ review_copy }}</div>
+            </div>
+            {% if can_continue %}
+                <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"
+                   data-kaori-issuer-enrollment-action
+                   class="{{ action_button.classes('primary') }} w-full shrink-0 sm:w-auto">Continue to Issuer Enrollment <i data-lucide="arrow-right"
+    class="h-3.5 w-3.5 shrink-0"
+    aria-hidden="true"></i></a>
+            {% elif not (setup.recent_sign_in_required and (setup.can_approve or setup.can_verify)) and (setup.can_request or setup.can_approve or setup.can_verify) %}
+                {% set action = 'request' if setup.can_request else ('approve' if setup.can_approve else 'verify') %}
+                {% set endpoint = url_for('platform_operations.infrastructure_automation_plan.issuer_setup_review', connection_id=connection_id) %}
+                <form method="post"
+                      data-kaori-issuer-review-form
+                      action="{{ endpoint }}"
+                      hx-post="{{ endpoint }}"
+                      hx-target="#automation-issuer-setup-review"
+                      hx-swap="outerHTML"
+                      hx-disabled-elt="find button"
+                      hx-indicator="#automation-issuer-review-wait"
+                      class="flex min-w-0 flex-col items-start gap-1 sm:shrink-0 sm:items-end">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden"
+                           name="deployment_ref"
+                           value="{{ setup.deployment_ref }}">
+                    <input type="hidden" name="revision" value="{{ setup.revision }}">
+                    <input type="hidden" name="action" value="{{ action }}">
+                    <button type="submit"
+                            class="{{ action_button.classes('primary') }} justify-center">
+                        {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
+                    </button>
+                    <span id="automation-issuer-review-wait"
+                          class="htmx-indicator sr-only"
+                          role="status">Sending request…</span>
+                    <p data-kaori-issuer-review-error
+                       role="alert"
+                       class="mt-2 text-sm text-status-warning-text"
+                       hidden></p>
+                    {% if action != 'request' %}
+                        <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
+                           data-kaori-issuer-confirmation
+                           class="{{ action_button.classes('secondary') }} mt-2"
+                           hidden>Confirm Identity</a>
+                    {% endif %}
+                </form>
+            {% endif %}
+        </div>
+    {% endif %}
+    {% if setup.recent_sign_in_required and (setup.can_approve or setup.can_verify) %}
+        <div data-kaori-issuer-review-confirmation class="mt-3" role="status">
+            {{ operational_callout.render('Confirm your identity before continuing', 'The decision requires a sign-in within 5 minutes. Your session and request stay open.', icon='shield-check', tone='warning', variant='semantic', compact_message=true, action_href=url_for('auth.login', confirm_issuer=connection_id) , action_label='Confirm Identity', action_icon='shield-check') }}
+        </div>
+    {% endif %}
+</section>

@@ -14,7 +14,7 @@ from app.secrets_pki.binding_coverage import (
     build_vault_binding_coverage,
 )
 from app.secrets_pki.certificate_delivery_read_model import build_certificate_delivery_overlap
-from app.secrets_pki.issuer_web import issuer_preparation_response, local_issuer_workflow_available
+from app.secrets_pki.issuer_web import issuer_preparation_response
 from app.secrets_pki.kv2_version_posture import build_kv2_version_posture
 from app.secrets_pki.pki_presentation import pki_public_readiness
 from app.secrets_pki.pki_stored_presentation import stored_pki_certificate_readiness
@@ -46,7 +46,6 @@ def overview() -> ResponseReturnValue:
         can_view_analytics=current_user.has_permission('analytics.view'),
         can_view_reports=can_view_reports,
         report_coverage=coverage,
-        can_prepare_issuer=local_issuer_workflow_available(),
     )
 
 

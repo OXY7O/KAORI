@@ -185,7 +185,11 @@ def _stage_remote_facts_preparation(*, source_path: str, **scope: Unpack[_Scope]
             if staged is None or staged.expires_at != initial.evidence.expires_at:
                 raise AutomationPilotDenied('Remote facts job preparation denied')
             claim = _stage_remote_facts_worker_claim(job_public_id=staged.job_public_id, **scope)
-            if claim is None or claim.job_public_id != staged.job_public_id or claim.expires_at != staged.expires_at:
+            if (
+                claim is None
+                or claim.job_public_id != staged.job_public_id
+                or claim.expires_at != staged.expires_at
+            ):
                 raise AutomationPilotDenied('Remote facts claim preparation denied')
             prepared = _stage_remote_facts_attempt(
                 job_public_id=staged.job_public_id,

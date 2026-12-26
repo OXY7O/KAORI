@@ -1,6 +1,7 @@
 """Canonical provision coordinator denies drift before handing off to the claim."""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -147,3 +148,33 @@ def test_unqualified_apply_source_stops_before_reading_the_run(scope):
     scope.provision = replace(scope.provision, operations_revision='0' * 40)
     assert _stage(scope) is None
     assert scope.order == []
+
+
+@pytest.mark.parametrize('case', ('success', 'wrong_delivery', 'already_started', 'cancelled', 'expired'))
+def test_queued_apply_start_is_one_attempt_for_the_exact_delivery(monkeypatch, case):
+    now = datetime.now(UTC)
+    binding = SimpleNamespace(run_public_id=str(uuid4()))
+    grant = SimpleNamespace(grant=SimpleNamespace(binding=binding, expires_at=now + timedelta(minutes=2)))
+    job = SimpleNamespace(
+        operation=service.KUBESPRAY_APPLY_OPERATION,
+        celery_task_id='wrong' if case == 'wrong_delivery' else 'delivery',
+        status='running' if case == 'already_started' else 'queued',
+        attempt_count=1 if case == 'already_started' else 0,
+        max_attempts=1,
+        started_at=None,
+        completed_at=None,
+        cancel_requested_at=now if case == 'cancelled' else None,
+        expires_at=now - timedelta(seconds=1) if case == 'expired' else None,
+    )
+    flushes = []
+    session = SimpleNamespace(scalar=lambda _: job, flush=lambda: flushes.append(True))
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=lambda: session))
+    result = service._stage_queued_provision_start(current=binding, task_id='delivery', grant=grant)
+    assert result is (case == 'success')
+    if case == 'success':
+        assert job.status == 'running'
+        assert job.attempt_count == 1
+        assert job.started_at is not None
+        assert job.expires_at == grant.grant.expires_at
+        assert not service._stage_queued_provision_start(current=binding, task_id='delivery', grant=grant)
+    assert len(flushes) == int(case == 'success')

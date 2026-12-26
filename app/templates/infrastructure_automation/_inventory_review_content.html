@@ -1,0 +1,154 @@
+{% import "components/action_button.html" as action_button %}
+<div id="automation-inventory-review-content-{{ connection_id }}"
+     data-inventory-review-fragment
+     class="flex min-h-0 flex-col">
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
+        {% if preview and decision_request %}
+            <section class="rounded-xl border border-outline-subtle bg-surface-card p-4"
+                     aria-label="Requested inventory snapshot">
+                <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+                    <div class="flex min-w-0 items-start gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                              aria-hidden="true">
+                            <i data-lucide="network" class="h-4 w-4"></i>
+                        </span>
+                        <div>
+                            <h3 class="text-sm font-semibold text-content-primary">Requested snapshot</h3>
+                            <p class="mt-0.5 text-xs leading-5 text-content-secondary">Review the network ranges and host roles.</p>
+                        </div>
+                    </div>
+                    <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-content-secondary">
+                        <i data-lucide="lock-keyhole" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                        Read-only snapshot
+                    </span>
+                </div>
+                <dl class="grid gap-3 sm:grid-cols-2">
+                    <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
+                        <dt class="text-xs font-medium text-content-secondary">Pod CIDR</dt>
+                        <dd class="mt-1 break-all font-mono text-sm font-semibold text-content-primary">
+                            {{ pod_cidr }}
+                        </dd>
+                    </div>
+                    <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
+                        <dt class="text-xs font-medium text-content-secondary">Service CIDR</dt>
+                        <dd class="mt-1 break-all font-mono text-sm font-semibold text-content-primary">
+                            {{ service_cidr }}
+                        </dd>
+                    </div>
+                </dl>
+                <dl class="mt-4 grid grid-cols-2 divide-x divide-outline-subtle rounded-lg border border-outline-subtle py-2.5">
+                    <div class="px-3">
+                        <dt class="text-xs font-medium text-content-secondary">Control plane</dt>
+                        <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                            {{ preview.control_planes }}
+                        </dd>
+                    </div>
+                    <div class="px-3">
+                        <dt class="text-xs font-medium text-content-secondary">Workers</dt>
+                        <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                            {{ preview.workers }}
+                        </dd>
+                    </div>
+                </dl>
+                {% if canonical_review|default(false) %}
+                    <dl class="mt-4 space-y-2 border-t border-outline-subtle pt-3">
+                        <dt class="text-xs font-medium text-content-secondary">Inventory fingerprint</dt>
+                        <dd class="break-all font-mono text-xs text-content-primary">{{ preview.inventory_fingerprint }}</dd>
+                        <dt class="text-xs font-medium text-content-secondary">Review expires</dt>
+                        <dd class="text-xs text-content-primary">{{ preview.expires_at }}</dd>
+                    </dl>
+                    {% if error %}
+                        <p role="alert" class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 text-sm text-content-primary">{{ error }}</p>
+                    {% endif %}
+                    {% if canonical_proof %}
+                        <p role="status" class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 text-sm text-content-primary">
+                            Identity confirmed. Review the snapshot and explicitly approve if correct.
+                        </p>
+                    {% else %}
+                        {% set decision_url = url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) %}
+                        <form id="canonical-inventory-confirm-{{ connection_id }}" class="mt-4 space-y-3" method="post"
+                              action="{{ decision_url }}" hx-post="{{ decision_url }}"
+                              hx-target="#automation-inventory-review-content-{{ connection_id }}" hx-swap="outerHTML">
+                            <h3 class="text-sm font-semibold text-content-primary">Confirm Identity</h3>
+                            <p class="text-xs text-content-secondary">Confirm the current identity for this snapshot. This does not approve it.</p>
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                            <input type="hidden" name="action" value="confirm" />
+                            <input type="hidden" name="request_event" value="{{ canonical_event }}" />
+                            <input type="hidden" name="review_request" value="{{ decision_request }}" />
+                            <label for="canonical-confirm-password" class="block text-sm text-content-primary">Password</label>
+                            <input id="canonical-confirm-password" name="password" type="password" autocomplete="current-password"
+                                   required maxlength="512" class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                            <label for="canonical-confirm-code" class="block text-sm text-content-primary">Verification Code</label>
+                            <input id="canonical-confirm-code" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                                   required pattern="[0-9]{6}" maxlength="6" class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                            <button type="submit" class="{{ action_button.classes('primary') }}">Confirm Identity</button>
+                        </form>
+                    {% endif %}
+                {% elif protected_review|default(false) %}
+                    <dl class="mt-4 space-y-2 border-t border-outline-subtle pt-3">
+                        <dt class="text-xs font-medium text-content-secondary">Inventory fingerprint</dt>
+                        <dd class="break-all font-mono text-xs text-content-primary">{{ preview.inventory_fingerprint }}</dd>
+                        <dt class="text-xs font-medium text-content-secondary">Review expires</dt>
+                        <dd class="text-xs text-content-primary">{{ preview.expires_at }}</dd>
+                    </dl>
+                    <form id="protected-inventory-confirm" class="mt-4 space-y-3" method="post">
+                        <h3 class="text-sm font-semibold text-content-primary">Confirm Identity</h3>
+                        <p class="text-xs text-content-secondary">Confirm the current identity for this snapshot. This does not approve it.</p>
+                        <label for="protected-confirm-password" class="block text-sm text-content-primary">Password</label>
+                        <input id="protected-confirm-password" name="password" type="password"
+                               autocomplete="current-password" maxlength="512" required
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <label for="protected-confirm-code" class="block text-sm text-content-primary">Verification Code</label>
+                        <input id="protected-confirm-code" name="totp_code" type="text" inputmode="numeric"
+                               autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required
+                               class="h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary" />
+                        <button type="submit" class="{{ action_button.classes('primary') }}">Confirm Identity</button>
+                    </form>
+                {% else %}
+                    <div class="mt-4 border-t border-outline-subtle pt-3" role="status">
+                        <p class="text-sm font-medium text-content-primary">Protected review unavailable</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">
+                            This snapshot is read-only. Approval requires the independently authenticated Protected Reviewer.
+                        </p>
+                    </div>
+                {% endif %}
+            </section>
+        {% elif canonical_outcome %}
+            <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
+               role="status">{{ canonical_outcome }}</p>
+        {% else %}
+            <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
+               role="alert">{{ error or 'This inventory review is no longer available.' }}</p>
+        {% endif %}
+    </div>
+    <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
+            aria-label="Inventory Review Actions">
+        <p class="min-w-0 text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
+        {% if canonical_review|default(false) %}
+            <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+                {% if preview and decision_request and canonical_proof %}
+                    {% set decision_url = url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) %}
+                    <form method="post" action="{{ decision_url }}" hx-post="{{ decision_url }}"
+                          hx-target="#automation-inventory-review-content-{{ connection_id }}" hx-swap="outerHTML">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                        <input type="hidden" name="action" value="approve" />
+                        <input type="hidden" name="request_event" value="{{ canonical_event }}" />
+                        <input type="hidden" name="review_request" value="{{ decision_request }}" />
+                        <input type="hidden" name="proof" value="{{ canonical_proof }}" />
+                        <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
+                    </form>
+                {% endif %}
+            </div>
+        {% elif protected_review|default(false) %}
+            {% if preview and decision_request %}
+                <button id="protected-inventory-approve" type="button" disabled
+                        class="{{ action_button.classes('primary') }} shrink-0">Approve Inventory Review</button>
+            {% endif %}
+        {% else %}
+            <button type="button"
+                data-kaori-dialog-close
+                class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
+        {% endif %}
+    </footer>
+</div>

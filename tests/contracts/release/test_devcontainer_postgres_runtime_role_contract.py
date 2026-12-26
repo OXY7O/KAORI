@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -196,7 +197,13 @@ def test_devcontainer_initialization_only_auto_bootstraps_virgin_schema() -> Non
     assert 'exec bash .devcontainer/initialize-native.sh --portable-action "$action"' in operator
     assert 'portable private terminal required' in native_host
     assert 'incomplete native installation; preserve partial state' in native_host
-    assert 'stopped runtime requires its installed source; no implicit migration' in native_host
+    stopped_runtime = native_host.split('if [[ "$ready" != true ]]; then', 1)[1].split(
+        'elif portable_editor_refresh_required', 1
+    )[0]
+    source_gate = 'portable_editor_source_compatible "$installed_sha" "$current_sha" ||'
+    assert source_gate in stopped_runtime
+    assert 'explicit native transition required; no implicit migration or reset' in stopped_runtime
+    assert stopped_runtime.index(source_gate) < stopped_runtime.index('launch_private start')
     assert 'pending native transaction; inspect before reopening' in native_host
     assert 'exec bash "$root/kaori" install --project "$project" --port "$port" --editor' in native_host
     assert 'exec bash "$root/kaori" start --project "$project" --editor' in native_host
@@ -394,3 +401,52 @@ def test_devcontainer_app_environment_template_documents_real_three_file_ownersh
     assert "drop_value(source, 'KAORI_DEV_RUNTIME_DATABASE_URL')" in host
     assert "values.get('APP_ENV', 'development') != 'development'" in host
     assert re.search(r"'KAORI_MIGRATOR_PASSWORD',\s*'KAORI_RUNTIME_PASSWORD'", host)
+
+
+@pytest.mark.parametrize('phase', ('wrong-source', 'success', 'readback-failed'))
+def test_exact_portable_migration_dispatch_preserves_owner_checks(tmp_path, phase):
+    """Exercise the scoped handoff without touching any database."""
+    import subprocess
+
+    trace = tmp_path / 'trace'
+    for exe, code in {
+        'python': (
+            '#!/bin/sh\ncat >/dev/null\nprintf "python %s %s\\n" "$1" "$2" >> "$TRACE"\n'
+            'case "$PHASE:$2" in wrong-source:before|readback-failed:after) exit 1;; esac\n'
+        ),
+        'flask': '#!/bin/sh\nprintf "flask %s\\n" "$*" >> "$TRACE"\n',
+    }.items():
+        executable = tmp_path / exe
+        executable.write_text(code)
+        executable.chmod(0o700)
+    result = subprocess.run(
+        ['sh', str(INIT_DB), '--schema-only', '--portable-6307'],
+        env={
+            'PATH': f'{tmp_path}:/usr/bin:/bin',
+            'TRACE': str(trace), 'PHASE': phase, 'APP_ENV': 'development',
+            'DATABASE_URL_SOURCE': 'protected-file', 'KAORI_DB_MIGRATION_URL': 'fixture-only',
+        },
+        capture_output=True, check=False, text=True,
+    )
+    assert trace.exists(), result.stderr
+    calls = trace.read_text().splitlines()
+    assert calls[0] == 'python - before'
+    if phase == 'wrong-source':
+        assert result.returncode != 0 and len(calls) == 1
+    else:
+        assert calls == [
+            'python - before', 'flask --app run:app db upgrade 20261221_auth_action_proofs',
+            'python - after',
+        ]
+        assert result.returncode == int(phase != 'success')
+        assert ('PORTABLE_MIGRATION_READBACK=PASS' in result.stdout) is (phase == 'success')
+
+
+def test_portable_bootstrap_delegates_only_schema_and_returns_before_global_grants():
+    source = (ROOT / 'scripts/devcontainer/bootstrap-db.sh').read_text()
+    selector = source.index('if [ "${1:-}" = --portable-6307 ]; then')
+    generic = source.index('# Preflight all credentials', selector)
+    phase = source[selector:generic]
+    assert 'exec sh scripts/init_db.sh --schema-only --portable-6307' in phase
+    assert 'GRANT' not in phase and 'seed-rbac' not in phase
+    assert generic < source.index('-f scripts/devcontainer/grant_postgres_runtime.sql')

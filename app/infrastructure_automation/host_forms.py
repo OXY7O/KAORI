@@ -42,6 +42,9 @@ class AutomationHostRetirementForm(FlaskForm):
 class AutomationCredentialDraftForm(FlaskForm):
     operation = HiddenField(validators=[DataRequired(), AnyOf(('local', 'remote'))])
     guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])
+    validity_minutes = SelectField(
+        'Draft Validity', coerce=int, choices=[(15, '15 Minutes'), (30, '30 Minutes'), (60, '60 Minutes')], default=60
+    )
 
 
 class AutomationCredentialCheckerForm(FlaskForm):
@@ -54,3 +57,9 @@ class AutomationCredentialCheckerForm(FlaskForm):
 class AutomationRuntimePreparationForm(FlaskForm):
     operation = HiddenField(validators=[DataRequired(), AnyOf(('request', 'acknowledge', 'withdraw'))])
     guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])
+
+
+class AutomationExpiredConsoleRenewalForm(FlaskForm):
+    assignment_id = IntegerField(validators=[InputRequired(), NumberRange(min=1)])
+    expected_revision = IntegerField(validators=[InputRequired(), NumberRange(min=1)])
+    confirm_renewal = HiddenField(validators=[DataRequired(), AnyOf(('yes',))])

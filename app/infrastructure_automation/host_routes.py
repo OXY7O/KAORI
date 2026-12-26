@@ -2,27 +2,54 @@
 
 from __future__ import annotations
 
+import base64
+import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
-from typing import cast
 
-from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
-from sqlalchemy import select
+from flask_wtf.csrf import validate_csrf
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
+from werkzeug.exceptions import Forbidden
+from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
-from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
+from app.access.scoped_grants import (
+    ScopedGrantRejected,
+    ScopeGrantValidity,
+    approve_kubespray_metadata_grant,
+    request_kubespray_metadata_grant,
+)
+from app.common.http import htmx_target, is_htmx_request
+from app.common.pagination import paginate_sequence
 from app.extensions.db import db
+from app.infrastructure_automation.access_review_inbox import (
+    checker_candidates,
+)
+from app.infrastructure_automation.access_review_inbox import (
+    metadata_draft_rows as _metadata_draft_rows,
+)
+from app.infrastructure_automation.access_review_inbox import (
+    metadata_provider_id as _metadata_provider_id,
+)
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
     approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
+    source_only_credential_approval_ready,
 )
-from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
+from app.infrastructure_automation.host_access_binding import (
+    HostAccessBindingDenied,
+    HostAccessBindingIntent,
+    available_host_access_references,
+    record_host_access_reference,
+)
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
@@ -34,6 +61,7 @@ from app.infrastructure_automation.host_enrollment import (
 from app.infrastructure_automation.host_forms import (
     AutomationCredentialCheckerForm,
     AutomationCredentialDraftForm,
+    AutomationExpiredConsoleRenewalForm,
     AutomationHostEditForm,
     AutomationHostEnrollmentForm,
     AutomationHostRetirementForm,
@@ -45,7 +73,6 @@ from app.infrastructure_automation.host_registry import (
     require_ansible_connection,
 )
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.remote_activation_request import (
     RemoteActivationRequestDenied,
@@ -58,15 +85,31 @@ from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import (
     AutomationSecurityReviewDenied,
     begin_security_review_transaction,
+    is_local_super_checker,
     local_security_review_enabled,
+)
+from app.infrastructure_automation.ssh_import_review import (
+    ImportReviewDenied,
+    request_import_review,
+    review_import,
+    ssh_import_review_status,
 )
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
+    expired_console_renewal_ready,
+    expired_console_trust,
     latest_host_trust_revision,
     record_source_only_console_trust,
+    revoke_host_trust,
+    source_only_console_trust_ready,
 )
-from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
-from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostAsset,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
+from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
 from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
@@ -363,6 +406,417 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
     )
 
 
+def _host_reference_digest(value: str) -> str | None:
+    """Normalize a public fingerprint only; this does not establish host trust."""
+    if re.fullmatch(r'sha256:[0-9a-f]{64}', value):
+        return value
+    if re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value) is None:
+        return None
+    encoded = value.removeprefix('SHA256:')
+    digest = base64.b64decode(encoded + '=', validate=True)
+    if len(digest) != 32 or base64.b64encode(digest).decode('ascii').rstrip('=') != encoded:
+        return None
+    return 'sha256:' + digest.hex()
+
+
+_HOST_REFERENCE_FIELDS = {
+    'csrf_token',
+    'host_revision',
+    'scope_ref',
+    'secret_identity_id',
+    'secret_version',
+    'host_key_digest',
+}
+
+
+def _metadata_collection_present(instance_id: int) -> bool:
+    result = db.session.scalar(
+        select(SecretInventoryCollectionState.id)
+        .join(
+            SecretProviderRepresentation,
+            (
+                (
+                    SecretProviderRepresentation.integration_instance_id
+                    == SecretInventoryCollectionState.integration_instance_id
+                )
+                & (SecretProviderRepresentation.provider_namespace == SecretInventoryCollectionState.provider_namespace)
+                & (SecretProviderRepresentation.mount == SecretInventoryCollectionState.mount)
+                & (SecretProviderRepresentation.last_observed_at == SecretInventoryCollectionState.last_observed_at)
+            ),
+        )
+        .where(
+            SecretInventoryCollectionState.integration_instance_id == instance_id,
+            SecretInventoryCollectionState.provider_namespace == '',
+            SecretInventoryCollectionState.mount == 'kaori-automation',
+            SecretInventoryCollectionState.status == 'ready',
+            SecretInventoryCollectionState.last_observed_at >= datetime.now(UTC) - timedelta(hours=24),
+            SecretProviderRepresentation.provider_key == 'openbao',
+            SecretProviderRepresentation.representation_role == 'material_authority',
+            SecretProviderRepresentation.observation_status == 'observed',
+            SecretProviderRepresentation.current_version == 1,
+            SecretProviderRepresentation.path.like('ssh-enrollment/%'),
+        )
+        .limit(1)
+    )
+    return result is not None
+
+
+def _metadata_post(fields: set[str]) -> None:
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(request.form) != fields | {'csrf_token'}
+        or any(len(request.form.getlist(name)) != 1 for name in request.form)
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+
+
+def _metadata_review_connection(connection_id: int):
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    return connection
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/metadata-review')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def request_metadata_review(connection_id: int, host_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post(set())
+    _scoped_assignment(connection_id, str(host_id))
+    instance_id = _metadata_provider_id()
+    if instance_id is None:
+        abort(409)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        request_kubespray_metadata_grant(actor_user_id=actor_id, instance_id=instance_id)
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Metadata review not submitted',
+            message='Check the current OpenBao collection or an existing request.',
+            detail='The visibility request was not recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Metadata review requested',
+            message='An independent Super Admin can review it.',
+            detail='Metadata visibility only; credential use and SSH trust remain unchanged.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
+        )
+    return redirect(
+        url_for(
+            'platform_operations.infrastructure_automation_hosts.access_reference_picker',
+            connection_id=connection_id,
+            host_id=host_id,
+        ),
+        code=303,
+    )
+
+
+@bp.post('/<int:connection_id>/access-checker/metadata-review/<uuid:policy_id>')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post({'revision'})
+    if not current_user.is_super_admin or current_user.auth_source != 'database':
+        abort(403)
+    reviewer_id = int(current_user.id)
+    raw = request.form['revision']
+    if re.fullmatch(r'[1-9][0-9]{0,8}', raw) is None:
+        abort(400)
+    instance_id = _metadata_provider_id()
+    if instance_id is None or not any(
+        row['id'] == str(policy_id) and row['revision_number'] == int(raw)
+        for row in _metadata_draft_rows(instance_id, checker_id=reviewer_id)
+    ):
+        abort(409)
+    db.session.rollback()
+    try:
+        approve_kubespray_metadata_grant(
+            policy_id=str(policy_id), approver_user_id=reviewer_id, expected_revision=int(raw)
+        )
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        abort(409)
+    queue_transient_feedback(
+        status='success',
+        title='Metadata visibility approved',
+        message='The metadata visibility review was approved.',
+        detail='Credential use and SSH trust are unchanged.',
+        action_url=url_for(
+            'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+        ),
+        action_label='Open Access Checker',
+        committed_audit=True,
+    )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id),
+        code=303,
+    )
+
+
+def _is_ssh_reference_fragment() -> bool:
+    return request.headers.get('HX-Request') == 'true'
+
+
+def _render_ssh_reference_picker(*, reauth_required: bool = False, **context) -> ResponseReturnValue:
+    fragment = _is_ssh_reference_fragment()
+    template = '_access_reference_content.html' if fragment else '_access_reference_picker.html'
+    response = make_response(
+        render_template(
+            f'infrastructure_automation/{template}',
+            reauth_required=reauth_required,
+            ssh_reference_modal=fragment,
+            **context,
+        ),
+        403 if reauth_required and not fragment else 200,
+    )
+    response.vary.add('HX-Request')
+    response.cache_control.no_store = True
+    return response
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/ssh-import-request')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def ssh_import_request(connection_id: int, host_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post({'public_key'})
+    _scoped_assignment(connection_id, str(host_id))
+    actor_id = int(current_user.id)
+    key = request.form['public_key']
+    db.session.rollback()
+    try:
+        request_import_review(connection_id, actor_id=actor_id, public_key=key)
+    except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        title = 'SSH import request not recorded'
+        status = 'warning'
+        message = 'Check that the key is public, the connection is current and no request is already pending.'
+    else:
+        title = 'SSH import review requested'
+        status = 'success'
+        message = 'The request is in Super Admin Work Inbox. No key was imported.'
+    plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    queue_transient_feedback(
+        status=status,
+        title=title,
+        message=message,
+        detail='SSH import, trust and execution remain separate.',
+        action_url=plans,
+        action_label='Open Plans',
+        committed_audit=status == 'success',
+    )
+    if _is_ssh_reference_fragment():
+        return '', 204, {'HX-Redirect': plans}
+    return redirect(plans, code=303)
+
+
+@bp.route('/<int:connection_id>/ssh-import-review/<int:review_id>', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue:
+    from app.access.rbac.policy import is_local_break_glass
+
+    if not is_local_break_glass(current_user) or current_user.username != 'super':
+        abort(403)
+    if not local_security_review_enabled() or not 0 < review_id < 10**18:
+        abort(404)
+    approve = request.method == 'POST'
+    fragment = is_htmx_request() and htmx_target() == f'automation-ssh-import-review-content-{connection_id}'
+    plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    if not approve and not fragment:
+        response = redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=connection_id,
+                ssh_import_event=review_id,
+            ),
+            code=303,
+        )
+    else:
+        response = _ssh_import_review_response(
+            connection_id, review_id, approve=approve, fragment=fragment, plans=plans
+        )
+    response.cache_control.no_store = True
+    response.vary.update(('HX-Request', 'HX-Target'))
+    return response
+
+
+def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: bool, fragment: bool, plans: str):
+    template = 'infrastructure_automation/_ssh_import_review.html'
+    context = {'connection_id': connection_id, 'review_id': review_id}
+    try:
+        _metadata_review_connection(connection_id)
+    except Forbidden:
+        if not fragment:
+            raise
+        return make_response(render_template(template, reauth=True, **context))
+    if approve:
+        _metadata_post(set())
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        review = review_import(connection_id, review_id, actor_id=actor_id, approve=approve)
+    except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        return make_response(render_template(template, unavailable=True, **context), 200 if fragment else 409)
+    if approve:
+        queue_transient_feedback(
+            status='success',
+            title='SSH Import Review Approved',
+            message='The public key fingerprint was reviewed.',
+            detail='The credential has not been imported. SSH access remains blocked.',
+            action_url=plans,
+            action_label='Open Plans',
+            committed_audit=True,
+        )
+        if not fragment:
+            return redirect(plans, code=303)
+    return make_response(
+        render_template(template, review=review, approved=approve, toast_fragment=approve and fragment, **context)
+    )
+
+
+@bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        return _render_ssh_reference_picker(
+            reauth_required=True,
+            choices=(),
+            connection_id=connection_id,
+        )
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    assignment = _scoped_assignment(connection_id, str(host_id))
+    if db.session.get(AutomationHostAccessBinding, assignment.id) is not None:
+        abort(409)
+    try:
+        choices = available_host_access_references(actor_id=int(current_user.id), connection=connection)
+    except HostAccessBindingDenied:
+        abort(403)
+    instance_id = _metadata_provider_id() if not choices else None
+    pending_metadata = bool(instance_id and _metadata_draft_rows(instance_id, principal_id=int(current_user.id)))
+    metadata_ready = bool(instance_id and _metadata_collection_present(instance_id))
+    return _render_ssh_reference_picker(
+        metadata_ready=metadata_ready,
+        metadata_pending=pending_metadata,
+        ssh_import_status=(
+            ssh_import_review_status(connection_id, actor_id=int(current_user.id))
+            if not choices and not metadata_ready and not pending_metadata
+            else None
+        ),
+        connection_id=connection_id,
+        host_id=host_id,
+        host_name=assignment.host.name,
+        host_revision=host_revision(assignment),
+        choices=choices,
+    )
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/access-reference')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
+    """Link one pre-existing scoped identity, not a key, grant, trust decision or job."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(request.form) != _HOST_REFERENCE_FIELDS
+        or any(len(request.form.getlist(name)) != 1 for name in _HOST_REFERENCE_FIELDS)
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    version = request.form['secret_version']
+    public_fingerprint = _host_reference_digest(request.form['host_key_digest'])
+    if re.fullmatch(r'[1-9][0-9]{0,8}', version) is None or public_fingerprint is None:
+        abort(400)
+    actor_id = int(current_user.id)
+    intent = HostAccessBindingIntent(
+        connection_id=connection_id,
+        host_id=str(host_id),
+        expected_host_revision=request.form['host_revision'],
+        scope_ref=request.form['scope_ref'],
+        secret_identity_id=request.form['secret_identity_id'],
+        expected_secret_version=int(version),
+        host_key_digest=public_fingerprint,
+    )
+    db.session.rollback()
+    try:
+        record_host_access_reference(actor_id=actor_id, intent=intent, allow_source_only_preparation=True)
+    except (HostAccessBindingDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Host access reference not recorded',
+            message='Review the approved provider scope and the current host and credential versions.',
+            detail='No new reference was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Host access reference recorded',
+            message='The approved SSH reference is linked to the selected host.',
+            detail='Credential-use approval and independent SSH trust are still required. No Run was admitted.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
+        )
+    plans_url = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    if _is_ssh_reference_fragment():
+        return '', 204, {'HX-Redirect': plans_url}
+    return redirect(plans_url, code=303)
+
+
 @bp.post('/<int:connection_id>/<uuid:host_id>/credential-draft')
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -372,7 +826,7 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
 @permission_required('roles.manage')
 @permission_required('users.manage')
 def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
-    """Request one 60-minute self-scoped draft; no approval or material access."""
+    """Request one bounded self-scoped draft; no approval or material access."""
     if not local_security_review_enabled():
         abort(404)
     form = AutomationCredentialDraftForm()
@@ -413,7 +867,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             actor_user_id=actor_id,
             principal_user_id=actor_id,
             intent=intent,
-            validity=ScopeGrantValidity(now, now + timedelta(minutes=60)),
+            validity=ScopeGrantValidity(now, now + timedelta(minutes=form.validity_minutes.data)),
             reason_code='operational_access',
             allow_source_only_preparation=True,
         )
@@ -423,55 +877,124 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             status='warning',
             title='Credential draft not recorded',
             message='Review current scope, credential references and existing grant records.',
+            detail='No credential draft was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Credential draft recorded',
-            message='Independent credential proof and approval remain required. Execution is not admitted.',
+            message=(
+                'Local draft awaits independent Super Admin review in Work Inbox.'
+                if form.operation.data == 'local'
+                else 'Remote draft recorded.',
+            ),
+            detail='Credential proof and independent runtime admission remain required.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
+            ),
+            action_label='Open Plans',
+            committed_audit=True,
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
 
 
-def _checker_candidates(connection_id: int, checker_id: int):
-    """Only current local-operation records on this exact connection; bounded and metadata-only."""
-    policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
+def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> dict:
+    """Filter only already-authorized presentation rows, never checker authority."""
+    query = str(args.get(prefix + '_q', '') or '').strip()[:80]
+    needle = query.casefold()
+    filter_name = 'expiry' if prefix == 'metadata' else 'state'
+    filter_value = str(args.get(prefix + '_' + filter_name, '') or '')
+    allowed = {'', 'soon', 'later'} if prefix == 'metadata' else {'', 'draft', 'active', 'trust_only'}
+    if filter_value not in allowed:
+        filter_value = ''
     now = datetime.now(UTC)
-    return db.session.execute(
-        select(policy, target, revision, AutomationHostAsset.name, User.username)
-        .select_from(policy)
-        .join(target, target.policy_id == policy.id)
-        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
-        .join(AutomationInventoryAssignment, AutomationInventoryAssignment.id == target.assignment_id)
-        .join(AutomationHostAsset, AutomationHostAsset.id == AutomationInventoryAssignment.host_id)
-        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == target.assignment_id)
-        .join(User, User.id == policy.principal_user_id)
+
+    def matches_filter(row):
+        if not filter_value:
+            return True
+        if prefix == 'credential':
+            return row['state'] == filter_value
+        expiry = row['effective_until']
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        soon = expiry <= now + timedelta(minutes=5)
+        return soon if filter_value == 'soon' else not soon
+
+    matching = [
+        row
+        for row in rows
+        if matches_filter(row) and (not needle or any(needle in str(row[field]).casefold() for field in fields))
+    ]
+    visible, pagination = paginate_sequence(
+        matching, page=args.get(prefix + '_page', 1), per_page=args.get(prefix + '_per_page', 5)
+    )
+    return {
+        'rows': visible,
+        'pagination': pagination,
+        'query': query,
+        'filter_value': filter_value,
+        'total_count': len(rows),
+    }
+
+
+def _expired_checker_trust_rows(connection_id: int, checker_id: int, *, now: datetime) -> list[dict]:
+    """Bounded metadata-only fallback for exact expired trust with no current credential row."""
+    trust = AutomationHostTrustRevision
+    other = aliased(AutomationHostTrustRevision)
+    assignment = AutomationInventoryAssignment
+    latest = select(func.max(other.revision_number)).where(other.assignment_id == trust.assignment_id).scalar_subquery()
+    candidates = db.session.execute(
+        select(assignment.id, AutomationHostAsset.name, User.username, trust.revision_number, trust.effective_until)
+        .select_from(assignment)
+        .join(AutomationHostAsset, AutomationHostAsset.id == assignment.host_id)
+        .join(trust, trust.assignment_id == assignment.id)
+        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == assignment.id)
+        .join(User, User.id == trust.requested_by_user_id)
         .where(
-            policy.scope_level == 'automation_credential',
-            policy.permission_key == CREDENTIAL_USE_PERMISSION,
-            policy.principal_user_id != checker_id,
-            revision.requested_by_user_id != checker_id,
-            target.ansible_connection_id == connection_id,
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
-            AutomationInventoryAssignment.host_id == target.host_id,
+            assignment.integration_instance_id == connection_id,
+            assignment.enabled.is_(True),
             AutomationHostAsset.lifecycle_status == 'registered',
+            trust.lifecycle_status == 'active',
+            trust.revision_number == latest,
+            trust.effective_until <= now,
+            trust.source_kind == 'independent_console',
+            trust.requested_by_user_id != checker_id,
+            AutomationHostAccessBinding.recorded_by_user_id != checker_id,
+            trust.host_revision == AutomationHostAccessBinding.host_revision,
+            trust.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
+            trust.host_key_digest == AutomationHostAccessBinding.host_key_digest,
             User.account_is_active.is_(True),
             User.deleted_at.is_(None),
-            target.host_revision == AutomationHostAccessBinding.host_revision,
-            target.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
-            target.profile_key == PROFILE_KEY,
-            target.source_revision == SOURCE_CANDIDATE_SHA,
-            target.operation_key == READ_ONLY_FACTS_OPERATION,
-            revision.lifecycle_status.in_(('draft', 'active')),
-            revision.effective_from <= now,
-            revision.effective_until > now,
         )
-        .order_by(AutomationHostAsset.name, policy.id)
+        .order_by(AutomationHostAsset.name, assignment.id)
         .limit(33)
     ).all()
+    if len(candidates) > 32:
+        abort(409)
+    return [
+        dict(
+            assignment_id=assignment_id,
+            host=host,
+            principal=requester,
+            state='trust_only',
+            trust_revision=revision,
+            trust_expires=expiry,
+            trust_expired=True,
+            trust_available=False,
+            revision=0,
+            expires=None,
+            approval_ready=False,
+            trust_ready=False,
+            renewal_ready=False,
+        )
+        for assignment_id, host, requester, revision, expiry in candidates
+    ]
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
@@ -489,15 +1012,19 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     form = AutomationCredentialCheckerForm()
-    candidates = _checker_candidates(connection_id, checker_id)
+    candidates = checker_candidates(connection_id, checker_id)
+    super_checker = is_local_super_checker(current_user)
     if len(candidates) > 32:
         abort(409)
     rows = []
     for policy, target, revision, host_name, principal_name in candidates:
+        if revision.lifecycle_status == 'draft' and not super_checker:
+            continue
         latest = latest_host_trust_revision(target.assignment_id)
         rows.append(
             {
                 'policy_id': policy.id,
+                'assignment_id': target.assignment_id,
                 'revision': revision.revision_number,
                 'requester_id': revision.requested_by_user_id,
                 'host': host_name,
@@ -506,12 +1033,79 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 'expires': revision.effective_until,
                 'trust_revision': latest.revision_number if latest else 0,
                 'trust_available': latest is None or latest.lifecycle_status == 'revoked',
+                'trust_expired': expired_console_trust(latest, now=datetime.now(UTC)),
+                'trust_expires': latest.effective_until if latest else None,
             }
         )
-    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     if request.method == 'GET':
+        # Offer a decision only when the writer's exact current proof can qualify.
+        # Never perform an approval during rendering, or retain the read locks.
+        if super_checker:
+            active_assignments = {row['assignment_id'] for row in rows if row['state'] == 'active'}
+            rows.extend(
+                row
+                for row in _expired_checker_trust_rows(connection_id, checker_id, now=datetime.now(UTC))
+                if row['assignment_id'] not in active_assignments
+            )
+        if len(rows) > 32:
+            abort(409)
+        renewal_seen = set()
+        for row in rows:
+            row['approval_ready'] = False
+            row['trust_ready'] = False
+            row['renewal_ready'] = False
+            try:
+                if (
+                    super_checker
+                    and row['trust_expired']
+                    and row['state'] != 'draft'
+                    and row['assignment_id'] not in renewal_seen
+                ):
+                    row['renewal_ready'] = expired_console_renewal_ready(
+                        actor_id=checker_id,
+                        connection_id=connection_id,
+                        assignment_id=row['assignment_id'],
+                        expected_revision=row['trust_revision'],
+                        now=datetime.now(UTC),
+                    )
+                    if row['renewal_ready']:
+                        renewal_seen.add(row['assignment_id'])
+                if row['state'] == 'draft':
+                    row['approval_ready'] = source_only_credential_approval_ready(
+                        policy_id=row['policy_id'],
+                        approver_user_id=checker_id,
+                        expected_revision=row['revision'],
+                        now=datetime.now(UTC),
+                    )
+                elif row['state'] == 'active' and row['trust_available']:
+                    row['trust_ready'] = source_only_console_trust_ready(
+                        policy_id=row['policy_id'],
+                        requester_id=row['requester_id'],
+                        verifier_id=checker_id,
+                        expected_revision=row['trust_revision'],
+                        expected_policy_revision=row['revision'],
+                        now=datetime.now(UTC),
+                    )
+            except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+                row['approval_ready'] = False
+                row['trust_ready'] = False
+                row['renewal_ready'] = False
+            finally:
+                db.session.rollback()
+        instance_id = (
+            _metadata_provider_id() if current_user.is_super_admin and current_user.auth_source == 'database' else None
+        )
+        metadata_rows = _metadata_draft_rows(instance_id, checker_id=checker_id) if instance_id else []
+        if len(metadata_rows) > 32:
+            abort(409)
         return render_template(
             'infrastructure_automation/access_checker.html',
+            metadata_rows=metadata_rows,
+            metadata_registry=_checker_registry(metadata_rows, 'metadata', ('username',), args=request.args),
+            credential_registry=_checker_registry(
+                rows, 'credential', ('host', 'principal', 'state'), args=request.args
+            ),
             connection=connection,
             rows=rows,
             form=form,
@@ -520,6 +1114,8 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     if not form.validate_on_submit():
         abort(400)
     if not fresh:
+        abort(403)
+    if form.operation.data == 'approve' and not super_checker:
         abort(403)
     selected = next(
         (row for row in rows if row['policy_id'] == form.policy_id.data and row['revision'] == form.revision.data),
@@ -558,16 +1154,83 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
             status='warning',
             title='Access preparation not recorded',
             message='Independent evidence, current scope and checker authority must all qualify.',
+            detail='No credential approval or SSH trust revision was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+            ),
+            action_label='Open Access Checker',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Access preparation recorded',
-            message='The connection remains disabled. Independent runtime admission is still required.',
+            message='The independent access preparation review was recorded.',
+            detail='The connection remains disabled. Independent runtime admission is still required.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+            ),
+            action_label='Open Access Checker',
+            committed_audit=True,
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
     )
+
+
+@bp.post('/<int:connection_id>/access-checker/expired-console-renewal')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
+    """Prepare a future independent console review by revoking only expired exact trust."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not is_local_super_checker(current_user):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    form = AutomationExpiredConsoleRenewalForm()
+    if not form.validate_on_submit():
+        abort(400)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    actor_id = int(current_user.id)
+    action_url = url_for(
+        'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+    )
+    db.session.rollback()
+    try:
+        revoke_host_trust(
+            actor_id=actor_id,
+            connection_id=connection_id,
+            assignment_id=form.assignment_id.data,
+            expected_revision=form.expected_revision.data,
+            expired_console_renewal=True,
+        )
+    except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Renewal Preparation Not Recorded',
+            message='The expired trust record or independent checker scope no longer qualifies.',
+            detail='No SSH trust revision was recorded.',
+            action_url=action_url,
+            action_label='Open Access Checker',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Expired Trust Retired',
+            message='Prepare fresh independent console evidence for the next trust revision.',
+            detail='Previous evidence and audit retained. SSH access and execution remain blocked.',
+            action_url=action_url,
+            action_label='Open Access Checker',
+            committed_audit=True,
+        )
+    return redirect(action_url)
 
 
 @bp.route('/<int:connection_id>/runtime-preparation', methods=['GET', 'POST'])
@@ -584,7 +1247,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     if request.method == 'POST':
         if not form.validate_on_submit():
             abort(400)
-        if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+        if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
             abort(403)
     actor_id = int(current_user.id)
     db.session.rollback()
@@ -607,7 +1270,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 connection_name=name,
                 posture=posture,
                 form=form,
-                fresh=login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
+                fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
             ),
             200,
             {'Cache-Control': 'no-store'},
@@ -616,6 +1279,8 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     current = posture['request']
     if action == 'request' and guard != posture['selection']:
         abort(409)
+    if action == 'acknowledge' and not is_local_super_checker(current_user):
+        abort(403)
     if action == 'acknowledge' and (
         not posture['may_ack'] or current is None or guard != current['request_fingerprint']
     ):
@@ -643,12 +1308,26 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             status='warning',
             title='Runtime preparation not recorded',
             message='Current access evidence, actor permissions and request revision must qualify.',
+            detail='No runtime preparation decision was recorded.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
+            ),
+            action_label='Open Runtime Preparation',
         )
     else:
         queue_transient_feedback(
             status='success',
             title='Runtime preparation recorded',
-            message='Independent runtime admission remains required. No worker dispatch is authorized.',
+            message=(
+                'Runtime review requested. An independent Super Admin can open the request in Work Inbox.'
+                if action == 'request'
+                else 'Decision recorded.',
+            ),
+            detail='Independent runtime admission remains required; no worker dispatch is authorized.',
+            action_url=url_for(
+                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
+            ),
+            action_label='Open Runtime Preparation',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)

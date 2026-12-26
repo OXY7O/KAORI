@@ -2,51 +2,205 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
+{% import "components/table_label.html" as table_label %}
+{% import "components/table_registry.html" as registry_ui %}
+{% import "components/info_tip.html" as info_tip %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/operational_callout.html" as operational_callout %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
 {% block title %}Access Checker · Infrastructure Automation · KAORI{% endblock title %}
 {% block dashboard_content %}
     <div class="space-y-6">
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
-                    {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
+                    {% call page_hero.intro('shield-check', 'Kubespray · Infrastructure Automation', 'shield-check') %}
                         <h1 class="{{ page_hero.title_classes() }}">Access Checker</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Review independent local access preparation for {{ connection.name }}. Execution remains blocked.</p>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review governed metadata, local credentials and host trust for {{ connection.name }}.</p>
+                        <div class="{{ page_hero.metadata_row_classes() }}">
+                            {{ page_hero.meta_label('server', connection.name) }}
+                            {{ page_hero.meta_label('shield-check', 'Independent Review') }}
+                            {{ page_hero.meta_label('lock-keyhole', 'Local Access Only') }}
+                        </div>
                     {% endcall %}
-                    <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id) }}"
-                       class="{{ action_button.classes('secondary') }}">Back to Plans</a>
                 </div>
+                {{ page_hero.context_card('Access checker context', 'Access Review', 'Review Queue', 'Execution Not Admitted', 'warning',
+                [('database', 'Metadata Requests', metadata_rows|length, 'Pending visibility review'),
+                ('shield-check', 'Credential Records', rows|length, 'Independent local review')],
+                'Back to Plans', url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id), action_icon='arrow-left') }}
             </div>
         </section>
-        <section class="{{ table_ui.block_classes() }}"
-                 aria-label="Independent access preparation">
-            <div class="space-y-2 px-5 py-4">
-                <h2 class="text-base font-semibold text-content-primary">Local Credential and SSH Trust</h2>
-                <p class="text-sm text-content-secondary">Independent issuer and console evidence must already exist. Your own requests cannot be approved here.</p>
-                {% if not fresh %}
-                    <p role="status" class="text-sm text-content-secondary">Sign out and sign in again before submitting a checker decision.</p>
-                {% endif %}
+        {{ operational_callout.render('Independent Access Review', 'Review metadata visibility and credential evidence separately. Approval does not authorize SSH access or execution.', icon='shield-check', tone='info', variant='neutral', compact_message=true) }}
+        {% if not fresh %}
+            <div role="status">
+                {{ operational_callout.render('Recent Sign-In Required', 'Sign out and sign in again before submitting decisions.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
             </div>
-            {% if rows %}
+        {% endif %}
+        {% set checker_endpoint = 'platform_operations.infrastructure_automation_hosts.access_checker' %}
+        {% set path_params = {'connection_id': connection.id} %}
+        {% set metadata_params = {'connection_id': connection.id, 'metadata_q': metadata_registry.query, 'metadata_expiry': metadata_registry.filter_value,
+            'credential_q': credential_registry.query, 'credential_state': credential_registry.filter_value, 'credential_page': credential_registry.pagination.page,
+            'credential_per_page': credential_registry.pagination.per_page} %}
+        {% set credential_params = {'connection_id': connection.id, 'credential_q': credential_registry.query, 'credential_state': credential_registry.filter_value,
+            'metadata_q': metadata_registry.query, 'metadata_expiry': metadata_registry.filter_value, 'metadata_page': metadata_registry.pagination.page,
+            'metadata_per_page': metadata_registry.pagination.per_page} %}
+        <div class="space-y-3">
+        {{ section_intro.render('Metadata Visibility', 'Review requests for provider reference visibility.') }}
+        <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
+            {% set metadata_actions %}{{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}{% endset %}
+            {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Review requests within 15 minutes.',
+                'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions,
+                guide=info_tip.render('checker-metadata-guide', 'OpenBao Metadata Review', 'Review reference visibility only.',
+                ['Approval starts a new 15-minute metadata-only visibility window.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide')) }}
+            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                {% call registry_ui.filter_form(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination.per_page, page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params, aria_label='Filter metadata reviews') %}
+                    <input type="hidden" name="credential_q" value="{{ credential_registry.query }}">
+                    <input type="hidden" name="credential_state" value="{{ credential_registry.filter_value }}">
+                    <input type="hidden" name="credential_page" value="{{ credential_registry.pagination.page }}">
+                    <input type="hidden" name="credential_per_page" value="{{ credential_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="metadata-review-expiry">Expiry</label>
+                        <select id="metadata-review-expiry" name="metadata_expiry" class="{{ table_ui.filter_select_classes() }}">
+                            {% for value, label in [('', 'All Expiry Windows'), ('soon', 'Within 5 Minutes'), ('later', 'Over 5 Minutes')] %}
+                                <option value="{{ value }}" {% if metadata_registry.filter_value == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="metadata-review-search">Search Requester</label>
+                        {{ table_ui.search_field('metadata_q', metadata_registry.query, 'Search requester...', id='metadata-review-search') }}
+                    </div>
+                {% endcall %}
+            </div>
                 <div class="overflow-x-auto">
-                    <table class="{{ table_ui.table_classes('min-w-[640px]') }}">
+                    <table class="{{ table_ui.table_classes('min-w-[640px]') }}" data-kaori-metadata-review-table>
                         <thead class="{{ table_ui.head_classes() }}">
                             <tr>
-                                {% for heading in ['Host', 'Principal', 'Credential State', 'Action'] %}
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">{{ heading }}</th>
-                                {% endfor %}
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Requester</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Review Scope</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Expires</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Manage</th>
                             </tr>
                         </thead>
                         <tbody class="{{ table_ui.body_classes() }}">
-                            {% for row in rows %}
+                            {% for row in metadata_registry.rows %}
                                 <tr class="{{ table_ui.row_classes() }}">
-                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ row.host }}</th>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ row.principal }}</td>
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.username, 'Requested Visibility', 'user-round') }}</th>
+                                    <td class="{{ table_ui.cell_classes() }}"><p class="text-sm font-medium text-content-primary">OpenBao Metadata</p><p class="text-xs text-content-muted">Revision {{ row.revision_number }}</p></td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ integration_status('warning', 'Pending Review', display='indicator') }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ row.effective_until|user_datetime }}</td>
+                                    <td class="{{ table_ui.cell_classes(true) }}">
+                                        {% if fresh %}
+                                            <form method="post"
+                                                  action="{{ url_for('platform_operations.infrastructure_automation_hosts.approve_metadata_review', connection_id=connection.id, policy_id=row.id) }}">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <input type="hidden" name="revision" value="{{ row.revision_number }}">
+                                                <button type="submit" class="{{ table_ui.action_classes() }}"><i data-lucide="check" class="h-3.5 w-3.5" aria-hidden="true"></i>Approve Metadata Visibility</button>
+                                            </form>
+                                        {% else %}
+                                            <span class="text-xs text-content-muted">Sign-In Required</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% else %}
+                                <tr><td colspan="5">
+                                    {% with empty_state_icon="database", empty_state_label="No Results", empty_state_title="No Metadata Requests", empty_state_description="No current requests match this view." %}
+                                        {% include "components/states/_empty_state.html" %}
+                                    {% endwith %}
+                                </td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {{ registry_ui.footer(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination, metadata_params, metadata_registry.pagination.allowed_per_page, resource_label='Requests', rows_aria_label='Metadata requests per page', control_name='checker-metadata', page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params) }}
+        </section>
+        </div>
+        <div class="space-y-3">
+        {{ section_intro.render('Local Credential & SSH Trust', 'Review host credential drafts and independently verified console trust.') }}
+        <section id="checker-credential-registry" class="{{ table_ui.block_classes() }}" aria-label="Independent access preparation">
+            {{ table_ui.inventory_block_header('shield-check', 'Credential Review Records', 'Independent local records; your own requests are excluded.',
+                'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items,
+                guide=info_tip.render('checker-credential-guide', 'Local Credential & SSH Trust', 'Review independent local records.',
+                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Expired trust must be retired before fresh independent console evidence can be recorded.', 'Credential renewal and approval remain separate; neither action admits cluster execution.'], placement='right', variant='guide')) }}
+            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                {% call registry_ui.filter_form(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination.per_page, page_param='credential_page', per_page_param='credential_per_page', path_params=path_params, aria_label='Filter credential reviews') %}
+                    <input type="hidden" name="metadata_q" value="{{ metadata_registry.query }}">
+                    <input type="hidden" name="metadata_expiry" value="{{ metadata_registry.filter_value }}">
+                    <input type="hidden" name="metadata_page" value="{{ metadata_registry.pagination.page }}">
+                    <input type="hidden" name="metadata_per_page" value="{{ metadata_registry.pagination.per_page }}">
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-state">Credential State</label>
+                        <select id="credential-review-state" name="credential_state" class="{{ table_ui.filter_select_classes() }}">
+                            {% for value, label in [('', 'All States'), ('draft', 'Draft'), ('active', 'Active'), ('trust_only', 'Credential Not Current')] %}
+                                <option value="{{ value }}" {% if credential_registry.filter_value == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-search">Search Host or Principal</label>
+                        {{ table_ui.search_field('credential_q', credential_registry.query, 'Search host, principal or state...', id='credential-review-search') }}
+                    </div>
+                {% endcall %}
+            </div>
+                <div class="overflow-x-auto">
+                    <table class="{{ table_ui.table_classes('min-w-[920px]') }}" data-kaori-credential-review-table>
+                        <thead class="{{ table_ui.head_classes() }}">
+                            <tr>
+                                {% for heading in ['Host', 'Principal', 'Credential State', 'Revision', 'SSH Trust Record', 'Expires'] %}
+                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">{{ heading }}</th>
+                                {% endfor %}
+                                <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Manage</th>
+                            </tr>
+                        </thead>
+                        <tbody class="{{ table_ui.body_classes() }}">
+                            {% for row in credential_registry.rows %}
+                                <tr class="{{ table_ui.row_classes() }}">
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.host, 'Registered Host', 'server') }}</th>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.principal, 'Trust Requester' if row.state == 'trust_only' else 'Credential Principal', 'user-round') }}</td>
                                     <td class="{{ table_ui.cell_classes() }}">
-                                        <p>{{ row.state|title }} · Revision {{ row.revision }}</p>
-                                        <p class="text-xs text-content-secondary">Expires {{ row.expires }}</p>
+                                        <div class="space-y-1">
+                                            {% if row.state == 'trust_only' %}
+                                                {{ integration_status('warning', 'Credential Not Current', display='indicator') }}
+                                                <p class="text-xs text-content-muted whitespace-nowrap">Trust History Only</p>
+                                            {% else %}
+                                                {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
+                                                <p class="text-xs text-content-muted whitespace-nowrap">{{ ('Awaiting Approval' if row.approval_ready else 'Evidence Required') if row.state == 'draft' else 'Local Record' }}</p>
+                                            {% endif %}
+                                        </div>
                                     </td>
                                     <td class="{{ table_ui.cell_classes() }}">
-                                        {% if fresh and (row.state == 'draft' or row.trust_available) %}
+                                        {% if row.revision %}{{ table_label.metadata_label('v' ~ row.revision, 'history') }}{% else %}<span class="text-xs text-content-muted">Not Current</span>{% endif %}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {% if not row.trust_revision %}
+                                            {{ integration_status('unknown', 'Not Recorded', display='indicator') }}
+                                        {% elif row.trust_available %}
+                                            {{ integration_status('warning', 'Revoked', display='indicator') }}
+                                        {% elif row.trust_expired %}
+                                            {{ integration_status('warning', 'Expired', display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ row.trust_expires|user_datetime }}</p>
+                                        {% else %}
+                                            {{ integration_status('info', 'Record Exists', display='indicator') }}
+                                        {% endif %}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <div class="flex items-center gap-2 whitespace-nowrap">
+                                            <i data-lucide="clock" class="h-3.5 w-3.5 shrink-0 text-content-muted" aria-hidden="true"></i>
+                                            <span class="text-xs font-medium text-content-primary">{{ row.expires|user_datetime if row.expires else 'Not Current' }}</span>
+                                        </div>
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes(true) }}">
+                                        {% if fresh and row.renewal_ready %}
+                                            <button type="button" class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                    data-dialog-target="expired-console-renewal-{{ row.assignment_id }}"
+                                                    aria-label="Prepare Renewal for {{ row.host }}">
+                                                <i data-lucide="refresh-cw" class="h-3.5 w-3.5" aria-hidden="true"></i>Prepare Renewal
+                                            </button>
+                                            {% include "infrastructure_automation/_expired_console_renewal.html" %}
+                                        {% elif row.trust_expired and row.state != 'draft' %}
+                                            <span class="text-xs text-content-muted">{{ 'Sign-In Required' if not fresh and row.renewal_ready else 'Renewal Review Required' }}</span>
+                                        {% elif fresh and ((row.state == 'draft' and row.approval_ready) or (row.state == 'active' and row.trust_available and row.trust_ready)) %}
                                             <form method="post"
                                                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection.id) }}">
                                                 {{ form.csrf_token }}
@@ -56,22 +210,29 @@
                                                 <input type="hidden"
                                                        name="operation"
                                                        value="{{ 'approve' if row.state == 'draft' else 'trust' }}">
-                                                <button type="submit" class="{{ action_button.classes('secondary') }}">
+                                                <button type="submit" class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                        aria-label="{{ 'Approve Local Draft' if row.state == 'draft' else 'Record Console Trust' }} for {{ row.host }}">
+                                                    <i data-lucide="{{ 'check-circle' if row.state == 'draft' else 'shield-check' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
                                                     {{ 'Approve Local Draft' if row.state == 'draft' else 'Record Console Trust' }}
                                                 </button>
                                             </form>
                                         {% else %}
-                                            <span class="text-sm text-content-secondary">No action available</span>
+                                            <span class="text-xs text-content-muted">{{ 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Console Evidence Required' if row.state == 'active' and row.trust_available and not row.trust_ready else 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' }}</span>
                                         {% endif %}
                                     </td>
                                 </tr>
+                            {% else %}
+                                <tr><td colspan="7" class="p-0">
+                                    {% with empty_state_icon="shield-check", empty_state_label="No Results", empty_state_title="No Local Credential Records", empty_state_description="Independent credential drafts and SSH trust records will appear here." %}
+                                        {% include "components/states/_empty_state.html" %}
+                                    {% endwith %}
+                                </td></tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
-            {% else %}
-                <div class="px-5 py-6 text-sm text-content-secondary">No current local credential records from another principal.</div>
-            {% endif %}
+            {{ registry_ui.footer(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination, credential_params, credential_registry.pagination.allowed_per_page, resource_label='Records', rows_aria_label='Credential records per page', control_name='checker-credential', page_param='credential_page', per_page_param='credential_per_page', path_params=path_params) }}
         </section>
+        </div>
     </div>
 {% endblock dashboard_content %}

@@ -1,0 +1,24 @@
+# Explicit, locked native enrollment only. No web, worker, DB or Redis credentials.
+services:
+  native-inventory-publisher-enrollment:
+    profiles: [inventory-enrollment]
+    image: ${KAORI_IMAGE:?Supply immutable application image}
+    environment:
+      APP_ENV: production
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply the isolated native target}
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+    entrypoint: ["python", "-m", "scripts.inventory_native_enrollment"]
+    volumes:
+      - type: bind
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved provider CA}
+        target: /run/kaori/operator-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

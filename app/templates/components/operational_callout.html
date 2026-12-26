@@ -42,7 +42,8 @@
     action_label=None,
     action_icon='arrow-right',
     title_id=None,
-    compact_message=false
+    compact_message=false,
+    metadata_label=None
     ) -%}
     {% set border_class = 'border-status-normal-border' if tone == 'normal' else ('border-status-warning-border' if tone == 'warning' else ('border-status-critical-border' if tone == 'critical' else ('border-status-unknown-border' if tone == 'unknown' else 'border-status-info-border'))) %}
     {% set surface_class = 'bg-status-normal-soft' if tone == 'normal' else ('bg-status-warning-soft' if tone == 'warning' else ('bg-status-critical-soft' if tone == 'critical' else ('bg-status-unknown-soft' if tone == 'unknown' else 'bg-status-info-soft'))) %}
@@ -69,6 +70,14 @@
                             <i data-lucide="{{ action_icon }}" class="h-3.5 w-3.5"></i>
                             {{ action_label }}
                         </a>
+                    {% elif metadata_label %}
+                        <span data-kaori-callout-metadata
+                              class="inline-flex shrink-0 self-start items-center gap-1.5 text-xs font-medium {{ text_class if variant == 'semantic' else 'text-content-muted' }}">
+                            <i data-lucide="refresh-cw"
+                               class="h-3.5 w-3.5 shrink-0"
+                               aria-hidden="true"></i>
+                            {{ metadata_label }}
+                        </span>
                     {% endif %}
                 </div>
                 {% if not compact_message %}

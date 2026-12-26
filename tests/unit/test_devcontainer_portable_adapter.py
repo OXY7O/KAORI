@@ -462,9 +462,12 @@ def test_git_checkout_retains_cli_lf_with_windows_autocrlf(tmp_path):
         ['config', '--quiet'],
     ],
 )
-def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation):
+@pytest.mark.parametrize('with_authority', [False, True])
+def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation, with_authority):
     compose = TRANSPORT['compose']
     scope = compose.__globals__
+    monkeypatch.setitem(scope, 'issuer_authority_available', lambda project: project == PROJECT and with_authority)
+    monkeypatch.setitem(scope, 'console_authority_available', lambda project: False)
     checkout = tmp_path / 'checkout'
     state = tmp_path / 'state'
     (state / PROJECT).mkdir(parents=True)
@@ -480,9 +483,12 @@ def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, 
 
     def fake_call(command):
         assert command[:8] == ['docker', *args[:7]]
-        translated = command[8 : 8 + 2 * (len(TRANSPORT['FRAGMENTS']) + 1)]
-        assert translated[::2] == ['-f'] * (len(TRANSPORT['FRAGMENTS']) + 1)
+        file_count = len(TRANSPORT['FRAGMENTS']) + 1 + int(with_authority)
+        translated = command[8 : 8 + 2 * file_count]
+        assert translated[::2] == ['-f'] * file_count
         assert all(Path(path).is_file() for path in translated[1::2])
+        if with_authority:
+            assert json.loads(Path(translated[-1]).read_text()) == TRANSPORT['issuer_authority_fragment'](PROJECT)
         assert command[8 + len(translated) :] == [*profile, *operation]
         return 0
 
@@ -703,6 +709,7 @@ def test_portable_editor_build_scope_and_pending_admission():
         'resolver-execution-worker',
         'resolver-maintenance-worker',
         'beat',
+        'automation-worker',
     ]
     prefix = [*TRANSPORT['compose_prefix'](PROJECT), '--profile', 'operator-bootstrap']
     build = ['build', *services]
@@ -789,7 +796,10 @@ def test_portable_native_observation_exact_blob_boundary(old_mode, old_blob, new
     assert result.returncode == expected
 
 
-@pytest.mark.parametrize('storage_drift', [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml'])
+@pytest.mark.parametrize(
+    'storage_drift',
+    [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml', 'scripts/devcontainer/grant_postgres_runtime.sql'],
+)
 def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path, storage_drift):
     root = tmp_path / 'checkout'
     root.mkdir()
@@ -816,10 +826,12 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
     installed = commit('installed')
     (root / 'Dockerfile').write_text('reviewed app image')
     if storage_drift:
-        (root / storage_drift).write_text('changed storage')
+        changed = root / storage_drift
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text('changed storage')
     anchor = commit('reviewed anchor')
     policy = root / 'scripts/devcontainer/portable-source-transitions.tsv'
-    policy.parent.mkdir(parents=True)
+    policy.parent.mkdir(parents=True, exist_ok=True)
     policy.write_text(f'{installed} {anchor}\n')
     current = commit('exact transition policy')
     script = ROOT / 'scripts/devcontainer/fresh-common.sh'
@@ -845,7 +857,12 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
         ).returncode
 
     if storage_drift:
+        original_marker = state / 'installed-source'
+        original_marker.write_text(installed + '\n')
         assert probe('portable_editor_source_compatible') != 0
+        assert probe('record_portable_editor_source') != 0
+        assert original_marker.read_text() == installed + '\n'
+        assert not (state / 'portable-editor-source').exists()
         return
 
     assert probe('portable_editor_source_compatible') == 0
@@ -884,3 +901,699 @@ def test_historical_material_verification_precedes_worker_admission():
     pending = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
     assert pending.index('qualify_native_checkpoint_material') < pending.index('force-recreate')
     assert pending.index('PORTABLE_HISTORICAL_MATERIAL=PASS') < pending.index('verify_worker_replies')
+
+
+def test_local_automation_worker_is_native_bundle_opt_in():
+    native = ROOT / '.devcontainer/compose.fresh-native.yml'
+    worker = native.read_text().split('\n  automation-worker:\n', 1)
+    assert len(worker) == 2, 'native Compose bundle has no automation worker'
+    service = worker[1].split('\n  forecasting-worker:', 1)[0]
+    assert 'profiles: [local-automation]' in service
+    assert 'target: automation-worker' in service
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in service
+    assert 'source' not in service and '/var/run/docker.sock' not in service
+    assert service.count('- *redis-clients') == 1
+    assert 'automation-worker:' not in (ROOT / '.devcontainer/compose.devcontainer.yml').read_text()
+
+
+def test_fresh_bundle_builds_and_registers_automation_before_beat():
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    resume = lifecycle.split('\n  resume)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert '"${compose[@]}" automation-build' in installer
+    assert 'start_bundle_automation_worker' in resume
+    assert resume.index('start_bundle_automation_worker') < resume.index('verify_worker_replies')
+
+
+def test_issuer_authority_attachment_is_read_only_and_project_bound(model):
+    fragment = TRANSPORT['issuer_authority_fragment'](PROJECT)
+    name = PROJECT + '-issuer-authority'
+    assert fragment['volumes'] == {'kaori_issuer_authority': {'external': True, 'name': name}}
+    assert set(fragment['services']) == {'workspace', 'automation-worker'}
+    workspace = fragment['services']['workspace']
+    (mount,) = workspace['volumes']
+    assert mount == {
+        'type': 'volume',
+        'source': 'kaori_issuer_authority',
+        'target': '/run/kaori/issuer-authority',
+        'read_only': True,
+        'volume': {'nocopy': True},
+    }
+    model['services']['workspace']['volumes'].append(mount)
+    model['volumes'].update(fragment['volumes'])
+    result = TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+    assert result['volumes']['kaori_issuer_authority']['name'] == name
+    assert mount in result['services']['workspace']['volumes']
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    for field, value in [('read_only', False), ('target', '/tmp/issuer-authority')]:
+        bad = copy.deepcopy(model)
+        bad['services']['workspace']['volumes'][-1][field] = value
+        with pytest.raises(ValueError):
+            TRANSPORT['workspace_model'](bad, PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+    model['volumes']['kaori_issuer_authority']['name'] = 'foreign'
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+
+
+@pytest.mark.parametrize('case', ['absent', 'qualified', 'foreign_label', 'driver_options', 'daemon_error'])
+def test_issuer_authority_discovery_requires_exact_operator_volume(monkeypatch, case):
+    import subprocess
+
+    name = PROJECT + '-issuer-authority'
+
+    def run(args, **kwargs):
+        if args[2] == 'ls':
+            return subprocess.CompletedProcess(
+                args, int(case == 'daemon_error'), name + '-other' if case == 'absent' else name, ''
+            )
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                [
+                    {
+                        'Name': name,
+                        'Driver': 'local',
+                        'Options': {'type': 'bind'} if case == 'driver_options' else None,
+                        'Labels': {
+                            'org.kaori.issuer-authority.project': 'foreign' if case == 'foreign_label' else PROJECT
+                        },
+                    }
+                ]
+            ),
+            '',
+        )
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    discover = TRANSPORT['issuer_authority_available']
+    if case in ('absent', 'qualified'):
+        assert discover(PROJECT) is (case == 'qualified')
+    else:
+        with pytest.raises(ValueError):
+            discover(PROJECT)
+
+
+def test_development_editor_prepares_x11_socket_directory_before_non_root_attach():
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / 'Dockerfile').read_text()
+    target = dockerfile.split('FROM development AS development-editor\n', 1)[1].split('\nFROM ', 1)[0]
+    setup = 'install -d -o root -g root -m 1777 /tmp/.X11-unix'
+    assert target.index('USER root') < target.index(setup) < target.index('USER vscode')
+    assert dockerfile.count(setup) == 1
+
+
+def test_bundled_automation_worker_contains_pinned_kubespray_toolchain():
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / 'Dockerfile').read_text()
+    target = dockerfile.split('FROM automation-worker-build AS automation-worker\n', 1)[1].split('\nFROM ', 1)[0]
+    assert 'python -m pip install -r /tmp/requirements/kubespray-apply-worker.txt' in target
+    assert target.index('pip install -r') < target.index('pip uninstall')
+    assert '--queues=automation' in target
+    compose = (root / '.devcontainer/compose.fresh-native.yml').read_text()
+    service = compose.split('  automation-worker:\n', 1)[1].split('\n  forecasting-worker:', 1)[0]
+    assert 'target: automation-worker' in service
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in service
+
+
+@pytest.mark.parametrize(
+    ('operation', 'expected'),
+    [
+        (['build', 'automation-worker'], None),
+        (['build', 'workspace', 'automation-worker'], ['build', 'workspace']),
+        (['up', '-d', '--build', 'automation-worker'], ['up', '-d', '--no-build', 'automation-worker']),
+        (
+            ['up', '-d', '--no-build', '--pull', 'never', 'automation-worker'],
+            ['up', '-d', '--no-build', '--pull', 'never', 'automation-worker'],
+        ),
+        (['ps', 'automation-worker'], ['ps', 'automation-worker']),
+    ],
+)
+def test_pinned_worker_uses_only_cached_digest(operation, expected):
+    calls = []
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    assert TRANSPORT['pinned_worker_operation'](operation, pin, calls.append) == expected
+    assert calls == ([pin] if operation[0] in {'build', 'up'} else [])
+
+
+@pytest.mark.parametrize('bad', ['other/image@sha256:' + 'a' * 64, 'ghcr.io/oxy7o/kaori-automation-worker:latest'])
+def test_worker_pin_rejects_noncanonical_references(tmp_path, bad):
+    path = tmp_path / 'worker-image'
+    path.write_text(bad + '\n')
+    with pytest.raises(ValueError, match='invalid automation worker image pin'):
+        TRANSPORT['read_automation_worker_pin'](path)
+
+
+@pytest.mark.parametrize('observed', ['matching', 'missing', 'wrong-digest', 'invalid-json'])
+def test_host_worker_cache_gate_is_read_only_and_requires_exact_pin(monkeypatch, tmp_path, observed):
+    check = HOST['require_cached_worker_for_lifecycle']
+    scope = check.__globals__
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    directory = tmp_path / '.devcontainer'
+    directory.mkdir()
+    (directory / 'automation-worker-image').write_text(pin + '\n', encoding='ascii')
+    monkeypatch.setitem(scope, 'ROOT', tmp_path)
+    calls = []
+
+    def docker(context, args, **kwargs):
+        calls.append((context, args))
+        output = {
+            'matching': json.dumps([pin]),
+            'missing': '',
+            'wrong-digest': json.dumps([pin[:-1] + 'b']),
+            'invalid-json': 'not-json',
+        }[observed]
+        return subprocess.CompletedProcess(args, int(observed == 'missing'), stdout=output)
+
+    monkeypatch.setitem(scope, 'docker', docker)
+    if observed == 'matching':
+        check('local')
+    else:
+        with pytest.raises(RuntimeError, match='approved worker digest not cached'):
+            check('local')
+    assert calls == [('local', ['image', 'inspect', '--format', '{{json .RepoDigests}}', pin])]
+
+
+def test_pinned_worker_compose_removes_build_only_from_native_worker():
+    fragment = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'b' * 64
+    rendered = TRANSPORT['pin_native_worker_fragment'](fragment, pin)
+    worker = rendered.split('\n  automation-worker:\n')[1].split('\n  forecasting-worker:')[0]
+    assert 'build:' not in worker
+    assert f'image: {pin}' in worker
+    assert 'pull_policy: never' in worker
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in worker
+    assert rendered.split('\n  forecasting-worker:', 1)[1] == fragment.split('\n  forecasting-worker:', 1)[1]
+
+
+def test_pinned_worker_rejects_pull_and_does_not_fall_back():
+    operation = TRANSPORT['pinned_worker_operation']
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+
+    def missing(_pin):
+        raise ValueError('missing digest')
+
+    with pytest.raises(ValueError, match='missing digest'):
+        operation(['up', '--build', 'automation-worker'], pin, missing)
+    with pytest.raises(ValueError, match='must not pull'):
+        operation(['up', '--pull', 'always', 'automation-worker'], pin, missing)
+
+
+def test_pinned_worker_adapter_projects_digest_into_canonical_compose(monkeypatch, tmp_path):
+    compose = TRANSPORT['compose']
+    scope = compose.__globals__
+    checkout = tmp_path / 'checkout'
+    state = tmp_path / 'state'
+    (state / PROJECT).mkdir(parents=True)
+    monkeypatch.setitem(scope, 'ROOT', checkout)
+    monkeypatch.setitem(scope, 'PARENT', state)
+    monkeypatch.setitem(scope, 'issuer_authority_available', lambda _project: False)
+    monkeypatch.setitem(scope, 'console_authority_available', lambda _project: False)
+    monkeypatch.delenv('KAORI_PORTABLE_EDITOR', raising=False)
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    for fragment in TRANSPORT['FRAGMENTS']:
+        file = checkout / fragment
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('services: {}\n', encoding='utf-8')
+    native = checkout / '.devcontainer/compose.fresh-native.yml'
+    native.write_text('services:\n' + TRANSPORT['AUTOMATION_LOCAL_BUILD'], encoding='utf-8')
+    (checkout / TRANSPORT['AUTOMATION_WORKER_PIN']).write_text(pin + '\n', encoding='ascii')
+    observed = []
+    monkeypatch.setitem(scope, 'require_cached_automation_worker', observed.append)
+
+    def fake_call(command):
+        projected = Path(command[8 + 2 * (len(TRANSPORT['FRAGMENTS']) - 1) + 1])
+        model = projected.read_text()
+        assert f'image: {pin}' in model and 'build:' not in model
+        assert command[-5:] == ['up', '-d', '--no-deps', '--no-build', 'automation-worker']
+        return 0
+
+    monkeypatch.setattr(subprocess, 'call', fake_call)
+    prefix = TRANSPORT['compose_prefix'](PROJECT)
+    assert compose([*prefix, 'up', '-d', '--no-deps', '--build', 'automation-worker'], PROJECT, SOURCE) == 0
+    assert observed == [pin]
+
+
+def test_portable_fresh_recovery_accepts_only_two_exact_operator_invocations():
+    root = TRANSPORT['ROOT']
+    prefix = [
+        *TRANSPORT['compose_prefix'](PROJECT),
+        '-f',
+        str(root / 'scripts/devcontainer/recovery-operator.compose.yml'),
+    ]
+    cluster = 'c4aaae88-0a9c-49d8-95a3-a38b48f46762'
+    run = ['run', '--rm', '--no-deps', '--pull', 'never']
+    program = 'native-local-recovery-operator'
+    for operation in (
+        [*run, '-T', program, 'enroll-installer-stdin', cluster],
+        [*run, program, 'verify-install-recovery', cluster],
+    ):
+        assert TRANSPORT['split_compose_command']([*prefix, *operation], PROJECT) == (
+            ['--profile', 'local-recovery-bootstrap'],
+            operation,
+        )
+    for operation in (
+        ['up', program],
+        [*run, program, 'enroll-installer-stdin', cluster],
+        [*run, '-T', program, 'verify-install-recovery', cluster],
+        [*run, program, 'recover-inventory-publisher', cluster],
+        [*run, program, 'verify-install-recovery', 'wrong'],
+    ):
+        with pytest.raises(ValueError):
+            TRANSPORT['split_compose_command']([*prefix, *operation], PROJECT)
+
+
+def test_portable_fresh_recovery_mounts_only_checkout_and_exact_public_ca():
+    text = (ROOT / 'scripts/devcontainer/recovery-operator.compose.yml').read_text()
+    actual = TRANSPORT['translate_fragment'](text, PROJECT, '/home/vscode/fixture')
+    assert f'subpath: {PROJECT}/public-ca.crt' in actual
+    assert 'source: "/home/vscode/fixture/app"' in actual
+    assert 'source: "/home/vscode/fixture/scripts"' in actual
+    assert actual.count('read_only: true') == 4
+
+
+def test_portable_ssh_precheck_is_noninteractive_and_offline():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-check')
+    assert args[args.index('--network') + 1] == 'none'
+    assert '--tty' not in args and '--interactive' not in args
+    assert args[-3:] == [PROJECT, 'a' * 64, 'ssh-check']
+    with pytest.raises(RuntimeError, match='invalid portable action'):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-recover')
+
+
+
+def test_portable_ssh_check_reads_installed_archive_without_cleaning_worktree():
+    script = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    check = script.split('check_local_ssh_enrollment() (', 1)[1]
+    assert check.index('if [[ "$portable_check" != true ]]') < check.index('  [[ "$(id -u)"')
+    guarded = check.split('if [[ "$portable_check" != true ]]', 1)[1].split('  fi', 1)[0]
+    assert 'require_clean' in guarded
+    assert 'ls-files --others' in guarded
+    assert 'archive "$installed_sha" app scripts' in check
+    assert 'docker_local run --rm -i --network none' in check
+    assert 'portable broker permits only the explicit approval precheck' in check
+
+
+def test_deployment_pin_requires_independently_pinned_public_bytes(tmp_path):
+    import hashlib
+
+    root = tmp_path / 'root.pub'
+    pin = b'a1' * 32
+    expected = hashlib.sha256(bytes.fromhex(pin.decode())).hexdigest()
+    root.write_bytes(pin + b'\n')
+    assert HOST['qualified_issuer_root'](root, expected) == pin + b'\n'
+    with pytest.raises(RuntimeError, match='fingerprint'):
+        HOST['qualified_issuer_root'](root, '0' * 64)
+    root.write_bytes(b'-----BEGIN OPENSSH PRIVATE KEY-----\n')
+    with pytest.raises(RuntimeError, match='public'):
+        HOST['qualified_issuer_root'](root, expected)
+
+
+def test_issuer_root_install_writer_refuses_replacement(tmp_path):
+    writer = HOST['_WRITE_ISSUER_ROOT']
+    root = tmp_path / 'root.pub'
+    def stage(value):
+        return subprocess.run(
+            [os.sys.executable, '-I', '-c', writer, str(tmp_path)], input=value, capture_output=True, check=False,
+        )
+    first = b'a1' * 32 + b'\n'
+    assert stage(first).returncode == 0
+    assert stage(first).returncode == 0
+    assert stage(b'b1' * 32 + b'\n').returncode != 0
+    assert root.read_bytes() == first
+    assert root.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.parametrize('qualified', [True, False])
+def test_stage_issuer_root_is_isolated_and_does_not_touch_foreign_volume(tmp_path, monkeypatch, qualified):
+    import hashlib
+
+    pin = b'a1' * 32
+    root = tmp_path / 'root.pub'
+    root.write_bytes(pin)
+    digest = hashlib.sha256(bytes.fromhex(pin.decode())).hexdigest()
+    stage = HOST['stage_issuer_root']
+    scope = stage.__globals__
+    calls = []
+    volume = PROJECT + '-issuer-authority'
+
+    def docker_call(context, args, **kwargs):
+        assert context == 'local'
+        calls.append((args, kwargs))
+        if args[:2] == ['volume', 'ls']:
+            return subprocess.CompletedProcess(args, 0, stdout=volume + '\n')
+        if args[:2] == ['volume', 'inspect']:
+            label = PROJECT if qualified else 'different-project'
+            info = {'Name': volume, 'Driver': 'local', 'Labels': {'org.kaori.issuer-authority.project': label}}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([info]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', 'a' * 64, 'b' * 40))
+    monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
+    monkeypatch.setitem(scope, 'docker', docker_call)
+    if not qualified:
+        with pytest.raises(RuntimeError, match='not qualified'):
+            stage(root, digest)
+        assert len(calls) == 2
+        return
+    assert stage(root, digest) == 0
+    argv, kwargs = calls[-1]
+    assert argv[:2] == ['run', '--rm']
+    assert argv[argv.index('--network') + 1] == 'none'
+    assert argv.count('--mount') == 1
+    assert 'docker.sock' not in ' '.join(argv)
+    assert kwargs['input'] == pin + b'\n'
+
+
+def test_fresh_install_custody_survives_deleted_runtime(tmp_path):
+    import shutil
+    import stat
+
+    if shutil.which('openssl') is None:
+        pytest.skip('requires OpenSSL on test host')
+    if os.name != 'posix':
+        pytest.skip('POSIX deployment custody')
+    signer = HOST['ensure_deployment_signer']
+    custody = tmp_path / 'custody'
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir()
+    pin = signer(custody)
+    private = custody / 'root.key'
+    assert stat.S_IMODE(private.stat().st_mode) == 0o600
+    inode = private.stat().st_ino
+    runtime.rmdir()
+    assert signer(custody) == pin
+    assert private.stat().st_ino == inode
+    assert pin == (custody / 'root.pub').read_bytes()
+    private.chmod(0o644)
+    with pytest.raises(RuntimeError, match='custody'):
+        signer(custody)
+
+
+@pytest.mark.parametrize('action', ['install', 'start'])
+def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkeypatch, action):
+    from types import SimpleNamespace
+
+    if os.name != 'posix':
+        pytest.skip('POSIX deployment custody')
+    install = HOST['private_main']
+    scope = install.__globals__
+    calls = []
+    identity, sha = 'a' * 64, 'b' * 40
+    pin = b'a1' * 32 + b'\n'
+    monkeypatch.setitem(scope, 'sys', SimpleNamespace(**{
+        name: SimpleNamespace(isatty=lambda: True) for name in ('stdin', 'stdout', 'stderr')
+    }))
+    monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
+    monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
+    monkeypatch.setitem(scope, 'require_cached_worker_for_lifecycle', lambda context: calls.append(('cache', context)))
+    monkeypatch.setitem(scope, '_private_signer_directory', lambda path: calls.append(('custody', path.name)))
+    monkeypatch.setitem(scope, 'ensure_deployment_signer', lambda _: pin)
+    monkeypatch.setitem(scope, 'install_issuer_root', lambda *args: calls.append(('pin', args[-1])))
+    monkeypatch.setitem(scope, 'docker', lambda context, args: (
+        calls.append(('lifecycle', args[-1])) or subprocess.CompletedProcess(args, 0)
+    ))
+    result = tmp_path / 'result'
+    assert install(action, result, 'local', identity, sha) == 0
+    prefix = [('custody', '.kaori-deployment-signers'), ('pin', pin)] if action == 'install' else []
+    assert calls == [('cache', 'local'), *prefix, ('lifecycle', action)]
+    assert result.read_text() == '0\n'
+
+
+def test_issuer_prepare_accepts_one_scoped_connection():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'issuer-prepare', '2')
+    assert args[-2:] == ['issuer-prepare', '2']
+    assert '--tty' not in args
+    for invalid in ('0', '../2', '1 --other', '1000000000', None):
+        with pytest.raises(RuntimeError):
+            HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'issuer-prepare', invalid)
+
+
+def test_issuer_preparer_only_uses_checkpoint_proxy_and_public_scope():
+    import yaml
+
+    compose = yaml.load((ROOT / '.devcontainer/compose.fresh-native.yml').read_text(), Loader=yaml.BaseLoader)
+    service = compose['services']['native-issuer-receipt-prepare']
+    assert service['network_mode'] == 'service:native-checkpoint-proxy'
+    assert service['user'] == '1000:1000'
+    assert service['read_only'] == 'true'
+    assert service['profiles'] == ['operator-bootstrap']
+    assert service['entrypoint'] == ['python', '-m', 'scripts.devcontainer.issuer_receipt']
+    mounts = str(service['volumes'])
+    assert 'root.key' not in mounts and 'docker.sock' not in mounts
+
+
+@pytest.mark.parametrize('approved', [True, False])
+def test_host_issuer_publication_stops_before_signing_without_approved_evidence(tmp_path, monkeypatch, approved):
+    import hashlib
+    from types import SimpleNamespace
+
+    publish = HOST['publish_approved_issuer']
+    ns = publish.__globals__
+    identity, sha = 'a' * 64, 'b' * 40
+    custody = tmp_path / '.kaori-deployment-signers' / identity
+    custody.mkdir(parents=True)
+    (custody / 'root.key').touch()
+    (custody / 'root.pub').touch()
+    monkeypatch.setattr(ns['Path'], 'home', lambda: tmp_path)
+    monkeypatch.setitem(ns, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
+    monkeypatch.setitem(ns, 'prepare_operator', lambda *_: 'approved-operator')
+    monkeypatch.setitem(ns, 'ensure_deployment_signer', lambda _: b'public')
+    monkeypatch.setattr(ns['shutil'], 'which', lambda _: '/usr/bin/openssl')
+    signed_calls = []
+    docker_calls = []
+    payload = {'schema': 'kaori.secrets.issuer_deployment.v1',
+               'scope': {'provider_key': 'openbao', 'deployment_ref': 'c' * 64}}
+    statement = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+    envelope = json.dumps({'payload': payload, 'signature': (b's' * 64).hex()},
+                          sort_keys=True, separators=(',', ':')).encode()
+    receipt = hashlib.sha256(envelope).hexdigest()
+
+    def process(args, **_kwargs):
+        if args[0] == '/usr/bin/openssl':
+            signed_calls.append(args)
+            assert str(custody / 'root.key') in args
+            return SimpleNamespace(returncode=0, stdout=b's' * 64)
+        assert args[:2] == ['git', 'archive']
+        return SimpleNamespace(returncode=0, stdout=b'archive')
+
+    def docker_call(_context, args, **kwargs):
+        docker_calls.append(args)
+        assert str(custody) not in ' '.join(args)
+        if args[0] == 'run' and 'issuer-prepare' in args:
+            return SimpleNamespace(returncode=0 if approved else 1, stdout=statement if approved else b'')
+        if args[:2] == ['volume', 'inspect']:
+            info = {'Name': PROJECT + '-issuer-authority', 'Driver': 'local',
+                    'Labels': {'org.kaori.issuer-authority.project': PROJECT}}
+            return SimpleNamespace(returncode=0, stdout=json.dumps([info]).encode())
+        if args[0] == 'ps':
+            return SimpleNamespace(returncode=0, stdout=b'd' * 64)
+        if args[0] == 'inspect':
+            return SimpleNamespace(returncode=0, stdout=b'sha256:' + b'e' * 64)
+        if args[0] == 'run':
+            assert kwargs['input'] == b'archive'
+            assert args[args.index('--network') + 1] == 'none'
+            return SimpleNamespace(returncode=0, stdout=('ISSUER_RECEIPT_INSTALLED=' + receipt).encode())
+        assert args[0] == 'exec'
+        return SimpleNamespace(returncode=0, stdout=receipt.encode())
+
+    monkeypatch.setattr(ns['subprocess'], 'run', process)
+    monkeypatch.setitem(ns, 'docker', docker_call)
+    if approved:
+        assert publish('2') == 0
+        assert len(signed_calls) == 1
+        assert docker_calls[-1][0] == 'exec'
+    else:
+        with pytest.raises(RuntimeError, match='statement unavailable'):
+            publish('2')
+        assert not signed_calls
+        assert len(docker_calls) == 1
+
+
+def test_first_transition_checkpoint_uses_private_bound_operator():
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
+    )
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-3:] == [PROJECT, 'a' * 64, 'prepare-transition-checkpoint']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
+            workspace_image='sha256:' + 'a' * 64,
+        )
+
+
+def test_pending_authentication_overlap_observer_uses_bound_operator_and_protected_stdin():
+    fingerprints = ('a' * 64, 'b' * 64)
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+        'publisher-authentication-overlap-observe', observation_fingerprints=fingerprints,
+    )
+    assert args[-5:] == [PROJECT, 'a' * 64, 'publisher-authentication-overlap-observe', *fingerprints]
+    assert '--interactive' in args and '--tty' not in args
+    assert args[args.index('--network') + 1] == 'none'
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-authentication-overlap-observe',
+        )
+    with pytest.raises(RuntimeError):
+        HOST['operator_args'](
+            '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+            'publisher-authentication-overlap-observe', observation_fingerprints=('invalid', 'b' * 64),
+        )
+
+
+def test_private_development_transition_needs_exact_candidate_and_does_not_create_installation():
+    image = 'sha256:' + 'a' * 64
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+        'apply-native-transition', workspace_image=image,
+    )
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-4:] == [PROJECT, 'a' * 64, 'apply-native-transition', image]
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'apply-native-transition')
+
+
+@pytest.mark.parametrize('cached', [True, False])
+def test_native_transition_image_prepares_only_exact_development_candidate(monkeypatch, cached):
+    from types import SimpleNamespace
+
+    prepare = HOST['prepare_native_transition_image']
+    namespace = prepare.__globals__
+    sha, image = 'a' * 40, 'sha256:' + 'b' * 64
+    calls = []
+
+    def docker(context, args, **kwargs):
+        calls.append(args)
+        if args[0] == 'build':
+            assert args[1:3] == ['--target', 'development-editor']
+            assert 'org.opencontainers.image.revision=' + sha in args
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0 if cached or len(calls) > 1 else 1, stdout=image + ' ' + sha)
+
+    monkeypatch.setitem(namespace, 'docker', docker)
+    assert prepare('fixture', sha) == image
+    assert [call[0] for call in calls] == (['image'] if cached else ['image', 'build', 'image'])
+
+
+def test_existing_recovery_requalification_is_private_bound_operator_action():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-requalify-recovery')
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-3:] == [PROJECT, 'a' * 64, 'publisher-requalify-recovery']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha',
+                              'publisher-requalify-recovery', workspace_image='sha256:'+'b'*64)
+    shell = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    assert 'inventory-publisher-requalify-recovery "$project"' in shell
+
+
+def test_verified_dispatch_projects_only_readonly_intent_socket_and_original_editor(model):
+    image = 'sha256:' + 'a' * 64
+    digest = 'b' * 64
+    result = TRANSPORT['workspace_model'](
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+        publisher_dispatch={'installed_image': image, 'enrollment_sha256': digest},
+    )
+    workspace = result['services']['workspace']
+    assert workspace['image'] == image and 'build' not in workspace
+    assert workspace['pull_policy'] == 'never' and workspace['group_add'] == ['1201']
+    assert workspace['volumes'][0]['source'] == WINDOWS
+    mounts = [m for m in workspace['volumes'] if m['target'].startswith('/run/kaori/inventory-publication')]
+    assert {m['target'] for m in mounts} == {
+        '/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication',
+    }
+    assert all(m['read_only'] and m['source'] == KEY for m in mounts)
+    assert {m['volume']['subpath'] for m in mounts} == {
+        f'{PROJECT}/inventory-publisher/{digest}/authority', f'{PROJECT}/inventory-publisher/{digest}/socket',
+    }
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](
+            copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+            publisher_dispatch={'installed_image': image, 'enrollment_sha256': '../custody'},
+        )
+
+
+@pytest.mark.parametrize('cached', [True, False])
+def test_publisher_tooling_uses_source_bearing_target_not_editor(monkeypatch, cached):
+    from types import SimpleNamespace
+
+    assert 'prepare_publisher_tooling_image' in HOST
+    prepare = HOST['prepare_publisher_tooling_image']
+    sha, image = 'a' * 40, 'sha256:' + 'b' * 64
+    calls = []
+
+    def archive(args, **kwargs):
+        assert args == ['git', 'archive', sha]
+        kwargs['stdout'].write(b'exact committed tree')
+        return SimpleNamespace(returncode=0)
+
+    def docker(context, args, **kwargs):
+        calls.append(args)
+        if args[0] == 'build':
+            assert args[1:3] == ['--target', 'development-inventory-publisher']
+            assert 'kaori-dev-publisher-tooling:' + sha in args
+            assert args[-1] == '-'
+            assert kwargs['stdin'].read() == b'exact committed tree'
+            return SimpleNamespace(returncode=0)
+        if args[0] == 'run':
+            assert '--network' in args and 'none' in args and '--read-only' in args
+            assert image in args
+            return SimpleNamespace(returncode=0)
+        assert args[-1] == 'kaori-dev-publisher-tooling:' + sha
+        return SimpleNamespace(returncode=0 if cached or len(calls) > 1 else 1, stdout=image + ' ' + sha)
+
+    monkeypatch.setitem(prepare.__globals__, 'docker', docker)
+    monkeypatch.setattr(subprocess, 'run', archive)
+    assert prepare('fixture', sha) == image
+    assert [call[0] for call in calls] == (['image', 'run'] if cached else ['image', 'build', 'image', 'run'])
+
+
+def test_isolated_portable_script_resolves_only_checkout_review_helpers(tmp_path):
+    import sys
+
+    # The actual operator launches the file using python -I (no cwd or
+    # PYTHONPATH). Loading it as a script must resolve its own sibling package.
+    program = (
+        'import runpy, sys; '
+        'runpy.run_path(sys.argv[1]); '
+        'from scripts.devcontainer.inventory_editor_overlap_observation import run_pending_authentication_exclusive; '
+        'from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint; '
+        'assert callable(run_pending_authentication_exclusive) and callable(qualify_reviewer_endpoint)'
+    )
+    result = subprocess.run(
+        [sys.executable, '-I', '-c', program, str(ROOT / 'scripts/devcontainer/portable_docker.py')],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_console_authority_attachment_is_separate_read_only_project_bound(model, monkeypatch):
+    mount_key = 'kaori_ssh_trust_authority'
+    fragment = TRANSPORT['console_authority_fragment'](PROJECT)
+    name = PROJECT + '-ssh-trust-authority'
+    assert fragment['volumes'] == {mount_key: {'external': True, 'name': name}}
+    assert set(fragment['services']) == {'workspace', 'automation-worker'}
+    mount, = fragment['services']['workspace']['volumes']
+    assert mount == {
+        'type': 'volume', 'source': mount_key, 'target': '/run/kaori/ssh-trust-authority',
+        'read_only': True, 'volume': {'nocopy': True},
+    }
+    model['services']['workspace']['volumes'].append(mount)
+    model['volumes'].update(fragment['volumes'])
+    workspace_model = TRANSPORT['workspace_model']
+    monkeypatch.setitem(workspace_model.__globals__, 'console_authority_available', lambda project: project == PROJECT)
+    normalized = workspace_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert normalized['volumes'][mount_key]['name'] == name
+    assert mount in normalized['services']['workspace']['volumes']
+    for field, value in (('read_only', False), ('target', '/tmp/ssh-trust-authority')):
+        bad = copy.deepcopy(model)
+        bad['services']['workspace']['volumes'][-1][field] = value
+        with pytest.raises(ValueError):
+            workspace_model(bad, PROJECT, SOURCE, WINDOWS)
+    monkeypatch.setitem(workspace_model.__globals__, 'console_authority_available', lambda project: False)
+    with pytest.raises(ValueError):
+        workspace_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)

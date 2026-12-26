@@ -130,6 +130,7 @@ compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 if [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$mode" = native ]]; then
   stage application-image-build
   "${compose[@]}" build
+  "${compose[@]}" automation-build
   cli_evidence 'Development images prepared' 'PORTABLE_APPLICATION_IMAGES=PASS'
 fi
 stage database-redis-start

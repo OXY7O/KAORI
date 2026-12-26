@@ -197,7 +197,19 @@ def verified_bundle(directory: Path, version: str | None, read=fetch, run=subpro
         description.get('purpose') == 'isolated-qualification'
         and description.get('source') == source
         and isinstance(plan, dict)
-        and set(plan) == {'release', 'image', 'postgres_image', 'redis_image', 'provider_image'}
+        and {'release', 'image', 'postgres_image', 'redis_image', 'provider_image'}
+        <= set(plan)
+        <= {'release', 'image', 'postgres_image', 'redis_image', 'provider_image', 'automation_worker_image'}
+        and (
+            'automation_worker_image' not in plan
+            or (
+                isinstance(plan['automation_worker_image'], str)
+                and re.fullmatch(
+                    r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[0-9a-f]{64}', plan['automation_worker_image']
+                )
+                is not None
+            )
+        )
         and plan['release'] == tag
         and plan['image'] == image
         and all(

@@ -22,7 +22,7 @@ from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, 
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
-from app.models.automation import AutomationHostAccessBinding
+from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 from app.models.secrets_pki import (
@@ -154,7 +154,10 @@ def _exact_reference_current(
         return False
     if source_only_draft and not is_source_only_inventory_preparation(connection):
         return False
-    db.session.refresh(assignment, with_for_update=True)
+    # get_scoped_host_assignment already locks the physical host row.
+    # A previously eager-loaded host may be joined on refresh; PostgreSQL
+    # cannot apply an unqualified row lock to the nullable side of that join.
+    db.session.refresh(assignment, with_for_update={'of': AutomationInventoryAssignment})
     binding = db.session.get(AutomationHostAccessBinding, assignment.id, populate_existing=True, with_for_update=True)
     if (
         binding is None

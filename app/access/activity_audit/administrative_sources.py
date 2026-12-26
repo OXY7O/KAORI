@@ -21,6 +21,12 @@ _SCOPES = {
         'prefix': 'automatic_job_',
         'target_types': ('job_execution',),
     },
+    'kubespray-plan': {
+        'label': 'Kubespray Plan',
+        'source': 'Infrastructure Automation',
+        'prefix': 'automation.kubespray.',
+        'target_types': ('automation_kubespray_plan_approval',),
+    },
     'tenant-sync': {
         'label': 'Tenant Inventory Sync',
         'source': 'Tenant Governance',
@@ -37,6 +43,15 @@ _OUTCOMES = (
     ('queued', 'Queued'),
     ('canceled', 'Canceled'),
 )
+_PLAN_OUTCOMES = (
+    ('all', 'All Decisions'),
+    ('acknowledged', 'Acknowledged'),
+    ('withdrawn', 'Withdrawn'),
+)
+_PLAN_ACTIONS = {
+    'acknowledged': 'automation.kubespray.plan_acknowledged',
+    'withdrawn': 'automation.kubespray.plan_acknowledgement_revoked',
+}
 _TIME_RANGES = (
     ('all', 'All Hot Records'),
     ('24h', '24 Hours'),
@@ -52,19 +67,25 @@ _TIME_DELTA = {
 }
 
 
-def _available_scopes(*, can_view_jobs: bool, can_manage_tenants: bool) -> tuple[str, ...]:
+def _available_scopes(
+    *, can_view_jobs: bool, can_manage_tenants: bool, can_review_kubespray: bool = False
+) -> tuple[str, ...]:
     result: list[str] = []
     if can_view_jobs:
         result.append('automatic-jobs')
     if can_manage_tenants:
         result.append('tenant-sync')
+    if can_review_kubespray:
+        result.append('kubespray-plan')
     return tuple(result)
 
 
 def resolve_administrative_scope(
-    scope: str | None, *, can_view_jobs: bool, can_manage_tenants: bool
+    scope: str | None, *, can_view_jobs: bool, can_manage_tenants: bool, can_review_kubespray: bool = False
 ) -> tuple[str, tuple[str, ...]] | None:
-    available = _available_scopes(can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants)
+    available = _available_scopes(
+        can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants, can_review_kubespray=can_review_kubespray
+    )
     if not available:
         return None
     selected = (scope or '').strip() or available[0]
@@ -84,15 +105,22 @@ def build_administrative_evidence_context(
     can_view_jobs: bool,
     can_manage_tenants: bool,
     can_browse_job_archives: bool = False,
+    can_review_kubespray: bool = False,
 ) -> dict[str, Any] | None:
     """Browse explicit administrative AuditEvent sources without copying evidence."""
-    resolved = resolve_administrative_scope(scope, can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants)
+    resolved = resolve_administrative_scope(
+        scope,
+        can_view_jobs=can_view_jobs,
+        can_manage_tenants=can_manage_tenants,
+        can_review_kubespray=can_review_kubespray,
+    )
     if resolved is None:
         return None
     selected, available = resolved
     specification = _SCOPES[selected]
     normalized_search = str(search or '').strip()[:120]
-    normalized_outcome = outcome if outcome in dict(_OUTCOMES) else 'all'
+    outcome_options = _PLAN_OUTCOMES if selected == 'kubespray-plan' else _OUTCOMES
+    normalized_outcome = outcome if outcome in dict(outcome_options) else 'all'
     normalized_time_range = time_range if time_range in dict(_TIME_RANGES) else 'all'
     normalized_per_page = normalize_per_page(per_page)
     query = AuditEvent.query.filter(
@@ -107,7 +135,11 @@ def build_administrative_evidence_context(
                 AuditEvent.target_id.icontains(normalized_search, autoescape=True),
             )
         )
-    if normalized_outcome != 'all':
+    if selected == 'kubespray-plan':
+        query = query.filter(AuditEvent.action.in_(tuple(_PLAN_ACTIONS.values())))
+        if normalized_outcome != 'all':
+            query = query.filter(AuditEvent.action == _PLAN_ACTIONS[normalized_outcome])
+    elif normalized_outcome != 'all':
         query = query.filter(AuditEvent.action.endswith(f'_{normalized_outcome}', autoescape=True))
         if normalized_outcome == 'succeeded':
             query = query.filter(~AuditEvent.action.endswith('_partially_succeeded', autoescape=True))
@@ -127,7 +159,11 @@ def build_administrative_evidence_context(
         outcome_key = (
             'partially_succeeded' if action_suffix.endswith('partially_succeeded') else action_suffix.rsplit('_', 1)[-1]
         )
+        if selected == 'kubespray-plan':
+            outcome_key = next(key for key, action in _PLAN_ACTIONS.items() if action == event.action)
         status_tone = {
+            'acknowledged': 'success',
+            'withdrawn': 'warning',
             'succeeded': 'success',
             'failed': 'error',
             'partially_succeeded': 'warning',
@@ -190,7 +226,7 @@ def build_administrative_evidence_context(
             'outcome': normalized_outcome,
             'time_range': normalized_time_range,
         },
-        'outcome_options': _OUTCOMES,
+        'outcome_options': outcome_options,
         'time_range_options': _TIME_RANGES,
         'has_active_filters': (
             selected != available[0]

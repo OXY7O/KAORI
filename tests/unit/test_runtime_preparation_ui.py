@@ -1,0 +1,91 @@
+"""Rendered UI contract for source-only runtime preparation."""
+
+from pathlib import Path
+
+import pytest
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
+
+
+@pytest.mark.parametrize(
+    ('state', 'label', 'operation'),
+    [
+        ('access_preparation_required', 'Access Preparation Required', None),
+        ('request_ready', 'Ready for Review Request', 'request'),
+        ('super_review_required', 'Review Required', 'acknowledge'),
+        ('awaiting_independent_review', 'Awaiting Review', None),
+        ('authority_handoff_ready', 'Awaiting Runtime Measurement', 'withdraw'),
+        ('acknowledgement_not_current', 'Acknowledgement Not Current', 'withdraw'),
+        ('stale_request_window', 'Request Not Current', None),
+        ('request_unavailable', 'No Current Request', None),
+    ],
+)
+@pytest.mark.parametrize('fresh', [True, False])
+def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, operation, fresh):
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(Path(__file__).resolve().parents[2] / 'app/templates'),
+            ]
+        ),
+        autoescape=select_autoescape(),
+    )
+    env.globals['url_for'] = lambda view, **_: '/' + view
+    env.filters['environment_name'] = lambda value, **_: value
+    env.filters['user_datetime'] = lambda _: '26 Dec 2026 09:40 WIB'
+    request = (
+        {'expires_at': 'raw-timestamp', 'request_fingerprint': 'acknowledge-guard'}
+        if state
+        in {
+            'authority_handoff_ready',
+            'super_review_required',
+            'awaiting_independent_review',
+            'acknowledgement_not_current',
+        }
+        else None
+    )
+    posture = {
+        'status': state,
+        'request': request,
+        'selection': 'request-guard' if operation == 'request' else None,
+        'may_ack': operation == 'acknowledge',
+        'withdrawal': 'withdraw-guard' if operation == 'withdraw' else None,
+        'retry_after': 'raw-timestamp',
+        'handoff': {'request': {'connection': 2}, 'acknowledgement': {'proof': '<test>'}}
+        if state == 'authority_handoff_ready'
+        else None,
+    }
+    html = env.get_template('infrastructure_automation/runtime_preparation.html').render(
+        connection_id=2,
+        connection_name='Kubespray X300',
+        posture=posture,
+        form={'csrf_token': Markup('<input name="csrf_token" value="test-token">')},
+        fresh=fresh,
+    )
+    assert 'data-kaori-hero-header-accessory' in html
+    assert 'Runtime Review' in html and 'Execution Not Admitted' in html
+    assert 'runtime-preparation-guide-tooltip' in html
+    assert 'Independent Runtime Review' in html and 'Runtime Activation Request' in html
+    assert label in html
+    assert ('Recent Sign-In Required' in html) is not fresh
+    for op in ('request', 'acknowledge', 'withdraw'):
+        assert (f'name="operation" value="{op}"' in ' '.join(html.split())) is (fresh and operation == op)
+    if fresh and operation:
+        assert f'value="{operation}-guard"' in html
+        assert 'name="csrf_token"' in html
+    if request:
+        assert '26 Dec 2026 09:40 WIB' in html and 'raw-timestamp' not in html
+    assert ('Current runtime preparation handoff' in html) is bool(posture['handoff'])
+    assert 'name="worker_identity"' not in html
+
+
+def test_runtime_preparation_breadcrumb():
+    from app.common.navigation import build_navigation_breadcrumb
+
+    result = build_navigation_breadcrumb('platform_operations.infrastructure_automation_hosts.runtime_preparation')
+    assert [item['label'] for item in result] == [
+        'Operations Center',
+        'Infrastructure Automation',
+        'Runtime Preparation',
+    ]

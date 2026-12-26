@@ -1,0 +1,157 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/form_field.html" as form_field %}
+{% set check_content_id = 'automation-inventory-check-content-' ~ connection_id %}
+{% set check_url = url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id) %}
+<div id="{{ check_content_id }}" class="space-y-4">
+    <form id="automation-inventory-check-form-{{ connection_id }}"
+          method="post"
+          action="{{ check_url }}"
+          class="space-y-4"
+          {% if inventory_check_modal %} hx-post="{{ check_url }}" hx-target="#{{ check_content_id }}" hx-swap="outerHTML" {% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <fieldset class="min-w-0 rounded-xl border border-outline-subtle bg-surface-card p-4">
+            <legend class="sr-only">Network ranges</legend>
+            <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+                <div class="flex min-w-0 items-start gap-2.5">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                          aria-hidden="true">
+                        <i data-lucide="network" class="h-4 w-4"></i>
+                    </span>
+                    <div>
+                        <p class="text-sm font-semibold text-content-primary">Network ranges</p>
+                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Enter private IPv4 CIDRs for Pods and Services.</p>
+                    </div>
+                </div>
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-content-secondary">
+                    <i data-lucide="eye" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                    Read-only preview
+                </span>
+            </div>
+            <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                    <label for="pod-cidr" class="block text-sm font-medium text-content-primary">Pod CIDR</label>
+                    <input id="pod-cidr"
+                           name="pod_cidr"
+                           value="{{ pod_cidr }}"
+                           placeholder="10.233.64.0/18"
+                           maxlength="18"
+                           class="{{ form_field.input_classes() }}"
+                           required>
+                </div>
+                <div>
+                    <label for="service-cidr"
+                           class="block text-sm font-medium text-content-primary">Service CIDR</label>
+                    <input id="service-cidr"
+                           name="service_cidr"
+                           value="{{ service_cidr }}"
+                           placeholder="10.233.0.0/18"
+                           maxlength="18"
+                           class="{{ form_field.input_classes() }}"
+                           required>
+                </div>
+            </div>
+            <div class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-outline-subtle pt-3">
+                <p class="text-xs leading-5 text-content-secondary">Checks host roles and CIDR overlap.</p>
+                <button type="submit" class="{{ action_button.classes('primary') }} ml-auto">
+                    <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
+                    Check Configuration
+                </button>
+            </div>
+        </fieldset>
+    </form>
+    {% if preview %}
+        <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+             role="status">
+            <div class="flex items-center gap-3 border-b border-outline-subtle bg-surface-elevated px-4 py-3">
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-status-success-soft text-status-success-text"
+                      aria-hidden="true">
+                    <i data-lucide="check" class="h-4 w-4"></i>
+                </span>
+                <div>
+                    <p class="text-sm font-semibold text-content-primary">Configuration checked</p>
+                    <p class="text-xs text-content-secondary">No inventory saved or execution authorized.</p>
+                </div>
+            </div>
+            <dl class="grid grid-cols-2 divide-x divide-outline-subtle px-1 py-3">
+                <div class="px-3">
+                    <dt class="text-xs font-medium text-content-secondary">Control plane</dt>
+                    <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                        {{ preview.control_planes }}
+                    </dd>
+                </div>
+                <div class="px-3">
+                    <dt class="text-xs font-medium text-content-secondary">Workers</dt>
+                    <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                        {{ preview.workers }}
+                    </dd>
+                </div>
+            </dl>
+        </div>
+        {% if review_status in ('pending', 'reviewed', 'expired', 'changed') %}
+            <p class="text-sm text-content-primary" role="status">
+                {% if review_status == 'pending' %}
+                    Waiting for review by a Super Admin.
+                {% elif review_status == 'reviewed' %}
+                    Snapshot approved. An authorized publisher must still save it to OpenBao. No provisioning was started.
+                {% elif review_status == 'expired' %}
+                    Review expired. Request a new review for the current configuration.
+                {% else %}
+                    The snapshot or review access changed. The previous request does not cover this configuration.
+                {% endif %}
+            </p>
+        {% endif %}
+        {% if review_status == 'reviewed' and inventory_check_modal %}
+            <button type="button"
+                    class="{{ action_button.classes('secondary') }}"
+                    data-kaori-dialog-open
+                    data-kaori-dialog-transition
+                    data-dialog-target="automation-inventory-publication-status-{{ connection_id }}"
+                    aria-haspopup="dialog"
+                    hx-get="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_status', connection_id=connection_id) }}"
+                    hx-target="#automation-inventory-publication-status-content-{{ connection_id }}"
+                    hx-swap="innerHTML">
+                Open Publication Status
+            </button>
+        {% endif %}
+        {% if decision_request %}
+            <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) }}"
+                  method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="review_request" value="{{ decision_request }}">
+                <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
+            </form>
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') and review_sign_in_required %}
+            <div class="flex items-start gap-2 rounded-lg bg-surface-subtle px-3 py-2.5">
+                <i data-lucide="lock-keyhole"
+                   class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary"
+                   aria-hidden="true"></i>
+                <p class="text-xs leading-5 text-content-secondary">
+                    <strong class="font-semibold text-content-primary">Request a review:</strong> sign in again to continue.
+                </p>
+            </div>
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') %}
+            <div id="automation-inventory-request-{{ connection_id }}">
+                <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
+                      method="post"
+                      {% if inventory_check_modal %} hx-post="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}" hx-target="#automation-inventory-request-{{ connection_id }}" hx-swap="outerHTML" {% endif %}>
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="action" value="request">
+                    <input type="hidden" name="pod_cidr" value="{{ pod_cidr }}">
+                    <input type="hidden" name="service_cidr" value="{{ service_cidr }}">
+                    <input type="hidden" name="snapshot" value="{{ review_snapshot }}">
+                    <button type="submit" class="{{ action_button.classes('secondary') }}">Request Inventory Review</button>
+                </form>
+            </div>
+        {% elif not review_snapshot and not review_status %}
+            <p class="text-sm text-content-secondary">Review is unavailable until the local OpenBao inventory scope is configured.</p>
+        {% endif %}
+    {% elif error %}
+        <div class="flex items-start gap-2 rounded-xl border border-outline-subtle bg-surface-subtle px-4 py-3"
+             role="alert">
+            <i data-lucide="triangle-alert"
+               class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
+               aria-hidden="true"></i>
+            <p class="text-sm text-content-primary">{{ error }}</p>
+        </div>
+    {% endif %}
+</div>

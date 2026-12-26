@@ -1,0 +1,30 @@
+# Local fresh bootstrap only. Never appended to ordinary editor/start models.
+services:
+  native-local-recovery-operator:
+    profiles: [local-recovery-bootstrap]
+    image: ${KAORI_FRESH_PROJECT:?Required local target}-workspace
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: ["python", "-B", "-m", "scripts.openbao_native_recovery"]
+    command: ["disabled"]
+    environment:
+      APP_ENV: production
+      KAORI_LOCAL_RECOVERY_TARGET: ${KAORI_FRESH_PROJECT:?Required local target}
+      FLASK_SKIP_DOTENV: "1"
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Required exact provider CA}
+        target: /run/kaori/operator-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [default]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

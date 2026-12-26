@@ -4,14 +4,24 @@ set +a
 set -Eeuo pipefail
 umask 077
 abort() { printf 'ABORT: portable operator: %s\n' "$*" >&2; exit 1; }
-[[ $# = 3 && "$1" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && "$2" =~ ^[a-f0-9]{64}$ ]] ||
+[[ ( $# = 3 || $# = 4 || $# = 5 ) && "$1" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && "$2" =~ ^[a-f0-9]{64}$ ]] ||
   abort 'invalid target identity'
 project="$1"
 identity="$2"
 action="$3"
 [[ "$project" = "kaori-dev-fresh-vscode-$(printf '%s' "$identity" | cut -c1-16)" ]] ||
   abort 'target binding mismatch'
-case "$action" in observe|install|start) ;; *) abort 'unsupported operation' ;; esac
+case "$action" in
+  observe|install|start|prepare-transition-checkpoint|ssh-check|worker-refresh|publisher-stage|publisher-recover|publisher-requalify-recovery|publisher-web-reconcile|publisher-web-resume|publisher-web-return-editor|publisher-web-repair-review|publisher-activate-plan) [[ $# = 3 ]] || abort 'unexpected operation argument' ;;
+  publisher-activate) [[ $# = 3 || ( $# = 4 && "$4" =~ ^sha256:[a-f0-9]{64}$ ) ]] || abort 'invalid exclusive tooling image' ;;
+  publisher-web-switch|publisher-web-stage-decision|publisher-web-review-decision|publisher-setup-stage|apply-native-transition|publisher-failed-launch-reconcile) [[ $# = 4 && "$4" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'invalid publisher workspace image' ;;
+  issuer-prepare) [[ $# = 4 && "$4" =~ ^[1-9][0-9]{0,8}$ ]] || abort 'invalid issuer connection' ;;
+  publisher-authentication-overlap-observe) [[ $# = 5 && "$4" =~ ^[a-f0-9]{64}$ && "$5" =~ ^[a-f0-9]{64}$ ]] || abort 'invalid request or TLS fingerprint' ;;
+  *) abort 'unsupported operation' ;;
+esac
+connection="${4:-}"
+observation_fingerprint="${5:-}"
+
 [[ -S /var/run/docker.sock ]] || abort 'local Linux daemon socket unavailable'
 # Normalize only empty, known-owner volume roots. Docker Desktop may
 # already assign the intended UID/GID with a public initial mode.
@@ -37,7 +47,12 @@ admit_private_state() {
     abort 'private state ownership verification failed'
 }
 parent=/home/vscode/.kaori-dev/fresh
-admit_private_state "$parent"
+if [[ "$action" = publisher-authentication-overlap-observe || "$action" = apply-native-transition || "$action" = prepare-transition-checkpoint || "$action" = ssh-check || "$action" = worker-refresh || "$action" = issuer-prepare || "$action" = publisher-stage || "$action" = publisher-setup-stage || "$action" = publisher-recover || "$action" = publisher-requalify-recovery || "$action" = publisher-web-switch || "$action" = publisher-web-reconcile || "$action" = publisher-web-resume || "$action" = publisher-web-return-editor || "$action" = publisher-web-repair-review || "$action" = publisher-activate-plan || "$action" = publisher-activate || "$action" = publisher-failed-launch-reconcile || "$action" = publisher-web-stage-decision || "$action" = publisher-web-review-decision ]]; then
+  [[ -d "$parent" && ! -L "$parent" && "$(stat -c %u:%g:%a "$parent")" = 1000:1000:700 ]] ||
+    abort 'existing private portable state required'
+else
+  admit_private_state "$parent"
+fi
 # Inspect only mount metadata for the exact temporary operator, not ENV.
 # Docker Desktop supplies the daemon-visible checkout source.
 name="kaori-portable-operator-$(printf '%s' "$identity" | cut -c1-16)"
@@ -51,7 +66,7 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     set +a
     set -Eeuo pipefail
     umask 077
-    project="$1"; identity="$2"; action="$3"; name="$4"
+    project="$1"; identity="$2"; action="$3"; name="$4"; connection="$5"; observation_fingerprint="$6"
     export KAORI_PORTABLE_PROJECT="$project"
     export KAORI_PORTABLE_SOURCE
     KAORI_PORTABLE_SOURCE=$(python3 -I /workspace/kaori/scripts/devcontainer/portable_docker.py --resolve-checkout "$name")
@@ -60,10 +75,10 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     git config --global --add safe.directory /workspace/kaori
     binding_dir="$HOME/.kaori-dev/fresh/.portable-bindings"
     [[ ! -L "$binding_dir" ]] || exit 1
-    mkdir -p -m 0700 "$binding_dir"
+    if [[ "$action" != publisher-authentication-overlap-observe && "$action" != apply-native-transition && "$action" != prepare-transition-checkpoint && "$action" != ssh-check && "$action" != worker-refresh && "$action" != issuer-prepare && "$action" != publisher-stage && "$action" != publisher-setup-stage && "$action" != publisher-recover && "$action" != publisher-requalify-recovery && "$action" != publisher-web-switch && "$action" != publisher-web-reconcile && "$action" != publisher-web-resume && "$action" != publisher-web-return-editor && "$action" != publisher-web-repair-review && "$action" != publisher-activate-plan && "$action" != publisher-activate && "$action" != publisher-failed-launch-reconcile && "$action" != publisher-web-stage-decision && "$action" != publisher-web-review-decision ]]; then mkdir -p -m 0700 "$binding_dir"; fi
     [[ "$(stat -c %u:%a "$binding_dir")" = 1000:700 ]] || exit 1
     binding="$binding_dir/$project"
-    if [[ ! -e "$binding" && ! -L "$binding" ]]; then
+    if [[ "$action" != publisher-authentication-overlap-observe && "$action" != apply-native-transition && "$action" != prepare-transition-checkpoint && "$action" != ssh-check && "$action" != worker-refresh && "$action" != issuer-prepare && "$action" != publisher-stage && "$action" != publisher-setup-stage && "$action" != publisher-recover && "$action" != publisher-requalify-recovery && "$action" != publisher-web-switch && "$action" != publisher-web-reconcile && "$action" != publisher-web-resume && "$action" != publisher-web-return-editor && "$action" != publisher-web-repair-review && "$action" != publisher-activate-plan && "$action" != publisher-activate && "$action" != publisher-failed-launch-reconcile && "$action" != publisher-web-stage-decision && "$action" != publisher-web-review-decision && ! -e "$binding" && ! -L "$binding" ]]; then
       # The temporary operator container name serializes this target.
       (set -o noclobber; printf "%s\n" "$identity" > "$binding")
     fi
@@ -72,6 +87,78 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     if [[ "$action" = observe ]]; then
       exec bash .devcontainer/initialize-native.sh
     fi
+    if [[ "$action" = publisher-authentication-overlap-observe ]]; then
+      [[ ! -t 0 ]] || { echo "ABORT: protected installer input required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-authentication-overlap-observe "$project" "$connection" "$observation_fingerprint"
+    fi
+    if [[ "$action" = apply-native-transition ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec python3 -B -m scripts.devcontainer.native_transition_local "$project" "$connection"
+    fi
+    if [[ "$action" = prepare-transition-checkpoint ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh native-prepare-transition-checkpoint "$project"
+    fi
+    if [[ "$action" = worker-refresh ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh worker-refresh "$project"
+    fi
+    if [[ "$action" = ssh-check ]]; then
+      exec bash ./kaori ssh-credential-check-local --project "$project"
+    fi
+    if [[ "$action" = publisher-web-review-decision ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-review-decision "$project" "$connection"
+    fi
+    if [[ "$action" = publisher-web-stage-decision ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-stage-decision "$project" "$connection"
+    fi
+    if [[ "$action" = publisher-web-repair-review ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-repair-review "$project"
+    fi
+    if [[ "$action" = publisher-web-return-editor ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-return-editor "$project"
+    fi
+    if [[ "$action" = publisher-web-resume ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-resume "$project"
+    fi
+    if [[ "$action" = publisher-web-reconcile ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-reconcile "$project"
+    fi
+    if [[ "$action" = publisher-web-switch ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-workspace-switch "$project" "$connection"
+    fi
+    if [[ "$action" = publisher-activate-plan ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-activation-plan "$project"
+    fi
+    if [[ "$action" = publisher-failed-launch-reconcile ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-failed-launch-reconcile "$project" "$connection"
+    fi
+    if [[ "$action" = publisher-activate ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-activate "$project" ${connection:+"$connection"}
+    fi
+    if [[ "$action" = publisher-requalify-recovery ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-requalify-recovery "$project"
+    fi
+    if [[ "$action" = publisher-recover ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-recovery "$project"
+    fi
+    if [[ "$action" = publisher-setup-stage ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-setup-stage "$project" "$connection"
+    fi
+    if [[ "$action" = publisher-stage ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-stage "$project"
+    fi
+    if [[ "$action" = issuer-prepare ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh issuer-receipt-prepare "$project" "$connection"
+    fi
     [[ -t 0 && -t 1 && -t 2 ]] || { echo "ABORT: private terminal required" >&2; exit 1; }
     exec bash .devcontainer/initialize-native.sh --portable-action "$action"
-  ' kaori-portable "$project" "$identity" "$action" "$name"
+  ' kaori-portable "$project" "$identity" "$action" "$name" "$connection" "$observation_fingerprint"

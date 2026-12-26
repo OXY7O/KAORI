@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.kubespray_contracts import KubesprayReviewContext, committed_source_state, connection_resource
+from app.common.local_provider_policy import local_provider_enabled
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
 from app.integrations.orchestration.configuration_automation.providers.ansible.contract import (
@@ -151,14 +152,14 @@ def source_update_scope(connection: IntegrationInstance) -> str:
     return f'ansible-update:{connection.id}:' + sha256(payload.encode('utf-8')).hexdigest()
 
 
-def _source_revision_base_allowed(connection: IntegrationInstance) -> bool:
+def _source_revision_base_allowed(connection: IntegrationInstance, *, receipt_only: bool = False) -> bool:
     """Shared source-only revision fence; no admitted operational state."""
     metadata = connection.metadata_json or {}
     if (
         connection.integration_type != INTEGRATION_TYPE
         or connection.provider_key != PROVIDER_KEY
         or not isinstance(metadata, dict)
-        or set(metadata) - _SOURCE_FIELDS
+        or set(metadata) - (_SOURCE_FIELDS | {'local_inventory_store_receipt'} if receipt_only else _SOURCE_FIELDS)
         or connection.enabled
         or connection.lifecycle_status != 'active'
         or connection.readiness_status not in (None, 'validation_required')
@@ -172,7 +173,7 @@ def _source_revision_base_allowed(connection: IntegrationInstance) -> bool:
         return False
     return not (
         IntegrationBinding.query.filter_by(integration_instance_id=connection.id).first()
-        or JobExecution.query.filter_by(integration_instance_id=connection.id).first()
+        or (not receipt_only and JobExecution.query.filter_by(integration_instance_id=connection.id).first())
         or AutomationRunTargetClaim.query.filter_by(active_resource_key=connection_resource(connection.id)).first()
     )
 
@@ -184,11 +185,57 @@ def source_update_allowed(connection: IntegrationInstance) -> bool:
     )
 
 
-def initial_ee_reference_update_allowed(connection: IntegrationInstance) -> bool:
-    """Registered host intent alone is not credential, inventory or runtime evidence."""
-    if not _source_revision_base_allowed(connection):
+def _qualified_historical_parser(connection: IntegrationInstance, *, lock: bool = False) -> bool:
+    """Only the exact terminal offline parser job may coexist with a first EE pin.
+
+    The receipt is historical evidence of source/host/network intent, not EE
+    provenance, current SSH access or execution admission. Never run a parser
+    or contact the provider from this read.
+    """
+    from app.infrastructure_automation.kubernetes.inventory_parser_job import (
+        PARSER_OPERATION,
+        parser_parameters,
+        qualifies_parser_job,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
+
+    # The initial dependent-reference exception is restricted to the local
+    # Development review surface; ordinary/installed revision remains blocked.
+    if not local_provider_enabled() or connection.environment != 'development':
         return False
+    review = committed_inventory_receipt_review(connection)
+    if (
+        review.state != 'historical_aligned'
+        or review.provider_label != 'OpenBao'
+        or not review.parser_verified
+        or review.execution_authorized is not False
+        or not review.fingerprint
+    ):
+        return False
+    query = JobExecution.query.filter_by(integration_instance_id=connection.id).order_by(JobExecution.id).limit(2)
+    jobs = (query.with_for_update() if lock else query).all()
+    if len(jobs) != 1:
+        return False
+    job = jobs[0]
+    return (
+        job.status == 'succeeded'
+        and job.completed_at is not None
+        and job.active_deduplication_key is None
+        and job.workload_class == 'validation'
+        and job.result_type == PARSER_OPERATION
+        and qualifies_parser_job(job, connection.id, review.fingerprint, job.celery_task_id)
+        and job.result_summary_json == parser_parameters(review.fingerprint)
+    )
+
+
+def initial_ee_reference_update_allowed(connection: IntegrationInstance, *, lock: bool = False) -> bool:
+    """First pin only: host intent or exact historical local parser evidence."""
     metadata = connection.metadata_json or {}
+    receipt_only = 'local_inventory_store_receipt' in metadata
+    if not _source_revision_base_allowed(connection, receipt_only=receipt_only):
+        return False
+    if receipt_only and not _qualified_historical_parser(connection, lock=lock):
+        return False
     if (
         connection.environment not in _NONPRODUCTION
         or metadata.get('execution_environment_digest') is not None
@@ -198,7 +245,8 @@ def initial_ee_reference_update_allowed(connection: IntegrationInstance) -> bool
         or metadata.get('inventory_status') != 'not_collected'
     ):
         return False
-    assignments = AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id).all()
+    assignment_query = AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id)
+    assignments = (assignment_query.with_for_update() if lock else assignment_query).all()
     if not assignments or any(
         not assignment.enabled
         or assignment.role not in {'control_plane', 'worker'}
@@ -255,7 +303,7 @@ def update_source_connection(
             or not (
                 source_update_allowed(connection)
                 or (
-                    initial_ee_reference_update_allowed(connection)
+                    initial_ee_reference_update_allowed(connection, lock=True)
                     and initial_ee_reference_values_allowed(connection, values)
                 )
             )
@@ -285,6 +333,10 @@ def update_source_connection(
         }
         if committed_source_state(next_metadata) != 'checked':
             raise ValueError('Updated source does not match reviewed evidence.')
+        if 'local_inventory_store_receipt' in previous:
+            # The qualified dependent exception permits ONLY the first EE
+            # reference. Keep the archived source proof and receipt unchanged.
+            next_metadata = {**previous, 'execution_environment_digest': values.execution_environment_digest}
         history.append(
             {
                 'archived_at': datetime.now(UTC).isoformat(),

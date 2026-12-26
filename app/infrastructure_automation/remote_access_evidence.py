@@ -65,10 +65,9 @@ def _review_plan_bound_host_access(
     now: datetime,
 ) -> RemoteAccessEvidence | None:
     """Correlate a current offline access review with a locked Plan reference."""
-    if (
-        type(expected_reference_fingerprint) is not str
-        or re.fullmatch(r'[a-f0-9]{64}', expected_reference_fingerprint) is None
-    ):
+    if type(expected_reference_fingerprint) is not str or re.fullmatch(
+        r'[a-f0-9]{64}', expected_reference_fingerprint
+    ) is None:
         return None
     return _review_remote_access_evidence(
         actor_user_id=actor_user_id,

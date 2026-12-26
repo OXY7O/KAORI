@@ -284,3 +284,30 @@ def test_review_release_refuses_adoption_without_consulting_child_status(monkeyp
         service.release_review_targets(reservation_id=reservation_id, actor_id=7)
     assert all(row.released_at is None and row.active_resource_key == row.resource_key for row in rows)
     assert events == ['rollback']
+
+
+def test_canonical_run_spec_is_built_from_approved_plan(monkeypatch):
+    reservation = str(uuid4())
+    plan = SimpleNamespace(id=1, public_id=str(uuid4()), integration_instance_id=31)
+    child = _child(reservation, plan)
+    staged = []
+    seen = []
+
+    def stage(spec):
+        seen.append(spec)
+        assert spec == _spec(reservation, plan)
+        return child, True
+
+    monkeypatch.setattr(service, 'lock_reserved_plan', lambda **_: plan)
+    monkeypatch.setattr(service, 'stage_job_execution', stage)
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
+        execute=lambda _: SimpleNamespace(scalar_one_or_none=lambda: None),
+        add=staged.append, flush=lambda: None,
+    )))
+    result = service.stage_run_reservation_adoption(
+        reservation_id=reservation, connection_id=31, plan_fingerprint='a' * 64, actor_id=7,
+    )
+    assert result is child
+    assert len(seen) == 1
+    assert len(staged) == 2
+    assert staged[1].metadata_json['execution_authorized'] is False

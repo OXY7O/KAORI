@@ -12,8 +12,24 @@
         return dialog instanceof HTMLDialogElement ? dialog : null
     }
 
+    // Optional client-side affordance only; the server still verifies the exact name.
+    const syncExactConfirmation = (container) => {
+        if (!(container instanceof HTMLElement)) return
+        const input = container.querySelector('[data-kaori-exact-confirmation]')
+        const submit = container.querySelector('[data-kaori-exact-confirm-submit]')
+        if (!(input instanceof HTMLInputElement) || !(submit instanceof HTMLButtonElement)) return
+        submit.disabled = input.value !== input.dataset.kaoriExactConfirmation
+    }
+
+    document.addEventListener('input', (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-exact-confirmation]')) return
+        syncExactConfirmation(input.closest('[data-kaori-host-retirement-confirmation]'))
+    })
+
     const showDialog = (dialog) => {
         if (!(dialog instanceof HTMLDialogElement) || dialog.open) return
+        syncExactConfirmation(dialog.querySelector('[data-kaori-host-retirement-confirmation]'))
         try {
             if (typeof dialog.showModal === 'function') dialog.showModal()
             else dialog.setAttribute('open', '')
@@ -61,13 +77,74 @@
         pendingDialogId = null
     })
 
+    // A native dialog covers page toasts. Keep failed issuer submissions visible in that dialog.
+    const issuerReviewForm = (event) => {
+        const initiator = event.detail?.elt || event.target
+        if (!(initiator instanceof HTMLElement)) return null
+        return initiator.closest('form[data-kaori-issuer-review-form]')
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const alert = issuerReviewForm(event)?.querySelector('[data-kaori-issuer-review-error]')
+        if (alert instanceof HTMLElement) {
+            alert.textContent = ''
+            alert.hidden = true
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const form = issuerReviewForm(event)
+            const alert = form?.querySelector('[data-kaori-issuer-review-error]')
+            if (!(alert instanceof HTMLElement)) return
+            const status = event.detail?.xhr?.status
+            const needsRecentSignIn =
+                event.detail?.xhr?.getResponseHeader?.('X-Kaori-Issuer-Review') === 'recent-sign-in-required'
+            alert.textContent =
+                status === 403 && needsRecentSignIn
+                    ? 'You are still signed in, but the 5-minute window for this decision ended. Select Confirm Identity to continue without signing out. Nothing was changed.'
+                    : status === 403
+                      ? 'This account cannot complete the action. Check that you are using the assigned account.'
+                      : status === 400 || status === 409
+                        ? 'The request did not go through. Reload the workspace to get the current setup before trying again.'
+                        : 'KAORI could not confirm this submission. Reload the workspace and check the status before trying again.'
+            alert.hidden = false
+            const confirmation = form.querySelector('[data-kaori-issuer-confirmation]')
+            if (status === 403 && needsRecentSignIn && confirmation instanceof HTMLAnchorElement) {
+                confirmation.hidden = false
+                confirmation.focus()
+            }
+        })
+    }
+
     // An Inbox link leads to the same authorized Registry GET with a selected
     // Tenant. Never auto-open an arbitrary ID: the server emits this marker
     // only when the Tenant is present on the authorized registry page.
     const openSelectedDialog = (root = document) => {
         const dialog = root.querySelector?.('dialog[data-kaori-native-dialog][data-kaori-dialog-auto-open]')
-        if (dialog instanceof HTMLDialogElement) showDialog(dialog)
+        if (dialog instanceof HTMLDialogElement) {
+            showDialog(dialog)
+            return
+        }
+        // The Inbox deep link may open only the server-rendered issuer dialog
+        // for this authorized workspace, never an arbitrary fragment target.
+        if (
+            window.location.hash === '#automation-issuer-setup-entry' &&
+            root.querySelector?.('#automation-issuer-setup-entry')
+        ) {
+            const issuerDialog = root.querySelector?.('dialog#automation-issuer-setup-guide[data-kaori-native-dialog]')
+            if (issuerDialog instanceof HTMLDialogElement) showDialog(issuerDialog)
+        }
+        if (window.location.hash === '#kubespray-plan-review' && root.querySelector?.('#kubespray-plan-review')) {
+            const planDialog = root.querySelector?.('dialog#automation-evidence-plan[data-kaori-native-dialog]')
+            if (planDialog instanceof HTMLDialogElement) {
+                const launcher = root.querySelector?.(
+                    '#kubespray-plan-review [data-dialog-target="automation-evidence-plan"]'
+                )
+                launcher?.focus?.({ preventScroll: true })
+                showDialog(planDialog)
+            }
+        }
     }
+    window.addEventListener('hashchange', () => openSelectedDialog())
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => openSelectedDialog(), { once: true })
     } else {
@@ -80,6 +157,87 @@
             // outerHTML swaps can expose the detached old target in the event.
             // Resolve the committed replacement before opening an authorized dialog.
             openSelectedDialog(document.getElementById(target.id) || target)
+        }
+    })
+
+    // Render the same server-owned state templates as the normal modal.
+    // Never retry a write automatically or reveal an HTTP error body.
+    const renderSshReferenceState = (slot, state) => {
+        const template = slot.closest('dialog')?.querySelector('[data-kaori-ssh-reference-state="' + state + '"]')
+        if (!(template instanceof HTMLTemplateElement)) return
+        slot.replaceChildren(template.content.cloneNode(true))
+        window.renderKaoriIcons?.()
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        const source = event.detail?.elt
+        if (slot?.id !== 'automation-ssh-reference-slot' || !source?.matches('[data-kaori-dialog-open]')) return
+        renderSshReferenceState(slot, 'loading')
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id !== 'automation-ssh-reference-slot') return
+            const status = event.detail?.xhr?.status
+            renderSshReferenceState(slot, status === 401 || status === 403 ? 'access' : 'error')
+        })
+    }
+
+    document.addEventListener('click', (event) => {
+        const button =
+            event.target instanceof Element ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null
+        button?.form?.querySelector('[data-kaori-ssh-public-file]')?.click()
+    })
+
+    // Keep the existing exact POST contract: only the explicitly selected
+    // reference's scope, identity and version are submitted.
+    document.addEventListener('change', (event) => {
+        const select = event.target
+        if (!(select instanceof HTMLSelectElement) || !select.matches('[data-kaori-ssh-reference-choice]')) return
+        const form = select.form
+        const option = select.selectedOptions[0]
+        const fields = {
+            scope_ref: option?.dataset.scopeRef || '',
+            secret_identity_id: option?.dataset.secretIdentityId || '',
+            secret_version: option?.dataset.secretVersion || '',
+        }
+        for (const [name, value] of Object.entries(fields)) {
+            const input = form?.elements.namedItem(name)
+            if (input instanceof HTMLInputElement) input.value = value
+        }
+        const submit = form?.querySelector('[data-kaori-ssh-reference-submit]')
+        if (submit instanceof HTMLButtonElement) submit.disabled = !Object.values(fields).every(Boolean)
+    })
+
+    document.addEventListener('change', async (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-ssh-public-file]')) return
+        const form = input.form
+        const field = form?.elements.namedItem('public_key')
+        const status = form?.querySelector('[data-kaori-ssh-public-file-status]')
+        const submit = form?.querySelector('[data-kaori-ssh-public-file-submit]')
+        if (!(field instanceof HTMLInputElement) || !status || !(submit instanceof HTMLButtonElement)) return
+        submit.disabled = true
+        const file = input.files?.[0]
+        field.value = ''
+        status.textContent = ''
+        if (!file) return
+        if (file.size > 512 || !file.name.endsWith('.pub')) {
+            status.textContent = 'Choose an Ed25519 public .pub file, not the private key.'
+            return
+        }
+        try {
+            const key = (await file.text()).trim()
+            if (!form.isConnected || input.files?.[0] !== file) return
+            if (!/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]*)?$/.test(key)) {
+                status.textContent = 'This is not an OpenSSH Ed25519 public key. No file was sent.'
+                return
+            }
+            field.value = key
+            submit.disabled = false
+            status.textContent = 'Selected: ' + file.name
+        } catch {
+            if (input.files?.[0] === file) status.textContent = 'Could not read that public key file.'
         }
     })
 
@@ -230,6 +388,7 @@
             }
             dialog.querySelectorAll('form').forEach((form) => {
                 form.reset()
+                syncExactConfirmation(form.querySelector('[data-kaori-host-retirement-confirmation]'))
                 syncStorageTrust(form)
                 const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
                 if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))

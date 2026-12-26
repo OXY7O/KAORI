@@ -105,7 +105,111 @@ portable_editor_source_compatible() {
   git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
   portable_editor_ordinary_diff "$installed" "$current" ||
+    portable_editor_publisher_tooling_only "$installed" "$current" ||
+    portable_editor_canonical_inventory_source "$installed" "$current" ||
     portable_editor_transition_anchor "$installed" "$current" >/dev/null
+}
+
+# #5257: the exact source-qualified canonical inventory/browser candidate is
+# separately bound to the original Development installation. Only this
+# reviewed tree plus its own source-gate implementation/tests can use the
+# existing exact publisher transition pin. No general app, Dockerfile,
+# Compose, dependency, migration or native installation bypass is admitted.
+canonical_inventory_transition_anchor() {
+  local installed="$1" anchor="$2"
+  local reviewed
+  [[ "$installed" = a678475c44fcc922bc6ededf592a6e727465bead &&
+     "$anchor" =~ ^[a-f0-9]{40}$ ]] || return 1
+  # Preserve the previous source-qualified reopen and admit only the exact
+  # reviewed recovery tree, not future arbitrary runtime changes.
+  for reviewed in cc655e611a23b6ffda62d541a1b495192392d940 87e011145eee332bc635b13c3569ca3daf6623d5 bbeafd5c9b304e12729c6633e5382769d4be6e68 887022927ea41844902fdde05527fb6cd8a94fa6 17fc2ce0fb197025958bab927bd971335d05b61b 08eca50b38aa555e6ec6fb3ff411228e605260e0 93b84531d4a75f5ec447bef140b89dcf58e4d06e 4a5b8e36667bd4cb1126665a757ed0f5b6ba3d1e 36e98f38d8a7005d84bd216385c21d463a8ee5b5 37c2b414a476bba1f77bbdc02f1871be1bb16cd3; do
+    if git -C "$root" merge-base --is-ancestor "$reviewed" "$anchor" &&
+       git -C "$root" diff --quiet "$reviewed" "$anchor" -- . \
+         ':(exclude)scripts/devcontainer/fresh-common.sh' \
+         ':(exclude)tests/unit/test_devcontainer_publisher_source_transition.py'; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+portable_editor_canonical_inventory_source() {
+  local installed="$1" candidate="$2" policy from anchor extra
+  [[ "$installed" != "$candidate" ]] || return 1
+  policy=$(git -C "$root" show "$candidate:scripts/devcontainer/publisher-tooling-transition.tsv" 2>/dev/null) ||
+    return 1
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from anchor extra <<< "$policy"
+  [[ "$from" = "$installed" && -z "$extra" ]] || return 1
+  canonical_inventory_transition_anchor "$installed" "$anchor" &&
+    publisher_tooling_source_compatible "$installed" "$candidate"
+}
+
+# Publisher staging alone may use an exact reviewed installer-tooling revision.
+# The installed source and recovery proof remain the original authority.
+publisher_tooling_source_compatible() {
+  local installed="$1" candidate="$2" policy from anchor extra path changed
+  [[ "$installed" =~ ^[a-f0-9]{40}$ && "$candidate" =~ ^[a-f0-9]{40}$ ]] || return 1
+  [[ "$installed" != "$candidate" ]] || return 0
+  policy=$(git -C "$root" show "$candidate:scripts/devcontainer/publisher-tooling-transition.tsv" 2>/dev/null) ||
+    return 1
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from anchor extra <<< "$policy"
+  [[ "$from" = "$installed" && "$anchor" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$installed" "$anchor" &&
+    git -C "$root" merge-base --is-ancestor "$anchor" "$candidate" || return 1
+  git -C "$root" diff --quiet "$anchor" "$candidate" -- . \
+    ':(exclude)scripts/devcontainer/publisher-tooling-transition.tsv' || return 1
+  # The exact combined #5257 candidate includes the canonical app adapter;
+  # keep the general tooling-only allowlist below unchanged.
+  if canonical_inventory_transition_anchor "$installed" "$anchor"; then
+    return 0
+  fi
+  changed=$(git -C "$root" diff --name-only --no-renames "$installed" "$anchor") || return 1
+  [[ -n "$changed" ]] || return 1
+  while IFS= read -r path; do
+    case "$path" in
+      .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|\
+      scripts/devcontainer/fresh-common.sh|scripts/devcontainer/lifecycle.sh|scripts/devcontainer/local-recovery-bootstrap.sh|\
+      scripts/devcontainer/inventory_enrollment_candidate.py|scripts/devcontainer/inventory_enrollment_decision.py|\
+      scripts/devcontainer/inventory_enrollment_intake.py|scripts/devcontainer/inventory_publisher_identity.py|\
+      scripts/devcontainer/inventory_publisher_deployment_review.py|scripts/devcontainer/inventory_publisher_handoff.py|scripts/devcontainer/inventory_publisher_activation.py|\
+      scripts/devcontainer/publisher-tooling-transition.tsv|deploy/server/secret-store/INVENTORY_PUBLISHER.md|\
+      tests/unit/test_devcontainer_publisher_deployment_review.py|tests/unit/test_devcontainer_inventory_publisher_handoff.py|tests/unit/test_devcontainer_publisher_activation.py|tests/unit/test_devcontainer_inventory_publisher_identity.py|\
+      tests/unit/test_devcontainer_inventory_enrollment_candidate.py|\
+      tests/unit/test_devcontainer_inventory_enrollment_decision.py|\
+      tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
+      tests/unit/test_devcontainer_publisher_source_transition.py|\
+      app/infrastructure_automation/ssh_import_review.py|scripts/devcontainer/ssh_import_handoff.py|\
+      tests/unit/test_ssh_import_broker_handoff.py|scripts/devcontainer/fresh-compose.sh|\
+      scripts/devcontainer/portable_docker.py|scripts/devcontainer/inventory_editor_material.py|\
+      scripts/devcontainer/inventory_editor_overlap_observation.py|scripts/devcontainer/inventory_editor_launch.py|\
+      scripts/devcontainer/inventory_editor_browser_bridge.py|scripts/devcontainer/inventory_editor_browser_pipe.py|\
+      tests/unit/test_editor_inventory_browser_bridge.py|tests/unit/test_editor_inventory_launch.py|\
+      scripts/server_database_boundary.py|tests/unit/test_native_checkpoint_contract.py|\
+      tests/unit/test_devcontainer_portable_adapter.py|tests/unit/test_editor_inventory_material.py|\
+      tests/unit/test_publisher_web_overlap_observation.py|tests/contracts/release/test_server_postgres_role_boundary_contract.py|\
+      tests/integrations/test_inventory_review_transaction_5257.py) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
+}
+
+# This never admits runtime source, migrations, Compose, Dockerfile or
+# dependency changes. The reviewed publisher tooling can reopen the existing
+# mutable editor without building the application image again.
+portable_editor_publisher_tooling_only() {
+  local installed="$1" candidate="$2" changed path
+  [[ "$installed" != "$candidate" ]] || return 1
+  publisher_tooling_source_compatible "$installed" "$candidate" || return 1
+  changed=$(git -C "$root" diff --name-only --no-renames "$installed" "$candidate") || return 1
+  [[ -n "$changed" ]] || return 1
+  while IFS= read -r path; do
+    case "$path" in
+      scripts/devcontainer/*|scripts/server_database_boundary.py|.devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/*) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
 }
 
 # Only source-refresh evidence, not a backup, migration or installation
@@ -135,6 +239,18 @@ portable_editor_diff_required() {
   portable_editor_source_compatible "$installed" "$current" || return 1
   baseline=$(portable_editor_baseline "$installed" "$current") ||
     abort 'portable editor source baseline unavailable'
+  if portable_editor_publisher_tooling_only "$installed" "$current" ||
+     portable_editor_canonical_inventory_source "$installed" "$current"; then
+    # The exact canonical transition admits only the reviewed tree. Evaluate
+    # changed application/dependency paths against the actual prior baseline;
+    # preserve the original dependency image when dependency inputs match.
+    if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
+      return 1
+    else
+      [[ $? = 1 ]] || abort 'portable tooling source comparison failed'
+      return 0
+    fi
+  fi
   # Each newly reviewed historical anchor requires its own rebuild.
   # A receipt for an earlier anchor must not suppress that rebuild.
   if ! portable_editor_ordinary_diff "$installed" "$current"; then
@@ -252,7 +368,7 @@ docker_local() {
     KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
     KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_FRESH_FRONTEND_DIR KAORI_FRESH_NATIVE_DIR KAORI_SECRET_STORE_IMAGE \
     KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR \
-    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR
+    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE KAORI_PORTABLE_PENDING_PUBLICATION
   do
     if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
   done
@@ -271,6 +387,7 @@ prepare_local_redis() {
   local selector="$1"
   python3 -I - "$state" "$selector" <<'PY' || abort 'Redis service material delivery failed'
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -329,9 +446,48 @@ try:
         stream.write('REDIS_PASSWORD=' + password + '\n')
         stream.flush()
         os.fsync(stream.fileno())
+    restricted_acl = ''
+    auth_file = directory / 'inventory-authentication-budget.json'
+    if os.path.lexists(auth_file):
+        fd = os.open(auth_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r', encoding='ascii') as source:
+            private(os.fstat(source.fileno()))
+            auth = json.load(source)
+        require(type(auth) is dict and set(auth) == {'schema', 'budget_key', 'password'}
+                and auth['schema'] == 'kaori.login_budget.redis_acl.v1')
+        require(all(type(auth[key]) is str and re.fullmatch(r'[a-f0-9]{64}', auth[key])
+                    for key in ('budget_key', 'password')))
+        require(auth['password'] not in (password, auth['budget_key']))
+        budget = bytes.fromhex(auth['budget_key'])
+        patterns = []
+        for kind in ('identity', 'origin-identity'):
+            prefix = f'kaori:login-{kind}:'
+            namespace = hmac.digest(budget, (prefix + 'namespace:v1').encode(), 'sha256').hex()[:24]
+            namespace_prefix = f'~{prefix}v1:{namespace}:'
+            patterns.extend((namespace_prefix + '[0-3]' + '[0-9a-f]' * 4,
+                             namespace_prefix + 'qualification-probe'))
+        restricted_acl = (
+            'user kaori_inventory_authentication_budget on #'
+            + hashlib.sha256(auth['password'].encode()).hexdigest()
+            + ' ' + ' '.join(patterns) + ' -@all +select|2 +eval +get +set +incr +ttl +acl|whoami\n'
+        )
+        startup = target / 'startup'
+        info = startup.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and not stat.S_IMODE(info.st_mode) & 0o022)
+        overlap_version = 1 if selector == 'fresh' else int(selector)
+        fd = os.open(startup / 'login-budget-overlap.json',
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii') as stream:
+            json.dump({'version': overlap_version, 'material': {
+                'schema': 'kaori.login_budget.overlap.v1', 'budget_key': auth['budget_key'],
+            }}, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
     fd = os.open(acl, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as stream:
         stream.write('user default on #' + hashlib.sha256(password.encode()).hexdigest() + ' ~* &* +@all\n')
+        stream.write(restricted_acl)
         stream.flush()
         os.fsync(stream.fileno())
 except Exception:
@@ -376,9 +532,24 @@ prepare_frontend() {
 }
 
 # Observe worker replies before Beat is permitted to start.
+bundle_automation_container() {
+  docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=automation-worker'
+}
+
 verify_worker_replies() {
+  local automation_id hostname
+  local -a args=()
+  automation_id=$(bundle_automation_container) || abort 'cannot inspect automation worker'
+  if [[ -n "$automation_id" ]]; then
+    [[ "$automation_id" =~ ^[a-f0-9]{64}$ ]] || abort 'ambiguous automation worker state'
+    hostname=$(docker_local inspect --format '{{.Config.Hostname}}' "$automation_id") ||
+      abort 'automation worker identity unavailable'
+    [[ "$hostname" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$ ]] || abort 'invalid automation worker hostname'
+    args=("automation@$hostname")
+  fi
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
-    python -m scripts.devcontainer.worker_readiness
+    python -m scripts.devcontainer.worker_readiness "${args[@]}"
 }
 
 # Observe the complete running runtime without activation.

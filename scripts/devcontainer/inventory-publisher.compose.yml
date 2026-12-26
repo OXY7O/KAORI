@@ -1,0 +1,84 @@
+# Prepared local activation overlay, not loaded by ordinary install, start or F5.
+# A verified lifecycle must independently admit its target, immutable image,
+# separately custodied key, exact enrollment and writer-owned DB envelope.
+x-authority: &authority
+  type: bind
+  source: ${KAORI_LOCAL_INVENTORY_AUTHORITY_DIR:?Required admitted root-owned scope}
+  target: /run/kaori/inventory-publication-authority
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  workspace:
+    # A previously reviewed local image is required; never inherit the editor build.
+    image: ${KAORI_LOCAL_INVENTORY_WRITER_IMAGE:?Required approved workspace image ID}
+    build: !reset null
+    pull_policy: never
+    group_add:
+      - "${KAORI_LOCAL_INVENTORY_SOCKET_GID:?Required approved socket group}"
+    volumes:
+      - *authority
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_SOCKET_DIR:?Required admitted socket directory}
+        target: /run/kaori/inventory-publication
+        read_only: true
+        bind:
+          create_host_path: false
+
+  native-inventory-publisher:
+    pull_policy: never
+    profiles: [local-inventory-publication]
+    image: ${KAORI_LOCAL_INVENTORY_WRITER_IMAGE:?Required approved workspace image ID}
+    user: "${KAORI_LOCAL_INVENTORY_WRITER_UID:?Required separate writer UID}:${KAORI_LOCAL_INVENTORY_SOCKET_GID:?Required approved socket group}"
+    working_dir: /workspace/kaori
+    entrypoint: ["python", "-B", "-m", "scripts.inventory_native_publish"]
+    environment:
+      APP_ENV: production
+      FLASK_SKIP_DOTENV: "1"
+      KAORI_CONFIG_ENV_MODE: process
+      KAORI_LOCAL_INVENTORY_WRITER_TARGET: ${KAORI_FRESH_PROJECT:?Required exact admitted local project}
+      DATABASE_URL_SOURCE: protected-file
+      DATABASE_OPENBAO_VERSION: ${KAORI_LOCAL_INVENTORY_DB_VERSION:?Required protected material version}
+      DATABASE_MATERIAL_FILE: /run/kaori/inventory-database/postgresql-runtime.json
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/inventory-provider-ca.crt
+    volumes:
+      - *authority
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_SOCKET_DIR:?Required admitted socket directory}
+        target: /run/kaori/inventory-publication
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_WRITER_KEY:?Required private writer key}
+        target: /run/kaori/inventory-publication-identity/publisher.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_DATABASE_FILE:?Required writer-owned DB envelope}
+        target: /run/kaori/inventory-database/postgresql-runtime.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_PROVIDER_CA:?Required internal OpenBao CA}
+        target: /run/kaori/inventory-provider-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_LOCAL_INVENTORY_POSTGRES_CA:?Required local PostgreSQL CA}
+        target: /run/kaori/postgres-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [default]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

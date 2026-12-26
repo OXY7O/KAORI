@@ -1,5 +1,6 @@
-# #6307: reviewed historical local same-schema transition candidate.
-# installed-source reviewed-anchor (not a deployment, migration or backup approval)
-# Successor includes holding review work and exact OpenBao observation-only Compose transition (#6405).
-# The guard still denies every other infrastructure delta; runtime UAT is separate.
-430d633ff2c472cf0132fd0468c84f6413f5fbd4	48d58e71af5f25d2ccf3ffeb88b74256929ec36b
+# #6307: exact same-target candidate for the combined staging-UAT source.
+# Only the existing historical source guard may admit this pair.
+# No database migration, provider replacement, initialization or production authority.
+430d633ff2c472cf0132fd0468c84f6413f5fbd4	0df97caa58a8612132f0a92230b3f639ef987341
+# Exact X300 source-only worker rebuild; provider and database unchanged.
+eddb10f797bd3ce956125ee072ae0a6534e4665b 44109111b38e7d2de601eedb5f127d4c85a3f415

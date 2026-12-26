@@ -22,6 +22,13 @@
                 </div>
                 {% if total_connections == 0 %}
                     {{ page_hero.context_info('info', 'Register a source connection to begin.') }}
+                {% elif selecting_scope and selected_connection_id %}
+                    <a href="{{ url_for(endpoint, tab=active_workspace, connection_id=selected_connection_id) }}"
+                       class="{{ page_hero.context_single_action_classes() }}"
+                       data-kaori-automation-scope-back>
+                        <i data-lucide="arrow-left" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
+                        Back to {{ destination_label }}
+                    </a>
                 {% else %}
                     {# The owning route requires integrations.manage. #}
                     {{ page_hero.integration_navigation('integrations.ansible', permitted=true) }}

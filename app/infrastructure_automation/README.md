@@ -184,6 +184,22 @@ evidence contract, not a new general signing or secret-inspection API; the
 provider-owned producer and actual native schema inspection require review/UAT.
 Removal, expiry, identity/version/issuer drift deny. No raw secret is read.
 
+The OpenBao publication candidate can prepare the canonical independent
+attestation payload after verifying the exact-version Transit signature,
+then verify the detached independent signature and assemble the existing
+consumer-compatible artifact. It takes no raw credential, token, private
+key or output path. The publisher must still obtain the latest enrolled
+issuer revision from the canonical store, perform a fresh provider-owned
+exact-version inspection, and install the resulting public artifact through
+the existing independent authority workflow. The private Transit adapter
+uses the pinned OpenBao deployment and key version, performs exact native
+readback with a separate inspection token, and rejects extra signing-token
+policies. Finalization checks that the latest issuer is still active and
+verifies the detached independent signature against the existing public pin.
+Provider-owned ACL provisioning, both signing decisions and authority
+installation remain separate. There is no live caller or automatic mount
+write in this candidate.
+
 `review_credential_grant_approval` additionally locks the current policy,
 latest draft revision, maker/checker/principal explicit permissions and target.
 The approver is distinct from both maker and principal; proof must cover the
@@ -467,3 +483,125 @@ are still required before wiring this private transport to the worker.
 ## Integration review dependency boundary (#6025)
 
 The shared pure `app.common.kubespray_contracts` owns the single immutable source-profile values, exact committed source-evidence predicate, reservation key contract and review rejection type; Infrastructure Automation retains authority over changes to those contracts. The Ansible Integration consumer uses the application-scoped `AnsibleAutomationPort` composed during blueprint registration. Automation retains the actual committed preflight, compatibility and Plan currentness projections, review-only dispatch, and transactional reservation check. Missing registration blocks review dispatch and reservation-sensitive source writes; it does not enable a fallback or authorize a Run. GitHub continues to own source transport and Git objects. No change to the source pin, job admission, mutation authority or target locks.
+
+### UI publication handoff (local development boundary)
+
+The status modal does not admit publication. A prospective publisher is an
+independent deployment-side identity, separate from KAORI web users, the
+OpenBao issuer and the SSH/Kubespray worker. It may create and read exactly the
+immutable OpenBao KV v2 entry for the current connection and inventory digest.
+Do not reuse bootstrap/root, a browser-supplied token, or the general runtime
+identity. The single-entry policy can be derived with the existing inventory
+policy renderer; deriving it does not install it.
+
+Before exposing a write action, the deployment adapter must independently
+verify the current short-lived publisher enrollment, actual native ACL,
+provider deployment/cluster, and current maker/checker scope. The
+`require_inventory_publish_handoff` contract then binds that exact enrollment
+to the current independently reviewed snapshot; its deadline is the earlier
+of review and enrollment expiry. The handoff does not itself grant provider
+access. Publication must keep CAS-zero immutable creation and exact
+readback; a matching existing version is not written a second time. Ansible
+parser verification remains a separate read-only step. There is no authority
+to contact hosts or execute a Plan.
+
+No publisher is provisioned by this change. Keep the write action unavailable
+until the dedicated identity and its exact policy have independent admission.
+
+### Portable Development console authority preparation
+
+For #5185, the portable deployment discovers only the separately labelled,
+project-bound local SSH trust authority volume and mounts it read-only in the
+workspace and automation worker. This volume is not the Secrets issuer volume.
+No private signing material enters the application or worker. The Access
+Checker offers Record Console Trust only after the same exact current
+credential, checker and console evidence predicates as its writer qualify.
+
+The local operator tool supports a read-only preparation pass. It requires a
+current source-only connection, current bound host references, bounded host set,
+and explicit independent reviewer. It verifies previously retained public
+pins without networking. The operator independently observes each current
+fingerprint at the trusted VM console, then attests the bounded batch. A
+dedicated operator custody root is installed separately from the existing
+Secrets issuer; a disconnected installer accepts only canonical signed public
+evidence and preserves conflicting prior files. The signed public checkpoint
+is retained before installation so a refusal does not repeat the attestation.
+Console evidence is valid for at most one hour for this Development ceremony.
+The standard portable transition must attach the readonly volume before the
+application can qualify the evidence. No trust state, credential grants,
+remote preflight, worker admission or cluster execution is implied by
+publication. All such decisions retain their existing independent gates.
+
+
+
+### Expired console trust renewal preparation
+
+The local Access Checker exposes an explicit, recent-session, CSRF-protected
+preparation only for an independently recorded latest active trust revision
+whose original expiry has elapsed. It requires the exact disabled local
+connection and a distinct current canonical Super Admin checker with explicit
+permissions. The writer requalifies the assignment, binding, host revision,
+record, actor and expiry under the existing governed PostgreSQL transaction
+and appends the normal audited terminal revocation; prior proof, public-key
+history and expiry remain unchanged. Credential proof and grant expiry are
+separate: expired trust may be retired even without a current credential
+grant, but recording the next trust revision still requires fresh independent
+console evidence and a qualifying current grant. The UI lists metadata-only
+expired history with a bounded fallback, never provider or key details. No
+credential reimport, automatic revocation, proof reuse, host access or worker
+admission is performed.
+
+### Independent worker authority delivery comparison (#6460)
+
+The deployment-side candidate `scripts/devcontainer/worker_authority_delivery.py`
+compares caller-supplied volume and container inspection metadata only. The
+dedicated external volume is project-bound and distinct from SSH console and
+Secrets issuer authority; its fixed destination is
+`/run/kaori/automation-worker-authority` for the workspace and isolated
+automation worker. Both observed mounts must be the exact read-only/no-copy
+local volume, with no competing or overlapping mount. Missing authority is a
+normal non-authorizing result; inconsistent or malformed observations refuse.
+
+This pure comparison has no runtime caller, volume creation, Compose rendering,
+pin installation, signing or delivery permission. Labels and mount metadata
+are not verified independent custody. The existing hardened
+`app.security.authority_files.read_authority_file` remains the first actual
+consumer filesystem check. Verified external observer/provenance identities,
+independent signer custody, exact authority schema and live delivery review are
+separate gates. No SSH, credential use, worker activation, dispatch or Apply is
+implied by a passing comparison.
+
+### Internal deployment evidence controller (#6460)
+
+`scripts/devcontainer/worker_authority_controller.py` coordinates the two
+existing external-evidence schemas. It is a deployment-side candidate, not an
+application or worker entrypoint. The independent deployment owner must supply
+authenticated policy, deployment observation, registry provenance, current
+maker/checker ledger and custody ports. IDs and volume labels alone are not
+authentication. The controller pins distinct review and measurement public
+keys and distinct reviewer, observer, provenance verifier and custodian
+principals (also separate from maker/checker). It compares the actual named
+volume read-only/no-copy metadata, exact container ID and worker image config
+digest to the independently observed artifact; the worker config digest is not
+the EE digest. No automatic fallback to other mounts or shared issuer keys.
+
+For review, it submits only the canonical bounded
+`kaori.automation.remote_worker_review.v1` statement to its specific custody
+port. For measurement, it binds the existing current request/acknowledgement
+selector, independent EE observation and evidence reference to
+`kaori.automation.remote_runtime_measurement.v1`; measurement must be after
+acknowledgement and expire no later than 60 seconds after observation. The
+deadline never extends target, provenance or request expiry. It verifies the
+returned detached signature with the preconfigured purpose pin, not a returned
+key, and repeats role/pin and evidence readback before producing the fixed-name
+canonical in-memory artifact candidate. Missing, revoked, mismatched, expired
+or changed input, custodian error and wrong signature refuse without automatic
+retry or partial delivery. Existing consumer readers independently verify the
+result, and absent authority continues to block activation.
+
+Source-only tests use ephemeral fixture keys and simulated deployment ports;
+no deployment policy installation, actual root, key custody, Compose wiring,
+provider access, artifact publication, stack transition, worker admission or
+dispatch is performed. An independent deployment-approved authenticated port
+implementation, hardening of actual fixed authority delivery and separate
+runtime admission/transition and transaction-owner contracts remain required.

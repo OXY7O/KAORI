@@ -2,102 +2,359 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/table.html" as table_ui %}
-{% block title %}Local Credential Issuer Preparation · KAORI{% endblock title %}
+{% import "components/info_flow.html" as info_flow %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/operational_callout.html" as operational_callout %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% block title %}OpenBao Issuer Setup · KAORI{% endblock title %}
 {% block dashboard_content %}
     <div class="space-y-6">
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
-                    {% call page_hero.intro('shield-check', 'Secrets & PKI', 'key-round') %}
-                        <h1 class="{{ page_hero.title_classes() }}">Local Credential Issuer Preparation</h1>
+                    {% call page_hero.intro('shield-check', 'Kubespray · Infrastructure Automation', 'key-round') %}
+                        <h1 class="{{ page_hero.title_classes() }}">OpenBao Issuer Setup</h1>
                         <p class="mt-2 {{ page_hero.description_classes() }}">Independent internal OpenBao enrollment. No material access or execution authority.</p>
+                        <div class="{{ page_hero.metadata_row_classes() }}">
+                            {{ page_hero.meta_label('database', 'OpenBao Transit') }}
+                            {{ page_hero.meta_label('shield-check', 'Independent Review') }}
+                            {{ page_hero.meta_label('users', '3 Scoped Roles') }}
+                        </div>
                     {% endcall %}
                 </div>
+                {% set issuer_state = projection.state if projection else 'not_recorded' %}
+                {{ page_hero.context_card('Issuer enrollment context', 'Issuer Enrollment', 'Deployment Authority', issuer_state|replace('_', ' ') |title, 'normal' if issuer_state == 'active' else ('warning' if issuer_state in ('draft', 'revoked') else 'unknown'), [('key-round', 'Issuer Revision', projection.revision if projection else 'Not recorded', 'Current issuer lifecycle revision'), ('shield-check', 'Execution', 'Not Admitted', 'Enrollment is not Run authority')], 'Back to Kubespray', url_for('platform_operations.infrastructure_automation.index', tab='lifecycle'), action_icon='arrow-left') }}
             </div>
         </section>
-        <section class="{{ table_ui.block_classes() }} p-5 space-y-4">
-            <form method="get"
-                  action="{{ url_for('secrets_pki.issuer_preparation') }}"
-                  class="space-y-3">
-                <label for="deployment-ref" class="text-sm font-semibold text-content-primary">Independent Deployment Reference</label>
-                <input id="deployment-ref"
-                       name="deployment_ref"
-                       type="text"
-                       value="{{ deployment_ref }}"
-                       required
-                       maxlength="64"
-                       pattern="[a-f0-9]{64}"
-                       class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
-                <button type="submit" class="{{ action_button.classes('secondary') }}">Review Deployment</button>
-            </form>
-            {% if message %}<p role="alert" class="text-sm text-content-secondary">{{ message }}</p>{% endif %}
-            {% if projection %}
-                <p class="text-sm text-content-secondary">Issuer state: {{ projection.state|replace('_', ' ')|title }} · Revision {{ projection.revision }}</p>
-                {% if not fresh %}<p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>{% endif %}
-                {% if projection.admin and fresh %}
-                    {% for operation, label in [('grant_owner', 'Request Owner Grant'), ('grant_checker', 'Request Checker Grant'), ('grant_revoker', 'Request Revoker Grant')] %}
-                        <form method="post" action="{{ url_for('secrets_pki.issuer_preparation') }}">
+        <section class="{{ table_ui.block_classes() }} overflow-hidden"
+                 data-kaori-issuer-enrollment-panel
+                 aria-label="Enrollment &amp; Access">
+            {{ info_flow.card_header('Enrollment & Access', 'Review the required roles before enrolling this issuer.', icon='key-round') }}
+            <div class="space-y-4 border-t border-outline-subtle p-4 sm:p-5">
+                {% if not projection and not draft_only %}
+                    <p class="text-sm text-content-secondary">KAORI checks the receipt for the configured local OpenBao deployment. No private keys or receipt uploads are accepted here.</p>
+                    <details>
+                        <summary class="text-sm font-semibold text-content-primary">Review an existing deployment reference</summary>
+                        <form method="get"
+                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}"
+                              class="space-y-3">
+                            <label for="deployment-ref"
+                                   class="text-sm font-semibold text-content-primary">Independent Deployment Reference</label>
+                            <input id="deployment-ref"
+                                   name="deployment_ref"
+                                   type="text"
+                                   value="{{ deployment_ref }}"
+                                   required
+                                   maxlength="64"
+                                   pattern="[a-f0-9]{64}"
+                                   class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                            <button type="submit" class="{{ action_button.classes('secondary') }}">Review Deployment</button>
+                        </form>
+                    </details>
+                {% endif %}
+                {% if message %}
+                    <p role="alert" class="text-sm text-content-secondary">{{ message }}</p>
+                {% endif %}
+                {% if can_download_setup %}
+                    <div class="rounded-xl border border-outline-subtle bg-surface-subtle p-4 space-y-3">
+                        <div>
+                            <h2 class="text-sm font-semibold text-content-primary">Prepare deployment evidence</h2>
+                            <p class="mt-1 text-sm text-content-secondary">
+                                Save the OpenBao setup request for this deployment. It contains the deployment identity,
+                                not a signature, key, credential, or approval.
+                            </p>
+                        </div>
+                        <a class="{{ action_button.classes('secondary') }}"
+                           href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', download='setup-request') }}">Download Setup Request</a>
+                        <p class="text-xs text-content-secondary">The deployment operator verifies the request and issues the signed receipt and public trust pin.</p>
+                    </div>
+                {% endif %}
+                {% if projection %}
+                    <div class="grid gap-px overflow-hidden rounded-xl border border-outline-subtle bg-outline-subtle md:grid-cols-3"
+                         data-kaori-issuer-lifecycle-summary>
+                        <div class="bg-surface-card p-4">
+                            <p class="text-xs font-semibold text-content-secondary">Issuer Lifecycle</p>
+                            <div class="mt-2 flex flex-wrap items-center gap-2">
+                                {{ integration_status('normal' if projection.state == 'active' else ('warning' if projection.state in ('draft', 'revoked') else 'unknown'), projection.state|replace('_', ' ')|title, display='indicator') }}
+                                <span class="text-xs text-content-muted">Revision {{ projection.revision }}</span>
+                            </div>
+                        </div>
+                        <div class="bg-surface-card p-4">
+                            <p class="text-xs font-semibold text-content-secondary">{{ 'Active Scoped Roles' if projection.admin else 'Visible Active Roles' }}</p>
+                            {% set active_roles = projection.grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'active')|selectattr('blocks_request')|map(attribute='permission')|unique|list|length %}
+                            <p class="mt-1 text-base font-semibold text-content-primary">{{ active_roles }}{{ '/3' if projection.admin else '' }}</p>
+                            <p class="text-xs text-content-muted">Exact deployment scope only</p>
+                        </div>
+                        <div class="bg-surface-card p-4">
+                            <p class="text-xs font-semibold text-content-secondary">Enrollment Evidence</p>
+                            <p class="mt-1 text-sm font-semibold text-content-primary">{{ 'Challenge Pending' if projection.challenge else ('Active Revision Recorded' if projection.state == 'active' else 'Challenge Not Recorded') }}</p>
+                            <p class="text-xs text-content-muted">Run authority remains separate.</p>
+                        </div>
+                    </div>
+                    {% if not fresh %}
+                        <div role="status">
+                            {{ operational_callout.render('Recent sign-in required', 'Sign in again before submitting a decision.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                        </div>
+                    {% endif %}
+                    <div data-kaori-issuer-roles-header>
+                        <h3 class="text-sm font-semibold text-content-primary">Scoped Roles &amp; Grant Records</h3>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">Access roles indicate eligibility. Only an active grant for this issuer enables its scoped action.</p>
+                    </div>
+                    <div class="grid gap-3 md:grid-cols-3" aria-label="Scoped issuer roles">
+                        {% for operation, label, role, description, icon in [('grant_owner', 'Request Owner Grant', 'Owner', 'Request scoped issuer enrollment access.', 'user-round'), ('grant_checker', 'Request Checker Grant', 'Checker', 'Request independent issuer approval access.', 'shield-check'), ('grant_revoker', 'Request Revoker Grant', 'Revoker', 'Request scoped issuer revocation access.', 'shield-off')] %}
+                            {% set grants = projection.grants|selectattr('permission', 'equalto', role)|list %}
+                            {% if projection.admin or grants %}
+                                {% set current = grants|selectattr('blocks_request', 'defined')|selectattr('blocks_request')|list %}
+                                <div data-kaori-issuer-role-row
+                                     class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                                    <div class="flex min-w-0 items-start gap-3">
+                                        <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                              aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+                                        <div class="min-w-0 flex-1">
+                                            <h3 class="text-sm font-semibold text-content-primary">{{ role }}</h3>
+                                            <p class="mt-0.5 text-xs text-content-muted">{{ description }}</p>
+                                        </div>
+                                    </div>
+                                    {% for grant in grants %}
+                                        {% set state = grant.display_state|default(grant.state) %}
+                                        <div data-kaori-issuer-grant-record
+                                             class="border-t border-outline-subtle pt-3">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <p class="break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
+                                                {{ integration_status('normal' if state == 'active' else ('warning' if state in ('draft', 'expired', 'scheduled') else 'unknown'), state|title, display='indicator') }}
+                                            </div>
+                                            <p class="mt-1 text-xs text-content-muted">Revision {{ grant.revision }} · Expires {{ grant.expires_label|default(grant.expires) }}</p>
+                                            {% if fresh and grant.approve %}
+                                                <form method="post"
+                                                      class="mt-3"
+                                                      action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
+                                                    {{ form.csrf_token }}
+                                                    <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                                    <input type="hidden" name="operation" value="grant_approve">
+                                                    <input type="hidden" name="policy_id" value="{{ grant.id }}">
+                                                    <input type="hidden" name="revision" value="{{ grant.revision }}">
+                                                    <button type="submit"
+                                                            class="{{ action_button.classes('secondary') }} w-full justify-center">Approve Scoped Grant</button>
+                                                </form>
+                                            {% elif state == 'draft' %}
+                                                <p class="mt-2 text-xs text-content-muted">Awaiting independent approval</p>
+                                            {% endif %}
+                                        </div>
+                                    {% endfor %}
+                                    {% if not grants %}
+                                        <p class="border-t border-outline-subtle pt-3 text-xs text-content-muted">No grant recorded</p>
+                                    {% endif %}
+                                    {% if projection.admin and fresh and not current %}
+                                        <form method="post"
+                                              class="mt-auto border-t border-outline-subtle pt-3"
+                                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
+                                            {{ form.csrf_token }}
+                                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                            <input type="hidden" name="operation" value="{{ operation }}">
+                                            <button type="submit"
+                                                    class="{{ action_button.classes('secondary') }} w-full justify-center">{{ label }}</button>
+                                        </form>
+                                    {% endif %}
+                                </div>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    {% set active_grants = projection.grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'active')|selectattr('blocks_request')|map(attribute='permission')|list %}
+                    {% if projection.challenge %}
+                        <div data-kaori-issuer-possession-card
+                             data-kaori-copy-root
+                             class="min-w-0 overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+                            <div class="flex flex-wrap items-start justify-between gap-3 p-4">
+                                <div class="flex min-w-0 flex-1 items-start gap-3">
+                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                          aria-hidden="true"><i data-lucide="file-key-2" class="h-4 w-4"></i></span>
+                                    <div class="min-w-0">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <h3 class="text-sm font-semibold text-content-primary">Possession Challenge</h3>
+                                            {{ integration_status('warning', 'Pending', display='indicator') }}
+                                        </div>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Native signature, independent custody receipt and checker decision are required.</p>
+                                    </div>
+                                </div>
+                                <button type="button"
+                                        data-kaori-copy-button
+                                        data-copy-label="Copy Statement"
+                                        data-copied-label="Copied"
+                                        class="{{ action_button.classes('secondary') }} shrink-0"
+                                        aria-label="Copy canonical possession statement">
+                                    <i data-lucide="copy"
+                                       data-kaori-copy-icon
+                                       class="h-4 w-4"
+                                       aria-hidden="true"></i>
+                                    <span data-kaori-copy-label aria-live="polite">Copy Statement</span>
+                                </button>
+                            </div>
+                            <dl class="grid gap-3 border-t border-outline-subtle px-4 py-3 sm:grid-cols-3 sm:items-start">
+                                <div class="min-w-0 sm:col-span-2">
+                                    <dt class="text-xs font-medium text-content-muted">Challenge Fingerprint · SHA-256</dt>
+                                    <dd class="mt-1 break-all font-mono text-xs text-content-primary">
+                                        {{ projection.challenge.digest }}
+                                    </dd>
+                                </div>
+                                <div class="min-w-0 sm:border-l sm:border-outline-subtle sm:pl-4">
+                                    <dt class="text-xs font-medium text-content-muted">Expires</dt>
+                                    <dd class="mt-1 text-sm font-semibold text-content-primary">
+                                        {{ projection.challenge.expires.strftime("%d %b %Y %H:%M UTC") }}
+                                    </dd>
+                                </div>
+                            </dl>
+                            <code data-kaori-copy-source class="hidden" aria-hidden="true">{{ projection.challenge.statement }}</code>
+                        </div>
+                    {% endif %}
+                    {% if fresh and projection.revoker and 'Revoker' in active_grants and projection.state in ('draft', 'active') %}
+                        <form method="post"
+                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
                             {{ form.csrf_token }}
                             <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                            <input type="hidden" name="operation" value="{{ operation }}">
-                            <button type="submit" class="{{ action_button.classes('secondary') }}">{{ label }}</button>
+                            <input type="hidden" name="revision" value="{{ projection.revision }}">
+                            <input type="hidden" name="operation" value="revoke">
+                            <button type="submit" class="{{ action_button.classes('critical') }}">Revoke Issuer Revision</button>
                         </form>
-                    {% endfor %}
+                    {% endif %}
+                    {% if not secure and (projection.owner or projection.checker) %}
+                        <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>
+                    {% endif %}
+                    {% if fresh and secure and ((projection.owner and 'Owner' in active_grants and projection.state in ('not_recorded', 'revoked')) or (projection.checker and 'Checker' in active_grants and projection.challenge)) %}
+                        <form method="post"
+                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}"
+                              autocomplete="off"
+                              class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                            <div>
+                                <h3 class="text-sm font-semibold text-content-primary">{{ 'Verify Pending Enrollment' if projection.challenge else 'Enrollment Challenge' }}</h3>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">Development qualification: obtain a short-lived, read-only inspection token from the authorized native OpenBao operator. Never use a root token.</p>
+                            </div>
+                            {{ form.csrf_token }}
+                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                            <input type="hidden" name="revision" value="{{ projection.revision }}">
+                            <input type="hidden"
+                                   name="operation"
+                                   value="{{ 'approve' if projection.challenge else 'enroll' }}">
+                            <div class="grid items-end gap-3 {{ 'md:grid-cols-2' if projection.challenge else 'md:grid-cols-3' }}">
+                                <div class="{{ '' if projection.challenge else 'md:col-span-2' }}">
+                                    <label for="inspection-token"
+                                           class="text-sm font-semibold text-content-primary">Transient Inspection Token</label>
+                                    <input id="inspection-token"
+                                           name="inspection_token"
+                                           type="password"
+                                           required
+                                           maxlength="4096"
+                                           autocomplete="off"
+                                           class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                                </div>
+                                {% if projection.challenge %}
+                                    <div>
+                                        <input type="hidden"
+                                               name="challenge"
+                                               value="{{ projection.challenge.digest }}">
+                                        <label for="issuer-signature"
+                                               class="text-sm font-semibold text-content-primary">Native Versioned Signature</label>
+                                        <input id="issuer-signature"
+                                               name="signature"
+                                               type="text"
+                                               required
+                                               maxlength="512"
+                                               autocomplete="off"
+                                               class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                                    </div>
+                                {% endif %}
+                                <div class="{{ 'md:col-span-2 md:justify-self-end' if projection.challenge else 'md:justify-self-end' }}">
+                                    <button type="submit"
+                                            class="{{ action_button.classes('primary') }} w-full md:w-auto">{{ 'Approve Issuer' if projection.challenge else 'Request Enrollment Challenge' }}</button>
+                                </div>
+                            </div>
+                        </form>
+                    {% endif %}
                 {% endif %}
-                {% for grant in projection.grants %}
-                    <div class="border-t border-outline-default py-3">
-                        <p class="text-sm text-content-primary">{{ grant.permission }} · Principal {{ grant.principal }} · {{ grant.state|title }} · Revision {{ grant.revision }}</p>
-                        <p class="text-xs text-content-secondary">Expires {{ grant.expires }}</p>
-                        {% if fresh and grant.approve %}
-                            <form method="post" action="{{ url_for('secrets_pki.issuer_preparation') }}">
-                                {{ form.csrf_token }}
-                                <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                                <input type="hidden" name="operation" value="grant_approve">
-                                <input type="hidden" name="policy_id" value="{{ grant.id }}">
-                                <input type="hidden" name="revision" value="{{ grant.revision }}">
-                                <button type="submit" class="{{ action_button.classes('secondary') }}">Approve Scoped Grant</button>
-                            </form>
-                        {% endif %}
+            </div>
+        </section>
+        {{ section_intro.render('Key & Evidence Custody', 'Review public verification files and where private keys remain.', 'issuer-custody-heading') }}
+        <section class="{{ table_ui.block_classes() }} overflow-hidden"
+                 data-kaori-issuer-custody-guide
+                 aria-labelledby="issuer-custody-heading">
+            <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                <div class="flex min-w-0 items-start gap-3">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                          aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
+                    <div class="min-w-0">
+                        <h3 class="text-base font-semibold text-content-primary">Custody Records</h3>
+                        <p class="mt-0.5 text-sm leading-6 text-content-secondary">Public files are verified automatically; private keys remain at source.</p>
                     </div>
-                {% endfor %}
-                {% if projection.challenge %}
-                    <h2 class="text-sm font-semibold text-content-primary">Pending Possession Statement</h2>
-                    <p class="text-xs text-content-secondary">Expires {{ projection.challenge.expires }}. Independent provider signing and custody evidence are required.</p>
-                    <textarea readonly rows="8" aria-label="Canonical possession statement" class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ projection.challenge.statement }}</textarea>
-                {% endif %}
-                {% if fresh and projection.revoker and projection.state in ('draft', 'active') %}
-                    <form method="post"
-                          action="{{ url_for('secrets_pki.issuer_preparation') }}">
-                        {{ form.csrf_token }}
-                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                        <input type="hidden" name="revision" value="{{ projection.revision }}">
-                        <input type="hidden" name="operation" value="revoke">
-                        <button type="submit" class="{{ action_button.classes('critical') }}">Revoke Issuer Revision</button>
-                    </form>
-                {% endif %}
-                {% if not secure and (projection.owner or projection.checker) %}
-                    <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>
-                {% endif %}
-                {% if fresh and secure and ((projection.owner and projection.state in ('not_recorded', 'revoked')) or (projection.checker and projection.challenge)) %}
-                    <form method="post"
-                          action="{{ url_for('secrets_pki.issuer_preparation') }}"
-                          autocomplete="off"
-                          class="space-y-3">
-                        {{ form.csrf_token }}
-                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                        <input type="hidden" name="revision" value="{{ projection.revision }}">
-                        <input type="hidden" name="operation" value="{{ 'approve' if projection.challenge else 'enroll' }}">
-                        <label for="inspection-token" class="text-sm font-semibold text-content-primary">Transient Inspection Token</label>
-                        <input id="inspection-token" name="inspection_token" type="password" required maxlength="4096" autocomplete="off" class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
-                        {% if projection.challenge %}
-                            <input type="hidden" name="challenge" value="{{ projection.challenge.digest }}">
-                            <label for="issuer-signature" class="text-sm font-semibold text-content-primary">Native Versioned Signature</label>
-                            <input id="issuer-signature" name="signature" type="text" required maxlength="512" autocomplete="off" class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
-                        {% endif %}
-                        <button type="submit" class="{{ action_button.classes('primary') }}">{{ 'Approve Issuer' if projection.challenge else 'Request Enrollment Challenge' }}</button>
-                    </form>
-                {% endif %}
-            {% endif %}
+                </div>
+                {{ integration_status('info', 'Read-only evidence', display='indicator') }}
+            </header>
+            <div class="divide-y divide-outline-subtle border-t border-outline-subtle"
+                 data-kaori-issuer-custody-records>
+                <section class="min-w-0 space-y-3 bg-surface-card p-4"
+                         aria-label="Public verification files">
+                    <div class="flex items-center gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                              aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
+                        <div class="min-w-0">
+                            <h4 class="text-sm font-semibold text-content-primary">Public verification files</h4>
+                            <p class="mt-0.5 text-xs text-content-secondary">Deployment-managed, read-only directory</p>
+                        </div>
+                    </div>
+                    <code class="block break-all rounded-lg bg-surface-subtle px-3 py-2 text-xs text-content-primary">/run/kaori/issuer-authority</code>
+                    <dl class="divide-y divide-outline-subtle rounded-lg border border-outline-subtle">
+                        <div data-kaori-issuer-custody-file
+                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
+                            <dt class="text-xs font-semibold text-content-primary">Public trust pin</dt>
+                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
+                                <code>root.pub</code>
+                            </dd>
+                        </div>
+                        <div data-kaori-issuer-custody-file
+                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
+                            <dt class="text-xs font-semibold text-content-primary">Signed deployment receipt</dt>
+                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
+                                <code>deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code>
+                            </dd>
+                        </div>
+                        <div data-kaori-issuer-custody-file
+                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
+                            <dt class="text-xs font-semibold text-content-primary">Custody evidence · added during enrollment</dt>
+                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
+                                <code>custody-&lt;challenge_sha256&gt;.json</code>
+                            </dd>
+                        </div>
+                    </dl>
+                </section>
+                <section class="min-w-0 space-y-3 bg-surface-card p-4"
+                         aria-label="Private key custody">
+                    <div class="flex items-center gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                              aria-hidden="true"><i data-lucide="lock-keyhole" class="h-4 w-4"></i></span>
+                        <div class="min-w-0">
+                            <h4 class="text-sm font-semibold text-content-primary">Private keys stay at their source</h4>
+                            <p class="mt-0.5 text-xs text-content-secondary">Separate custody, never in the application</p>
+                        </div>
+                    </div>
+                    <dl class="grid gap-3 md:grid-cols-2">
+                        <div data-kaori-issuer-key-custody
+                             class="rounded-lg border border-outline-subtle px-3 py-3">
+                            <dt class="text-xs font-semibold text-content-primary">Deployment signing key</dt>
+                            <dd class="mt-1 text-xs leading-5 text-content-secondary">
+                                With the deployment operator, outside KAORI and OpenBao.
+                            </dd>
+                        </div>
+                        <div data-kaori-issuer-key-custody
+                             class="rounded-lg border border-outline-subtle px-3 py-3">
+                            <dt class="text-xs font-semibold text-content-primary">Issuer private key</dt>
+                            <dd class="mt-1 text-xs leading-5 text-content-secondary">
+                                Remains in OpenBao Transit.
+                            </dd>
+                        </div>
+                    </dl>
+                </section>
+            </div>
+            <div class="border-t border-outline-subtle bg-surface-subtle p-3">
+                {{ operational_callout.render('Automatic verification', 'KAORI reads and verifies public evidence automatically. Do not upload evidence here or attach it to a Plan. Never upload private keys or commit them to Git.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
+            </div>
         </section>
     </div>
 {% endblock dashboard_content %}

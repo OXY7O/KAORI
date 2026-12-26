@@ -48,6 +48,16 @@ def require_source(source: str, message: str) -> None:
                 message)
 
 
+def with_pinned_automation_worker(images: tuple[str, ...]) -> tuple[str, ...]:
+    # The verified bundle is the sole source of this optional artifact selector.
+    pin = run(sys.executable, '-I', str(ROOT / 'scripts/setup/deployment_bundle.py'), 'worker-image')
+    if pin == 'disabled':
+        return images
+    require(re.fullmatch(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[0-9a-f]{64}', pin) is not None,
+            'Worker image must be a first-party digest')
+    return images if pin in images else (*images, pin)
+
+
 def local_docker() -> None:
     require(os.geteuid() == 0, 'Dedicated qualification host administrator required')
     require(not any(os.environ.get(k) for k in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY')),
@@ -2300,6 +2310,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
             require(len(pinned) == 6 and pinned[:3] == [args.source, args.release, args.image]
                     and pinned[4:] == [args.redis_image, args.provider_image]
                     and (external or pinned[3] == args.postgres_image), 'Installer release plan mismatch')
+            images = with_pinned_automation_worker(images)
             missing = []
             for image in images:
                 try:

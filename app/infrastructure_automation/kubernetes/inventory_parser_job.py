@@ -112,8 +112,7 @@ def commit_inventory_parser_review(
         job = db.session.get(JobExecution, job_execution_id, with_for_update=True, populate_existing=True)
         if job is None or job.status != 'running' or not qualifies_parser_job(job, connection_id, fingerprint, task_id):
             raise ValueError('Canonical parser job changed or was canceled.')
-        actor_id = job.requested_by_user_id
-        if actor_id is None or not lock_explicit_permissions(actor_id, PARSER_PERMISSIONS):
+        if not lock_explicit_permissions(job.requested_by_user_id, PARSER_PERMISSIONS):
             raise ValueError('Current inventory parser permission is required.')
         review = committed_inventory_receipt_review(connection)
         if (
@@ -124,10 +123,7 @@ def commit_inventory_parser_review(
             raise ValueError('Current recorded inventory differs from the parser request.')
         if review.parser_verified:
             return
-        metadata = connection.metadata_json
-        receipt = metadata.get('local_inventory_store_receipt') if isinstance(metadata, dict) else None
-        if metadata is None or not isinstance(receipt, dict):
-            raise ValueError('Committed OpenBao inventory receipt is missing or malformed.')
+        receipt = connection.metadata_json['local_inventory_store_receipt']
         provider_id = receipt['provider_id']
         provider = db.session.get(IntegrationInstance, provider_id, with_for_update=True, populate_existing=True)
         endpoint = _provider_origin(provider, receipt) if provider is not None else None
@@ -151,9 +147,9 @@ def commit_inventory_parser_review(
             provider_key='openbao',
             endpoint=endpoint,
         )
-        connection.metadata_json = {**metadata, 'local_inventory_store_receipt': verified}
+        connection.metadata_json = {**connection.metadata_json, 'local_inventory_store_receipt': verified}
         stage_operational_activity(
-            user_id=actor_id,
+            user_id=job.requested_by_user_id,
             event_type='automation_local_inventory_parser_verified',
             status='success',
             title='Ansible inventory parser verified',

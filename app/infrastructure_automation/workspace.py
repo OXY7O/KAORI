@@ -17,11 +17,15 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+from app.infrastructure_automation.kubernetes.execution_compatibility import assess_kubespray_execution_compatibility
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
-from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
+from app.infrastructure_automation.pilot_access_progress import (
+    committed_pilot_access_progress,
+    project_pilot_access_registry,
+)
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
 from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.automation import AutomationInventoryAssignment
@@ -228,12 +232,18 @@ def build_automation_workspace(
     asset_query: str = '',
     asset_role: str = '',
     asset_ssh: str = '',
+    access_page: int = 1,
+    access_per_page: int = 5,
+    access_query: str = '',
+    access_role: str = '',
+    access_reference: str = '',
     can_jobs: bool = False,
     can_inventory: bool = False,
     access_actor_id: int | None = None,
     can_request_drafts: bool = False,
     can_check_access: bool = False,
     can_prepare_runtime: bool = False,
+    can_generate_plan: bool = False,
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -267,6 +277,17 @@ def build_automation_workspace(
         metadata = selected.metadata_json if type(selected.metadata_json) is dict else {}
         preflight = committed_kubespray_preflight(selected)
         current_plan = committed_kubespray_plan_currentness(selected, preflight=preflight)
+        plan_action_available = (
+            can_generate_plan
+            and selected.enabled is True
+            and selected.lifecycle_status == 'active'
+            and preflight.state == 'ready_for_review'
+            and current_plan.presentation()['state'] != 'current_for_review'
+            and any(
+                operation.operation == 'plan_review' and operation.state == 'qualified_for_review'
+                for operation in assess_kubespray_execution_compatibility(selected, preflight).operations
+            )
+        )
         scoped_jobs = JobExecution.query.filter_by(
             integration_type=INTEGRATION_TYPE,
             integration_instance_id=selected.id,
@@ -276,6 +297,11 @@ def build_automation_workspace(
             if can_jobs
             else []
         )
+        pilot_access = (
+            committed_pilot_access_progress(selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts)
+            if can_inventory and access_actor_id is not None
+            else None
+        )
         details = {
             'connection': selected,
             'profile_key': str(metadata.get('profile_key') or ''),
@@ -284,6 +310,7 @@ def build_automation_workspace(
             'source_state': committed_source_state(metadata),
             'preflight': preflight.presentation(),
             'plan': current_plan.presentation(),
+            'plan_action_available': plan_action_available,
             'jobs': jobs,
             'job_total': scoped_jobs.count() if can_jobs else None,
             'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
@@ -301,10 +328,16 @@ def build_automation_workspace(
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
             'checker_available': can_check_access and is_source_only_inventory_preparation(selected),
             'runtime_preparation_available': can_prepare_runtime and is_source_only_inventory_preparation(selected),
-            'pilot_access': committed_pilot_access_progress(
-                selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts
+            'pilot_access': pilot_access,
+            'pilot_access_registry': project_pilot_access_registry(
+                pilot_access,
+                page=access_page,
+                per_page=access_per_page,
+                query=access_query,
+                role_filter=access_role,
+                reference_filter=access_reference,
             )
-            if can_inventory and access_actor_id is not None
+            if pilot_access is not None
             else None,
             'can_jobs': can_jobs,
             'can_inventory': can_inventory,
@@ -335,7 +368,7 @@ def automation_connection_count() -> int:
 
 
 def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[str, Any]:
-    """Global committed counts and bounded review previews; never choose a connection."""
+    """Global committed counts and latest visible job; never choose a connection."""
     connection_ids = select(IntegrationInstance.id).where(
         IntegrationInstance.integration_type == INTEGRATION_TYPE,
         IntegrationInstance.provider_key == PROVIDER_KEY,
@@ -364,31 +397,16 @@ def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[st
         if can_jobs
         else None
     )
-    # A bounded preview of the latest registered connections, not an estate-wide
-    # readiness count. Reuse the exact committed source evaluator.
-    recent_connections = (
-        IntegrationInstance.query.filter_by(integration_type=INTEGRATION_TYPE, provider_key=PROVIDER_KEY)
-        .with_entities(IntegrationInstance.id, IntegrationInstance.name, IntegrationInstance.metadata_json)
-        .order_by(IntegrationInstance.id.desc())
-        .limit(5)
-        .all()
-    )
-    attention = [
-        {'id': row.id, 'name': row.name, 'state': committed_source_state(row.metadata_json)}
-        for row in recent_connections
-        if committed_source_state(row.metadata_json) != 'checked'
-    ]
-    recent_jobs = (
+    latest_job = (
         JobExecution.query.filter(
             JobExecution.integration_instance_id.in_(connection_ids),
             JobExecution.integration_type == INTEGRATION_TYPE,
         )
         .with_entities(JobExecution.operation, JobExecution.status, JobExecution.created_at)
         .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
-        .limit(_HISTORY_LIMIT)
-        .all()
+        .first()
         if can_jobs
-        else []
+        else None
     )
     return {
         'total_connections': automation_connection_count(),
@@ -398,9 +416,7 @@ def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[st
             'host_assignments': host_assignments,
             'cluster_bindings': cluster_bindings,
             'executions': executions,
-            'attention': attention,
-            'connections_reviewed': len(recent_connections),
-            'recent_jobs': recent_jobs,
+            'latest_job': latest_job,
         },
         'execution_authorized': False,
     }

@@ -11,6 +11,8 @@ from flask.cli import with_appcontext
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
+from app.infrastructure_automation.host_enrollment import get_enrollment_connection
+from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.remote_preflight_source import review_remote_source_candidate
 from app.infrastructure_automation.remote_preflight_target import diagnose_remote_preflight_target
@@ -46,6 +48,7 @@ def automation_remote_review_check(connection_id: int, actor_id: int, worker_che
         raise click.ClickException('source_only_worker_check_not_allowed')
     if not review_enabled():
         raise click.ClickException('local_review_disabled')
+    access_summary: tuple[int, int, int, int] | None = None
     try:
         begin_security_review_transaction()
         if not lock_explicit_permissions(actor_id, _PERMISSIONS):
@@ -56,6 +59,17 @@ def automation_remote_review_check(connection_id: int, actor_id: int, worker_che
             now=datetime.now(UTC),
             allow_source_only_diagnostics=source_only,
         )
+        if source_only and state == 'access_review_unqualified':
+            connection = get_enrollment_connection(connection_id)
+            progress = committed_pilot_access_progress(connection, actor_id=actor_id) if connection else None
+            if progress is not None:
+                rows = progress['rows']
+                access_summary = (
+                    progress['reference_count'],
+                    sum(row['local_grant'] == 'Active Record' for row in rows),
+                    sum(row['remote_grant'] == 'Draft Recorded' for row in rows),
+                    sum(row['trust'] == 'Active Record' for row in rows),
+                )
     except click.ClickException:
         raise
     except Exception:
@@ -63,6 +77,12 @@ def automation_remote_review_check(connection_id: int, actor_id: int, worker_che
     finally:
         db.session.rollback()
     click.echo(f'target_status={state}')
+    if access_summary is not None:
+        references, local_grants, remote_drafts, host_trust = access_summary
+        click.echo(f'host_references_recorded={references}/3')
+        click.echo(f'local_credential_grants_recorded={local_grants}/3')
+        click.echo(f'remote_credential_drafts_recorded={remote_drafts}/3')
+        click.echo(f'ssh_trust_records_active={host_trust}/3')
     if source_only or target is None or target.execution_authorized is not False:
         raise click.ClickException('target_review_blocked')
     if not worker_check:

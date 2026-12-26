@@ -83,7 +83,8 @@ def init_runtime_connections(
     config = app.config
     db_source = config.get('DATABASE_URL_SOURCE', 'env')
     redis_source = config.get('REDIS_CONNECTION_SOURCE', 'env')
-    if db_source == redis_source == 'env':
+    budget_path = config.get('AUTH_LOGIN_BUDGET_MATERIAL_FILE')
+    if db_source == redis_source == 'env' and budget_path in (None, ''):
         return
     try:
         if config.get('TESTING') or config.get('APP_ENV') not in ('development', 'production'):
@@ -141,6 +142,39 @@ def init_runtime_connections(
                 'broker_url': redis_values['CELERY_BROKER_URL'],
                 'result_backend': redis_values['CELERY_RESULT_BACKEND'],
             }
+        if budget_path not in (None, ''):
+            if (
+                config.get('APP_ENV') != 'development' or redis_source != 'protected-file'
+                or budget_path != '/run/kaori/startup/login-budget-overlap.json'
+                or config.get('AUTH_LOGIN_BUDGET_PHASE') is not None or config.get('AUTH_LOGIN_BUDGET_KEY') is not None
+                or not isinstance(updates.get('RATELIMIT_STORAGE_URI'), str)
+                or not updates['RATELIMIT_STORAGE_URI'].startswith(('redis://', 'rediss://'))
+                or not config.get('RATELIMIT_ENABLED')
+                or any(config.get(flag) for flag in (
+                    'RATELIMIT_SWALLOW_ERRORS', 'RATELIMIT_IN_MEMORY_FALLBACK_ENABLED',
+                    'RATELIMIT_IN_MEMORY_FALLBACK',
+                ))
+            ):
+                raise _deny()
+            material = read_protected_material(
+                budget_path, version=parse_version(config.get('REDIS_OPENBAO_VERSION')),
+            )
+            if (
+                type(material) is not dict or set(material) != {'schema', 'budget_key'}
+                or material['schema'] != 'kaori.login_budget.overlap.v1'
+                or type(material['budget_key']) is not str or len(material['budget_key']) != 64
+                or any(ch not in '0123456789abcdef' for ch in material['budget_key'])
+            ):
+                raise _deny()
+            from hmac import compare_digest
+
+            key = bytes.fromhex(material['budget_key'])
+            secret = config.get('SECRET_KEY')
+            if isinstance(secret, str):
+                secret = secret.encode()
+            if not isinstance(secret, bytes) or len(secret) < 16 or compare_digest(secret, key):
+                raise _deny()
+            updates.update(AUTH_LOGIN_BUDGET_PHASE='overlap', AUTH_LOGIN_BUDGET_KEY=key)
         config.update(updates)
     except Exception:
         raise _deny() from None

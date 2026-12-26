@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
+import secrets
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -311,6 +313,502 @@ def scram_password_verifier(password: str) -> str:
     stored_b64 = base64.b64encode(stored_key).decode('ascii')
     server_b64 = base64.b64encode(server_key).decode('ascii')
     return f'SCRAM-SHA-256${iterations}:{salt_b64}${stored_b64}:{server_b64}'
+
+
+INVENTORY_RECEIVER_READ_COLUMNS = {
+    'audit_events': ('id', 'actor_user_id', 'target_type', 'target_id', 'action', 'metadata_json'),
+    'users': ('id', 'role_id', 'auth_source', 'is_super_admin', 'is_active', 'deleted_at'),
+    'roles': ('id', 'is_active'),
+    'permissions': ('id', 'key'),
+    'role_permissions': ('role_id', 'permission_id'),
+    'integration_instances': (
+        'id', 'integration_type', 'provider_key', 'adapter_key', 'enabled',
+        'environment', 'lifecycle_status', 'readiness_status', 'metadata_json',
+    ),
+    'automation_inventory_assignments': ('id', 'integration_instance_id', 'host_id', 'role', 'enabled'),
+    'automation_host_assets': ('id', 'name', 'environment', 'address', 'ssh_port', 'lifecycle_status'),
+    'openbao_instances': ('id', 'integration_instance_id', 'cluster_id', 'ownership', 'endpoint'),
+}
+
+
+def provision_editor_inventory_receiver(cursor, *, database_version: int) -> bytes:
+    """Create the receiver once in the trusted installer's owned transaction.
+
+    Commit before staging the returned protected envelope. Never print it or
+    pass it to editable workspace code. A preexisting role requires reconciliation,
+    not a password reset or a change to its privileges.
+    """
+    from sqlalchemy.engine import URL
+
+    if type(database_version) is not int or not 0 < database_version < 2**31:
+        fail('Receiver database material version is invalid')
+    if cursor.connection.autocommit:
+        fail('Receiver role provisioning requires the installer transaction')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database()
+                 AND (r.rolname = current_user OR EXISTS (
+                     SELECT 1 FROM pg_roles a WHERE a.rolname = current_user AND a.rolsuper
+                 ))
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Receiver role provisioning requires the protected bundled database owner')
+    role_name = 'kaori_inventory_receiver'
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249524356,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (role_name,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing receiver role; reconcile it before continuing')
+    role = sql.Identifier(role_name)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
+    for table, columns in INVENTORY_RECEIVER_READ_COLUMNS.items():
+        cursor.execute(sql.SQL('GRANT SELECT ({}) ON TABLE public.{} TO {}').format(
+            sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier(table), role,
+        ))
+    uri = URL.create('postgresql', username=role_name, password=password, host='db', port=5432, database='kaori',
+                     query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_receiver_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
+
+
+_INVENTORY_REVIEWER_READ = (
+    'users', 'roles', 'permissions', 'role_permissions', 'audit_events',
+    'authentication_action_proofs',
+    'authentication_security_policies', 'identity_providers', 'external_identity_links',
+    'integration_instances', 'automation_inventory_assignments', 'automation_host_assets',
+)
+_INVENTORY_REVIEWER_APPEND = ('audit_events', 'notifications')
+_INVENTORY_REVIEWER_UPDATE = {
+    'users': (
+        'auth_session_version', 'auth_session_issued_at', 'auth_session_activity_at',
+        'last_login_at', 'last_login_ip', 'last_auth_source', 'updated_at',
+    ),
+    'authentication_action_proofs': ('consumed_at',),
+}
+
+
+def _require_native_pending_bootstrap(cursor) -> None:
+    """The existing local bootstrap administrator alone may create login roles.
+
+    The migrator remains NOCREATEROLE. It owns all views/functions and data
+    grants; no existing role is elevated or given an additional membership.
+    """
+    if cursor.connection.autocommit:
+        fail('Pending roles require the bundled native bootstrap transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND current_user = 'postgres' AND session_user = 'postgres'
+           AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper)
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database() AND r.rolname = 'kaori_migrator'
+                 AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                          OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner
+               WHERE n.nspname = 'public' AND r.rolname = 'kaori_migrator'
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_roles r WHERE r.rolname = 'kaori_runtime'
+                 AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                          OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+                 AND NOT pg_has_role(r.oid, 'kaori_migrator', 'MEMBER')
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Pending roles require the exact bundled native bootstrap administrator.')
+
+
+def provision_editor_inventory_reviewer(
+    cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int,
+    _native_bootstrap: bool = False,
+) -> bytes:
+    """Issue one protected reviewer identity and its locks in an owner transaction.
+
+    This is a source-only installer primitive. The caller must hold the independent
+    enrollment/custody decision and persist the envelope before committing.
+    No existing credential is adopted, reset, or escalated.
+    """
+    from sqlalchemy.engine import URL
+
+    from app.security.inventory_reviewer_locks import REVIEWER_ROLE
+    from scripts.devcontainer.inventory_reviewer_locks import (
+        install_reviewer_context_locks,
+        install_reviewer_lock_boundary,
+    )
+
+    if (
+        type(database_version) is not int or not 0 < database_version < 2**31
+        or type(connection_id) is not int or not 0 < connection_id < 2**63
+        or cursor.connection.autocommit
+    ):
+        fail('Reviewer provisioning requires the protected installer transaction.')
+    if _native_bootstrap:
+        _require_native_pending_bootstrap(cursor)
+    else:
+        cursor.execute("""
+            SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+               AND EXISTS (
+                   SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                   WHERE d.datname = current_database() AND r.rolname = current_user
+               )
+        """)
+        if cursor.fetchone() != (True,):
+            fail('Reviewer provisioning requires the exact bundled database owner.')
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249525657,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (REVIEWER_ROLE,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing reviewer role; reconcile it before continuing.')
+
+    role = sql.Identifier(REVIEWER_ROLE)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    if _native_bootstrap:
+        cursor.execute('SET LOCAL ROLE kaori_migrator')
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
+    for table in _INVENTORY_REVIEWER_READ:
+        cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
+    cursor.execute(sql.SQL('GRANT SELECT ({}) ON TABLE public.openbao_instances TO {}').format(
+        sql.SQL(', ').join(map(sql.Identifier, INVENTORY_RECEIVER_READ_COLUMNS['openbao_instances'])), role,
+    ))
+    cursor.execute(sql.SQL('GRANT SELECT (id) ON TABLE public.notifications TO {}').format(role))
+    for table in _INVENTORY_REVIEWER_APPEND:
+        cursor.execute(sql.SQL('GRANT INSERT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
+    for table in ('audit_events', 'notifications'):
+        cursor.execute("""
+            SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.oid = pg_get_serial_sequence(%s, 'id')::regclass AND n.nspname = 'public'
+        """, (f'public.{table}',))
+        sequence = cursor.fetchone()
+        if sequence is None:
+            fail('Reviewer append sequence is unavailable.')
+        cursor.execute(sql.SQL('GRANT USAGE ON SEQUENCE {} TO {}').format(sql.Identifier(*sequence), role))
+    for table, columns in _INVENTORY_REVIEWER_UPDATE.items():
+        cursor.execute(sql.SQL('GRANT UPDATE ({}) ON TABLE {} TO {}').format(
+            sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier('public', table), role,
+        ))
+    install_reviewer_lock_boundary(cursor, connection_id=connection_id)
+    install_reviewer_context_locks(cursor, connection_id=connection_id, maker_id=maker_id, checker_id=checker_id)
+    if _native_bootstrap:
+        cursor.execute('RESET ROLE')
+    uri = URL.create('postgresql', username=REVIEWER_ROLE, password=password, host='db', port=5432, database='kaori',
+                     query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_reviewer_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
+
+
+_PENDING_AUTH_SCHEMA = 'kaori_pending_inventory_auth'
+_PENDING_AUTH_ROLE = 'kaori_inventory_authentication'
+
+
+def _pending_authentication_audit_view_statement(view, *, checker_id: int, connection_id: int | None,
+                                                operation: str = 'CREATE VIEW'):
+    if operation not in ('CREATE VIEW', 'CREATE OR REPLACE VIEW', 'CREATE TEMP VIEW'):
+        fail('Unsupported Authentication audit projection.')
+    confirm_path = sql.SQL("metadata_json->>'request_path' = '/inventory-review/confirm-identity'")
+    if connection_id is not None:
+        confirm_path = sql.SQL("metadata_json->>'request_path' IN ('/inventory-review/confirm-identity', {})").format(
+            sql.Literal(f'/platform-operations/infrastructure-automation/{connection_id}/inventory-publication-decision'),
+        )
+    return sql.SQL("""
+        {} {} WITH (security_barrier = true) AS
+        SELECT id, user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
+               status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
+        FROM public.notifications
+        WHERE user_id = {}
+          AND event_type = 'authentication' AND category_key = 'access'
+          AND status = 'success' AND NOT deck_visible AND read_at IS NOT NULL AND action_url IS NULL
+          AND metadata_json->>'target_user_id' = {}
+          AND metadata_json->>'request_method' = 'POST'
+          AND metadata_json->>'result' = 'success'
+          AND (
+              (metadata_json->>'request_path' = '/inventory-review/session'
+                AND metadata_json->>'audit_schema' = 'authentication.v2'
+                AND metadata_json->>'access_action' = 'login'
+                AND metadata_json->>'auth_source' = 'database' AND actor_key = {})
+              OR
+              (metadata_json->>'audit_schema' = 'authentication.security.v1'
+                AND metadata_json->>'access_action' = 'mfa_challenge_verified'
+                AND ((metadata_json->>'request_path' = '/inventory-review/session'
+                       AND actor_key = 'unauthenticated')
+                     OR ({}
+                         AND actor_key = {})))
+          )
+        WITH LOCAL CHECK OPTION
+    """).format(
+        sql.SQL(operation), view, sql.Literal(checker_id), sql.Literal(str(checker_id)),
+        sql.Literal(f'user:{checker_id}'), confirm_path, sql.Literal(f'user:{checker_id}'),
+    )
+
+
+def reconcile_pending_authentication_audit_view(cursor, *, checker_id: int, connection_id: int) -> None:
+    """Reconcile the already-installed exact audit view; preserve all grants and other views."""
+    if (type(checker_id) is not int or not 0 < checker_id < 2**31
+            or type(connection_id) is not int or not 0 < connection_id < 2**63):
+        fail('Exact checker and connection required for canonical audit projection.')
+    _require_native_pending_bootstrap(cursor)
+    cursor.execute("""
+        SELECT pg_get_viewdef(c.oid, false), c.reloptions, r.rolname, c.relacl::text
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+        WHERE n.nspname='kaori_pending_inventory_auth' AND c.relname='notifications' AND c.relkind='v'
+    """)
+    row = cursor.fetchone()
+    if (row is None or row[2] != 'kaori_migrator'
+            or set(row[1] or ()) != {'security_barrier=true', 'check_option=local'}):
+        fail('Existing Authentication audit projection is not qualified.')
+    definition, _, _, acl = row
+    # Compare PostgreSQL-normalized definitions, not a substring or inferred
+    # grant. Temp views are connection-local and disappear on rollback.
+    from uuid import uuid4
+
+    names = ['kaori_audit_probe_' + uuid4().hex for _ in range(2)]
+    definitions = []
+    for name, scope in zip(names, (None, connection_id), strict=True):
+        cursor.execute(_pending_authentication_audit_view_statement(
+            sql.Identifier(name), checker_id=checker_id, connection_id=scope, operation='CREATE TEMP VIEW',
+        ))
+        cursor.execute('SELECT pg_get_viewdef(to_regclass(%s), false)', ('pg_temp.' + name,))
+        definitions.append(cursor.fetchone()[0])
+        cursor.execute(sql.SQL('DROP VIEW {}').format(sql.Identifier('pg_temp', name)))
+    if definition == definitions[1]:
+        return
+    if definition != definitions[0]:
+        fail('Existing Authentication audit projection has drifted; preserve target.')
+    cursor.execute(_pending_authentication_audit_view_statement(
+        sql.Identifier(_PENDING_AUTH_SCHEMA, 'notifications'), checker_id=checker_id,
+        connection_id=connection_id, operation='CREATE OR REPLACE VIEW',
+    ))
+    cursor.execute("""
+        SELECT pg_get_viewdef(c.oid, false), c.reloptions, r.rolname, c.relacl::text
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+        WHERE n.nspname='kaori_pending_inventory_auth' AND c.relname='notifications' AND c.relkind='v'
+    """)
+    if cursor.fetchone() != (definitions[1], row[1], row[2], acl):
+        fail('Canonical Authentication audit projection was not preserved.')
+
+
+def install_pending_authentication_checker_views(cursor, *, checker_id: int, connection_id: int | None = None) -> None:
+    """Attach only checker-scoped Auth views to the new installer-owned role.
+
+    The caller must be the bundled database owner in the protected installer
+    transaction. No active installer or application caller uses this primitive.
+    """
+    if (type(checker_id) is not int or not 0 < checker_id < 2**31 or cursor.connection.autocommit
+            or (connection_id is not None and (type(connection_id) is not int or not 0 < connection_id < 2**63))):
+        fail('Pending Authentication views require the protected checker and owner transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+            AND EXISTS (
+                SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                WHERE d.datname = current_database() AND r.rolname = current_user
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_roles r
+                WHERE r.rolname = 'kaori_inventory_authentication'
+                  AND r.rolcanlogin AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreaterole
+                                           OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
+                  AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND (has_any_column_privilege('kaori_inventory_authentication', c.oid, 'SELECT,INSERT,UPDATE')
+                       OR has_table_privilege('kaori_inventory_authentication', c.oid, 'DELETE,TRUNCATE,TRIGGER'))
+            )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Pending Authentication database role is not qualified.')
+    schema, role = map(sql.Identifier, (_PENDING_AUTH_SCHEMA, _PENDING_AUTH_ROLE))
+    cursor.execute(sql.SQL('CREATE SCHEMA {}').format(schema))
+    cursor.execute(sql.SQL('REVOKE ALL ON SCHEMA {} FROM PUBLIC').format(schema))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(schema, role))
+    views = (
+        ('users', sql.SQL("id = {} AND auth_source = 'database' AND is_super_admin AND deleted_at IS NULL"),
+         'SELECT, UPDATE ({})', _INVENTORY_REVIEWER_UPDATE['users']),
+        ('authentication_mfa_factors', sql.SQL('user_id = {} AND enabled'),
+         'SELECT, UPDATE ({})', ('last_accepted_step', 'updated_at')),
+        ('authentication_action_proofs', sql.SQL("user_id = {} AND purpose = 'inventory_review_decision'"
+                                                " AND consumed_at IS NULL AND cancelled_at IS NULL"),
+         'INSERT ({})', ('token_digest', 'user_id', 'session_generation', 'purpose', 'intent_digest',
+                         'issued_at', 'expires_at')),
+    )
+    for name, predicate, grants, columns in views:
+        view = sql.Identifier(_PENDING_AUTH_SCHEMA, name)
+        cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS '
+                               'SELECT * FROM {} WHERE {} WITH LOCAL CHECK OPTION').format(
+            view, sql.Identifier('public', name), predicate.format(sql.Literal(checker_id)),
+        ))
+        operation = sql.SQL(grants).format(sql.SQL(', ').join(map(sql.Identifier, columns)))
+        cursor.execute(sql.SQL('GRANT {} ON TABLE {} TO {}').format(operation, view, role))
+
+
+    # Preserve canonical Local Database ORM loading without granting access
+    # to any other account's roles or to external identity metadata.
+    projections = (
+        ('roles', 'id IN (SELECT role_id FROM {}.users)'),
+        ('role_permissions', 'role_id IN (SELECT id FROM {}.roles)'),
+        ('permissions', 'id IN (SELECT permission_id FROM {}.role_permissions)'),
+    )
+    for name, predicate in projections:
+        view = sql.Identifier(_PENDING_AUTH_SCHEMA, name)
+        cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS SELECT * FROM {} WHERE ').format(
+            view, sql.Identifier('public', name),
+        ) + sql.SQL(predicate).format(schema))
+        cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(view, role))
+    identity_links = sql.Identifier(_PENDING_AUTH_SCHEMA, 'external_identity_links')
+    cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS '
+                           'SELECT * FROM public.external_identity_links WHERE false').format(identity_links))
+    cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(identity_links, role))
+
+    # The canonical MFA and login audit events must commit atomically with
+    # the checker session generation. Returning the ID does not grant access
+    # to audit payloads, and the view cannot record another actor or decision.
+    activity = sql.Identifier(_PENDING_AUTH_SCHEMA, 'notifications')
+    cursor.execute(_pending_authentication_audit_view_statement(
+        activity, checker_id=checker_id, connection_id=connection_id,
+    ))
+    cursor.execute(sql.SQL('''
+        GRANT SELECT (id), INSERT (
+            user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
+            status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
+        ) ON TABLE {} TO {}
+    ''').format(activity, role))
+    cursor.execute("SELECT pg_get_serial_sequence('public.notifications', 'id')")
+    sequence = cursor.fetchone()
+    if not sequence or sequence[0] != 'public.notifications_id_seq':
+        fail('Pending Authentication audit sequence is not qualified.')
+    cursor.execute(sql.SQL('GRANT USAGE ON SEQUENCE public.notifications_id_seq TO {}').format(role))
+
+    # Only the canonical singleton and the fields used by the existing
+    # Authentication models are visible; grant neither UPDATE nor base access.
+    policy_view = sql.Identifier(_PENDING_AUTH_SCHEMA, 'authentication_security_policies')
+    cursor.execute(sql.SQL('''
+        CREATE VIEW {} WITH (security_barrier = true) AS
+        SELECT id, lockout_mode, lockout_revision, mfa_mode,
+               bot_mode, bot_provider_key, bot_site_key, bot_secret_key, bot_hostname, bot_tested_at,
+               session_privileged_idle_minutes, session_privileged_absolute_hours,
+               session_regular_idle_minutes, session_regular_absolute_hours,
+               session_warning_minutes, session_regular_remember, updated_at
+        FROM public.authentication_security_policies WHERE id = 1
+    ''').format(policy_view))
+    cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(policy_view, role))
+
+    # Keep the same policy lock as the canonical login, without granting the
+    # Authentication principal any ability to edit security policy.
+    lock = sql.Identifier(_PENDING_AUTH_SCHEMA, 'kaori_authentication_lock_login_policy')
+    cursor.execute(sql.SQL('''
+        CREATE FUNCTION {}()
+        RETURNS TABLE(lockout_mode text, lockout_revision bigint)
+        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+        AS $body$
+            SELECT p.lockout_mode::text, p.lockout_revision::bigint
+            FROM public.authentication_security_policies AS p
+            WHERE p.id = 1 AND session_user = {}
+            FOR SHARE OF p
+        $body$
+    ''').format(lock, sql.Literal(_PENDING_AUTH_ROLE)))
+    cursor.execute(sql.SQL('REVOKE ALL ON FUNCTION {}() FROM PUBLIC').format(lock))
+    cursor.execute(sql.SQL('GRANT EXECUTE ON FUNCTION {}() TO {}').format(lock, role))
+
+
+def provision_pending_authentication_database(
+    cursor, *, checker_id: int, database_version: int, connection_id: int | None = None,
+    _native_bootstrap: bool = False,
+) -> bytes:
+    """Prepare the standalone checker-scoped Authentication login and envelope.
+
+    The protected installer owns custody and transaction commit; the returned
+    material must not be logged or shared with the reviewer or the editor.
+    """
+    from sqlalchemy.engine import URL
+
+    if (
+        type(checker_id) is not int or not 0 < checker_id < 2**31
+        or type(database_version) is not int or not 0 < database_version < 2**31
+        or cursor.connection.autocommit
+    ):
+        fail('Pending Authentication provisioning requires the protected installer transaction.')
+    if _native_bootstrap:
+        _require_native_pending_bootstrap(cursor)
+    else:
+        cursor.execute("""
+            SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+               AND EXISTS (
+                   SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                   WHERE d.datname = current_database() AND r.rolname = current_user
+               )
+        """)
+        if cursor.fetchone() != (True,):
+            fail('Pending Authentication provisioning requires the bundled database owner.')
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249415554,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (_PENDING_AUTH_ROLE,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing pending Authentication role; reconcile it before continuing.')
+    role = sql.Identifier(_PENDING_AUTH_ROLE)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    if _native_bootstrap:
+        cursor.execute('SET LOCAL ROLE kaori_migrator')
+    install_pending_authentication_checker_views(cursor, checker_id=checker_id, connection_id=connection_id)
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    if _native_bootstrap:
+        cursor.execute('RESET ROLE')
+    cursor.execute(sql.SQL('ALTER ROLE {} IN DATABASE kaori SET search_path TO pg_catalog, {}, pg_temp').format(
+        role, sql.Identifier(_PENDING_AUTH_SCHEMA),
+    ))
+    uri = URL.create(
+        'postgresql', username=_PENDING_AUTH_ROLE, password=password, host='db', port=5432, database='kaori',
+        query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'},
+    )
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_authentication_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
+
+
+def provision_native_pending_inventory_roles(
+    cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int,
+) -> dict[str, bytes]:
+    """Provision the three independent logins in the same protected transaction.
+
+    The caller retains rollback and protected material custody. It must not
+    commit any partial role set or use this operation from a web/worker route.
+    """
+    if (
+        any(type(value) is not int or not 0 < value < 2**31
+            for value in (database_version, maker_id, checker_id))
+        or type(connection_id) is not int or not 0 < connection_id < 2**63
+        or maker_id == checker_id
+    ):
+        fail('Native pending roles require exact independent actors and database version.')
+    _require_native_pending_bootstrap(cursor)
+    receiver = provision_editor_inventory_receiver(cursor, database_version=database_version)
+    reviewer = provision_editor_inventory_reviewer(
+        cursor, database_version=database_version, connection_id=connection_id,
+        maker_id=maker_id, checker_id=checker_id, _native_bootstrap=True,
+    )
+    authentication = provision_pending_authentication_database(
+        cursor, database_version=database_version, checker_id=checker_id, connection_id=connection_id, _native_bootstrap=True,
+    )
+    return {'receiver_db': receiver, 'reviewer_db': reviewer, 'authentication_db': authentication}
 
 
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:
