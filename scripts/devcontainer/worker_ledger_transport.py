@@ -123,7 +123,7 @@ def _role_key() -> Ed25519PrivateKey:
     return key
 
 
-def _context(project: str, cluster: str, native_source: str, image: str, connection: int):
+def _context(project: str, cluster: str, native_source: str, image: str, connection: int, *, writer: bool = False):
     completed = read_context(project, cluster, native_source, image)
     intake = json.loads(_read_public('intake.json'))
     refs = []
@@ -135,7 +135,9 @@ def _context(project: str, cluster: str, native_source: str, image: str, connect
             ).hexdigest()
         )
     native = (refs[0], refs[1], completed.review_root, completed.measurement_root)
-    p = read_protected_appointment(project=project, cluster=cluster, connection_id=connection, verified_native=native)
+    p = read_protected_appointment(
+        project=project, cluster=cluster, connection_id=connection, verified_native=native, writer=writer
+    )
     return p, native
 
 

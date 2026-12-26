@@ -96,6 +96,34 @@ def test_current_ledger_roles_bind_unsigned_measurement(defect):
         assert result is None
     else:
         assert result is not None
+        from app.common.credential_version_proof import canonical_statement
+        from scripts.devcontainer import worker_measurement_delivery as delivery
+
+        statement = canonical_statement(result.payload)
+        authorization = delivery.authorize_prepared(
+            p, keys['reviewer'], result, statement_nonce='5' * 64, delivery_nonce='6' * 64, now=NOW
+        )
+        assert delivery.verify_authorization(
+            p, authorization, statement=statement, statement_nonce='5' * 64, delivery_nonce='6' * 64, now=NOW
+        )
+        assert not delivery.verify_authorization(
+            p, authorization, statement=statement + b' ', statement_nonce='5' * 64, delivery_nonce='6' * 64, now=NOW
+        )
+        assert not delivery.verify_authorization(
+            p, authorization, statement=statement, statement_nonce='5' * 64, delivery_nonce='7' * 64, now=NOW
+        )
+        assert not delivery.verify_authorization(
+            p,
+            authorization,
+            statement=statement,
+            statement_nonce='5' * 64,
+            delivery_nonce='6' * 64,
+            now=NOW + timedelta(seconds=61),
+        )
+        with pytest.raises(ValueError):
+            delivery.authorize_prepared(
+                p, keys['observer'], result, statement_nonce='5' * 64, delivery_nonce='6' * 64, now=NOW
+            )
         assert result.payload['selector']['request_fingerprint'] == request['request_fingerprint']
         assert result.payload['measured_image_digest'] == intent.ee_digest
         assert 'signature' not in result.payload
@@ -126,3 +154,244 @@ def test_measurement_roles_preserve_private_compartments():
         assert any('remote-review-source' in j and 'volume-nocopy,readonly' in j for j in job) == (role == 'verify')
     args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-measurement-qualify', '2')
     assert args[-2:] == ['worker-measurement-qualify', '2'] and '--interactive' in args and '--tty' not in args
+
+
+def test_native_signing_and_writer_jobs_have_separate_mounts():
+    from scripts.devcontainer.worker_evidence_launcher import ProducerJobScope, producer_job
+    from tests.unit.test_devcontainer_portable_adapter import HOST
+
+    p, _ = fixture()
+    common = ProducerJobScope(
+        project=p.project,
+        cluster=p.cluster,
+        source=p.source_revision,
+        image='sha256:' + 'a' * 64,
+        checkout='/workspace/source',
+        connection_id=p.connection_id,
+        nonce='b' * 64,
+    )
+    reviewer = producer_job(**common, role='measurement-reviewer', tools=None)
+    custody = producer_job(**common, role='measurement-custody', tools=None)
+    writer = producer_job(**common, role='measurement-writer', tools=None)
+    assert any('/reviewer/identity.pem' in x for x in reviewer)
+    assert any('/identities/measurement.pem' in x for x in custody)
+    assert not any('/identities/review.pem' in x for x in custody)
+    assert not any('/principal-role/identity.pem' in x for x in custody + writer)
+    assert not any('.pem' in x for x in writer)
+    assert all('--read-only' in job for job in (reviewer, custody, writer))
+    assert writer[writer.index('--user') + 1] == '0:0'
+    assert writer[writer.index('--network') + 1] == 'none'
+    assert custody[custody.index('--network') + 1] == p.project + '_default'
+    assert reviewer[reviewer.index('--network') + 1] == 'none'
+    assert all(
+        not any('docker.sock' in x or 'postgresql-runtime.json' in x for x in job)
+        for job in (reviewer, custody, writer)
+    )
+    assert any('automation-worker-authority' in x and x.endswith('volume-nocopy') for x in writer)
+    assert not any('automation-worker-authority,target=' in x for x in reviewer + custody)
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-measurement-deliver', '2')
+    assert args[-2:] == ['worker-measurement-deliver', '2']
+
+
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_writer_protocol_requires_fresh_independent_revalidation(monkeypatch, duplicate):
+    import subprocess
+    import sys
+
+    from scripts.devcontainer.worker_evidence_launcher import guarded_writer
+
+    original = subprocess.Popen
+    script = """import sys,json
+data=json.loads(sys.stdin.readline())
+assert data=={'fixture':True}
+for challenge in ('a'*64, CHALLENGE):
+    print(json.dumps({'kind':'verify-current','challenge':challenge}),flush=True)
+    response=json.loads(sys.stdin.readline())
+    assert response=={'challenge':challenge,'wire':'current-fixture','capture':{}}
+print('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',flush=True)
+""".replace('CHALLENGE', repr(('a' if duplicate else 'b') * 64))
+
+    def launch(args, **kwargs):
+        assert args == ['docker', 'fixture']
+        return original([sys.executable, '-B', '-c', script], **kwargs)
+
+    monkeypatch.setattr(subprocess, 'Popen', launch)
+    calls = []
+
+    def fresh():
+        calls.append('fresh')
+        return {'wire': 'current-fixture', 'capture': {}}
+
+    if duplicate:
+        with pytest.raises(ValueError, match='challenge refused'):
+            guarded_writer(['fixture'], b'{"fixture":true}', fresh)
+        assert calls == ['fresh']
+    else:
+        guarded_writer(['fixture'], b'{"fixture":true}', fresh)
+        assert calls == ['fresh', 'fresh']
+
+
+def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monkeypatch):
+    """Fixture private keys only; real role envelopes, canonical proof and writer verification."""
+    import io
+    import json
+    import os
+    import sys
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation.remote_runtime_measurement import _time
+    from scripts.devcontainer import worker_authority_custody as custody
+    from scripts.devcontainer import worker_authority_delivery as writer
+    from scripts.devcontainer.worker_authority_controller import CustodianSignature
+    from scripts.devcontainer.worker_authority_principals import authority_policy
+
+    now = datetime.now(UTC)
+    p, keys = fixture()
+    h = Harness()
+    p = replace(
+        p,
+        review_root=h.review_key.public_key().public_bytes_raw(),
+        runtime_root=h.measurement_key.public_key().public_bytes_raw(),
+    )
+    cur = h.deployment.current
+    target = cur.target
+    intent = SourceOnlyActivationIntent(
+        p.connection_id,
+        8,
+        target.source_sha,
+        target.ee_digest,
+        target.inventory_fingerprint,
+        target.host_registry_fingerprint,
+        target.access_fingerprint,
+        now + timedelta(minutes=5),
+    )
+    request = activation._record(intent, issued_at=now - timedelta(seconds=30), expires_at=now + timedelta(minutes=2))
+    ack = activation._ack_record(request, checker_id=14, acknowledged_at=now - timedelta(seconds=20))
+    req_exp, ack_exp = _time(request['expires_at']), _time(ack['expires_at'])
+    assert req_exp and ack_exp
+    ledger = RemoteRuntimeLedger(intent, request, ack, min(intent.expires_at, req_exp, ack_exp))
+    assert (
+        cur.artifact.config_digest
+        and isinstance(h.deployment.volume, list)
+        and isinstance(h.deployment.consumers, dict)
+    )
+    release = observation.WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@' + cur.artifact.manifest_digest,
+        cur.runtime_revision,
+        cur.artifact.config_digest,
+        cur.artifact.platform,
+    )
+    ee = observation.WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@' + target.ee_digest, 'a' * 40, 'sha256:' + 'b' * 64, 'linux/amd64'
+    )
+    vw = observation.VerifiedRegistryWorker(release, 'a' * 64, now - timedelta(seconds=1), now + timedelta(minutes=2))
+    ve = observation.VerifiedRegistryWorker(ee, 'b' * 64, now - timedelta(seconds=1), now + timedelta(minutes=1))
+    observed = observation.ObservedDeploymentWorker(
+        release,
+        p.project,
+        cur.worker_identity,
+        cur.runtime_id,
+        cur.runtime_revision,
+        now,
+        h.deployment.volume,
+        h.deployment.consumers,
+    )
+    pair = observation.ObservedWorkerAndEE(
+        observed, ee, ve.evidence_ref, request['request_fingerprint'], ack['acknowledgement_fingerprint'], now, 'c' * 64
+    )
+    wp = producer.prove_qualification(p, keys['provenance'], role='provenance', value=vw, nonce='2' * 64, now=now)
+    ep = producer.prove_qualification(p, keys['provenance'], role='provenance', value=ve, nonce='3' * 64, now=now)
+    op = producer.prove_current_measurement(p, keys['observer'], ledger=ledger, value=pair, nonce='4' * 64, now=now)
+    body = {
+        'wire': _wire(ledger, p, '1' * 64).hex(),
+        'ledger_nonce': '1' * 64,
+        'worker_nonce': '2' * 64,
+        'ee_nonce': '3' * 64,
+        'observer_nonce': '4' * 64,
+        'statement_nonce': '5' * 64,
+        'delivery_nonce': '6' * 64,
+        'registry': {'worker': producer.encode_result(wp, vw).hex(), 'ee': producer.encode_result(ep, ve).hex()},
+        'observer': producer.encode_result(op, pair).hex(),
+    }
+    monkeypatch.setattr(producer.obs, 'selected_ee_release', lambda: ee)
+    monkeypatch.setattr(producer, 'review_remote_source_candidate', lambda path: cur.source)
+    monkeypatch.setattr(producer, '_role_key', lambda: keys['reviewer'])
+    monkeypatch.setattr(producer.os, 'statvfs', lambda path: SimpleNamespace(f_flag=os.ST_RDONLY))
+
+    def role(name, body):
+        out = io.BytesIO()
+        with monkeypatch.context() as ctx:
+            ctx.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(body).encode())))
+            ctx.setattr(sys, 'stdout', SimpleNamespace(buffer=out))
+            producer._measurement_job(name, p, release, '5' * 64)
+        return json.loads(out.getvalue())
+
+    approval = role('measurement-reviewer', body)
+    authbody = {**body, **approval}
+    called = []
+
+    class FixtureCustody:
+        def __init__(self, **params):
+            self.params = params
+
+        def sign(self, statement):
+            assert self.params['purpose'] == 'measurement'
+            assert self.params['workload_public_sha256'] == p.measurement_identity_ref
+            assert self.params['authorize_statement'](authority_policy(p), 'measurement', statement)
+            called.append('native')
+            return CustodianSignature(authority_policy(p).custodian_id, h.measurement_key.sign(statement))
+
+    monkeypatch.setattr(custody, 'OpenBaoWorkerCustody', FixtureCustody)
+    signed = role('measurement-custody', authbody)
+    assert called == ['native']
+    with pytest.raises(ValueError):
+        role('measurement-custody', {**authbody, 'statement': (bytes.fromhex(authbody['statement']) + b' ').hex()})
+    assert called == ['native']
+    # A writer callback receives the real fresh nonce-correlated ledger and
+    # consumes only the public receipt, never the private custody key.
+    writer_body = {**authbody, **signed}
+    monkeypatch.setattr(producer.obs, 'replay_paired_observer', lambda *a, **kw: pair)
+    output = io.StringIO()
+
+    class InteractiveInput:
+        first = True
+
+        def readline(self, limit):
+            if self.first:
+                self.first = False
+                return json.dumps(writer_body).encode() + b'\n'
+            challenge = json.loads(output.getvalue().splitlines()[-1])['challenge']
+            return (
+                json.dumps(
+                    {
+                        'challenge': challenge,
+                        'wire': _wire(ledger, p, '7' * 64).hex(),
+                        'ledger_nonce': '7' * 64,
+                        'capture': {},
+                    }
+                ).encode()
+                + b'\n'
+            )
+
+    def install(**kwargs):
+        timestamp = kwargs['verify_current']()
+        payload, _, _ = writer._candidate_payload(
+            kwargs['name'], kwargs['content'], pin=p.runtime_root, purpose='measurement', now=timestamp
+        )
+        assert payload['selector']['request_fingerprint'] == request['request_fingerprint']
+        kwargs['verify_current']()
+        called.append('writer')
+        return True
+
+    monkeypatch.setattr(writer, 'install_worker_authority_candidate', install)
+    with monkeypatch.context() as ctx:
+        ctx.setattr(sys, 'stdin', SimpleNamespace(buffer=InteractiveInput()))
+        ctx.setattr(sys, 'stdout', output)
+        producer._measurement_job('measurement-writer', p, release, '6' * 64)
+    assert called == ['native', 'writer']
+    assert (
+        output.getvalue()
+        .strip()
+        .endswith('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority')
+    )

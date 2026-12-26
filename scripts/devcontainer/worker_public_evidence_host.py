@@ -16,7 +16,9 @@ _GH_HASH = '2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba'
 _COSIGN_HASH = 'a57926e24b07f02b5baf3be81f9a5988e9e45d8a1ca8ca500cdf56d10e69f887'
 
 
-def qualify_producers(host: dict, connection: str, *, measurement: bool = False) -> int:
+def qualify_producers(host: dict, connection: str, *, measurement: bool = False, delivery: bool = False) -> int:
+    if delivery and not measurement:
+        raise ValueError('Exact measurement delivery requires measurement mode.')
     root = host['ROOT']
     context, socket_source, identity, head = host['preflight'](worker_refresh=True)
     dkr = ['docker', '--context', context]
@@ -102,7 +104,11 @@ def qualify_producers(host: dict, connection: str, *, measurement: bool = False)
             socket_source,
             identity,
             operator,
-            'worker-measurement-qualify' if measurement else 'worker-producer-qualify',
+            'worker-measurement-deliver'
+            if delivery
+            else 'worker-measurement-qualify'
+            if measurement
+            else 'worker-producer-qualify',
             connection,
         )
         index = args.index(operator)
