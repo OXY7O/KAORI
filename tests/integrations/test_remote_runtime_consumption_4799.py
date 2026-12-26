@@ -1354,6 +1354,13 @@ def _exercise_transaction_owner(
             failed = transport.execute_owner_packet(p, native, 'owner-failure-run', reviewer.nonce, packet)
             assert failed.status == 'committed' and failed.fingerprint
             assert (
+                transport.decode_owner_outcome(
+                    transport.outcome_wire(failed, reviewer.nonce), expected_nonce=reviewer.nonce
+                )
+                == failed
+            )
+            assert failed.private_wire == b''
+            assert (
                 transport.execute_owner_packet(p, native, 'owner-failure-run', reviewer.nonce, packet).status
                 == 'refused'
             )

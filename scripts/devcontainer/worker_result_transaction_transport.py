@@ -15,8 +15,10 @@ from datetime import UTC, datetime, timedelta
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.bootstrap.result_failure_operator import closure_ref
+from app.bootstrap.result_failure_operator import ResultClosure, closure_ref
+from app.bootstrap.result_key_operator import ResultKeyContext
 from app.bootstrap.result_transaction_operator import (
+    LaunchIdentity,
     OwnerOutcome,
     OwnerRequest,
     authorize_request,
@@ -171,7 +173,8 @@ def execute_owner_packet(
         value = decode_failure_wire(body, p, now=now)
         if value is not None:
             context, launch, closure = value
-            return commit_failure(p, context, launch, closure, observer, reviewer, verified_native=native)
+            outcome = commit_failure(p, context, launch, closure, observer, reviewer, verified_native=native)
+            return OwnerOutcome('committed', outcome.fingerprint, b'') if outcome.status == 'committed' else outcome
     return refused
 
 
@@ -344,6 +347,110 @@ def call_owner_transport(
             return OwnerOutcome('refused')
         if outcome.status == 'current' and attempted or outcome.status == 'committed' and not attempted:
             return OwnerOutcome('commit-unknown' if attempted else 'refused')
+        return outcome
+    except Exception:
+        if outcome is not None and outcome.status == 'committed':
+            return OwnerOutcome('committed-unverified', outcome.fingerprint)
+        return OwnerOutcome('commit-unknown' if attempted else 'refused')
+
+
+def call_failure_transport(
+    p: PrincipalAppointment,
+    binding: OwnerTransportBinding,
+    context: ResultKeyContext,
+    launch: LaunchIdentity,
+    closure: ResultClosure,
+    observer: RoleProof,
+    *,
+    current: Callable[[], bool],
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> OwnerOutcome:
+    """Commit one observed local failure, never speculate after an unknown write."""
+    import secrets
+    import subprocess
+
+    from app.bootstrap.result_transaction_operator import failure_wire
+    from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
+
+    attempted = False
+    outcome = None
+    try:
+        now = clock()
+        raw = failure_wire(context, launch, closure)
+        ref = closure_ref(context, closure)
+        nonce = secrets.token_hex(32)
+        if (
+            decode_failure_wire(raw, p, now=now) != (context, launch, closure)
+            or (binding.project, binding.cluster, binding.connection_id) != (p.project, p.cluster, p.connection_id)
+            or observer.nonce == nonce
+            or not verify_role_proof(
+                p,
+                observer.statement,
+                observer.signature,
+                role='observer',
+                operation='observe-result-cessation',
+                content_ref=ref,
+                nonce=observer.nonce,
+                now=now,
+            )
+            or not current()
+        ):
+            return OwnerOutcome('refused')
+
+        def remaining() -> float:
+            seconds = (closure.observed_at + timedelta(seconds=60) - clock()).total_seconds()
+            if not 0 < seconds <= 60:
+                raise ValueError('Protected failure deadline refused')
+            return seconds
+
+        def args(operation: str, *, database: bool) -> list[str]:
+            return ledger_job(
+                project=binding.project,
+                cluster=binding.cluster,
+                source=binding.source,
+                native_source=binding.native_source,
+                image=binding.image,
+                checkout=binding.checkout,
+                connection_id=binding.connection_id,
+                nonce=nonce,
+                operation=operation,
+                db_version=binding.db_version if database else None,
+                review_scope=binding.review_scope if database else None,
+            )
+
+        response = subprocess.run(
+            ['docker', *args('owner-failure-prove', database=False)],
+            input=failure_review_packet(raw, observer),
+            capture_output=True,
+            check=False,
+            timeout=remaining(),
+        )
+        reviewer = decode_read_proof(response.stdout, expected_nonce=nonce) if response.returncode == 0 else None
+        if (
+            reviewer is None
+            or not verify_role_proof(
+                p,
+                reviewer.statement,
+                reviewer.signature,
+                role='reviewer',
+                operation='confirm-result-failure',
+                content_ref=ref,
+                nonce=nonce,
+                now=clock(),
+            )
+            or not current()
+        ):
+            return OwnerOutcome('refused')
+        command = ['docker', *args('owner-failure-run', database=True)]
+        packet = owner_packet(raw, reviewer, observer)
+        timeout = remaining()
+        attempted = True
+        response = subprocess.run(command, input=packet, capture_output=True, check=False, timeout=timeout)
+        outcome = decode_owner_outcome(response.stdout, expected_nonce=nonce) if response.returncode == 0 else None
+        if outcome is None or outcome.status == 'current':
+            return OwnerOutcome('commit-unknown')
+        if outcome.status == 'committed' and (outcome.private_wire != b'' or not current()):
+            return OwnerOutcome('committed-unverified', outcome.fingerprint)
         return outcome
     except Exception:
         if outcome is not None and outcome.status == 'committed':
