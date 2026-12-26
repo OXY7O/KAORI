@@ -282,6 +282,7 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
     assert ('Approve Local Draft' in table) is (fresh and approval_ready)
     assert ('Record Console Trust' in table) is (fresh and trust_ready)
     assert ('Console Evidence Required' in table) is not trust_ready
+    assert ('data-kaori-credential-action-state="console-evidence-required"' in table) is not trust_ready
     assert ('Sign-In Required' in table) is (not fresh and (approval_ready or trust_ready))
     assert 'name="requester_id"' not in table and 'name="verifier_id"' not in table
 

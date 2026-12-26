@@ -200,7 +200,10 @@
                                             </button>
                                             {% include "infrastructure_automation/_expired_console_renewal.html" %}
                                         {% elif row.trust_expired and row.state != 'draft' %}
-                                            <span class="text-xs text-content-muted">{{ 'Sign-In Required' if not fresh and row.renewal_ready else 'Renewal Review Required' }}</span>
+                                            {% set action_state = 'Sign-In Required' if not fresh and row.renewal_ready else 'Renewal Review Required' %}
+                                            <span class="inline-flex max-w-full items-center" data-kaori-credential-action-state="{{ action_state|lower|replace(' ', '-') }}">
+                                                {{ integration_status('warning', action_state, display='indicator') }}
+                                            </span>
                                         {% elif fresh and ((row.state == 'draft' and row.approval_ready) or (row.state == 'active' and row.trust_available and row.trust_ready)) %}
                                             <form method="post"
                                                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection.id) }}">
@@ -218,7 +221,10 @@
                                                 </button>
                                             </form>
                                         {% else %}
-                                            <span class="text-xs text-content-muted">{{ 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Console Evidence Required' if row.state == 'active' and row.trust_available and not row.trust_ready else 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' }}</span>
+                                            {% set action_state = 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Console Evidence Required' if row.state == 'active' and row.trust_available and not row.trust_ready else 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' %}
+                                            <span class="inline-flex max-w-full items-center" data-kaori-credential-action-state="{{ action_state|lower|replace(' ', '-') }}">
+                                                {{ integration_status('neutral' if action_state == 'No Pending Action' else 'warning', action_state, display='indicator') }}
+                                            </span>
                                         {% endif %}
                                     </td>
                                 </tr>
