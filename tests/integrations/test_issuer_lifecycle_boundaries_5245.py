@@ -129,7 +129,8 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
         assert denial.value.code == status
 
 
-def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_app, monkeypatch):
+@pytest.mark.parametrize(('state', 'revision'), [('not_recorded', 0), ('expired', 2)])
+def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_app, monkeypatch, state, revision):
     from types import SimpleNamespace
 
     from flask import current_app
@@ -158,8 +159,8 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
             'checker': False,
             'revoker': False,
             'grants': [],
-            'state': 'not_recorded',
-            'revision': 0,
+            'state': state,
+            'revision': revision,
             'challenge': None,
         },
     )
@@ -171,7 +172,7 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
     data = {
         'deployment_ref': _SCOPE.deployment_ref,
         'operation': 'enroll',
-        'revision': '0',
+        'revision': str(revision),
         'inspection_token': 'fixture-only',
         'actor_id': '999',
         'provider_namespace': 'untrusted',
@@ -184,7 +185,7 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
     assert calls == [
         {
             'actor_id': 1,
-            'intent': issuer_lifecycle.IssuerEnrollmentIntent(_SCOPE, 0, authority.expires_at),
+            'intent': issuer_lifecycle.IssuerEnrollmentIntent(_SCOPE, revision, authority.expires_at),
             'inspection_token': 'fixture-only',
             'local_preparation': True,
         }

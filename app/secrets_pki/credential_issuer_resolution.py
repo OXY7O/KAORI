@@ -279,6 +279,55 @@ def _continuation_shape(
     )
 
 
+def expired_issuer_history_qualified(
+    latest: SecretCredentialIssuerRevision,
+    key_history: tuple[SecretCredentialIssuerRevision, ...],
+    *,
+    now: datetime,
+) -> bool:
+    """Qualify expired, same-binding completed generations, never a revoked key."""
+    if (
+        not _aware(now)
+        or not _revision_shape(latest, now)
+        or latest.provider_key != 'openbao'
+        or latest.lifecycle_status != 'active'
+        or not _independent_record(latest)
+        or latest.effective_until > now
+        or not key_history
+        or len(key_history) % 2
+        or any(not _revision_shape(row, now) for row in key_history)
+    ):
+        return False
+    ordered = sorted(key_history, key=lambda row: row.revision_number)
+    if _revision_snapshot(ordered[-1]) != _revision_snapshot(latest) or [
+        row.revision_number for row in ordered
+    ] != list(range(ordered[0].revision_number, latest.revision_number + 1)):
+        return False
+    prior_end = None
+    for draft, active in zip(ordered[::2], ordered[1::2], strict=True):
+        approved = active.approved_at
+        if (
+            draft.lifecycle_status != 'draft'
+            or active.lifecycle_status != 'active'
+            or not _draft_actor_shape(draft)
+            or not _independent_record(active)
+            or _binding(draft) != _binding(latest)
+            or _binding(active) != _binding(latest)
+            or draft.requested_by_user_id != latest.requested_by_user_id
+            or active.requested_by_user_id != latest.requested_by_user_id
+            or active.approved_by_user_id != latest.approved_by_user_id
+            or (draft.effective_from, draft.effective_until) != (active.effective_from, active.effective_until)
+            or approved is None
+            or not _aware(approved)
+            or not draft.effective_from <= draft.recorded_at <= approved <= active.recorded_at < active.effective_until
+            or active.effective_until > now
+            or (prior_end is not None and draft.effective_from < prior_end)
+        ):
+            return False
+        prior_end = active.effective_until
+    return True
+
+
 def issuer_transition_shape_qualified(
     *,
     source: IntegrationInstance,
@@ -288,6 +337,7 @@ def issuer_transition_shape_qualified(
     current_deployment_ref: str,
     key_history: tuple[SecretCredentialIssuerRevision, ...],
     now: datetime,
+    allow_expired_renewal: bool = False,
 ) -> bool:
     """Qualify a prospective append-only revision shape, never permit a write.
 
@@ -323,10 +373,21 @@ def issuer_transition_shape_qualified(
     ):
         return False
     if state == 'draft':
-        # Initial enrollment or explicit revoke-then-enroll with a fresh key.
+        # Initial enrollment and explicitly revoked keys retain their existing rules.
+        initial_or_rotated = (
+            latest is None or (latest.lifecycle_status == 'revoked' and latest.key_sha256 != candidate.key_sha256)
+        ) and not key_history
+        expired_renewal = (
+            allow_expired_renewal is True
+            and latest is not None
+            and expired_issuer_history_qualified(latest, key_history, now=now)
+            and _binding(candidate) == _binding(latest)
+            and candidate.requested_by_user_id == latest.requested_by_user_id
+            and latest.effective_until <= candidate.effective_from <= candidate.recorded_at
+            and candidate.evidence_ref != latest.evidence_ref
+        )
         return (
-            (latest is None or (latest.lifecycle_status == 'revoked' and latest.key_sha256 != candidate.key_sha256))
-            and not key_history
+            (initial_or_rotated or expired_renewal)
             and _draft_actor_shape(candidate)
             and now < candidate.effective_until
         )

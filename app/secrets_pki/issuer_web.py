@@ -192,7 +192,13 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
         'checker': checker,
         'revoker': revoker,
         'grants': rows,
-        'state': latest.lifecycle_status if latest is not None else 'not_recorded',
+        'state': (
+            'expired'
+            if latest is not None and latest.lifecycle_status == 'active' and latest.effective_until <= now
+            else latest.lifecycle_status
+            if latest is not None
+            else 'not_recorded'
+        ),
         'revision': latest.revision_number if latest is not None else 0,
         'challenge': challenge,
     }
@@ -431,9 +437,9 @@ def issuer_preparation_response() -> ResponseReturnValue:
         form.revision.data is None or form.revision.data != projection['revision']
     ):
         abort(409)
-    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked'):
+    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked', 'expired'):
         abort(409)
-    if operation == 'revoke' and projection['state'] not in ('draft', 'active'):
+    if operation == 'revoke' and projection['state'] not in ('draft', 'active', 'expired'):
         abort(409)
     challenge = projection['challenge']
     if operation == 'approve' and (challenge is None or form.challenge.data != challenge['digest']):

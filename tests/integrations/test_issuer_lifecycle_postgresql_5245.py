@@ -492,3 +492,80 @@ def test_openbao_source_drift_blocks_provider_before_issuer_enrollment(issuer_st
             inspection_token='fixture-only',
         )
     assert _state(issuer_store[1]) == before
+
+
+def test_expired_issuer_local_renewal_appends_independent_generation(issuer_store, monkeypatch):
+    first = _enroll(issuer_store)
+    assert _approve(first) == 2
+    engine, scope, files = issuer_store[1:]
+    with Session(engine) as session:
+        original = tuple(
+            (r.revision_number, r.lifecycle_status, r.evidence_ref, r.key_sha256)
+            for r in session.scalars(
+                select(SecretCredentialIssuerRevision).order_by(SecretCredentialIssuerRevision.revision_number)
+            )
+        )
+    future = datetime.now(UTC) + timedelta(minutes=21)
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return future if tz else future.replace(tzinfo=None)
+
+    future = FixtureClock.fromtimestamp(future.timestamp(), tz=UTC)
+    monkeypatch.setattr(issuer_lifecycle, 'datetime', FixtureClock)
+    monkeypatch.setattr(
+        issuer_lifecycle,
+        'observe_transit_issuer',
+        lambda binding, *, token: TransitIssuerObservation(binding, _PUBLIC.hex(), future),
+    )
+
+    # The PostgreSQL fixture models independent external custody; qualify the
+    # local-only adapter boundary synthetically, not on the live installation.
+    def local_fixture_scope(candidate):
+        assert candidate == scope
+
+    monkeypatch.setattr(issuer_lifecycle, 'require_local_issuer_preparation', local_fixture_scope)
+    new_intent = issuer_lifecycle.IssuerEnrollmentIntent(scope, 2, future + timedelta(minutes=5))
+    with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+        issuer_lifecycle.request_issuer_enrollment(actor_id=1, intent=new_intent, inspection_token='fixture-only')
+    issued = issuer_lifecycle.request_issuer_enrollment(
+        actor_id=1, intent=new_intent, inspection_token='fixture-only', local_preparation=True
+    )
+    assert issued.draft_revision == 3
+    assert issued.challenge_sha256 != first.challenge_sha256
+    assert _state(engine)[:2] == (['draft', 'active', 'draft'], ['consumed', 'pending'])
+    with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+        _approve(first)
+    receipt = {
+        'schema': 'kaori.secrets.issuer_custody.v1',
+        'state': 'active',
+        'deployment_evidence_ref': sha256(files[f'deployment-{scope.deployment_ref}.json']).hexdigest(),
+        'key_sha256': _KEY,
+        'revision_number': 4,
+        'challenge_sha256': issued.challenge_sha256,
+        'source_owner_id': 1,
+        'checker_id': 2,
+        'issued_at': future.isoformat(),
+        'expires_at': min(issued.expires_at, future + timedelta(minutes=2)).isoformat(),
+    }
+    files[f'custody-{issued.challenge_sha256}.json'] = _envelope(receipt)
+    signature = 'vault:v1:' + base64.b64encode(_ISSUER.sign(issued.statement)).decode('ascii')
+    decision = issuer_lifecycle.IssuerApprovalIntent(scope, issued.challenge_sha256, 3, signature)
+    assert (
+        issuer_lifecycle.approve_issuer_enrollment(
+            actor_id=2, intent=decision, inspection_token='fixture-only', local_preparation=True
+        )
+        == 4
+    )
+    with Session(engine) as session:
+        final = tuple(
+            (r.revision_number, r.lifecycle_status, r.evidence_ref, r.key_sha256)
+            for r in session.scalars(
+                select(SecretCredentialIssuerRevision).order_by(SecretCredentialIssuerRevision.revision_number)
+            )
+        )
+    assert final[:2] == original
+    assert final[2][1] == 'draft' and final[3][1] == 'active'
+    assert {r[3] for r in final} == {_KEY}
+    assert _state(engine)[:2] == (['draft', 'active', 'draft', 'active'], ['consumed', 'consumed'])
