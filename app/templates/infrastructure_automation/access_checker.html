@@ -193,6 +193,7 @@
                                     <td class="{{ table_ui.cell_classes(true) }}">
                                         {% if fresh and row.renewal_ready %}
                                             <button type="button" class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                    data-kaori-dialog-open
                                                     data-dialog-target="expired-console-renewal-{{ row.assignment_id }}"
                                                     aria-label="Prepare Renewal for {{ row.host }}">
                                                 <i data-lucide="refresh-cw" class="h-3.5 w-3.5" aria-hidden="true"></i>Prepare Renewal

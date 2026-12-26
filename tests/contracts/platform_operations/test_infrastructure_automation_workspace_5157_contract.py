@@ -1610,7 +1610,7 @@ def test_issuer_enrollment_uses_hero_metadata_and_structured_custody_guide():
     assert 'data-kaori-issuer-custody-guide' in source
     assert 'data-kaori-issuer-lifecycle-summary' in source
     assert 'operational_callout.render' in source
-    assert 'root.pub' in source and 'custody-&lt;challenge_sha256&gt;.json' in source
+    assert 'root.pub' in source and 'custody-<challenge_sha256>.json' in source
 
 
 def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
@@ -1621,6 +1621,9 @@ def test_issuer_custody_is_a_separate_standard_section_after_enrollment():
     assert panel < intro < custody
     assert '</section>' in source[panel:intro]
     assert 'data-kaori-issuer-custody-records' in source[custody:]
+    assert 'data-kaori-issuer-public-file-registry' in source[custody:]
+    assert 'Read-Only Directory' in source[custody:]
+    assert 'Public Verification Files' in source[custody:]
     assert 'data-kaori-issuer-roles-header' in source[panel:intro]
     assert 'aria-label="Scoped issuer roles"' in source[panel:intro]
 
@@ -1760,6 +1763,13 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert html.index('checker-fixture') < html.index('data-kaori-issuer-grant-actions')
     assert 'Transient Inspection Token' in html
     assert 'development qualification' in html.lower()
+    assert 'data-kaori-issuer-challenge-form' in html
+    assert 'data-kaori-issuer-challenge-fields' in html
+    assert 'sm:flex-row sm:items-end' in html
+    assert 'aria-describedby="issuer-inspection-help"' in html
+    assert 'type="password"' in html
+    assert 'Read-only Token' in html
+    assert 'Never use a root token' in html or 'never use a root token' in html
 
 
 def test_issuer_possession_statement_has_compact_copyable_evidence():
@@ -1906,3 +1916,57 @@ def test_host_credential_status_copy_is_compact_and_can_reflow():
     assert 'Independent Super Admin review' in source
     assert 'Requires independent runtime admission.' not in source
     assert 'flex-1 basis-40' in source
+
+
+def test_checker_issuer_approval_has_role_specific_guidance_and_preserves_post_contract():
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
+    env = Environment(
+        loader=ChoiceLoader([
+            DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+            FileSystemLoader(ROOT / 'app/templates'),
+        ]),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **_kwargs: value
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection={
+            'admin': True, 'owner': False, 'checker': True, 'revoker': False,
+            'state': 'draft', 'revision': 3,
+            'grants': [{
+                'id': 'checker', 'principal': 2, 'principal_label': 'checker-fixture',
+                'permission': 'Checker', 'state': 'active', 'display_state': 'active',
+                'blocks_request': True, 'revision': 3, 'expires_label': '27 Dec 2026 21:23 UTC',
+                'approve': False,
+            }],
+            'challenge': {'digest': 'a' * 64, 'statement': '{}',
+                          'expires': datetime(2026, 12, 27, 22, 28, tzinfo=UTC)},
+        },
+        deployment_ref='b' * 64,
+        form=SimpleNamespace(csrf_token='csrf-fixture'), fresh=True, secure=True,
+    )
+    assert 'Independent Issuer Approval' in html
+    assert 'Use the Checker inspection token and public signature.' in html
+    assert 'Independent Review' in html
+    assert 'data-kaori-issuer-approval-fields' in html
+    assert 'name="operation" value="approve"' in html
+    assert 'name="challenge" value="' + 'a' * 64 + '"' in html
+    assert 'name="inspection_token"' in html and 'type="password"' in html
+    assert 'name="signature"' in html and 'Approve Issuer' in html
+    assert 'csrf-fixture' in html
+
+
+def test_issuer_private_key_custody_uses_title_case_and_two_source_rows():
+    source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    start = source.index('data-kaori-issuer-private-key-registry')
+    custody = source[start:source.index('</section>', start)]
+    assert 'Private Key Custody' in custody
+    assert 'Deployment Signing Key' in custody
+    assert 'Issuer Private Key' in custody
+    assert 'Deployment Operator' in custody
+    assert 'OpenBao Transit' in custody
+    assert 'data-kaori-issuer-key-custody' in custody
+    assert 'Separate custody' in custody
+    assert 'Automatic Verification' in source
+

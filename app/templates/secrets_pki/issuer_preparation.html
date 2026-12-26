@@ -233,49 +233,59 @@
                         <form method="post"
                               action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}"
                               autocomplete="off"
-                              class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
-                            <div>
-                                <h3 class="text-sm font-semibold text-content-primary">{{ 'Verify Pending Enrollment' if projection.challenge else 'Enrollment Challenge' }}</h3>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary">Development qualification: obtain a short-lived, read-only inspection token from the authorized native OpenBao operator. Never use a root token.</p>
-                            </div>
+                              data-kaori-issuer-challenge-form
+                              class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+                            <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-4 py-3">
+                                <div class="flex min-w-0 flex-1 items-center gap-3">
+                                    <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                          aria-hidden="true"><i data-lucide="key-round" class="h-4 w-4"></i></span>
+                                    <div class="min-w-0">
+                                        <h3 class="text-sm font-semibold text-content-primary">{{ 'Independent Issuer Approval' if projection.challenge else ('Renewal Challenge' if projection.state == 'expired' else 'Enrollment Challenge') }}</h3>
+                                        <p id="issuer-inspection-help" class="mt-0.5 text-xs leading-5 text-content-secondary">{{ 'Use the Checker inspection token and public signature. Never use a root token.' if projection.challenge else 'Development qualification: use a short-lived, read-only operator token; never use a root token.' }}</p>
+                                    </div>
+                                </div>
+                                {{ integration_status('info', 'Independent Review' if projection.challenge else 'Read-only Token', display='indicator') }}
+                            </header>
                             {{ form.csrf_token }}
                             <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
                             <input type="hidden" name="revision" value="{{ projection.revision }}">
-                            <input type="hidden"
-                                   name="operation"
-                                   value="{{ 'approve' if projection.challenge else 'enroll' }}">
-                            <div class="grid items-end gap-3 {{ 'md:grid-cols-2' if projection.challenge else 'md:grid-cols-3' }}">
-                                <div class="{{ '' if projection.challenge else 'md:col-span-2' }}">
+                            <input type="hidden" name="operation" value="{{ 'approve' if projection.challenge else 'enroll' }}">
+                            <div data-kaori-issuer-challenge-fields
+                                 {% if projection.challenge %}data-kaori-issuer-approval-fields{% endif %}
+                                 class="flex flex-col gap-3 px-4 py-3 {{ 'lg:flex-row lg:items-end' if projection.challenge else 'sm:flex-row sm:items-end' }}">
+                                <div class="min-w-0 flex-1">
                                     <label for="inspection-token"
-                                           class="text-sm font-semibold text-content-primary">Transient Inspection Token</label>
+                                           class="mb-1 block text-sm font-semibold text-content-primary">Transient Inspection Token</label>
                                     <input id="inspection-token"
                                            name="inspection_token"
                                            type="password"
                                            required
                                            maxlength="4096"
                                            autocomplete="off"
-                                           class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                                           aria-describedby="issuer-inspection-help"
+                                           placeholder="Enter transient inspection token"
+                                           class="h-10 w-full rounded-lg border border-outline-default bg-surface-default px-3 text-sm text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
                                 </div>
                                 {% if projection.challenge %}
-                                    <div>
-                                        <input type="hidden"
-                                               name="challenge"
-                                               value="{{ projection.challenge.digest }}">
+                                    <div class="min-w-0 flex-[1.5]">
+                                        <input type="hidden" name="challenge" value="{{ projection.challenge.digest }}">
                                         <label for="issuer-signature"
-                                               class="text-sm font-semibold text-content-primary">Native Versioned Signature</label>
+                                               class="mb-1 block text-sm font-semibold text-content-primary">Native Versioned Signature</label>
                                         <input id="issuer-signature"
                                                name="signature"
                                                type="text"
                                                required
                                                maxlength="512"
                                                autocomplete="off"
-                                               class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                                               placeholder="vault:vN:..."
+                                               class="h-10 w-full rounded-lg border border-outline-default bg-surface-default px-3 text-sm text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
                                     </div>
                                 {% endif %}
-                                <div class="{{ 'md:col-span-2 md:justify-self-end' if projection.challenge else 'md:justify-self-end' }}">
-                                    <button type="submit"
-                                            class="{{ action_button.classes('primary') }} w-full md:w-auto">{{ 'Approve Issuer' if projection.challenge else ('Request Renewal Challenge' if projection.state == 'expired' else 'Request Enrollment Challenge') }}</button>
-                                </div>
+                                <button type="submit"
+                                        class="{{ action_button.classes('primary') }} w-full shrink-0 {{ 'lg:w-auto' if projection.challenge else 'sm:w-auto' }}">
+                                    <i data-lucide="{{ 'shield-check' if projection.challenge else 'key-round' }}" class="h-4 w-4" aria-hidden="true"></i>
+                                    {{ 'Approve Issuer' if projection.challenge else ('Request Renewal Challenge' if projection.state == 'expired' else 'Request Enrollment Challenge') }}
+                                </button>
                             </div>
                         </form>
                     {% endif %}
@@ -295,75 +305,88 @@
                         <p class="mt-0.5 text-sm leading-6 text-content-secondary">Public files are verified automatically; private keys remain at source.</p>
                     </div>
                 </div>
-                {{ integration_status('info', 'Read-only evidence', display='indicator') }}
+                {{ integration_status('info', 'Read-Only Evidence', display='indicator') }}
             </header>
             <div class="divide-y divide-outline-subtle border-t border-outline-subtle"
                  data-kaori-issuer-custody-records>
                 <section class="min-w-0 space-y-3 bg-surface-card p-4"
-                         aria-label="Public verification files">
-                    <div class="flex items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                              aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
-                        <div class="min-w-0">
-                            <h4 class="text-sm font-semibold text-content-primary">Public verification files</h4>
-                            <p class="mt-0.5 text-xs text-content-secondary">Deployment-managed, read-only directory</p>
+                         aria-label="Public verification files"
+                         data-kaori-issuer-public-file-registry>
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex min-w-0 flex-1 items-center gap-2.5">
+                            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true"><i data-lucide="file-check-2" class="h-4 w-4"></i></span>
+                            <div class="min-w-0">
+                                <h4 class="text-sm font-semibold text-content-primary">Public Verification Files</h4>
+                                <p class="mt-0.5 text-xs text-content-secondary">Deployment-managed verification files and their purpose.</p>
+                            </div>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
+                            <i data-lucide="folder-lock" class="h-4 w-4 shrink-0 text-content-muted" aria-hidden="true"></i>
+                            <code class="min-w-0 break-all text-xs text-content-primary">/run/kaori/issuer-authority</code>
+                            {{ integration_status('info', 'Read-Only Directory', display='indicator') }}
                         </div>
                     </div>
-                    <code class="block break-all rounded-lg bg-surface-subtle px-3 py-2 text-xs text-content-primary">/run/kaori/issuer-authority</code>
-                    <dl class="divide-y divide-outline-subtle rounded-lg border border-outline-subtle">
-                        <div data-kaori-issuer-custody-file
-                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
-                            <dt class="text-xs font-semibold text-content-primary">Public trust pin</dt>
-                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
-                                <code>root.pub</code>
-                            </dd>
-                        </div>
-                        <div data-kaori-issuer-custody-file
-                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
-                            <dt class="text-xs font-semibold text-content-primary">Signed deployment receipt</dt>
-                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
-                                <code>deployment-{{ deployment_ref or '<deployment_ref>' }}.json</code>
-                            </dd>
-                        </div>
-                        <div data-kaori-issuer-custody-file
-                             class="grid min-w-0 gap-1 px-3 py-2.5 sm:grid-cols-3 sm:items-start sm:gap-3">
-                            <dt class="text-xs font-semibold text-content-primary">Custody evidence · added during enrollment</dt>
-                            <dd class="min-w-0 break-all text-xs text-content-secondary sm:col-span-2">
-                                <code>custody-&lt;challenge_sha256&gt;.json</code>
-                            </dd>
-                        </div>
+                    <dl class="overflow-hidden divide-y divide-outline-subtle rounded-lg border border-outline-subtle">
+                        {% for icon, label, purpose, filename in [
+                            ('shield-check', 'Public Trust Pin', 'Independent verification key.', 'root.pub'),
+                            ('file-check-2', 'Signed Deployment Receipt', 'Signed deployment identity and scope.', 'deployment-' ~ (deployment_ref or '<deployment_ref>') ~ '.json'),
+                            ('file-key-2', 'Enrollment Custody Evidence', 'Challenge-bound receipt added during enrollment.', 'custody-<challenge_sha256>.json')
+                        ] %}
+                            <div data-kaori-issuer-custody-file
+                                 class="grid min-w-0 items-center gap-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:gap-4">
+                                <dt class="flex min-w-0 items-center gap-2.5">
+                                    <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                          aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+                                    <span class="min-w-0">
+                                        <span class="block text-xs font-semibold text-content-primary">{{ label }}</span>
+                                        <span class="mt-0.5 block text-xs text-content-secondary">{{ purpose }}</span>
+                                    </span>
+                                </dt>
+                                <dd class="min-w-0 rounded-lg bg-surface-subtle px-3 py-2 text-xs text-content-secondary">
+                                    <code class="break-all">{{ filename }}</code>
+                                </dd>
+                            </div>
+                        {% endfor %}
                     </dl>
                 </section>
                 <section class="min-w-0 space-y-3 bg-surface-card p-4"
-                         aria-label="Private key custody">
-                    <div class="flex items-center gap-2.5">
+                         aria-label="Private Key Custody"
+                         data-kaori-issuer-private-key-registry>
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex min-w-0 items-center gap-2.5">
                         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                               aria-hidden="true"><i data-lucide="lock-keyhole" class="h-4 w-4"></i></span>
                         <div class="min-w-0">
-                            <h4 class="text-sm font-semibold text-content-primary">Private keys stay at their source</h4>
-                            <p class="mt-0.5 text-xs text-content-secondary">Separate custody, never in the application</p>
+                            <h4 class="text-sm font-semibold text-content-primary">Private Key Custody</h4>
+                            <p class="mt-0.5 text-xs text-content-secondary">Separate custody; private keys never enter KAORI.</p>
                         </div>
+                        </div>
+                        {{ integration_status('info', 'External Custody', display='indicator') }}
                     </div>
                     <dl class="grid gap-3 md:grid-cols-2">
-                        <div data-kaori-issuer-key-custody
-                             class="rounded-lg border border-outline-subtle px-3 py-3">
-                            <dt class="text-xs font-semibold text-content-primary">Deployment signing key</dt>
-                            <dd class="mt-1 text-xs leading-5 text-content-secondary">
-                                With the deployment operator, outside KAORI and OpenBao.
-                            </dd>
-                        </div>
-                        <div data-kaori-issuer-key-custody
-                             class="rounded-lg border border-outline-subtle px-3 py-3">
-                            <dt class="text-xs font-semibold text-content-primary">Issuer private key</dt>
-                            <dd class="mt-1 text-xs leading-5 text-content-secondary">
-                                Remains in OpenBao Transit.
-                            </dd>
-                        </div>
+                        {% for icon, label, source, note in [
+                            ('key-round', 'Deployment Signing Key', 'Deployment Operator', 'Retained outside KAORI and OpenBao.'),
+                            ('lock-keyhole', 'Issuer Private Key', 'OpenBao Transit', 'Not stored in KAORI.')
+                        ] %}
+                            <div data-kaori-issuer-key-custody
+                                 class="flex min-w-0 items-start gap-3 rounded-lg border border-outline-subtle p-3">
+                                <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                      aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+                                <div class="min-w-0 flex-1">
+                                    <dt class="text-sm font-semibold text-content-primary">{{ label }}</dt>
+                                    <dd class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-content-secondary">
+                                        <span class="font-semibold text-content-primary">{{ source }}</span>
+                                        <span>{{ note }}</span>
+                                    </dd>
+                                </div>
+                            </div>
+                        {% endfor %}
                     </dl>
                 </section>
             </div>
             <div class="border-t border-outline-subtle bg-surface-subtle p-3">
-                {{ operational_callout.render('Automatic verification', 'KAORI reads and verifies public evidence automatically. Do not upload evidence here or attach it to a Plan. Never upload private keys or commit them to Git.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
+                {{ operational_callout.render('Automatic Verification', 'KAORI reads and verifies public evidence automatically. Do not upload evidence here or attach it to a Plan. Never upload private keys or commit them to Git.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
             </div>
         </section>
     </div>
