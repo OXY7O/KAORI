@@ -172,6 +172,10 @@ def qualify_role_row(
             and state['Pid'] == 0
             and labels['kaori.result.launch-nonce'] == launch.launch_nonce
             and labels['kaori.result.role'] == role
+            and not any(
+                labels.get(k)
+                for k in ('com.docker.compose.project', 'com.docker.compose.service', 'com.docker.compose.version')
+            )
             and config['User'] == '1000:1000'
             and config['Entrypoint'] == ['python']
             and config['Cmd'] == args[args.index(image) + 1 :]

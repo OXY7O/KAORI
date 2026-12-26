@@ -6,4 +6,6 @@ FROM ${WORKSPACE_IMAGE}
 USER root
 COPY --from=portable /usr/local/bin/docker /usr/local/bin/docker
 USER vscode
+# The derived operator is not a Compose workspace/service.
+LABEL com.docker.compose.project="" com.docker.compose.service="" com.docker.compose.version=""
 ENTRYPOINT ["python"]

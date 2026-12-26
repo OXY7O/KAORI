@@ -54,6 +54,14 @@ def _job(project: str, checkout: str, *, network: str) -> list[str]:
         '--rm',
         '--pull',
         'never',
+        # The pinned workspace image inherits Compose identity labels.
+        # Protected transient roles must never appear as application services.
+        '--label',
+        'com.docker.compose.project=',
+        '--label',
+        'com.docker.compose.service=',
+        '--label',
+        'com.docker.compose.version=',
         '--network',
         network,
         '--user',

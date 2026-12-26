@@ -141,6 +141,8 @@ def test_prewarmed_job_mounts_are_role_separated(bound):
     assert any('postgresql-runtime' in x for x in owner)
     assert not any('reviewer/identity.pem' in x or 'observer/identity.pem' in x for x in owner)
     for role, args in (('reviewer', reviewer), ('owner', owner)):
+        for label in ('com.docker.compose.project=', 'com.docker.compose.service=', 'com.docker.compose.version='):
+            assert label in args and args[args.index(label) - 1] == '--label'
         assert args[-11:] == [
             'scripts.devcontainer.worker_result_ledger_session',
             role,
