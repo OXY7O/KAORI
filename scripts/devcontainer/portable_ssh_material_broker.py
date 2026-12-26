@@ -1,0 +1,258 @@
+"""One-time protected broker deployment supervisor; no provider authority in Docker owner."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from scripts.devcontainer.portable_docker import PARENT, PROJECT
+from scripts.devcontainer.portable_worker_custody_setup import _exclusive_file, _job, _mount, _read_private, require
+from scripts.devcontainer.worker_authority_ledger_launcher import (
+    BoundLedger,
+    LedgerJobScope,
+    ledger_job,
+    prepare_ledger_binding,
+)
+
+RELATIVE = 'ssh-material-broker'
+PUBLIC = '/run/kaori/broker-install/public.pem'
+MAX = 16384
+
+
+def plan_job(bound: BoundLedger, nonce: str, operation: str) -> list[str]:
+    require(operation in ('prove', 'read'), 'Exact broker plan operation required')
+    scope = LedgerJobScope(
+        project=bound.project,
+        cluster=bound.cluster,
+        source=bound.source,
+        native_source=bound.native_source,
+        image=bound.image,
+        checkout=bound.checkout,
+        connection_id=bound.connection_id,
+        nonce=nonce,
+    )
+    args = ledger_job(
+        **scope,
+        operation=operation,
+        db_version=bound.db_version if operation == 'read' else None,
+        review_scope=bound.review_scope if operation == 'read' else None,
+    )
+    image_index = args.index(bound.image)
+    args[image_index:image_index] = ['--mount', _mount(bound.project, RELATIVE + '/public.pem', PUBLIC)]
+    args[args.index('scripts.devcontainer.worker_ledger_transport')] = (
+        'scripts.devcontainer.worker_broker_plan_transport'
+    )
+    return args
+
+
+def recovery_job(bound: BoundLedger) -> list[str]:
+    args = _job(bound.project, bound.checkout, network=bound.project + '_default')
+    args += ['--interactive', '--tty']
+    for relative, target in (
+        ('worker-custody-provision/intake.json', '/run/kaori/worker-attachment-input/intake.json'),
+        ('worker-custody-provision/output/public-pins.json', '/run/kaori/worker-attachment-input/public-pins.json'),
+        ('worker-deployment-principals/registration', '/run/kaori/worker-deployment-principals'),
+        ('public-ca.crt', '/run/kaori/operator-ca.crt'),
+        (RELATIVE + '/public.pem', PUBLIC),
+        (RELATIVE + '/exchange', '/run/kaori/broker-exchange'),
+    ):
+        args += ['--mount', _mount(bound.project, relative, target)]
+    args += [
+        '--mount',
+        f'type=volume,source={bound.project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+    ]
+    for k, v in {
+        'APP_ENV': 'development',
+        'KAORI_LOCAL_RECOVERY_TARGET': bound.project,
+        'KAORI_LOCAL_BROKER_RECOVERY': '1',
+        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS': 'https://secret-store:8200',
+        'INTEGRATION_OPENBAO_CA_BUNDLE': '/run/kaori/operator-ca.crt',
+    }.items():
+        args += ['-e', k + '=' + v]
+    return [
+        *args,
+        bound.image,
+        '-B',
+        '-m',
+        'scripts.ssh_material_broker_recovery',
+        bound.project,
+        bound.cluster,
+        bound.native_source,
+        bound.image,
+        str(bound.connection_id),
+    ]
+
+
+def read_plan(bound: BoundLedger, nonce: str) -> bytes:
+    require(re.fullmatch(r'[a-f0-9]{64}', nonce) is not None, 'Exact plan nonce required')
+    bound.require_current()
+    proof = subprocess.run(['docker', *plan_job(bound, nonce, 'prove')], capture_output=True, timeout=20, check=False)
+    require(proof.returncode == 0 and 0 < len(proof.stdout) <= MAX, 'Protected broker reviewer proof refused')
+    bound.require_current()
+    result = subprocess.run(
+        ['docker', *plan_job(bound, nonce, 'read')], input=proof.stdout, capture_output=True, timeout=40, check=False
+    )
+    require(result.returncode == 0 and 0 < len(result.stdout) <= MAX, 'Current exact broker plan not qualified')
+    bound.require_current()
+    return result.stdout
+
+
+def serve(server: socket.socket, stop: threading.Event, refresh):
+    """Fixed one-request socket; no client-selected DB operation or path."""
+    server.settimeout(0.5)
+    seen = set()
+    while not stop.is_set() and len(seen) < 32:
+        try:
+            client, _ = server.accept()
+        except TimeoutError:
+            continue
+        with client:
+            try:
+                client.settimeout(45)
+                raw = bytearray()
+                while len(raw) <= 64:
+                    block = client.recv(65 - len(raw))
+                    if not block:
+                        break
+                    raw.extend(block)
+                nonce = bytes(raw).decode('ascii')
+                if re.fullmatch(r'[a-f0-9]{64}', nonce) is None or nonce in seen:
+                    continue
+                seen.add(nonce)
+                data = refresh(nonce)
+                if 0 < len(data) <= MAX:
+                    client.sendall(data)
+            except Exception:
+                # Refusal is EOF. Never log private plan, tokens, or selectors.
+                continue
+
+
+def protected_file(path: Path):
+    info = path.lstat()
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 1000
+        and stat.S_IMODE(info.st_mode) == 0o600
+        and info.st_nlink == 1
+        and 0 < info.st_size <= 8192,
+        'Exact protected broker identity file required',
+    )
+
+
+def identity(folder: Path) -> bytes:
+    if not os.path.lexists(folder):
+        folder.mkdir(mode=0o700)
+        with (folder / 'identity.pem').open('xb') as stream:
+            subprocess.run(
+                ['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072'],
+                stdout=stream,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=60,
+            )
+        (folder / 'identity.pem').chmod(0o600)
+        pub = subprocess.check_output(
+            ['openssl', 'pkey', '-in', str(folder / 'identity.pem'), '-pubout'], stderr=subprocess.DEVNULL, timeout=15
+        )
+        _exclusive_file(folder / 'public.pem', pub)
+    info = folder.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o700,
+        'Exact protected broker custody directory required',
+    )
+    require(
+        set(p.name for p in folder.iterdir()) == {'identity.pem', 'public.pem'},
+        'Prior or partial native install exists; preserve target and reconcile, no automatic retry',
+    )
+    protected_file(folder / 'identity.pem')
+    pub = _read_private(folder / 'public.pem', 4096)
+    derived = subprocess.check_output(
+        ['openssl', 'pkey', '-in', str(folder / 'identity.pem'), '-pubout'], stderr=subprocess.DEVNULL, timeout=15
+    )
+    require(derived == pub, 'Protected broker public key mismatch')
+    return pub
+
+
+def main(project: str, connection: int):
+    require(
+        PROJECT.fullmatch(project) is not None and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
+        'Private exact broker deployment terminal required',
+    )
+    bound = prepare_ledger_binding(project, connection, interactive=True)
+    folder = PARENT / project / RELATIVE
+    print(
+        'Prepare one protected workload identity and exact initial broker enrollment only. No host access, grant, or execution.',
+        flush=True,
+    )
+    require(
+        input('Type PREPARE SSH MATERIAL BROKER to continue: ') == 'PREPARE SSH MATERIAL BROKER', 'Operator declined'
+    )
+    old = os.umask(0o077)
+    try:
+        pub = identity(folder)
+
+        def refresh(nonce):
+            require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
+            return read_plan(bound, nonce)
+
+        # Current plan is required before opening a native recovery ceremony.
+        # A stale ledger preserves the create-only identity but never starts recovery.
+        refresh(secrets.token_hex(32))
+        bound.require_current()
+        exchange = folder / 'exchange'
+        exchange.mkdir(mode=0o700, exist_ok=False)
+        dirfd = os.open(exchange, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stop = threading.Event()
+        worker = None
+        try:
+            # Linux sockaddr length is bounded; open-dir indirection keeps the
+            # exact socket inside the protected volume even on a long project path.
+            server.bind(f'/proc/self/fd/{dirfd}/plan.sock')
+            (exchange / 'plan.sock').chmod(0o600)
+            server.listen(1)
+            worker = threading.Thread(target=serve, args=(server, stop, refresh), daemon=True)
+            worker.start()
+            _exclusive_file(folder / 'attempted', bound.source.encode('ascii') + b'\n')
+            result = subprocess.run(['docker', *recovery_job(bound)], check=False)
+            require(result.returncode == 0, 'Native broker enrollment incomplete; preserve target, no automatic retry')
+            bound.require_current()
+            protected_file(folder / 'identity.pem')
+            require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
+            der = subprocess.check_output(
+                ['openssl', 'pkey', '-pubin', '-in', str(folder / 'public.pem'), '-pubout', '-outform', 'DER'],
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+            _exclusive_file(folder / 'public-pin', hashlib.sha256(der).hexdigest().encode('ascii') + b'\n')
+            print('SSH_MATERIAL_BROKER_DEPLOYMENT=PASS; public pin retained; no host access or execution.', flush=True)
+        finally:
+            stop.set()
+            if worker is not None:
+                worker.join(timeout=50)
+            server.close()
+            os.close(dirfd)
+            if not worker or not worker.is_alive():
+                (exchange / 'plan.sock').unlink(missing_ok=True)
+                exchange.rmdir()
+    finally:
+        os.umask(old)
+
+
+if __name__ == '__main__':
+    try:
+        require(
+            len(sys.argv) == 3 and re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
+            'Exact connection required',
+        )
+        main(sys.argv[1], int(sys.argv[2]))
+    except (Exception, KeyboardInterrupt):
+        raise SystemExit('ABORT: broker setup incomplete. Preserve target; no automatic retry.') from None

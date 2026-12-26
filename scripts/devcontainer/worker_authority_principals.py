@@ -36,6 +36,7 @@ _OPERATIONS = {
     'reviewer': frozenset(
         {
             'read-ledger',
+            'read-broker-install',
             'read-decisions',
             'authorize-statement',
             'authorize-delivery',

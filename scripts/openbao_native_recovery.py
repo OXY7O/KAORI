@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
     from scripts.issuer_native_recovery import IssuerRecovery
     from scripts.ssh_evidence_delegation import SSHEvidenceDelegation
+    from scripts.ssh_material_broker_recovery import BrokerRecovery
     from scripts.ssh_metadata_delegation import MetadataDelegation
     from scripts.ssh_native_enrollment import SSHRecoveryIntake
     from scripts.worker_custody_recovery import WorkerCustodyRecovery
@@ -873,7 +874,7 @@ def prove_quorum(
     ssh_metadata: MetadataDelegation | None = None,
     issuer_recovery: IssuerRecovery | None = None,
     ssh_evidence: SSHEvidenceDelegation | None = None,
-    worker_custody: WorkerCustodyRecovery | None = None,
+    worker_custody: WorkerCustodyRecovery | BrokerRecovery | None = None,
 ) -> SSHEnrollmentReceipt | None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)

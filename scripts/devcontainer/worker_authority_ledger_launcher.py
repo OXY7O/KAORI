@@ -201,7 +201,7 @@ class BoundLedger:
     require_current: Callable[[], None]
 
 
-def prepare_ledger_binding(project: str, connection_id: int) -> BoundLedger:
+def prepare_ledger_binding(project: str, connection_id: int, *, interactive: bool = False) -> BoundLedger:
     """Read only the installed deployment binding under both existing lifecycle locks."""
     import hashlib
     import json
@@ -216,8 +216,8 @@ def prepare_ledger_binding(project: str, connection_id: int) -> BoundLedger:
         PROJECT.fullmatch(project) is not None
         and os.environ.get('KAORI_PORTABLE_PROJECT') == project
         and os.geteuid() == 1000
-        and not sys.stdin.isatty(),
-        'Bound noninteractive portable deployment reader required',
+        and (all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)) if interactive else not sys.stdin.isatty()),
+        'Bound portable deployment reader required',
     )
     require(type(connection_id) is int and 0 < connection_id <= 999999999, 'Exact connection required')
     state = PARENT / project
