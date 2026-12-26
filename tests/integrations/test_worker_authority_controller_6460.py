@@ -964,3 +964,102 @@ def test_verified_ports_bind_source_only_ledger_and_existing_measurement_control
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    'defect',
+    [
+        None,
+        'wrong-ee',
+        'expired-ee',
+        'wrong-request',
+        'wrong-ack',
+        'untrusted-observer',
+        'untrusted-ee',
+        'old-observation',
+    ],
+)
+def test_bind_paired_selected_ee_into_existing_controller(defect):
+    from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+    from scripts.devcontainer.worker_authority_controller import bind_verified_ee_measurement
+    from scripts.devcontainer.worker_authority_observation import (
+        ObservedDeploymentWorker,
+        ObservedWorkerAndEE,
+        VerifiedRegistryWorker,
+        WorkerRelease,
+    )
+
+    h = Harness()
+    artifact = replace(h.deployment.current.artifact, index_digest=None)
+    h.deployment = replace(h.deployment, current=replace(h.deployment.current, artifact=artifact))
+    h.provenance = replace(h.provenance, artifact=artifact)
+    h.observation = replace(h.observation, artifact=artifact)
+    m = _source_only_measurement(h)
+    cur = h.deployment.current
+    worker = WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@' + artifact.manifest_digest,
+        cur.runtime_revision,
+        artifact.config_digest,
+        artifact.platform,
+    )
+    ee = WorkerRelease('ghcr.io/oxy7o/kaori-automation-worker@' + EE, '1' * 40, 'sha256:' + '3' * 64, 'linux/amd64')
+    vw = VerifiedRegistryWorker(worker, h.provenance.evidence_ref, NOW - timedelta(seconds=25), h.provenance.expires_at)
+    ve = VerifiedRegistryWorker(
+        ee, '4' * 64, NOW - timedelta(seconds=25), NOW if defect == 'expired-ee' else NOW + timedelta(minutes=1)
+    )
+    observed = ObservedDeploymentWorker(
+        worker,
+        h.policy.project,
+        cur.worker_identity,
+        cur.runtime_id,
+        cur.runtime_revision,
+        h.observation.observed_at,
+        h.deployment.volume,
+        h.deployment.consumers,
+    )
+    pair = ObservedWorkerAndEE(
+        observed,
+        worker if defect == 'wrong-ee' else ee,
+        ve.evidence_ref,
+        '0' * 64 if defect == 'wrong-request' else m.request['request_fingerprint'],
+        '0' * 64 if defect == 'wrong-ack' else m.acknowledgement['acknowledgement_fingerprint'],
+        NOW - timedelta(seconds=70) if defect == 'old-observation' else observed.observed_at,
+        '5' * 64,
+    )
+    ledger = RemoteRuntimeLedger(cur.target, m.request, m.acknowledgement, NOW + timedelta(minutes=2))
+
+    def observer(policy, selector, value):
+        return (
+            defect != 'untrusted-observer'
+            and policy == h.policy
+            and selector == h.observation.selector
+            and value == pair
+        )
+
+    def registry(policy, value):
+        return policy == h.policy and (value == vw or (value == ve and defect != 'untrusted-ee'))
+
+    result = bind_verified_ee_measurement(
+        h.policy,
+        h.deployment,
+        pair,
+        vw,
+        ve,
+        ledger=ledger,
+        authenticate_observer=observer,
+        authenticate_provenance=registry,
+        now=NOW,
+    )
+    if defect is not None:
+        assert result is None
+    else:
+        assert result is not None
+        h.observation, h.provenance, measurement = result
+        assert measurement.measured_ee_digest == EE
+        assert h.provenance.expires_at == min(vw.expires_at, ve.expires_at)
+        assert measurement.measurement_evidence_ref == pair.measurement_evidence_ref
+        h.signer = h.measurement_key
+        candidate = h.controller().prepare_runtime_measurement(lambda: measurement)
+        assert candidate is not None
+        assert not candidate.execution_authorized and not candidate.delivery_authorized
+        assert json.loads(candidate.content)['payload']['measured_image_digest'] == EE
