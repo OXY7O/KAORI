@@ -1594,3 +1594,24 @@ access, Remote Preflight execution, or Apply authorization. No recovery,
 provider credential material, image pull, worker restart, or source transition
 is needed for this qualification. A changed source, ledger, digest, proof,
 observation, or deadline fails closed.
+
+
+### Guarded measurement delivery (#6460)
+
+The distinct protected operator action
+`python3 .devcontainer/initialize-portable.py --deliver-worker-measurement 2`
+is deployment-only, requires explicit exact Development deployment authorization,
+and cannot qualify or create a missing or expired maker/checker ledger. The
+reviewer independently reconstructs the complete measurement from authenticated
+worker and EE registry proofs, the observation and current canonical ledger,
+then authorizes the exact statement and delivery under separate challenges.
+The custody job mounts only the existing measurement purpose identity and
+native CA; it authenticates using the existing JWT/Transit client and signs
+only that authorized current statement. The root-only writer receives public
+proofs/signature and the exact existing read-write authority volume, not a
+provider identity, role key, database credential or Docker socket. For each
+write/readback decision it requests fresh protected ledger and paired runtime
+readback through the supervisor and compares with the original statement.
+Currentness failure refuses the write or revokes only the exact new candidate.
+No root provisioning, grant, worker restart, remote SSH or execution is
+authorized by evidence delivery.

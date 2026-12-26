@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -126,7 +127,12 @@ def prove_qualification(
 
 
 def _current_selector(
-    p: PrincipalAppointment, ledger: RemoteRuntimeLedger, value: obs.ObservedWorkerAndEE, now: datetime
+    p: PrincipalAppointment,
+    ledger: RemoteRuntimeLedger,
+    value: obs.ObservedWorkerAndEE,
+    now: datetime,
+    *,
+    max_age: int = 30,
 ) -> dict[str, object]:
     if (
         type(value) is not obs.ObservedWorkerAndEE
@@ -137,7 +143,7 @@ def _current_selector(
         or value.request_fingerprint != ledger.request['request_fingerprint']
         or value.acknowledgement_fingerprint != ledger.acknowledgement['acknowledgement_fingerprint']
         or value.measured_at != value.worker.observed_at
-        or not value.measured_at <= now < min(value.measured_at + timedelta(seconds=30), ledger.expires_at)
+        or not value.measured_at <= now < min(value.measured_at + timedelta(seconds=max_age), ledger.expires_at)
     ):
         raise _deny()
     ack = ledger.acknowledgement
@@ -200,6 +206,7 @@ def qualify_current_measurement(
     ee_proof: RoleProof,
     ee_nonce: str,
     now: datetime,
+    issued: datetime | None = None,
 ) -> _Prepared | None:
     """Connect independently authenticated producers to the existing controller.
 
@@ -210,7 +217,10 @@ def qualify_current_measurement(
         ledger = decode_bound_ledger(wire, appointment=p, nonce=ledger_nonce, now=now)
         if ledger is None or len({ledger_nonce, observer_nonce, worker_nonce, ee_nonce}) != 4:
             return None
-        _current_selector(p, ledger, pair, now)
+        _current_selector(p, ledger, pair, now, max_age=60)
+        issued = now if issued is None else issued
+        if not pair.measured_at <= issued <= now:
+            return None
         policy = authority_policy(p)
         ports = authenticated_evidence_ports(
             p,
@@ -239,7 +249,12 @@ def qualify_current_measurement(
             policy.provenance_verifier_id,
             reviewed,
         )
-        deployment = DeploymentReview(current, observed.volume, observed.consumers, hashlib.sha256(wire).hexdigest())
+        # Stable for the same canonical ledger, independent of read challenge.
+        ledger_statement = json.loads(wire)
+        ledger_statement.pop('nonce')
+        deployment = DeploymentReview(
+            current, observed.volume, observed.consumers, hashlib.sha256(_json(ledger_statement)).hexdigest()
+        )
 
         def auth_observer(current_policy, selector, paired):
             return ports.observer(current_policy, selector, paired)
@@ -262,7 +277,7 @@ def qualify_current_measurement(
         comparison = _qualify(policy, snapshot, purpose='measurement', now=now)
         if comparison is None:
             return None
-        return _prepare_measurement(policy, snapshot, comparison, issued=now, now=now)
+        return _prepare_measurement(policy, snapshot, comparison, issued=issued, now=now)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
@@ -478,7 +493,11 @@ def _public_verification(release: obs.WorkerRelease, bundles: dict) -> obs.Verif
 def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRelease, nonce: str) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    data = sys.stdin.buffer.read(4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX + 1)
+    data = (
+        sys.stdin.buffer.readline(4 * _MAX + 1)
+        if role == 'measurement-writer'
+        else sys.stdin.buffer.read(4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX + 1)
+    )
     if not 0 < len(data) <= 4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX:
         raise _deny()
     body = json.loads(data)
@@ -542,45 +561,182 @@ def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRele
         proof = prove_current_measurement(p, _role_key(), ledger=ledger, value=pair, nonce=nonce, now=datetime.now(UTC))
         sys.stdout.buffer.write(encode_result(proof, pair))
         return
-    if role == 'measurement-verify':
+    if role in ('measurement-verify', 'measurement-reviewer', 'measurement-custody', 'measurement-writer'):
+        from app.common.credential_version_proof import canonical_statement
+        from scripts.devcontainer import worker_measurement_delivery as delivery
+
         proof, pair = _decode(bytes.fromhex(body['observer']), 'paired')
         if type(pair) is not obs.ObservedWorkerAndEE:
             raise _deny()
         source_path = '/run/kaori/remote-preflight-source'
         if not os.statvfs(source_path).f_flag & os.ST_RDONLY:
             raise _deny()
-        source = review_remote_source_candidate(source_path)
-        prepared = qualify_current_measurement(
-            p,
-            wire=wire,
-            ledger_nonce=ledger_nonce,
-            source=source,
-            pair=pair,
-            worker=worker,
-            ee=selected,
-            observer_proof=proof,
-            observer_nonce=nonce,
-            worker_proof=wp,
-            worker_nonce=body['worker_nonce'],
-            ee_proof=ep,
-            ee_nonce=body['ee_nonce'],
-            now=datetime.now(UTC),
+        issued = (
+            datetime.now(UTC)
+            if role in ('measurement-verify', 'measurement-reviewer')
+            else datetime.fromisoformat(body['issued_at'])
         )
+
+        def prepare():
+            return qualify_current_measurement(
+                p,
+                wire=wire,
+                ledger_nonce=ledger_nonce,
+                source=review_remote_source_candidate(source_path),
+                pair=pair,
+                worker=worker,
+                ee=selected,
+                observer_proof=proof,
+                observer_nonce=body['observer_nonce'],
+                worker_proof=wp,
+                worker_nonce=body['worker_nonce'],
+                ee_proof=ep,
+                ee_nonce=body['ee_nonce'],
+                now=datetime.now(UTC),
+                issued=issued,
+            )
+
+        prepared = prepare()
         if prepared is None:
             raise _deny()
-        print('CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority')
+        if role == 'measurement-verify':
+            print('CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority')
+            return
+        statement = canonical_statement(prepared.payload)
+        statement_nonce = body['statement_nonce']
+        delivery_nonce = body['delivery_nonce']
+        if (
+            len(
+                {
+                    ledger_nonce,
+                    body['observer_nonce'],
+                    body['worker_nonce'],
+                    body['ee_nonce'],
+                    statement_nonce,
+                    delivery_nonce,
+                }
+            )
+            != 6
+        ):
+            raise _deny()
+        if role == 'measurement-reviewer':
+            auth = delivery.authorize_prepared(
+                p,
+                _role_key(),
+                prepared,
+                statement_nonce=statement_nonce,
+                delivery_nonce=delivery_nonce,
+                now=datetime.now(UTC),
+            )
+            sys.stdout.buffer.write(
+                _json(
+                    {
+                        'statement': statement.hex(),
+                        'issued_at': issued.isoformat(),
+                        'authorization': delivery.encode_authorization(auth),
+                    }
+                )
+            )
+            return
+        authorization = delivery.decode_authorization(body['authorization'])
+        if bytes.fromhex(body['statement']) != statement:
+            raise _deny()
+        policy = authority_policy(p)
+
+        def authorized():
+            return prepare() == prepared and delivery.verify_authorization(
+                p,
+                authorization,
+                statement=statement,
+                statement_nonce=statement_nonce,
+                delivery_nonce=delivery_nonce,
+                now=datetime.now(UTC),
+            )
+
+        if not authorized():
+            raise _deny()
+        if role == 'measurement-custody':
+            from scripts.devcontainer.worker_authority_custody import OpenBaoWorkerCustody
+
+            custody = OpenBaoWorkerCustody(
+                policy=policy,
+                cluster_id=p.cluster,
+                purpose='measurement',
+                key_version=1,
+                workload_public_sha256=p.measurement_identity_ref,
+                authorize_statement=lambda candidate, purpose, raw: (
+                    candidate == policy and purpose == 'measurement' and raw == statement and authorized()
+                ),
+                clock=lambda: datetime.now(UTC),
+            )
+            signed = custody.sign(statement)
+            if signed.custodian_id != policy.custodian_id or not authorized():
+                raise _deny()
+            sys.stdout.buffer.write(_json({'signature': signed.signature.hex()}))
+            return
+        from scripts.devcontainer.worker_authority_delivery import install_worker_authority_candidate
+
+        content = canonical_statement({'payload': prepared.payload, 'signature': body['signature']})
+
+        def verify_current():
+            if not authorized():
+                raise _deny()
+            challenge = secrets.token_hex(32)
+            print(json.dumps({'kind': 'verify-current', 'challenge': challenge}), flush=True)
+            line = sys.stdin.buffer.readline(4 * _MAX + 1)
+            if not 0 < len(line) <= 4 * _MAX:
+                raise _deny()
+            fresh = json.loads(line)
+            if fresh.get('challenge') != challenge:
+                raise _deny()
+            timestamp = datetime.now(UTC)
+            latest = decode_bound_ledger(
+                bytes.fromhex(fresh['wire']), appointment=p, nonce=fresh['ledger_nonce'], now=timestamp
+            )
+            if latest is None or not delivery.same_ledger(ledger, latest):
+                raise _deny()
+            scope = {
+                'selected_digest': latest.intent.ee_digest,
+                'request_fingerprint': latest.request['request_fingerprint'],
+                'acknowledgement_fingerprint': latest.acknowledgement['acknowledgement_fingerprint'],
+                'acknowledged_at': _time(latest.acknowledgement['acknowledged_at']),
+                'expires_at': latest.expires_at,
+            }
+            renewed = obs.replay_paired_observer(
+                p.project, release, selected, fresh['capture'], scope=scope, now=timestamp
+            )
+            if not delivery.same_observation(pair, renewed) or not authorized():
+                raise _deny()
+            return timestamp
+
+        if not install_worker_authority_candidate(
+            project=p.project,
+            purpose='measurement',
+            name=prepared.name,
+            content=content,
+            review_root=policy.review_root,
+            runtime_root=policy.runtime_root,
+            verify_current=verify_current,
+        ):
+            raise _deny()
+        print('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
         return
+
     raise _deny()
 
 
 def main() -> None:
-    if len(sys.argv) != 5 or os.geteuid() != 1000:
+    if len(sys.argv) != 5:
         raise _deny()
     role, project, connection, nonce = sys.argv[1:]
+    if os.geteuid() != (0 if role == 'measurement-writer' else 1000):
+        raise _deny()
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None:
         raise _deny()
     i = json.loads(_read_public('intake.json'))
-    p, _ = _context(project, i['cluster'], i['source'], i['image'], int(connection))
+    p, _ = _context(
+        project, i['cluster'], i['source'], i['image'], int(connection), writer=role == 'measurement-writer'
+    )
     release = obs.read_worker_release(_ROOT)
     if role.startswith('measurement-'):
         _measurement_job(role, p, release, nonce)

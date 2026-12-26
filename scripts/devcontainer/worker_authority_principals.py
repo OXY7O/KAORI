@@ -184,14 +184,22 @@ def register_appointment(
 
 
 def read_protected_appointment(
-    *, project: str, cluster: str, connection_id: int, verified_native: tuple[str, str, bytes, bytes]
+    *,
+    project: str,
+    cluster: str,
+    connection_id: int,
+    verified_native: tuple[str, str, bytes, bytes],
+    writer: bool = False,
 ) -> PrincipalAppointment:
     """Read only the installer-mounted private registration, never a wire key."""
+    if writer and os.geteuid() != 0:
+        raise _deny()
+    owner = 1000 if writer else os.geteuid()
     path = _PRIVATE_REGISTRATION
     parent = path.parent.lstat()
     if (
         not stat.S_ISDIR(parent.st_mode)
-        or parent.st_uid != os.geteuid()
+        or parent.st_uid != owner
         or parent.st_mode & 0o077
         or not os.statvfs(path.parent).f_flag & os.ST_RDONLY
     ):
@@ -201,7 +209,7 @@ def read_protected_appointment(
         original = os.fstat(f.fileno())
         if (
             not stat.S_ISREG(original.st_mode)
-            or original.st_uid != os.geteuid()
+            or original.st_uid != owner
             or original.st_nlink != 1
             or not os.fstatvfs(f.fileno()).f_flag & os.ST_RDONLY
             or stat.S_IMODE(original.st_mode) != 0o600
