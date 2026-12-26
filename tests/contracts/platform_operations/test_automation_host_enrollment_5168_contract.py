@@ -631,7 +631,8 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     monkeypatch.setattr(host_routes, 'begin_security_review_transaction', lambda: None)
     monkeypatch.setattr(host_routes, 'review_activation_handoff', lambda **kwargs: posture)
     monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: None)
-    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    feedback = []
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: feedback.append(kwargs))
     monkeypatch.setattr(host_routes, 'acknowledge_remote_activation_request', lambda **kwargs: calls.append(kwargs))
     handler = unwrap(host_routes.runtime_preparation)
     data = {'operation': 'acknowledge', 'guard': guard}
@@ -662,6 +663,8 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     ):
         response = handler(17)
     assert response.status_code == 302
+    assert feedback[-1]['status'] == 'success'
+    assert feedback[-1]['message'] == 'Decision recorded.'
     assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]
 
 
@@ -756,7 +759,9 @@ def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
             }
         )
         html = handler(17, host_id).get_data(as_text=True)
-        assert 'OpenBao · Provider Metadata · Ref aabbccddeeff · v2' in html and 'name="secret_version" value="2"' in html
+        assert (
+            'OpenBao · Provider Metadata · Ref aabbccddeeff · v2' in html and 'name="secret_version" value="2"' in html
+        )
         assert 'lab-credentials' not in html  # Internal mount is intentionally not exposed in the picker.
         assert 'name="private_key"' not in html and 'type="file"' not in html
     assert seen[0]['actor_id'] == 9

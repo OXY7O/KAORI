@@ -1369,7 +1369,8 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(
     db.session.remove()
     monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=actor))
     monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/plans')
-    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    feedback = []
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: feedback.append(kwargs))
     handler = unwrap(host_routes.credential_draft)
     data = {'operation': 'remote' if remote else 'local', 'guard': guard}
     if duration is not None:
@@ -1401,6 +1402,10 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(
     with current_app.test_request_context('/credential-draft', method='POST', data=data):
         response = handler(intent.connection_id, UUID(intent.host_id))
     assert response.status_code == 302
+    assert feedback[-1]['status'] == 'success'
+    assert feedback[-1]['message'] == (
+        'Remote draft recorded.' if remote else 'Local draft awaits independent Super Admin review in Work Inbox.'
+    )
     target = AutomationCredentialScopeTarget.query.one()
     policy = db.session.get(ScopeAccessPolicy, target.policy_id)
     assert policy.principal_user_id == actor

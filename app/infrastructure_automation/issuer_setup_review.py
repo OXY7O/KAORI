@@ -262,6 +262,8 @@ def record_setup_review(*, connection_id, scope, actor_id, action, revision):
             'expires_at': (datetime.now(UTC) + _TTL).isoformat(),
         }
     else:
+        if event is None:
+            abort(409)
         metadata = dict(event.metadata_json or {})
     metadata.update(
         state=next_state,

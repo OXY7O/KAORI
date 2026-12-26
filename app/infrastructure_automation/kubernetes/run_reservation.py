@@ -469,6 +469,7 @@ def commit_approved_apply_run(
     except (TargetReservationDenied, SQLAlchemyError):
         return None
 
+
 def release_review_targets(*, reservation_id: str, actor_id: int) -> None:
     """Explicit release of a never-dispatched review reservation by its maker.
 
