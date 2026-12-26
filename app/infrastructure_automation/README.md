@@ -550,3 +550,23 @@ console evidence and a qualifying current grant. The UI lists metadata-only
 expired history with a bounded fallback, never provider or key details. No
 credential reimport, automatic revocation, proof reuse, host access or worker
 admission is performed.
+
+### Independent worker authority delivery comparison (#6460)
+
+The deployment-side candidate `scripts/devcontainer/worker_authority_delivery.py`
+compares caller-supplied volume and container inspection metadata only. The
+dedicated external volume is project-bound and distinct from SSH console and
+Secrets issuer authority; its fixed destination is
+`/run/kaori/automation-worker-authority` for the workspace and isolated
+automation worker. Both observed mounts must be the exact read-only/no-copy
+local volume, with no competing or overlapping mount. Missing authority is a
+normal non-authorizing result; inconsistent or malformed observations refuse.
+
+This pure comparison has no runtime caller, volume creation, Compose rendering,
+pin installation, signing or delivery permission. Labels and mount metadata
+are not verified independent custody. The existing hardened
+`app.security.authority_files.read_authority_file` remains the first actual
+consumer filesystem check. Verified external observer/provenance identities,
+independent signer custody, exact authority schema and live delivery review are
+separate gates. No SSH, credential use, worker activation, dispatch or Apply is
+implied by a passing comparison.
