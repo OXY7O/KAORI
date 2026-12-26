@@ -1597,3 +1597,66 @@ def test_console_authority_attachment_is_separate_read_only_project_bound(model,
     monkeypatch.setitem(workspace_model.__globals__, 'console_authority_available', lambda project: False)
     with pytest.raises(ValueError):
         workspace_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+
+def test_worker_attachment_editor_projection_and_absent_marker(model, monkeypatch):
+    fragment = TRANSPORT['worker_review_attachment_fragment'](PROJECT)
+    mount, = fragment['services']['workspace']['volumes']
+    key = mount['source']
+    model['volumes'].update(fragment['volumes'])
+    model['services']['workspace']['volumes'].append(mount)
+    project_model = TRANSPORT['workspace_model']
+    monkeypatch.setitem(project_model.__globals__, 'worker_review_attachment_available', lambda project: project == PROJECT)
+    result = project_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert result['volumes'][key] == fragment['volumes'][key]
+    assert mount in result['services']['workspace']['volumes']
+    assert set(result['services']) == {'workspace'}
+    assert 'kaori_remote_review_source' not in result['volumes']
+    for defect in ('writable', 'wrong-volume', 'missing', 'foreign-target'):
+        bad = copy.deepcopy(model)
+        row = bad['services']['workspace']['volumes'][-1]
+        if defect == 'writable':
+            row['read_only'] = False
+        elif defect == 'wrong-volume':
+            bad['volumes'][key]['name'] = 'foreign'
+        elif defect == 'missing':
+            bad['services']['workspace']['volumes'].pop()
+        else:
+            row['target'] = '/tmp/authority'
+        with pytest.raises(ValueError):
+            project_model(bad, PROJECT, SOURCE, WINDOWS)
+    monkeypatch.setitem(project_model.__globals__, 'worker_review_attachment_available', lambda project: False)
+    with pytest.raises(ValueError):
+        project_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+
+
+def test_worker_attachment_compose_projection_is_optional_and_inactive(monkeypatch, tmp_path):
+    compose = TRANSPORT['compose']
+    scope = compose.__globals__
+    monkeypatch.setitem(scope, 'issuer_authority_available', lambda project: False)
+    monkeypatch.setitem(scope, 'console_authority_available', lambda project: False)
+    monkeypatch.setitem(scope, 'web_login_budget_overlap_available', lambda project: False)
+    monkeypatch.setitem(scope, 'worker_review_attachment_available', lambda project: project == PROJECT)
+    checkout = tmp_path / 'checkout'
+    state = tmp_path / 'state'
+    (state / PROJECT).mkdir(parents=True)
+    monkeypatch.setitem(scope, 'ROOT', checkout)
+    monkeypatch.setitem(scope, 'PARENT', state)
+    monkeypatch.delenv('KAORI_PORTABLE_EDITOR', raising=False)
+    for fragment in TRANSPORT['FRAGMENTS']:
+        file = checkout / fragment
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('services: {}\n', encoding='utf-8')
+    calls = []
+    def fake_call(command):
+        calls.append(command)
+        files = [Path(command[i + 1]) for i, item in enumerate(command) if item == '-f']
+        f = files[-1]
+        assert f.name == 'worker-review-attachment.json'
+        data = json.loads(f.read_text())
+        assert data == TRANSPORT['worker_review_attachment_fragment'](PROJECT)
+        assert data['services']['automation-worker']['environment']['KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW'] == '0'
+        assert command[-2:] == ['config', '--quiet']
+        return 0
+    monkeypatch.setattr(subprocess, 'call', fake_call)
+    assert compose([*TRANSPORT['compose_prefix'](PROJECT), 'config', '--quiet'], PROJECT, SOURCE) == 0
+    assert len(calls) == 1

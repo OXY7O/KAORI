@@ -493,6 +493,112 @@ def console_authority_available(project: str) -> bool:
     return True
 
 
+
+# Explicit operator projection: labels and opt-in are never proof authority.
+_WORKER_AUTHORITY_VOLUME = 'kaori_worker_authority'
+_REMOTE_REVIEW_SOURCE_VOLUME = 'kaori_remote_review_source'
+_REMOTE_REVIEW_REVISION = 'db4986b20a0049c1b735669fa672c91e264b5376'
+_WORKER_AUTHORITY_MOUNT = {
+    'type': 'volume', 'source': _WORKER_AUTHORITY_VOLUME,
+    'target': '/run/kaori/automation-worker-authority',
+    'read_only': True, 'volume': {'nocopy': True},
+}
+_REMOTE_REVIEW_SOURCE_MOUNT = {
+    'type': 'volume', 'source': _REMOTE_REVIEW_SOURCE_VOLUME,
+    'target': '/run/kaori/remote-preflight-source',
+    'read_only': True, 'volume': {'nocopy': True},
+}
+
+
+def worker_review_attachment_fragment(project: str) -> dict:
+    require(PROJECT.fullmatch(project) is not None, 'invalid worker review attachment project')
+    return {
+        'services': {
+            'workspace': {'volumes': [_WORKER_AUTHORITY_MOUNT]},
+            'automation-worker': {
+                'volumes': [_WORKER_AUTHORITY_MOUNT, _REMOTE_REVIEW_SOURCE_MOUNT],
+                'environment': {
+                    'KAORI_LOCAL_REMOTE_REVIEW_SOURCE': _REMOTE_REVIEW_SOURCE_MOUNT['target'],
+                    'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '0',
+                    'AUTOMATION_EXECUTION_ENABLED': 'false',
+                },
+            },
+        },
+        'volumes': {
+            _WORKER_AUTHORITY_VOLUME: {'external': True, 'name': project + '-automation-worker-authority'},
+            _REMOTE_REVIEW_SOURCE_VOLUME: {'external': True, 'name': project + '-remote-review-source'},
+        },
+    }
+
+
+def worker_review_attachment_available(project: str) -> bool:
+    """Qualify explicit protected operator opt-in and named volume metadata.
+
+    The independently authenticated deployment owner must provision source
+    and trusted public roots separately. No key, authority or runtime admission
+    is created here. Absent marker preserves normal startup.
+    """
+    fragment = worker_review_attachment_fragment(project)
+    state = PARENT / project
+    marker = state / 'worker-review-attachment.json'
+    if not os.path.lexists(marker):
+        return False
+    try:
+        parent = state.lstat()
+        require(
+            stat.S_ISDIR(parent.st_mode) and state.resolve(strict=True) == state
+            and parent.st_uid == os.getuid() and not stat.S_IMODE(parent.st_mode) & 0o022,
+            'unqualified worker review attachment directory',
+        )
+        with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(
+                stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                and 0 < info.st_size <= 4096,
+                'unqualified worker review attachment marker',
+            )
+            raw = stream.read(4097)
+            require(len(raw) == info.st_size, 'worker review attachment marker changed')
+        require(
+            json.loads(raw) == {
+                'schema': 'kaori.worker_review_attachment.v1',
+                'project': project,
+                'source_sha': _REMOTE_REVIEW_REVISION,
+            },
+            'worker review attachment scope differs',
+        )
+        for key, label_name, labels in (
+            (_WORKER_AUTHORITY_VOLUME, 'org.kaori.automation-worker-authority',
+             {'purpose': 'independent-review'}),
+            (_REMOTE_REVIEW_SOURCE_VOLUME, 'org.kaori.remote-review-source',
+             {'revision': _REMOTE_REVIEW_REVISION}),
+        ):
+            name = fragment['volumes'][key]['name']
+            result = subprocess.run(
+                ['docker', 'volume', 'inspect', name], capture_output=True, text=True, check=False
+            )
+            require(result.returncode == 0, 'worker review attachment volume unavailable')
+            rows = json.loads(result.stdout)
+            require(
+                type(rows) is list and len(rows) == 1 and type(rows[0]) is dict,
+                'worker review attachment volume inspection unavailable',
+            )
+            row = rows[0]
+            actual = row.get('Labels')
+            require(
+                row.get('Name') == name and row.get('Driver') == 'local' and row.get('Scope') == 'local'
+                and row.get('Options') in (None, {}) and type(actual) is dict
+                and all(actual.get(label_name + '.' + k) == v for k, v in {'project': project, **labels}.items()),
+                'worker review attachment volume is not project-qualified',
+            )
+    except (OSError, ValueError, TypeError) as exc:
+        if isinstance(exc, TransportRefusal):
+            raise
+        raise TransportRefusal('worker review attachment is unqualified') from None
+    return True
+
+
 WEB_BUDGET_OVERLAP_TARGET = '/run/kaori/startup/login-budget-overlap.json'
 WEB_BUDGET_OVERLAP_SUBPATH = 'startup/login-budget-overlap.json'
 
@@ -617,6 +723,7 @@ def workspace_model(
     workspace['build']['context'] = str(host)
     workspace['build']['dockerfile'] = 'Dockerfile'
     workspace.pop('depends_on', None)
+    worker_attachment = worker_review_attachment_available(project)
     volume_names: dict[str, dict] = {}
     private_targets = set()
     for mount in workspace['volumes']:
@@ -628,6 +735,15 @@ def workspace_model(
         else:
             require(mount['type'] == 'volume', 'unreviewed editor mount type')
             key = mount['source']
+            if key == _WORKER_AUTHORITY_VOLUME:
+                expected = worker_review_attachment_fragment(project)['volumes'][key]['name']
+                require(
+                    worker_attachment and key not in volume_names and mount == _WORKER_AUTHORITY_MOUNT
+                    and model['volumes'][key] == {'external': True, 'name': expected},
+                    'unreviewed worker authority mount',
+                )
+                volume_names[key] = {'name': expected, 'external': True}
+                continue
             if key == _CONSOLE_VOLUME:
                 expected = console_authority_fragment(project)['volumes'][key]['name']
                 require(
@@ -678,6 +794,7 @@ def workspace_model(
             volume_names[key] = {'name': expected, 'external': True}
     require(private_targets == set(expected_private), 'incomplete editor material delivery')
     require((_ISSUER_VOLUME in volume_names) == issuer_authority, 'issuer authority mount missing')
+    require((_WORKER_AUTHORITY_VOLUME in volume_names) == worker_attachment, 'worker authority mount missing')
     if publisher_dispatch is not None:
         require(type(publisher_dispatch) is dict and set(publisher_dispatch) == {'enrollment_sha256', 'installed_image'}
                 and re.fullmatch(r'[a-f0-9]{64}', publisher_dispatch['enrollment_sha256']) is not None
@@ -757,7 +874,7 @@ def render_publisher_workspace_base(
             }
             if mount != allowed:
                 raise ValueError('Unexpected workspace private volume.')
-        elif mount not in (issuer, _CONSOLE_MOUNT):
+        elif mount not in (issuer, _CONSOLE_MOUNT, _WORKER_AUTHORITY_MOUNT):
             raise ValueError('Unexpected workspace mount.')
         preserved.append(mount)
     if not required <= seen:
@@ -3720,6 +3837,10 @@ def compose(args: list[str], project: str, source: str) -> int:
             console = tmp / 'console-authority.json'
             console.write_text(json.dumps(console_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(console)])
+        if profile != RECOVERY_BOOTSTRAP_PROFILE and worker_review_attachment_available(project):
+            attachment = tmp / 'worker-review-attachment.json'
+            attachment.write_text(json.dumps(worker_review_attachment_fragment(project)), encoding='utf-8')
+            command.extend(['-f', str(attachment)])
         if pending := os.environ.get('KAORI_PORTABLE_PENDING_PUBLICATION'):
             require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'

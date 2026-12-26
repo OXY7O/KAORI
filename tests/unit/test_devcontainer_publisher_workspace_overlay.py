@@ -319,3 +319,14 @@ def test_signed_decision_qualification_prepares_all_switch_prerequisites():
     for check in ('publisher_workspace_review_prerequisites', 'publisher-workspace-plan'):
         assert check in review
         assert review.index(check) < review.index("printf '%s %s %s %s %s %s")
+
+def test_publisher_transition_preserves_fixed_worker_authority_mount_only():
+    workspace = _workspace()
+    fragment = portable_docker.worker_review_attachment_fragment(TARGET)
+    mount, = fragment['services']['workspace']['volumes']
+    workspace['volumes'].append(mount)
+    result = portable_docker.render_publisher_workspace_base(workspace, checkout=CHECKOUT, target=TARGET, image=IMAGE)
+    assert mount in json.loads(result.split('volumes: !override ', 1)[1])
+    workspace['volumes'].append(fragment['services']['automation-worker']['volumes'][1])
+    with pytest.raises(ValueError):
+        portable_docker.render_publisher_workspace_base(workspace, checkout=CHECKOUT, target=TARGET, image=IMAGE)

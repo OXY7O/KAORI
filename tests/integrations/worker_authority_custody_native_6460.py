@@ -50,6 +50,8 @@ def run(args, data=b'', timeout=45):
 
 def checked(args, stage, data=b''):
     result = run(args, data)
+    if result.returncode != 0 and stage == 'NATIVE_CANONICAL_CREATE_ONLY_PROVISION':
+        print(result.stderr.decode('utf-8', errors='replace')[-2500:], flush=True)
     require(result.returncode == 0, stage)
     return result.stdout
 
@@ -82,6 +84,64 @@ def enroll():
             'hcl': worker_custody_policy(m['project'], purpose),
         }
     print(json.dumps(result))
+
+
+def provision_fixture():
+    """Synthetic, isolated provider only; exercise the actual installer function."""
+    from cryptography.hazmat.primitives import serialization
+
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+    from scripts.devcontainer import provision_native_startup as native
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    keys = [
+        serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes()) for purpose in PURPOSES
+    ]
+    plan = native.plan_worker_custody_enrollment(
+        project=m['project'], cluster_id=m['cluster'], review_key=keys[0], measurement_key=keys[1]
+    )
+    root = sys.stdin.readline().strip()
+    require(bool(root), 'FIXTURE_ROOT_MISSING')
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
+    )
+
+    def run(approved):
+        return native.provision_worker_custody(
+            transport=transport,
+            root=root,
+            plan=plan,
+            authority_current=lambda fingerprint: approved and fingerprint == plan.fingerprint,
+        )
+
+    try:
+        run(False)
+    except RuntimeError:
+        pass
+    else:
+        raise ValueError('UNAPPROVED_PROVISION_NOT_REFUSED')
+    # First actual provider operation must remain virgin after negative case.
+    before = native.bootstrap._read_metadata(transport, root, '/v1/sys/mounts')
+    require(plan.transit_mount + '/' not in before, 'UNAUTHORIZED_NATIVE_WRITE')
+    pins = run(True)
+    try:
+        run(True)
+    except RuntimeError:
+        pass
+    else:
+        raise ValueError('REPEATED_CREATE_NOT_REFUSED')
+    for purpose in plan.purposes:
+        metadata = native.bootstrap._data(transport, root, f'/v1/{plan.transit_mount}/keys/{purpose.key}')
+        require(
+            base64.b64decode(metadata['keys']['1']['public_key']).hex() == pins[purpose.purpose],
+            'REPEATED_CREATE_MODIFIED_KEY',
+        )
+    print(json.dumps(pins))
 
 
 def sign(purpose):
@@ -734,33 +794,37 @@ def host(tool_image, worker_ref=None, config=None, revision=None):
                 'python',
             ]
             module = 'tests.integrations.worker_authority_custody_native_6460'
-            stage = 'NATIVE_JWT_ENROLLMENT'
-            enrollments = json.loads(checked(common + ['--network', 'none', tool_image, '-m', module, 'enroll'], stage))
-            transit = enrollments['review']['contract'][2]
-            require(enrollments['measurement']['contract'][2] == transit, stage)
-            command(['secrets', 'enable', '-path=' + transit, 'transit'], root_token)
-            for purpose in PURPOSES:
-                item = enrollments[purpose]
-                authority, policy, mount, key = item['contract']
-                require(mount == transit, stage)
-                write(
-                    f'{mount}/keys/{key}',
-                    {'type': 'ed25519', 'exportable': False, 'allow_plaintext_backup': False},
-                    root_token,
+
+            stage = 'NATIVE_CANONICAL_CREATE_ONLY_PROVISION'
+            metadata['pins'] = json.loads(
+                checked(
+                    common
+                    + [
+                        '-i',
+                        '--network',
+                        network,
+                        '--mount',
+                        f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                        '-e',
+                        'APP_ENV=development',
+                        '-e',
+                        'KAORI_LOCAL_RECOVERY_TARGET=' + metadata['project'],
+                        '-e',
+                        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                        '-e',
+                        'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                        tool_image,
+                        '-m',
+                        module,
+                        'provision-fixture',
+                    ],
+                    stage,
+                    root_token.encode('ascii') + b'\n',
                 )
-                key_data = command(['read', '-format=json', f'{mount}/keys/{key}'], root_token, expect_json=True)[
-                    'data'
-                ]
-                raw = base64.b64decode(key_data['keys']['1']['public_key'], validate=True)
-                require(len(raw) == 32, stage)
-                metadata['pins'][purpose] = raw.hex()
-                command(['policy', 'write', policy, '-'], root_token, item['hcl'].encode('ascii'))
-                command(['auth', 'enable', '-path=' + item['mount'], 'jwt'], root_token)
-                write(f'auth/{item["mount"]}/config', item['config'], root_token)
-                write(f'auth/{item["mount"]}/role/{item["role"]}', item['role_config'], root_token)
+            )
             require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
             write_metadata()
-            print('ISOLATED_NATIVE_JWT_AND_DISTINCT_TRANSIT_KEYS=PASS', flush=True)
+            print('CANONICAL_NATIVE_CUSTODY_PROVISION=PASS; unauthorized and repeated create denied', flush=True)
             for purpose in PURPOSES:
                 stage = 'NATIVE_' + purpose.upper() + '_CONTROLLER_PORT'
                 private = identities / (purpose + '.pem')
@@ -809,6 +873,7 @@ def main():
         choices=(
             'host',
             'enroll',
+            'provision-fixture',
             'review',
             'measurement',
             'writer',
@@ -834,6 +899,8 @@ def main():
         host(args.tool_image, args.worker_ref, args.config, args.revision)
     elif args.mode == 'enroll':
         enroll()
+    elif args.mode == 'provision-fixture':
+        provision_fixture()
     elif args.mode == 'writer':
         isolated_writer()
     elif args.mode == 'reader':
