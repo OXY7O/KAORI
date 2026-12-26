@@ -239,7 +239,8 @@ def test_reference_picker_has_one_form_and_explicit_credential_selection():
 
 @pytest.mark.parametrize('fresh', [True, False])
 @pytest.mark.parametrize('approval_ready', [True, False])
-def test_credential_checker_table_displays_review_and_trust_separately(fresh, approval_ready):
+@pytest.mark.parametrize('trust_ready', [True, False])
+def test_credential_checker_table_displays_review_and_trust_separately(fresh, approval_ready, trust_ready):
     from datetime import UTC, datetime
 
     from app.infrastructure_automation.host_routes import _checker_registry
@@ -259,7 +260,7 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
         dict(host='pilot-master', principal='maker', state='draft', revision=1, policy_id='p1',
              expires=datetime.now(UTC), trust_revision=0, trust_available=True, approval_ready=approval_ready),
         dict(host='pilot-worker', principal='maker', state='active', revision=2, policy_id='p2',
-             expires=datetime.now(UTC), trust_revision=1, trust_available=True),
+             expires=datetime.now(UTC), trust_revision=1, trust_available=True, trust_ready=trust_ready),
         dict(host='pilot-trusted', principal='maker', state='active', revision=2, policy_id='p3',
              expires=datetime.now(UTC), trust_revision=2, trust_available=False),
     ]
@@ -275,10 +276,11 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
     assert 'Credential Principal' in table
     assert 'Not Recorded' in table and 'Revoked' in table and 'Record Exists' in table
     assert ('Awaiting Approval' in table) is approval_ready
-    assert ('Evidence Required' in table) is not approval_ready
+    assert ('Evidence Required' in table.replace('Console Evidence Required', '')) is not approval_ready
     assert ('name="operation" value="approve"' in ' '.join(table.split())) is (fresh and approval_ready)
-    assert ('name="operation" value="trust"' in ' '.join(table.split())) is fresh
+    assert ('name="operation" value="trust"' in ' '.join(table.split())) is (fresh and trust_ready)
     assert ('Approve Local Draft' in table) is (fresh and approval_ready)
-    assert ('Record Console Trust' in table) is fresh
-    assert 'Sign-In Required' in table if not fresh else 'Sign-In Required' not in table
+    assert ('Record Console Trust' in table) is (fresh and trust_ready)
+    assert ('Console Evidence Required' in table) is not trust_ready
+    assert ('Sign-In Required' in table) is (not fresh and (approval_ready or trust_ready))
     assert 'name="requester_id"' not in table and 'name="verifier_id"' not in table

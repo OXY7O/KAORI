@@ -507,3 +507,27 @@ to contact hosts or execute a Plan.
 
 No publisher is provisioned by this change. Keep the write action unavailable
 until the dedicated identity and its exact policy have independent admission.
+
+### Portable Development console authority preparation
+
+For #5185, the portable deployment discovers only the separately labelled,
+project-bound local SSH trust authority volume and mounts it read-only in the
+workspace and automation worker. This volume is not the Secrets issuer volume.
+No private signing material enters the application or worker. The Access
+Checker offers Record Console Trust only after the same exact current
+credential, checker and console evidence predicates as its writer qualify.
+
+The local operator tool supports a read-only preparation pass. It requires a
+current source-only connection, current bound host references, bounded host set,
+and explicit independent reviewer. It verifies previously retained public
+pins without networking. The operator independently observes each current
+fingerprint at the trusted VM console, then attests the bounded batch. A
+dedicated operator custody root is installed separately from the existing
+Secrets issuer; a disconnected installer accepts only canonical signed public
+evidence and preserves conflicting prior files. The signed public checkpoint
+is retained before installation so a refusal does not repeat the attestation.
+Console evidence is valid for at most one hour for this Development ceremony.
+The standard portable transition must attach the readonly volume before the
+application can qualify the evidence. No trust state, credential grants,
+remote preflight, worker admission or cluster execution is implied by
+publication. All such decisions retain their existing independent gates.

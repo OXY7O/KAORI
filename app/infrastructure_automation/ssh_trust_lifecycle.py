@@ -305,6 +305,52 @@ def record_source_only_console_trust(
     )
 
 
+def _source_only_policy_current(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *,
+    requester_id: int, verifier_id: int, expected_policy_revision: int, now: datetime,
+) -> bool:
+    revision = _latest_revision(policy.id)
+    if (
+        type(expected_policy_revision) is not int
+        or expected_policy_revision <= 0
+        or policy.current_revision != expected_policy_revision
+        or revision is None
+        or revision.revision_number != expected_policy_revision
+        or revision.requested_by_user_id != requester_id
+        or verifier_id == policy.principal_user_id
+        or not lock_explicit_permissions(
+            verifier_id,
+            {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'},
+        )
+    ):
+        return False
+    approved = review_source_only_credential_grant(
+        actor_user_id=policy.principal_user_id, connection_id=target.ansible_connection_id,
+        assignment_id=target.assignment_id, now=now,
+    )
+    return approved is not None and approved.policy_id == policy.id and approved.revision == expected_policy_revision
+
+
+def source_only_console_trust_ready(
+    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int,
+    expected_policy_revision: int, now: datetime,
+) -> bool:
+    """Presentation-only exact qualification; caller rolls back all read locks."""
+    policy = db.session.get(ScopeAccessPolicy, policy_id, populate_existing=True, with_for_update=True)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id, populate_existing=True, with_for_update=True)
+    return (
+        policy is not None and target is not None
+        and _source_only_policy_current(
+            policy, target, requester_id=requester_id, verifier_id=verifier_id,
+            expected_policy_revision=expected_policy_revision, now=now,
+        )
+        and review_console_trust_activation(
+            policy, target, requester_id=requester_id, verifier_id=verifier_id,
+            expected_revision=expected_revision, now=now, source_only=True,
+        ) is not None
+    )
+
+
 def _activate_host_console_trust(
     *,
     policy_id: str,
@@ -329,29 +375,10 @@ def _activate_host_console_trust(
         if policy is None or target is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         if expected_policy_revision is not None:
-            revision = _latest_revision(policy.id)
-            if (
-                not source_only
-                or type(expected_policy_revision) is not int
-                or expected_policy_revision <= 0
-                or policy.current_revision != expected_policy_revision
-                or revision is None
-                or revision.revision_number != expected_policy_revision
-                or revision.requested_by_user_id != requester_id
-                or verifier_id == policy.principal_user_id
-                or not lock_explicit_permissions(
-                    verifier_id,
-                    {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'},
-                )
+            if not source_only or not _source_only_policy_current(
+                policy, target, requester_id=requester_id, verifier_id=verifier_id,
+                expected_policy_revision=expected_policy_revision, now=datetime.now(UTC),
             ):
-                raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
-            approved = review_source_only_credential_grant(
-                actor_user_id=policy.principal_user_id,
-                connection_id=target.ansible_connection_id,
-                assignment_id=target.assignment_id,
-                now=datetime.now(UTC),
-            )
-            if approved is None or approved.policy_id != policy.id or approved.revision != expected_policy_revision:
                 raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         evidence = review_console_trust_activation(
             policy,

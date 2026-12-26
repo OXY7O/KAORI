@@ -1432,7 +1432,15 @@ def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(bindi
     policy_id = policy.id
     db.session.remove()
     calls = []
-    checker = SimpleNamespace(id=checker_id, auth_session_issued_at=datetime.now(UTC))
+    checker = SimpleNamespace(
+        id=checker_id, auth_session_issued_at=datetime.now(UTC), is_active=True,
+        is_super_admin=True, auth_source='database',
+        role_record=SimpleNamespace(
+            is_active=True,
+            permission_keys=lambda: {'integrations.manage', 'inventory.view', 'secrets_pki.view',
+                                     'roles.manage', 'users.manage'},
+        ),
+    )
     monkeypatch.setattr(host_routes, 'current_user', checker)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
     monkeypatch.setattr(host_routes, 'approve_source_only_credential_grant', lambda **kwargs: calls.append(kwargs))

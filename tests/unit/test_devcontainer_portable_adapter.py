@@ -467,6 +467,7 @@ def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, 
     compose = TRANSPORT['compose']
     scope = compose.__globals__
     monkeypatch.setitem(scope, 'issuer_authority_available', lambda project: project == PROJECT and with_authority)
+    monkeypatch.setitem(scope, 'console_authority_available', lambda project: False)
     checkout = tmp_path / 'checkout'
     state = tmp_path / 'state'
     (state / PROJECT).mkdir(parents=True)
@@ -1107,6 +1108,7 @@ def test_pinned_worker_adapter_projects_digest_into_canonical_compose(monkeypatc
     monkeypatch.setitem(scope, 'ROOT', checkout)
     monkeypatch.setitem(scope, 'PARENT', state)
     monkeypatch.setitem(scope, 'issuer_authority_available', lambda _project: False)
+    monkeypatch.setitem(scope, 'console_authority_available', lambda _project: False)
     monkeypatch.delenv('KAORI_PORTABLE_EDITOR', raising=False)
     pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
     for fragment in TRANSPORT['FRAGMENTS']:
@@ -1567,3 +1569,31 @@ def test_isolated_portable_script_resolves_only_checkout_review_helpers(tmp_path
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_console_authority_attachment_is_separate_read_only_project_bound(model, monkeypatch):
+    mount_key = 'kaori_ssh_trust_authority'
+    fragment = TRANSPORT['console_authority_fragment'](PROJECT)
+    name = PROJECT + '-ssh-trust-authority'
+    assert fragment['volumes'] == {mount_key: {'external': True, 'name': name}}
+    assert set(fragment['services']) == {'workspace', 'automation-worker'}
+    mount, = fragment['services']['workspace']['volumes']
+    assert mount == {
+        'type': 'volume', 'source': mount_key, 'target': '/run/kaori/ssh-trust-authority',
+        'read_only': True, 'volume': {'nocopy': True},
+    }
+    model['services']['workspace']['volumes'].append(mount)
+    model['volumes'].update(fragment['volumes'])
+    workspace_model = TRANSPORT['workspace_model']
+    monkeypatch.setitem(workspace_model.__globals__, 'console_authority_available', lambda project: project == PROJECT)
+    normalized = workspace_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert normalized['volumes'][mount_key]['name'] == name
+    assert mount in normalized['services']['workspace']['volumes']
+    for field, value in (('read_only', False), ('target', '/tmp/ssh-trust-authority')):
+        bad = copy.deepcopy(model)
+        bad['services']['workspace']['volumes'][-1][field] = value
+        with pytest.raises(ValueError):
+            workspace_model(bad, PROJECT, SOURCE, WINDOWS)
+    monkeypatch.setitem(workspace_model.__globals__, 'console_authority_available', lambda project: False)
+    with pytest.raises(ValueError):
+        workspace_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
