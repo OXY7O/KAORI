@@ -257,11 +257,14 @@ def _reports_and_operations_items(endpoint: str) -> list[BreadcrumbItem] | None:
             BreadcrumbItem('Infrastructure Automation'),
             BreadcrumbItem('Register Linux Host' if endpoint.endswith('.new') else 'Edit Linux Host'),
         ]
-    if endpoint == 'platform_operations.infrastructure_automation_hosts.access_checker':
+    if endpoint in (
+        'platform_operations.infrastructure_automation_hosts.access_checker',
+        'platform_operations.infrastructure_automation_hosts.runtime_preparation',
+    ):
         return [
             BreadcrumbItem('Operations Center', 'workflow'),
             BreadcrumbItem('Infrastructure Automation'),
-            BreadcrumbItem('Access Checker'),
+            BreadcrumbItem('Access Checker' if endpoint.endswith('.access_checker') else 'Runtime Preparation'),
         ]
     if endpoint.startswith('platform_operations.infrastructure_automation.'):
         return [
