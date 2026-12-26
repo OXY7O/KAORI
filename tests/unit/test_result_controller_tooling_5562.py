@@ -48,6 +48,9 @@ def test_tooling_output_requires_exact_base_layers_and_labels(plan):
         'Config': {'User': 'vscode', 'Entrypoint': ['python'], 'WorkingDir': '/workspace/kaori', 'Labels': plan.labels},
     }
     assert qualify_image(plan, base, result)
+    impostor = deepcopy(result)
+    impostor['Config']['Labels']['com.docker.compose.service'] = 'workspace'
+    assert not qualify_image(plan, base, impostor)
     changed = deepcopy(result)
     changed['RootFS']['Layers'][0] = 'sha256:' + 'a' * 64
     assert not qualify_image(plan, base, changed)

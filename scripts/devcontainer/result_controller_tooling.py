@@ -97,6 +97,10 @@ def qualify_image(plan: ControllerToolingPlan, base: dict, result: dict) -> bool
             and config['User'] == 'vscode'
             and config['Entrypoint'] == ['python']
             and config['WorkingDir'] == '/workspace/kaori'
+            and not any(
+                config['Labels'].get(k)
+                for k in ('com.docker.compose.project', 'com.docker.compose.service', 'com.docker.compose.version')
+            )
             and all(config['Labels'].get(k) == v for k, v in plan.labels.items())
         )
     except Exception:
