@@ -215,11 +215,17 @@ def verify_registry_worker(
     The release supplied by the deployment authority must already be approved.
     A successful verification is not a qualified controller actor or a receipt.
     """
+    return _verify_registry_worker(release, execute=_run, clock=clock)
+
+
+def _verify_registry_worker(
+    release: WorkerRelease, *, execute: Callable[..., bytes], clock: Callable[[], datetime]
+) -> VerifiedRegistryWorker | None:
     try:
         now = clock()
         if not _qualified(release) or not _utc(now):
             return None
-        raw = _run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', release.reference], timeout=40)
+        raw = execute(['docker', 'buildx', 'imagetools', 'inspect', '--raw', release.reference], timeout=40)
         manifest = _json(raw)
         if (
             sha256(raw).hexdigest() != release.manifest_digest[7:]
@@ -239,7 +245,7 @@ def verify_registry_worker(
         ):
             return None
         config = _json(
-            _run(
+            execute(
                 ['docker', 'buildx', 'imagetools', 'inspect', '--format', '{{json .Image}}', release.reference],
                 timeout=40,
             )
@@ -254,7 +260,7 @@ def verify_registry_worker(
         ):
             return None
         signatures = _json(
-            _run(
+            execute(
                 [
                     'docker',
                     'run',
@@ -286,9 +292,9 @@ def verify_registry_worker(
         if not any(type(row) is dict and row.get('critical') == expected_claim for row in signatures):
             return None
         provenance = _verified_statement(
-            _run(_attestation_command(release, _PROVENANCE), timeout=75), release, _PROVENANCE
+            execute(_attestation_command(release, _PROVENANCE), timeout=75), release, _PROVENANCE
         )
-        sbom = _verified_statement(_run(_attestation_command(release, _SPXD), timeout=75), release, _SPXD)
+        sbom = _verified_statement(execute(_attestation_command(release, _SPXD), timeout=75), release, _SPXD)
         final = clock()
         if not _utc(final) or not now <= final < now + timedelta(minutes=5):
             return None
@@ -351,11 +357,14 @@ _VOLUME_TEMPLATE = (
 )
 
 
-def _observe_consumers(project: str, release: WorkerRelease) -> tuple[dict[str, dict], dict, dict]:
+def _observe_consumers(
+    project: str, release: WorkerRelease, *, execute: Callable[..., bytes] | None = None
+) -> tuple[dict[str, dict], dict, dict]:
+    execute = execute or _run
     records = {}
     for service in _SERVICES:
         ids = (
-            _run(
+            execute(
                 [
                     'docker',
                     'ps',
@@ -374,7 +383,7 @@ def _observe_consumers(project: str, release: WorkerRelease) -> tuple[dict[str, 
         if len(ids) != 1 or _ID.fullmatch(ids[0]) is None:
             raise _deny()
         record = _json(
-            _run(['docker', 'inspect', '--type', 'container', '--format', _CONTAINER_TEMPLATE, ids[0]], timeout=10)
+            execute(['docker', 'inspect', '--type', 'container', '--format', _CONTAINER_TEMPLATE, ids[0]], timeout=10)
         )
         if type(record) is not dict or record.get('Id') != ids[0] or record['State'].get('Paused') is not False:
             raise _deny()
@@ -405,7 +414,7 @@ def _observe_consumers(project: str, release: WorkerRelease) -> tuple[dict[str, 
         raise _deny()
     if records['workspace']['Id'] == worker['Id']:
         raise _deny()
-    image = _json(_run(['docker', 'image', 'inspect', '--format', _IMAGE_TEMPLATE, release.reference], timeout=10))
+    image = _json(execute(['docker', 'image', 'inspect', '--format', _IMAGE_TEMPLATE, release.reference], timeout=10))
     if (
         type(image) is not dict
         or image.get('Id') != worker['Image']
@@ -418,7 +427,7 @@ def _observe_consumers(project: str, release: WorkerRelease) -> tuple[dict[str, 
         raise _deny()
 
     volume_name = project + '-automation-worker-authority'
-    volume = _json(_run(['docker', 'volume', 'inspect', '--format', _VOLUME_TEMPLATE, volume_name], timeout=10))
+    volume = _json(execute(['docker', 'volume', 'inspect', '--format', _VOLUME_TEMPLATE, volume_name], timeout=10))
     if (
         type(volume) is not dict
         or volume.get('Name') != volume_name
@@ -448,6 +457,12 @@ def observe_local_worker(
     not the registry verifier or a runtime authorization. The controller still
     qualifies its own exact paired-delivery comparison and authenticated ports.
     """
+    return _observe_local_worker(project, release, execute=_run, clock=clock)
+
+
+def _observe_local_worker(
+    project: str, release: WorkerRelease, *, execute: Callable[..., bytes], clock: Callable[[], datetime]
+) -> ObservedDeploymentWorker | None:
     try:
         started = clock()
         if (
@@ -457,8 +472,8 @@ def observe_local_worker(
             or not _utc(started)
         ):
             return None
-        first = _observe_consumers(project, release)
-        second = _observe_consumers(project, release)
+        first = _observe_consumers(project, release, execute=execute)
+        second = _observe_consumers(project, release, execute=execute)
         final = clock()
         if first != second or not _utc(final) or not started <= final < started + timedelta(seconds=30):
             return None
@@ -597,4 +612,79 @@ def observe_local_worker_and_ee(
             evidence,
         )
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return None
+
+
+def capture_observer(
+    project: str, release: WorkerRelease, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> dict:
+    """Protected deployment operator collects only the fixed projected commands."""
+    rows = []
+    times = []
+
+    def capture_clock():
+        value = clock()
+        times.append(value)
+        return value
+
+    def execute(args, *, timeout):
+        raw = _run(args, timeout=timeout)
+        if len(raw) > 65536 or len(rows) >= 24:
+            raise _deny()
+        rows.append({'args': args, 'output': raw.hex()})
+        return raw
+
+    value = _observe_local_worker(project, release, execute=execute, clock=capture_clock)
+    if value is None or len(times) != 2:
+        raise _deny()
+    return {
+        'schema': 'kaori.automation.observer_capture.v1',
+        'project': project,
+        'manifest': release.manifest_digest,
+        'started': times[0].isoformat(),
+        'finished': times[1].isoformat(),
+        'commands': rows,
+    }
+
+
+def replay_observer(
+    project: str, release: WorkerRelease, packet: dict, *, now: datetime
+) -> ObservedDeploymentWorker | None:
+    """Requalify exact ordered projection from the protected local operator."""
+    try:
+        if (
+            type(packet) is not dict
+            or set(packet) != {'schema', 'project', 'manifest', 'started', 'finished', 'commands'}
+            or packet['schema'] != 'kaori.automation.observer_capture.v1'
+            or packet['project'] != project
+            or packet['manifest'] != release.manifest_digest
+            or type(packet['commands']) is not list
+            or not 0 < len(packet['commands']) <= 24
+        ):
+            return None
+        started, finished = datetime.fromisoformat(packet['started']), datetime.fromisoformat(packet['finished'])
+        if not all(_utc(v) for v in (started, finished, now)) or not started <= finished <= now < finished + timedelta(
+            seconds=30
+        ):
+            return None
+        rows = iter(packet['commands'])
+        times = iter((started, finished))
+
+        def execute(args, *, timeout):
+            row = next(rows)
+            if (
+                type(row) is not dict
+                or set(row) != {'args', 'output'}
+                or row['args'] != args
+                or type(row['output']) is not str
+                or len(row['output']) > 131072
+            ):
+                raise _deny()
+            return bytes.fromhex(row['output'])
+
+        result = _observe_local_worker(project, release, execute=execute, clock=lambda: next(times))
+        if next(rows, None) is not None:
+            return None
+        return result
+    except (TypeError, ValueError, AttributeError, KeyError, StopIteration):
         return None
