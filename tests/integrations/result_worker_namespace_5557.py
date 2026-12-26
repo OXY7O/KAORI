@@ -83,16 +83,43 @@ def child():
     )
 
 
+def key_role_fixture():
+    """Synthetic reviewer key + actual protected root writer; no real credentials."""
+    from app.bootstrap.result_key_operator import decode_result_context
+    from scripts.devcontainer import worker_result_key_transport as transport
+    from scripts.devcontainer.worker_authority_principals import parse_appointment
+
+    packet = json.loads(sys.stdin.buffer.readline(131073))
+    p = parse_appointment(bytes.fromhex(packet['appointment']))
+    if packet['role'] == 'writer':
+        assert set(packet) == {'appointment', 'role'}
+        transport.serve_guarded(p, 'writer', sys.stdin.buffer, sys.stdout.buffer)
+        return
+    context = decode_result_context(bytes.fromhex(packet['context']), p, packet['scope'], now=datetime.now(UTC))
+    assert context is not None
+    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(packet['synthetic_reviewer']))
+    if packet['role'] == 'reviewer-key':
+        raw = transport.authorize_delivery(p, key, bytes.fromhex(packet['request']), now=datetime.now(UTC))
+    elif packet['role'] == 'reviewer-current':
+        proof = transport.confirm_current_context(p, key, context, nonce=packet['nonce'], now=datetime.now(UTC))
+        assert proof is not None
+        raw = transport.current_response(context, proof)
+    else:
+        raise RuntimeError('Fixture role refused')
+    assert raw is not None
+    sys.stdout.buffer.write(raw)
+
+
 def host(image: str, tool_image: str, mode: str):
     root = Path(__file__).resolve().parents[2]
     label = uuid4().hex
     name = 'kaori-result-qa-' + label
-    volume = name + '-authority'
+    project = 'kaori-dev-fresh-vscode-' + label[:16]
+    volume = project + '-automation-worker-authority'
     call(['volume', 'create', '--label', 'org.kaori.qa.temporary=' + label, volume])
     process = None
     try:
         keys = {k: Ed25519PrivateKey.generate() for k in ('reviewer', 'observer', 'provenance', 'review', 'runtime')}
-        project = 'kaori-dev-fresh-vscode-' + 'a' * 16
         p = {
             'schema': 'kaori.automation.deployment_principals.v1',
             'project': project,
@@ -152,7 +179,7 @@ def host(image: str, tool_image: str, mode: str):
         def publish(filename, content):
             # Fixture-only root writer, precisely named public file, no secret.
             code = (
-                "import os,sys,re; n=sys.argv[1]; assert re.fullmatch(r'(runtime-root.pub|result-key-[a-f0-9]{64}.json)',n); "
+                "import os,sys,re; n=sys.argv[1]; assert re.fullmatch(r'(runtime-root.pub|root.pub|result-key-[a-f0-9]{64}.json)',n); "
                 "fd=os.open('/output/'+n,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o444); "
                 'os.write(fd,sys.stdin.buffer.read(16385)); os.fsync(fd); os.close(fd)'
             )
@@ -185,7 +212,108 @@ def host(image: str, tool_image: str, mode: str):
                 content,
             )
 
+        def guarded_publish(offer):
+            # Actual network-disabled root writer and synthetic isolated reviewer.
+            # The native signing role is independently qualified in the native
+            # custody fixture; this test qualifies writer→worker receipt delivery.
+            mounts = []
+            for directory in ('app', 'scripts', 'tests'):
+                mounts += [
+                    '--mount',
+                    f'type=bind,source={root / directory},target=/workspace/kaori/{directory},readonly',
+                ]
+            base_args = [
+                'run',
+                '--rm',
+                '--pull',
+                'never',
+                '--network',
+                'none',
+                '--read-only',
+                '--cap-drop',
+                'ALL',
+                '--security-opt',
+                'no-new-privileges:true',
+                '--log-driver',
+                'none',
+                '-i',
+                '--workdir',
+                '/workspace/kaori',
+                '--entrypoint',
+                'python',
+                *mounts,
+            ]
+            command = [tool_image, '-B', '-m', 'tests.integrations.result_worker_namespace_5557', 'key-role']
+
+            def review(role, **fields):
+                packet = {
+                    'role': role,
+                    'appointment': wire(p).hex(),
+                    'scope': scope,
+                    'context': wire(ctx).hex(),
+                    'synthetic_reviewer': keys['reviewer'].private_bytes_raw().hex(),
+                    **fields,
+                }
+                return call([*base_args, '--user', '1000:1000', *command], wire(packet) + b'\n')
+
+            request = wire(
+                {
+                    'schema': 'kaori.automation.result_key_delivery_intent.v1',
+                    'scope': scope,
+                    'context': wire(ctx).hex(),
+                    'public_key': offer['public_key'],
+                    'possession_proof': offer['proof'],
+                    'signing_nonce': 'c' * 64,
+                    'delivery_nonce': 'd' * 64,
+                }
+            )
+            approved = review('reviewer-key', request=request.hex())
+            candidate = json.loads(approved)
+            statement = bytes.fromhex(candidate['statement'])
+            signature = keys['runtime'].sign(statement)
+            intake = wire(
+                {
+                    'schema': 'kaori.automation.result_key_custody_intake.v1',
+                    'approved': approved.hex(),
+                    'signature': signature.hex(),
+                }
+            )
+            writer_args = [
+                *base_args,
+                '--user',
+                '0:0',
+                '--cap-add',
+                'DAC_OVERRIDE',
+                '--mount',
+                f'type=volume,source={volume},target={DEST},volume-nocopy',
+                *command,
+            ]
+            with subprocess.Popen(
+                ['docker', *writer_args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            ) as writer_proc:
+                assert writer_proc.stdin is not None and writer_proc.stdout is not None
+                writer_proc.stdin.write(wire({'role': 'writer', 'appointment': wire(p).hex()}) + b'\n' + intake + b'\n')
+                writer_proc.stdin.flush()
+                seen = set()
+                while True:
+                    assert select.select(
+                        [writer_proc.stdout], [], [], max(0, (expiry - datetime.now(UTC)).total_seconds())
+                    )[0]
+                    frame = json.loads(writer_proc.stdout.readline(131073))
+                    if frame == {'kind': 'result-key-installed'}:
+                        writer_proc.stdin.close()
+                        assert writer_proc.wait(timeout=5) == 0 and len(seen) >= 2
+                        break
+                    nonce = frame['challenge']
+                    assert frame['kind'] == 'verify-current' and nonce not in seen
+                    seen.add(nonce)
+                    writer_proc.stdin.write(review('reviewer-current', nonce=nonce) + b'\n')
+                    writer_proc.stdin.flush()
+            print('DISPOSABLE_GUARDED_RESULT_WRITER=PASS; exact worker offer, fresh reviewer challenges', flush=True)
+            return wire({'payload': json.loads(statement), 'signature': signature.hex()})
+
         publish('runtime-root.pub', p['runtime_root'].encode())
+        publish('root.pub', p['review_root'].encode())
         args = [
             'docker',
             'run',
@@ -277,7 +405,10 @@ def host(image: str, tool_image: str, mode: str):
                 'expires_at': expiry.isoformat(),
             }
             receipt = wire({'payload': payload, 'signature': keys['runtime'].sign(wire(payload)).hex()})
-            publish('result-key-' + digest(binding) + '.json', receipt)
+            if mode == 'guarded':
+                receipt = guarded_publish(offer)
+            else:
+                publish('result-key-' + digest(binding) + '.json', receipt)
             send({'kind': 'receipt-ready'})
             start = receive('worker-start-proof')
             result_public.verify(
@@ -320,7 +451,7 @@ def host(image: str, tool_image: str, mode: str):
                     'expires_at': expiry.isoformat(),
                 }
             )
-            signer = keys['reviewer'] if mode == 'success' else keys['observer']
+            signer = keys['reviewer'] if mode in ('success', 'guarded') else keys['observer']
             send(
                 {
                     'kind': 'start-confirmed',
@@ -365,13 +496,15 @@ def host(image: str, tool_image: str, mode: str):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=('child', 'host'))
+    parser.add_argument('mode', choices=('child', 'host', 'key-role'))
     parser.add_argument('--worker-image')
     parser.add_argument('--tool-image')
-    parser.add_argument('--case', choices=('success', 'denied', 'timeout'), default='success')
+    parser.add_argument('--case', choices=('success', 'denied', 'timeout', 'guarded'), default='success')
     args = parser.parse_args()
     if args.mode == 'child':
         child()
+    elif args.mode == 'key-role':
+        key_role_fixture()
     else:
         import re
 
