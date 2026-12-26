@@ -742,3 +742,225 @@ def test_native_custody_refuses_other_selector_shape_even_when_callback_would_al
     with pytest.raises(ValueError):
         port.sign(canonical_statement(payload))
     assert seen == []
+
+
+def _verified_port_fixture():
+    from scripts.devcontainer.worker_authority_observation import (
+        ObservedDeploymentWorker,
+        VerifiedRegistryWorker,
+        WorkerRelease,
+    )
+
+    policy, deployment, observation, provenance, *_ = _fixture()
+    artifact = replace(deployment.current.artifact, index_digest=None)
+    current = replace(deployment.current, artifact=artifact)
+    deployment = replace(deployment, current=current)
+    assert artifact.config_digest is not None
+    assert isinstance(deployment.volume, list) and isinstance(deployment.consumers, dict)
+    release = WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@' + artifact.manifest_digest,
+        current.runtime_revision,
+        artifact.config_digest,
+        artifact.platform,
+    )
+    observed = ObservedDeploymentWorker(
+        release,
+        policy.project,
+        current.worker_identity,
+        current.runtime_id,
+        current.runtime_revision,
+        observation.observed_at,
+        deployment.volume,
+        deployment.consumers,
+    )
+    verified = VerifiedRegistryWorker(
+        release, provenance.evidence_ref, NOW - timedelta(seconds=20), provenance.expires_at
+    )
+    return policy, deployment, observed, verified
+
+
+def test_real_data_port_binding_requires_two_separate_authenticated_sources():
+    from scripts.devcontainer.worker_authority_controller import bind_verified_worker_ports
+
+    policy, deployment, observed, verified = _verified_port_fixture()
+    calls = []
+
+    target = deployment.current.target
+    assert isinstance(target, RemoteTargetReview)
+
+    def observer(p, selector, value):
+        calls.append(('observer', p.observer_id))
+        return (
+            p == policy
+            and selector
+            == worker_review_selector(
+                deployment.current.source, target, worker_identity=deployment.current.worker_identity
+            )
+            and value == observed
+        )
+
+    def registry(p, value):
+        calls.append(('registry', p.provenance_verifier_id))
+        return p == policy and value == verified
+
+    result = bind_verified_worker_ports(
+        policy,
+        deployment,
+        observed,
+        verified,
+        authenticate_observer=observer,
+        authenticate_provenance=registry,
+        now=NOW,
+    )
+    assert result is not None
+    assert calls == [('observer', policy.observer_id), ('registry', policy.provenance_verifier_id)]
+    observation, provenance = result
+    assert observation.observer_id == policy.observer_id
+    assert provenance.verifier_id == policy.provenance_verifier_id
+    assert observation.artifact == provenance.artifact == deployment.current.artifact
+    assert observation.runtime_id == observed.runtime_id
+    assert provenance.evidence_ref == verified.evidence_ref
+
+
+@pytest.mark.parametrize(
+    'defect',
+    [
+        'observer-denied',
+        'registry-denied',
+        'same-port',
+        'wrong-runtime',
+        'wrong-release',
+        'expired',
+        'changed-mount',
+        'actor-mismatch',
+        'measurement-without-ledger',
+    ],
+)
+def test_verified_data_ports_fail_closed(defect):
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+    from scripts.devcontainer.worker_authority_controller import bind_verified_worker_ports
+
+    policy, deployment, observed, verified = _verified_port_fixture()
+
+    def observer(*args):
+        return defect != 'observer-denied'
+
+    def registry_port(*args):
+        return defect != 'registry-denied'
+
+    registry = observer if defect == 'same-port' else registry_port
+    if defect == 'wrong-runtime':
+        observed = replace(observed, runtime_id='1' * 64)
+    elif defect == 'wrong-release':
+        verified = replace(verified, release=replace(verified.release, source_revision='0' * 40))
+    elif defect == 'expired':
+        verified = replace(verified, expires_at=NOW)
+    elif defect == 'changed-mount':
+        observed = replace(observed, consumers={})
+    elif defect == 'actor-mismatch':
+        deployment = replace(deployment, current=replace(deployment.current, observer_id=77))
+    elif defect == 'measurement-without-ledger':
+        t = deployment.current.target
+        target = SourceOnlyActivationIntent(
+            t.connection_id,
+            t.actor_id,
+            t.source_sha,
+            t.ee_digest,
+            t.inventory_fingerprint,
+            t.host_registry_fingerprint,
+            t.access_fingerprint,
+            t.expires_at,
+        )
+        deployment = replace(deployment, current=replace(deployment.current, target=target))
+    assert (
+        bind_verified_worker_ports(
+            policy,
+            deployment,
+            observed,
+            verified,
+            authenticate_observer=observer,
+            authenticate_provenance=registry,
+            now=NOW,
+        )
+        is None
+    )
+
+
+def test_verified_ports_bind_source_only_ledger_and_existing_measurement_controller():
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+    from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+    from scripts.devcontainer.worker_authority_controller import bind_verified_worker_ports
+    from scripts.devcontainer.worker_authority_observation import (
+        ObservedDeploymentWorker,
+        VerifiedRegistryWorker,
+        WorkerRelease,
+    )
+
+    h = Harness()
+    artifact = replace(h.deployment.current.artifact, index_digest=None)
+    current = replace(h.deployment.current, artifact=artifact)
+    h.deployment = replace(h.deployment, current=current)
+    h.observation = replace(h.observation, artifact=artifact)
+    h.provenance = replace(h.provenance, artifact=artifact)
+    m = _source_only_measurement(h)
+    assert artifact.config_digest is not None
+    assert isinstance(h.deployment.volume, list) and isinstance(h.deployment.consumers, dict)
+    assert isinstance(h.deployment.current.target, SourceOnlyActivationIntent)
+    release = WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@' + artifact.manifest_digest,
+        current.runtime_revision,
+        artifact.config_digest,
+        artifact.platform,
+    )
+    observed = ObservedDeploymentWorker(
+        release,
+        h.policy.project,
+        current.worker_identity,
+        current.runtime_id,
+        current.runtime_revision,
+        h.observation.observed_at,
+        h.deployment.volume,
+        h.deployment.consumers,
+    )
+    verified = VerifiedRegistryWorker(
+        release, h.provenance.evidence_ref, NOW - timedelta(seconds=25), h.provenance.expires_at
+    )
+    ledger = RemoteRuntimeLedger(h.deployment.current.target, m.request, m.acknowledgement, NOW + timedelta(minutes=2))
+
+    def observer(policy, selector, value):
+        return policy == h.policy and selector == h.observation.selector and value == observed
+
+    def registry(policy, value):
+        return policy == h.policy and value == verified
+
+    result = bind_verified_worker_ports(
+        h.policy,
+        h.deployment,
+        observed,
+        verified,
+        authenticate_observer=observer,
+        authenticate_provenance=registry,
+        now=NOW,
+        ledger=ledger,
+    )
+    assert result is not None
+    h.observation, h.provenance = result
+    # Independent synthetic EE measurement and custody remain separate input.
+    h.signer = h.measurement_key
+    signed = h.controller().prepare_runtime_measurement(lambda: m)
+    assert signed is not None
+    assert not signed.execution_authorized
+    assert json.loads(signed.content)['payload']['selector'] == h.observation.selector
+    assert (
+        bind_verified_worker_ports(
+            h.policy,
+            h.deployment,
+            observed,
+            verified,
+            authenticate_observer=observer,
+            authenticate_provenance=registry,
+            now=NOW,
+            ledger=replace(ledger, expires_at=NOW),
+        )
+        is None
+    )

@@ -647,6 +647,37 @@ runtime admission/transition and transaction-owner contracts remain distinct.
 No real provider access, key creation, deployment, worker admission or
 dispatch is performed by these tests.
 
+#### Independent deployment observation and registry verification
+
+`scripts/devcontainer/worker_authority_observation.py` now provides the two
+read-only data sources for the independently administered deployment controller.
+The committed `.devcontainer/automation-worker-release.json` identifies the
+same exact immutable worker reference as the existing image selector, together
+with the approved protected publisher source revision, manifest-linked config
+digest and platform. A mismatched or malformed contract refuses. The registry
+verifier checks the raw single-platform immutable manifest digest, config and
+platform, pinned Cosign signature from the protected worker publisher ref,
+original GitHub-hosted provenance and SPDX with exact subject, source digest,
+signer digest and issuer. Output is bounded public verification metadata and
+an evidence fingerprint, never a publisher action or a runtime permit.
+
+The independent deployment observer uses fixed project/service Docker queries,
+reads the two running consumer identities and their read-only authority mounts,
+the worker source attachment and immutable image twice, and only accepts
+matching readbacks. The inspect template projects only required labels,
+mount/identity metadata and the known nonsecret review/execution selectors;
+other environment variables and logs do not enter the observer. The existing
+controller still independently compares the paired delivery metadata. No
+worker operation, Docker socket in web/worker, source activation, signing or
+execution is performed. Neither data source assigns its own actor ID:
+authenticated deployment principal policy and independent custody transport
+remain mandatory before the controller can issue a measurement. The existing
+`worker_authority_controller.bind_verified_worker_ports` now converts both
+current data sources to the controller's existing observation/provenance
+types only after two separate deployment-authenticated callbacks and the exact
+canonical review or source-only ledger selector match. It does not derive EE
+measurement from the worker image or fabricate a principal.
+
 #### Canonical current ledger input for measurement
 
 The deployment controller's measurement port needs the current source-only
