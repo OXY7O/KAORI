@@ -875,7 +875,11 @@ def material_broker_fixture(mode):
     from app.common.credential_version_proof import CredentialVersionSelector, ProviderCredentialVersionSelector
     from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
     from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
-    from app.secrets_pki.issuer_authority import DeploymentAuthority, deployment_identity_ref
+    from app.secrets_pki.issuer_authority import (
+        DeploymentAuthority,
+        deployment_identity_ref,
+        resolve_deployment_authority,
+    )
     from app.secrets_pki.native_credential_reader import NativeCredentialSelection
 
     m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
@@ -888,6 +892,12 @@ def material_broker_fixture(mode):
     deployment = DeploymentAuthority(
         scope, transit, 1, 2, now - timedelta(minutes=1), now + timedelta(minutes=5), 'c' * 64
     )
+    if mode == 'broker-facts':
+        verified = resolve_deployment_authority(scope, now=now)
+        require(verified is not None and verified.transit == transit, 'GATED_SIGNED_ISSUER_RECEIPT')
+        assert verified is not None
+        deployment = verified
+        print('GATED_SIGNED_ISSUER_AUTHORITY=PASS; native readonly independent receipt', flush=True)
     path = m['broker_path']
     selector = ProviderCredentialVersionSelector(
         'openbao',
@@ -960,15 +970,14 @@ def material_broker_fixture(mode):
         transport, parent = acquire_material_broker_issuer(
             plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
         )
-        with patch('app.secrets_pki.native_credential_reader.resolve_deployment_authority', return_value=deployment):
-            material = read_material_with_issuer(
-                selection,
-                project=m['project'],
-                transport=transport,
-                issuer_token=parent,
-                deadline=datetime.now(UTC) + timedelta(seconds=42),
-                authority_current=lambda: True,
-            )
+        material = read_material_with_issuer(
+            selection,
+            project=m['project'],
+            transport=transport,
+            issuer_token=parent,
+            deadline=datetime.now(UTC) + timedelta(seconds=42),
+            authority_current=lambda: True,
+        )
         require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'GATED_PARENT_RETIRED')
         require(material.private_key.public_key().public_bytes_raw().hex() == m['broker_ssh_public'], 'GATED_KEY_MATCH')
         gated_remote_facts(m, material)
@@ -1073,11 +1082,185 @@ def gated_remote_facts(metadata, material):
                 'GATED_NATIVE_FACTS',
             )
             require(all(host.effective_user_id == 1000 for host in facts.hosts), 'GATED_FACTS_NONROOT')
+            if metadata.get('parent_bridge') is True:
+                print(
+                    'GATED_NATIVE_FACTS_WIRE='
+                    + json.dumps(facts.committed_summary(), sort_keys=True, separators=(',', ':')),
+                    flush=True,
+                )
     require(set(root.iterdir()) == before, 'GATED_PRIVATE_TMPFS_CLEANUP')
     print(
         f'GATED_NATIVE_REMOTE_FACTS=PASS; 3/3 normalized facts; elapsed={time.monotonic() - start:.3f}s; disposable only',
         flush=True,
     )
+
+
+def drive_parent_postgres_fixture(workspace, checkout, run_facts):
+    # Explicit test-only connection: the DB is newly created on a dedicated
+    # loopback port in the existing workspace namespace. Never use its live DB.
+    import select
+    from datetime import UTC, datetime
+
+    require(
+        re.fullmatch(r'[a-f0-9]{64}', workspace) is not None and checkout.startswith('/tmp/kaori-qa-'),
+        'COMPOSED_FIXTURE_SCOPE',
+    )
+    label = uuid4().hex
+
+    def d(*args):
+        return checked(['docker', *args], 'COMPOSED_FIXTURE_DOCKER').decode().strip()
+
+    database = d(
+        'run',
+        '-d',
+        '--pull',
+        'never',
+        '--network',
+        'container:' + workspace,
+        '--label',
+        'org.kaori.qa.temporary=' + label,
+        '-e',
+        'POSTGRES_PASSWORD=fixture-owner-test',
+        '-e',
+        'POSTGRES_DB=kaori_test',
+        'postgres:16',
+        'postgres',
+        '-c',
+        'listen_addresses=127.0.0.1',
+        '-p',
+        '55447',
+    )
+    process = None
+    try:
+        for _ in range(40):
+            if (
+                run(
+                    [
+                        'docker',
+                        'exec',
+                        database,
+                        'pg_isready',
+                        '-h',
+                        '127.0.0.1',
+                        '-p',
+                        '55447',
+                        '-U',
+                        'postgres',
+                        '-d',
+                        'kaori_test',
+                    ]
+                ).returncode
+                == 0
+            ):
+                break
+            time.sleep(0.5)
+        else:
+            raise ValueError('COMPOSED_FIXTURE_DB_UNAVAILABLE')
+        env = {
+            'APP_ENV': 'testing',
+            'AUTH_LOGIN_BUDGET_MATERIAL_FILE': '',
+            'TEST_DATABASE_URL': 'postgresql://postgres:fixture-owner-test@127.0.0.1:55447/kaori_test',
+            'KAORI_QA_POSTGRES_RUNTIME_ADMISSION': '1',
+            'KAORI_QA_POSTGRES_RESULT_ATTEMPT': '1',
+            'KAORI_QA_NATIVE_FACTS_PIPE': '1',
+            'TEST_CELERY_BROKER_URL': 'memory://',
+            'TEST_CELERY_RESULT_BACKEND': 'cache+memory://',
+            'TEST_RATELIMIT_STORAGE_URI': 'memory://',
+        }
+        cmd = ['docker', 'exec', '-i', '-u', 'vscode', '-w', checkout]
+        for k, v in env.items():
+            cmd += ['-e', k + '=' + v]
+        cmd += [workspace, 'python', '-B']
+        require(
+            run(
+                cmd
+                + [
+                    '-c',
+                    "from app import create_app;from app.extensions.db import db;from sqlalchemy import text;app=create_app('testing');ctx=app.app_context();ctx.push();assert db.session.execute(text('select current_database()')).scalar()=='kaori_test';db.session.rollback();db.create_all()",
+                ],
+                timeout=70,
+            ).returncode
+            == 0,
+            'COMPOSED_FIXTURE_SCHEMA',
+        )
+        process = subprocess.Popen(
+            cmd
+            + [
+                '-m',
+                'pytest',
+                '-q',
+                '-s',
+                '-p',
+                'no:cacheprovider',
+                'tests/integrations/test_remote_runtime_consumption_4799.py',
+                '-k',
+                'owner_connected_parent',
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        assert process.stdout is not None and process.stdin is not None
+        expiry = time.monotonic() + 95
+        buf = bytearray()
+        triggered = False
+        committed = False
+        while time.monotonic() < expiry:
+            ready = select.select([process.stdout], [], [], max(0, expiry - time.monotonic()))[0]
+            require(bool(ready), 'COMPOSED_FIXTURE_PIPE_TIMEOUT')
+            raw = os.read(process.stdout.fileno(), 65536)
+            if not raw:
+                break
+            buf.extend(raw)
+            require(len(buf) < 1000000, 'COMPOSED_FIXTURE_OUTPUT_BOUND')
+            while b'\n' in buf:
+                line, _, tail = buf.partition(b'\n')
+                buf = bytearray(tail)
+                message = line.decode('utf-8', errors='replace')
+                if message.startswith('FIXTURE_FACTS_REQUEST='):
+                    require(not triggered, 'COMPOSED_FIXTURE_REPLAY')
+                    triggered = True
+                    request = json.loads(message.split('=', 1)[1])
+                    require(set(request) == {'deadline', 'hosts'} and request['hosts'] == 3, 'COMPOSED_FACTS_REQUEST')
+                    remaining = (datetime.fromisoformat(request['deadline']) - datetime.now(UTC)).total_seconds()
+                    require(0 < remaining <= 60, 'COMPOSED_FIXTURE_DEADLINE')
+                    print('COMPOSED_DB_MATERIAL_COMMITTED; opening fixture gate only now', flush=True)
+                    output = run_facts(remaining)
+                    rows = [
+                        line.removeprefix('GATED_NATIVE_FACTS_WIRE=')
+                        for line in output.decode('ascii').splitlines()
+                        if line.startswith('GATED_NATIVE_FACTS_WIRE=')
+                    ]
+                    require(len(rows) == 1, 'COMPOSED_FIXTURE_FACTS_RESPONSE')
+                    require(
+                        datetime.now(UTC) < datetime.fromisoformat(request['deadline']), 'COMPOSED_FIXTURE_LATE_FACTS'
+                    )
+                    process.stdin.write(rows[0].encode('ascii') + b'\n')
+                    process.stdin.flush()
+                elif message.startswith('COMPOSED_POSTGRES_PARENT=PASS'):
+                    committed = True
+                    print(message, flush=True)
+        status = process.wait(timeout=5)
+        require(status == 0 and triggered and committed, 'COMPOSED_FIXTURE_PARENT_REFUSED')
+        print(
+            'COMPOSED_NATIVE_FIXTURE=PASS; actual disposable PostgreSQL parent + real gated TLS broker and three-host SSH/facts within the same result attempt deadline; synthetic authorization/measurement',
+            flush=True,
+        )
+    finally:
+        if process is not None and process.poll() is None:
+            if process.stdin is not None and not process.stdin.closed:
+                process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        require(
+            d('inspect', '--format', '{{index .Config.Labels "org.kaori.qa.temporary"}}', database) == label,
+            'COMPOSED_FIXTURE_DB_SCOPE',
+        )
+        require(d('rm', '-f', database) == database, 'COMPOSED_FIXTURE_DB_REMOVE')
 
 
 def gated_broker_fixture(
@@ -1095,6 +1278,8 @@ def gated_broker_fixture(
     broker_args,
     identity,
     module,
+    parent_workspace=None,
+    parent_checkout=None,
 ):
     from dataclasses import dataclass
 
@@ -1115,6 +1300,8 @@ def gated_broker_fixture(
         return json.loads(d('inspect', cid))[0]
 
     fixture = []
+    prepared_identity = None
+    issuer_volume = None
     public = (
         material_key.public_key()
         .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
@@ -1133,6 +1320,103 @@ ssh-keygen -q -t ed25519 -N '' -f /tmp/host-ed25519
 exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o AllowUsers=fixture -o AllowTcpForwarding=no -o X11Forwarding=no
 """
     try:
+        from datetime import UTC, datetime, timedelta
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        # Deliberately synthetic issuer enrollment, independently signed by a
+        # generated root. Unlike the earlier fixture the production resolver
+        # must read/verify the actual root-owned read-only files on every read.
+        def encode(value):
+            return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+
+        endpoint = 'https://secret-store:8200'
+        scope = {'instance_id': 1, 'provider_key': 'openbao', 'provider_namespace': '', 'mount': 'kaori-automation'}
+        deployment_ref = hashlib.sha256(
+            encode(
+                {
+                    'schema': 'kaori.secrets.deployment_identity.v1',
+                    **scope,
+                    'endpoint': endpoint,
+                    'cluster_id': metadata['cluster'],
+                }
+            )
+        ).hexdigest()
+        scope['deployment_ref'] = deployment_ref
+        now = datetime.now(UTC)
+        transit = {
+            'provider_key': 'openbao',
+            'endpoint': endpoint,
+            'cluster_id': metadata['cluster'],
+            'namespace': '',
+            'transit_mount': 'issuer',
+            'key_name': 'fixture',
+            'key_version': 1,
+            'key_sha256': 'a' * 64,
+        }
+        payload = {
+            'schema': 'kaori.secrets.issuer_deployment.v1',
+            'state': 'active',
+            'scope': scope,
+            'transit': transit,
+            'key_sha256': transit['key_sha256'],
+            'source_owner_id': 1,
+            'checker_id': 2,
+            'issued_at': (now - timedelta(minutes=1)).isoformat(),
+            'expires_at': (now + timedelta(minutes=5)).isoformat(),
+        }
+        signer = Ed25519PrivateKey.generate()
+        data = {
+            'root.pub': signer.public_key().public_bytes_raw().hex().encode().hex(),
+            'deployment-' + deployment_ref + '.json': encode(
+                {'payload': payload, 'signature': signer.sign(encode(payload)).hex()}
+            ).hex(),
+        }
+        proposed_volume = project + '-gated-fixture-issuer'
+        require(
+            proposed_volume not in d('volume', 'ls', '--format', '{{.Name}}').splitlines(), 'GATED_ISSUER_VOLUME_EXISTS'
+        )
+        require(
+            d('volume', 'create', '--label', 'kaori.gated-fixture=' + project, proposed_volume) == proposed_volume,
+            'GATED_ISSUER_VOLUME_CREATE',
+        )
+        issuer_volume = proposed_volume
+        writer = """import json,os,sys
+from pathlib import Path
+d=Path('/fixture-authority')
+assert not list(d.iterdir())
+for name,value in json.loads(sys.stdin.buffer.read()).items():
+ path=d/name
+ with path.open('xb') as output:output.write(bytes.fromhex(value))
+ path.chmod(0o444)
+"""
+        checked(
+            [
+                'docker',
+                'run',
+                '--rm',
+                '-i',
+                '--pull',
+                'never',
+                '--network',
+                'none',
+                '--read-only',
+                '--cap-drop',
+                'ALL',
+                '--user',
+                '0:0',
+                '--mount',
+                f'type=volume,source={issuer_volume},target=/fixture-authority,volume-nocopy',
+                '--entrypoint',
+                'python',
+                ee,
+                '-B',
+                '-c',
+                writer,
+            ],
+            'GATED_ISSUER_PUBLIC_SETUP',
+            encode(data),
+        )
         hosts = []
         for i in range(1, 4):
             cid = d(
@@ -1167,7 +1451,7 @@ exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordA
             hosts.append(
                 {
                     'alias': 'kaori-' + str(i),
-                    'asset_id': str(uuid4()),
+                    'asset_id': (f'00000000-0000-4000-8000-{i:012d}' if parent_workspace else str(uuid4())),
                     'role': 'control_plane' if i == 1 else 'worker',
                     'address': inspect(cid)['NetworkSettings']['Networks'][network]['IPAddress'],
                     'host_key': key,
@@ -1175,6 +1459,7 @@ exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordA
                 }
             )
         metadata['fixture_hosts'] = hosts
+        metadata['parent_bridge'] = parent_workspace is not None
         write_metadata()
         provider_address = inspect(provider)['NetworkSettings']['Networks'][network]['IPAddress']
         network_id = json.loads(d('network', 'inspect', network))[0]['Id']
@@ -1210,9 +1495,11 @@ exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordA
                 == 'CLOSED',
                 'GATED_BROKER_CLOSED',
             )
-            gate.activate(tuple(Host(row['address'], 2222) for row in hosts))
-            require(gate.verify_active(tuple(Host(row['address'], 2222) for row in hosts)), 'GATED_BROKER_OPEN')
             args = broker_args.copy()
+            args += [
+                '--mount',
+                f'type=volume,source={issuer_volume},target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+            ]
             source = Path(__file__).resolve().parents[2]
             image_id = json.loads(d('image', 'inspect', ee))[0]['Id']
             identity_volume = prepare_identity_volume(project, binding.launch_nonce, image_id, source)
@@ -1244,14 +1531,28 @@ exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordA
                 module,
                 'broker-facts',
             ]
-            result = run(args, timeout=65)
-            print(result.stdout.decode('ascii', errors='replace').strip(), flush=True)
-            if result.returncode:
-                print('GATED_FIXTURE_CHILD_STATUS=' + str(result.returncode), flush=True)
-            require(result.returncode == 0 and b'GATED_NATIVE_REMOTE_FACTS=PASS' in result.stdout, 'GATED_BROKER_FACTS')
-            require(
-                gate.verify_active(tuple(Host(row['address'], 2222) for row in hosts)), 'GATED_BROKER_FINAL_READBACK'
-            )
+
+            def run_facts(remaining):
+                endpoints = tuple(Host(row['address'], 2222) for row in hosts)
+                gate.activate(endpoints)
+                require(gate.verify_active(endpoints), 'GATED_BROKER_OPEN')
+                result = run(args, timeout=min(65, remaining))
+                # Facts wire is consumed only by the disposable DB fixture.
+                for line in result.stdout.decode('ascii', errors='replace').splitlines():
+                    if not line.startswith('GATED_NATIVE_FACTS_WIRE='):
+                        print(line, flush=True)
+                require(
+                    result.returncode == 0 and b'GATED_NATIVE_REMOTE_FACTS=PASS' in result.stdout, 'GATED_BROKER_FACTS'
+                )
+                require(gate.verify_active(endpoints), 'GATED_BROKER_FINAL_READBACK')
+                return result.stdout
+
+            if parent_workspace is not None:
+                require(parent_checkout is not None, 'COMPOSED_FIXTURE_CHECKOUT')
+                drive_parent_postgres_fixture(parent_workspace, parent_checkout, run_facts)
+            else:
+                run_facts(65)
+
         print(
             'GATED_BROKER_FIXTURE=PASS; exact TLS provider and three SSH endpoints; synthetic root representation; no deployment admission',
             flush=True,
@@ -1259,6 +1560,12 @@ exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordA
     finally:
         if prepared_identity is not None:
             remove_identity_volume(project, prepared_identity)
+        if issuer_volume is not None:
+            require(
+                d('volume', 'inspect', '--format', '{{index .Labels "kaori.gated-fixture"}}', issuer_volume) == project,
+                'GATED_ISSUER_VOLUME_SCOPE',
+            )
+            require(d('volume', 'rm', issuer_volume) == issuer_volume, 'GATED_ISSUER_VOLUME_REMOVE')
         for cid in fixture:
             require(inspect(cid)['Config']['Labels']['kaori.gated-fixture'] == project, 'GATED_FIXTURE_CLEANUP_SCOPE')
             require(d('rm', '-f', cid) == cid, 'GATED_FIXTURE_CLEANUP')
@@ -1735,6 +2042,8 @@ def main():
     parser.add_argument('--ssh-image')
     parser.add_argument('--facts-ee')
     parser.add_argument('--remote-source')
+    parser.add_argument('--parent-workspace')
+    parser.add_argument('--parent-checkout')
     args = parser.parse_args()
     if args.mode == 'host':
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', args.tool_image or ''):
@@ -1756,7 +2065,12 @@ def main():
             ):
                 parser.error('Exact isolated gate/SSH/selected-EE and reviewed source required.')
             gated = dict(
-                gate_image=args.gate_image, ssh_image=args.ssh_image, ee=args.facts_ee, remote_source=args.remote_source
+                gate_image=args.gate_image,
+                ssh_image=args.ssh_image,
+                ee=args.facts_ee,
+                remote_source=args.remote_source,
+                parent_workspace=args.parent_workspace,
+                parent_checkout=args.parent_checkout,
             )
         host(args.tool_image, args.worker_ref, args.config, args.revision, runtime=args.runtime_authority, gated=gated)
     elif args.mode == 'enroll':
