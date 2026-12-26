@@ -6,10 +6,10 @@ No source acceptance, enablement, provider access, dispatch or mutation.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from sqlalchemy import text
 
@@ -22,7 +22,11 @@ from app.infrastructure_automation.remote_activation_request import (
     review_current_activation_request,
 )
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
-from app.infrastructure_automation.remote_preflight_target import _review_source_only_runtime_scope
+from app.infrastructure_automation.remote_preflight_target import (
+    SourceOnlyActivationIntent,
+    _review_source_only_runtime_scope,
+    _SourceOnlyRuntimeScope,
+)
 from app.infrastructure_automation.remote_runtime_measurement import (
     RuntimeMeasurementEvidence,
     resolve_remote_runtime_measurement,
@@ -47,6 +51,104 @@ class RemoteRuntimePreparation:
     mutation_authorized: bool = False
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class RemoteRuntimeLedger:
+    """Redacted, current source-only request/ack for an independent producer.
+
+    This is not the enabled target, a measurement, a delivery authorization,
+    or a permit. The authenticated deployment caller owns the transaction and
+    must independently qualify the observer, provenance and custody ports.
+    """
+
+    intent: SourceOnlyActivationIntent
+    request: dict[str, Any]
+    acknowledgement: dict[str, Any]
+    expires_at: datetime
+    runtime_activation_authorized: bool = field(default=False, init=False)
+    execution_authorized: bool = field(default=False, init=False)
+    mutation_authorized: bool = field(default=False, init=False)
+
+
+def _qualified_transaction() -> bool:
+    session = db.session()
+    return bool(
+        session.in_transaction()
+        and not session.new
+        and not session.dirty
+        and not session.deleted
+        and session.get_bind().dialect.name == 'postgresql'
+        and session.execute(text('SHOW transaction_isolation')).scalar_one() == 'read committed'
+    )
+
+
+def _read_current_ledger(
+    ack_scope: _AcknowledgementScope, *, now: datetime
+) -> tuple[_SourceOnlyRuntimeScope, RemoteRuntimeLedger] | None:
+    connection_id, maker_id, checker_id, request_fingerprint = (
+        ack_scope['connection_id'],
+        ack_scope['maker_id'],
+        ack_scope['checker_id'],
+        ack_scope['request_fingerprint'],
+    )
+    # The acknowledgement reader owns the existing actor locking order.
+    ack = review_current_activation_acknowledgement(**ack_scope, now=now)
+    request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
+    scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=now)
+    if ack is None or request is None or scope is None:
+        return None
+    if (
+        request.get('request_fingerprint') != request_fingerprint
+        or ack.get('request_fingerprint') != request_fingerprint
+        or ack.get('connection_id') != connection_id
+        or ack.get('requested_by') != maker_id
+        or ack.get('acknowledged_by') != checker_id
+        or any(request.get(key) != value for key, value in _selector(scope.intent).items())
+    ):
+        return None
+    _qualified_targets(scope.targets)
+    request_deadline = _time(request.get('expires_at'))
+    ack_deadline = _time(ack.get('expires_at'))
+    if request_deadline is None or ack_deadline is None:
+        return None
+    deadline = min(request_deadline, ack_deadline, scope.intent.expires_at)
+    if deadline <= now:
+        return None
+    return scope, RemoteRuntimeLedger(scope.intent, dict(request), dict(ack), deadline)
+
+
+def resolve_current_runtime_ledger(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+) -> RemoteRuntimeLedger | None:
+    """Read the existing locked ledger before any measurement is available.
+
+    Only the independently authenticated deployment-side adapter may supply
+    these selectors. No browser route, generic query, signer or host target
+    is exposed. Re-read all prerequisites under the existing lock order.
+    """
+    try:
+        if not _qualified_transaction():
+            return None
+        ack_scope: _AcknowledgementScope = {
+            'connection_id': connection_id,
+            'maker_id': maker_id,
+            'checker_id': checker_id,
+            'request_fingerprint': request_fingerprint,
+        }
+        first = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+        if first is None:
+            return None
+        final = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+        if final is None or final != first or final[1].expires_at <= datetime.now(UTC):
+            return None
+        return final[1]
+    except Exception:
+        return None
+
+
 def resolve_current_runtime_preparation(
     *,
     connection_id: int,
@@ -64,34 +166,18 @@ def resolve_current_runtime_preparation(
     admitted runtime transition are still mandatory; this is not a permit.
     """
     try:
-        session = db.session()
-        if (
-            not session.in_transaction()
-            or session.new
-            or session.dirty
-            or session.deleted
-            or session.get_bind().dialect.name != 'postgresql'
-            or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
-        ):
+        if not _qualified_transaction():
             return None
-        now = datetime.now(UTC)
         ack_scope: _AcknowledgementScope = {
             'connection_id': connection_id,
             'maker_id': maker_id,
             'checker_id': checker_id,
             'request_fingerprint': request_fingerprint,
         }
-        ack = review_current_activation_acknowledgement(**ack_scope, now=now)
-        request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
-        scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=now)
-        if ack is None or request is None or scope is None:
+        first = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+        if first is None:
             return None
-        if (
-            request.get('request_fingerprint') != request_fingerprint
-            or ack.get('request_fingerprint') != request_fingerprint
-            or any(request.get(key) != value for key, value in _selector(scope.intent).items())
-        ):
-            return None
+        scope, ledger = first
         targets_by_alias = _qualified_targets(scope.targets)
         targets = tuple(targets_by_alias[alias] for alias in sorted(targets_by_alias))
         measurement = resolve_remote_runtime_measurement(
@@ -100,20 +186,10 @@ def resolve_current_runtime_preparation(
             runtime_identity=runtime_identity,
             now=datetime.now(UTC),
         )
-        deadline = _time(request.get('expires_at'))
-        if measurement is None or deadline is None:
+        if measurement is None:
             return None
-        final_now = datetime.now(UTC)
-        final_ack = review_current_activation_acknowledgement(**ack_scope, now=final_now)
-        final_request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=final_now)
-        final_scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=final_now)
-        if (
-            final_ack != ack
-            or final_request != request
-            or final_scope is None
-            or _selector(final_scope.intent) != _selector(scope.intent)
-            or final_scope.targets != scope.targets
-        ):
+        final = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+        if final is None or final != first:
             return None
         final_measurement = resolve_remote_runtime_measurement(
             **ack_scope,
@@ -123,7 +199,7 @@ def resolve_current_runtime_preparation(
         )
         if final_measurement != measurement:
             return None
-        expires = min(deadline, final_scope.intent.expires_at, measurement.expires_at)
+        expires = min(ledger.expires_at, measurement.expires_at)
         if expires <= datetime.now(UTC):
             return None
         fingerprint = sha256(
@@ -131,8 +207,8 @@ def resolve_current_runtime_preparation(
                 {
                     'schema': 'kaori.automation.remote_runtime_preparation.v1',
                     'request_fingerprint': request_fingerprint,
-                    'acknowledgement_fingerprint': ack['acknowledgement_fingerprint'],
-                    'source_only_access_fingerprint': scope.intent.access_fingerprint,
+                    'acknowledgement_fingerprint': ledger.acknowledgement['acknowledgement_fingerprint'],
+                    'source_only_access_fingerprint': ledger.intent.access_fingerprint,
                     'measurement_fingerprint': measurement.fingerprint,
                     'targets': [asdict(target) for target in targets],
                 }
