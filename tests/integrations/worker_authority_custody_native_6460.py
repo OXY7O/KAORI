@@ -86,7 +86,7 @@ def enroll():
     print(json.dumps(result))
 
 
-def provision_fixture():
+def provision_fixture(*, runtime=False):
     """Synthetic, isolated provider only; exercise the actual installer function."""
     from cryptography.hazmat.primitives import serialization
 
@@ -95,10 +95,17 @@ def provision_fixture():
 
     m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
     keys = [
-        serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes()) for purpose in PURPOSES
+        serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes())
+        for purpose in (('admission', 'transition') if runtime else PURPOSES)
     ]
-    plan = native.plan_worker_custody_enrollment(
-        project=m['project'], cluster_id=m['cluster'], review_key=keys[0], measurement_key=keys[1]
+    plan = (
+        native.plan_worker_custody_enrollment(
+            project=m['project'], cluster_id=m['cluster'], review_key=keys[0], measurement_key=keys[1]
+        )
+        if not runtime
+        else native.plan_runtime_authority_enrollment(
+            project=m['project'], cluster_id=m['cluster'], admission_key=keys[0], transition_key=keys[1]
+        )
     )
     root = sys.stdin.readline().strip()
     require(bool(root), 'FIXTURE_ROOT_MISSING')
@@ -614,7 +621,49 @@ def connected_fixture(tool_image, worker_ref, config, revision, source, public, 
         print('CONNECTED_FIXTURE_CLEANED', flush=True)
 
 
-def host(tool_image, worker_ref=None, config=None, revision=None):
+def runtime_metadata_fixture(purpose):
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
+        TransitIssuerBinding,
+        qualify_transit_public_key,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        acquire_worker_custody_token,
+        worker_custody_contract,
+    )
+
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    transport, token = acquire_worker_custody_token(
+        project=m['project'],
+        purpose=purpose,
+        cluster_id=m['cluster'],
+        expected_public_sha256=m['workload_pins'][purpose],
+    )
+    _, _, mount, key = worker_custody_contract(m['project'], purpose)
+    root = bytes.fromhex(m['pins'][purpose])
+    binding = TransitIssuerBinding(
+        'openbao', 'https://secret-store:8200', m['cluster'], '', mount, key, 1, hashlib.sha256(root).hexdigest()
+    )
+    status, response = transport._request(f'/v1/{mount}/keys/{key}', token=token)
+    require(status == 200 and qualify_transit_public_key(response['data'], binding) == root, 'RUNTIME_PIN_READBACK')
+    for other in ('review', 'measurement', 'admission', 'transition'):
+        if other == purpose:
+            continue
+        _, _, other_mount, other_key = worker_custody_contract(m['project'], other)
+        status, _ = transport._request(f'/v1/{other_mount}/keys/{other_key}', token=token)
+        require(status == 403, 'CROSS_PURPOSE_METADATA_DENIED')
+        status, _ = transport._request(
+            f'/v1/{other_mount}/sign/{other_key}',
+            method='POST',
+            token=token,
+            payload={'input': base64.b64encode(b'fixture denial').decode('ascii'), 'key_version': 1},
+        )
+        require(status == 403, 'CROSS_PURPOSE_SIGN_DENIED')
+    status, _ = transport._request(f'/v1/{mount}/keys/{key}/rotate', method='POST', token=token, payload={})
+    require(status == 403, 'KEY_LIFECYCLE_DENIED')
+    print('NATIVE_' + purpose.upper() + '_RUNTIME_METADATA=PASS', flush=True)
+
+
+def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False):
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
     checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
     tag = uuid4().hex[:16]
@@ -743,7 +792,7 @@ def host(tool_image, worker_ref=None, config=None, revision=None):
             cluster = health['cluster_id']
             require(health['sealed'] is False, stage)
             metadata = {'project': 'kaori-dev-fresh-vscode-' + tag, 'cluster': cluster, 'pins': {}, 'workload_pins': {}}
-            for purpose in PURPOSES:
+            for purpose in (*PURPOSES, 'admission', 'transition') if runtime else PURPOSES:
                 private = identities / (purpose + '.pem')
                 public_key = public / (purpose + '.pub')
                 checked(
@@ -825,6 +874,70 @@ def host(tool_image, worker_ref=None, config=None, revision=None):
             require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
             write_metadata()
             print('CANONICAL_NATIVE_CUSTODY_PROVISION=PASS; unauthorized and repeated create denied', flush=True)
+            if runtime:
+                stage = 'NATIVE_RUNTIME_CREATE_ONLY_PROVISION'
+                old_pins = dict(metadata['pins'])
+                new_pins = json.loads(
+                    checked(
+                        common
+                        + [
+                            '-i',
+                            '--network',
+                            network,
+                            '--mount',
+                            f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                            '-e',
+                            'APP_ENV=development',
+                            '-e',
+                            'KAORI_LOCAL_RECOVERY_TARGET=' + metadata['project'],
+                            '-e',
+                            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                            '-e',
+                            'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                            tool_image,
+                            '-m',
+                            module,
+                            'provision-runtime-fixture',
+                        ],
+                        stage,
+                        root_token.encode('ascii') + b'\n',
+                    )
+                )
+                require(
+                    set(new_pins) == {'admission', 'transition'}
+                    and len(set(old_pins.values()) | set(new_pins.values())) == 4,
+                    stage,
+                )
+                metadata['pins'].update(new_pins)
+                write_metadata()
+                for purpose in ('admission', 'transition'):
+                    private = identities / (purpose + '.pem')
+                    result = checked(
+                        common
+                        + [
+                            '--network',
+                            network,
+                            '--mount',
+                            f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                            '--mount',
+                            f'type=bind,src={private},dst=/run/kaori/worker-authority-custody/{purpose}.pem,readonly',
+                            '-e',
+                            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                            '-e',
+                            'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                            tool_image,
+                            '-m',
+                            module,
+                            'metadata-' + purpose,
+                        ],
+                        stage,
+                    )
+                    require(('NATIVE_' + purpose.upper() + '_RUNTIME_METADATA=PASS').encode() in result, stage)
+                    print(result.decode('ascii').strip(), flush=True)
+                # Existing native roots still match: original role tests below
+                # use the original signed key pins, and prove actual signatures.
+                print('RUNTIME_AUTHORITY_NATIVE_PROVISION=PASS; four distinct roots; cross-purpose denial', flush=True)
+
             for purpose in PURPOSES:
                 stage = 'NATIVE_' + purpose.upper() + '_CONTROLLER_PORT'
                 private = identities / (purpose + '.pem')
@@ -874,6 +987,9 @@ def main():
             'host',
             'enroll',
             'provision-fixture',
+            'provision-runtime-fixture',
+            'metadata-admission',
+            'metadata-transition',
             'review',
             'measurement',
             'writer',
@@ -882,6 +998,7 @@ def main():
             'custodian-measurement',
         ),
     )
+    parser.add_argument('--runtime-authority', action='store_true')
     parser.add_argument('--tool-image')
     parser.add_argument('--worker-ref')
     parser.add_argument('--config')
@@ -896,11 +1013,13 @@ def main():
             and re.fullmatch(r'[a-f0-9]{40}', args.revision or '')
         ):
             parser.error('Connected smoke requires exact verified worker identity.')
-        host(args.tool_image, args.worker_ref, args.config, args.revision)
+        host(args.tool_image, args.worker_ref, args.config, args.revision, runtime=args.runtime_authority)
     elif args.mode == 'enroll':
         enroll()
-    elif args.mode == 'provision-fixture':
-        provision_fixture()
+    elif args.mode in ('provision-fixture', 'provision-runtime-fixture'):
+        provision_fixture(runtime=args.mode == 'provision-runtime-fixture')
+    elif args.mode.startswith('metadata-'):
+        runtime_metadata_fixture(args.mode.removeprefix('metadata-'))
     elif args.mode == 'writer':
         isolated_writer()
     elif args.mode == 'reader':

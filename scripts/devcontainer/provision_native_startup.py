@@ -379,6 +379,28 @@ def plan_worker_custody_enrollment(
 ) -> WorkerCustodyEnrollmentPlan:
     """Derive exact native enrollment from two independently held public identities."""
 
+    return _plan_custody_pair(
+        project=project, cluster_id=cluster_id, keys=(review_key, measurement_key), purposes=('review', 'measurement')
+    )
+
+
+def plan_runtime_authority_enrollment(
+    *, project: str, cluster_id: str, admission_key: rsa.RSAPublicKey, transition_key: rsa.RSAPublicKey
+) -> WorkerCustodyEnrollmentPlan:
+    """Separate immutable runtime admission and credential transition purpose keys."""
+    return _plan_custody_pair(
+        project=project,
+        cluster_id=cluster_id,
+        keys=(admission_key, transition_key),
+        purposes=('admission', 'transition'),
+    )
+
+
+def _plan_custody_pair(
+    *, project: str, cluster_id: str, keys: tuple[rsa.RSAPublicKey, rsa.RSAPublicKey], purposes: tuple[str, str]
+) -> WorkerCustodyEnrollmentPlan:
+    _require(purposes in (('review', 'measurement'), ('admission', 'transition')))
+
     def purpose_plan(purpose: str, public_key: rsa.RSAPublicKey) -> tuple[str, WorkerCustodyPurpose]:
         enrollment = worker_custody_enrollment(
             project=project, purpose=purpose, cluster_id=cluster_id, public_key=public_key
@@ -391,10 +413,10 @@ def plan_worker_custody_enrollment(
             purpose, key, policy, worker_custody_policy(project, purpose), fingerprint, enrollment
         )
 
-    mount, review = purpose_plan('review', review_key)
-    other_mount, measurement = purpose_plan('measurement', measurement_key)
-    _require(mount == other_mount and review.public_sha256 != measurement.public_sha256)
-    purposes = (review, measurement)
+    mount, first = purpose_plan(purposes[0], keys[0])
+    other_mount, second = purpose_plan(purposes[1], keys[1])
+    _require(mount == other_mount and first.public_sha256 != second.public_sha256)
+    items = (first, second)
     statement = {
         'project': project,
         'cluster_id': cluster_id,
@@ -411,13 +433,13 @@ def plan_worker_custody_enrollment(
                 'config': item.enrollment.config,
                 'role_config': item.enrollment.role_config,
             }
-            for item in purposes
+            for item in items
         ],
     }
     fingerprint = hashlib.sha256(
         json.dumps(statement, sort_keys=True, separators=(',', ':')).encode('ascii')
     ).hexdigest()
-    return WorkerCustodyEnrollmentPlan(project, cluster_id, mount, purposes, fingerprint)
+    return WorkerCustodyEnrollmentPlan(project, cluster_id, mount, items, fingerprint)
 
 
 def provision_worker_custody(
@@ -455,9 +477,17 @@ def provision_worker_custody(
             raise RuntimeError('Worker custody enrollment plan invalid.')
         keys.append(key)
     _require(len(keys) == 2)
-    qualified = plan_worker_custody_enrollment(
-        project=plan.project, cluster_id=plan.cluster_id, review_key=keys[0], measurement_key=keys[1]
-    )
+    pair = tuple(item.purpose for item in plan.purposes)
+    if pair == ('review', 'measurement'):
+        qualified = plan_worker_custody_enrollment(
+            project=plan.project, cluster_id=plan.cluster_id, review_key=keys[0], measurement_key=keys[1]
+        )
+    elif pair == ('admission', 'transition'):
+        qualified = plan_runtime_authority_enrollment(
+            project=plan.project, cluster_id=plan.cluster_id, admission_key=keys[0], transition_key=keys[1]
+        )
+    else:
+        raise RuntimeError('Worker custody enrollment pair invalid.')
     _require(qualified == plan)
     plan = qualified
 
@@ -523,7 +553,7 @@ def provision_worker_custody(
                 )
             )
     current()
-    _require(set(pins) == {'review', 'measurement'} and pins['review'] != pins['measurement'])
+    _require(set(pins) == set(pair) and len(set(pins.values())) == 2)
     return pins
 
 

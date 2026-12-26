@@ -64,7 +64,7 @@ REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
 _LDAP_PUBLISHER = re.compile(r'ldap-[1-9][0-9]{0,9}-publisher')
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
-_WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:review|measurement)-custodian')
+_WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:review|measurement|admission|transition)-custodian')
 _WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')
 _WORKER_CUSTODY_DIRECTORY = '/run/kaori/worker-authority-custody'
 _TOKEN_TTL = 300
@@ -360,14 +360,21 @@ def acquire_ldap_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str
 def worker_custody_contract(project: str, purpose: str) -> tuple[str, str, str, str]:
     """Fixed project/purpose JWT authority and separate native Transit key."""
     match = _WORKER_CUSTODY_PROJECT.fullmatch(project) if type(project) is str else None
-    if match is None or type(purpose) is not str or purpose not in ('review', 'measurement'):
+    if match is None or type(purpose) is not str or purpose not in ('review', 'measurement', 'admission', 'transition'):
         raise ValueError('Invalid worker custody scope.')
     suffix = match.group(1)
     return (
         f'worker-{suffix}-{purpose}-custodian',
         f'kaori-worker-{suffix}-{purpose}-custody',
-        f'kaori-worker-authority-{suffix}',
-        'worker-review' if purpose == 'review' else 'runtime-measurement',
+        f'kaori-worker-authority-{suffix}'
+        if purpose in ('review', 'measurement')
+        else f'kaori-runtime-authority-{suffix}',
+        {
+            'review': 'worker-review',
+            'measurement': 'runtime-measurement',
+            'admission': 'runtime-admission',
+            'transition': 'credential-transition',
+        }[purpose],
     )
 
 
