@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Literal
@@ -39,7 +39,11 @@ from scripts.devcontainer.worker_authority_inputs import (
     compare_worker_authority_inputs,
     compare_worker_measurement_inputs,
 )
-from scripts.devcontainer.worker_authority_observation import ObservedDeploymentWorker, VerifiedRegistryWorker
+from scripts.devcontainer.worker_authority_observation import (
+    ObservedDeploymentWorker,
+    ObservedWorkerAndEE,
+    VerifiedRegistryWorker,
+)
 
 _HEX = re.compile(r'[a-f0-9]{64}')
 _CONFIG = re.compile(r'sha256:[a-f0-9]{64}')
@@ -448,6 +452,94 @@ def bind_verified_worker_ports(
                 now=now,
             )
         return (obs, provenance) if comparison is not None else None
+    except Exception:
+        return None
+
+
+def bind_verified_ee_measurement(
+    policy: AuthorityPolicy,
+    deployment: DeploymentReview,
+    paired: ObservedWorkerAndEE,
+    verified_worker: VerifiedRegistryWorker,
+    verified_ee: VerifiedRegistryWorker,
+    *,
+    ledger: RemoteRuntimeLedger,
+    authenticate_observer: Callable[[AuthorityPolicy, dict[str, object], ObservedWorkerAndEE], bool],
+    authenticate_provenance: Callable[[AuthorityPolicy, VerifiedRegistryWorker], bool],
+    now: datetime,
+) -> tuple[WorkerObservation, RegistryProvenance, MeasurementReview] | None:
+    """Bind the separately qualified selected EE to the exact current ledger.
+
+    The observer authenticates the whole paired measurement, and the registry
+    port authenticates both exact artifact proofs. Neither is the custodian.
+    """
+    try:
+        if (
+            not _policy_valid(policy)
+            or not _utc(now)
+            or type(deployment) is not DeploymentReview
+            or type(paired) is not ObservedWorkerAndEE
+            or type(paired.worker) is not ObservedDeploymentWorker
+            or type(verified_worker) is not VerifiedRegistryWorker
+            or type(verified_ee) is not VerifiedRegistryWorker
+            or type(ledger) is not RemoteRuntimeLedger
+            or type(ledger.intent) is not SourceOnlyActivationIntent
+            or ledger.intent != deployment.current.target
+            or not callable(authenticate_observer)
+            or not callable(authenticate_provenance)
+            or authenticate_observer is authenticate_provenance
+            or not _utc(paired.measured_at)
+            or paired.measured_at != paired.worker.observed_at
+            or not paired.measured_at <= now < paired.measured_at + _MEASUREMENT_AGE
+            or not _utc(verified_ee.verified_at)
+            or not _utc(verified_ee.expires_at)
+            or not verified_ee.verified_at <= paired.measured_at <= now < verified_ee.expires_at
+            or not timedelta(0) < verified_ee.expires_at - verified_ee.verified_at <= timedelta(minutes=15)
+            or not _hex(verified_ee.evidence_ref)
+            or not _hex(paired.measurement_evidence_ref)
+            or paired.ee_release != verified_ee.release
+            or paired.ee_registry_evidence_ref != verified_ee.evidence_ref
+            or paired.ee_release.manifest_digest != ledger.intent.ee_digest
+            or paired.request_fingerprint != ledger.request.get('request_fingerprint')
+            or paired.acknowledgement_fingerprint != ledger.acknowledgement.get('acknowledgement_fingerprint')
+        ):
+            return None
+        acknowledged = _time(ledger.acknowledgement.get('acknowledged_at'))
+        if acknowledged is None or not acknowledged <= paired.measured_at <= now < ledger.expires_at:
+            return None
+        snapshot = deepcopy((policy, deployment, paired, verified_worker, verified_ee, ledger))
+
+        def observer_auth(p: AuthorityPolicy, selector: dict[str, object], observed: ObservedDeploymentWorker) -> bool:
+            return observed == paired.worker and authenticate_observer(p, selector, paired) is True
+
+        def registry_auth(p: AuthorityPolicy, verified: VerifiedRegistryWorker) -> bool:
+            return authenticate_provenance(p, verified) is True and authenticate_provenance(p, verified_ee) is True
+
+        bound = bind_verified_worker_ports(
+            policy,
+            deployment,
+            paired.worker,
+            verified_worker,
+            authenticate_observer=observer_auth,
+            authenticate_provenance=registry_auth,
+            now=now,
+            ledger=ledger,
+        )
+        if bound is None or snapshot != (policy, deployment, paired, verified_worker, verified_ee, ledger):
+            return None
+        observation, provenance = bound
+        provenance = replace(provenance, expires_at=min(provenance.expires_at, verified_ee.expires_at))
+        measurement = MeasurementReview(
+            dict(ledger.request),
+            dict(ledger.acknowledgement),
+            ledger.acknowledgement['acknowledged_by'],
+            paired.ee_release.manifest_digest,
+            paired.measurement_evidence_ref,
+            policy.observer_id,
+            paired.worker.runtime_id,
+            paired.measured_at,
+        )
+        return observation, provenance, measurement
     except Exception:
         return None
 

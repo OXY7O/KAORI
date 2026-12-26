@@ -311,3 +311,64 @@ def test_observer_fails_closed(monkeypatch, defect):
 def test_observer_accepts_only_identical_unordered_actual_mounts(monkeypatch):
     install_observer(monkeypatch, 'reordered')
     assert service.observe_local_worker(PROJECT, release(), clock=lambda: NOW) is not None
+
+
+@pytest.mark.parametrize(
+    'defect', [None, 'wrong-selection', 'wrong-cache', 'cache-drift', 'expired', 'before-ack', 'worker-drift']
+)
+def test_paired_ee_observation_is_independent_and_fresh(monkeypatch, defect):
+    from datetime import timedelta
+
+    worker = release()
+    ee = service.WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + '1' * 64,
+        '2' * 40,
+        'sha256:' + '3' * 64,
+        'linux/amd64',
+    )
+    verified = service.VerifiedRegistryWorker(ee, '4' * 64, NOW - timedelta(minutes=1), NOW + timedelta(minutes=1))
+    if defect == 'expired':
+        verified = service.VerifiedRegistryWorker(ee, '4' * 64, NOW - timedelta(minutes=2), NOW)
+    install_observer(monkeypatch, 'changed' if defect == 'worker-drift' else None)
+    original = service._run
+    count = 0
+
+    def inspect(args, *, timeout):
+        nonlocal count
+        if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == ee.reference:
+            count += 1
+            image = {
+                'Id': ee.config_digest,
+                'Os': 'linux',
+                'Architecture': 'amd64',
+                'Revision': ee.source_revision,
+                'RepoDigests': [ee.reference],
+            }
+            if defect == 'wrong-cache' or (defect == 'cache-drift' and count == 2):
+                image['Id'] = worker.manifest_digest
+            return json.dumps(image).encode()
+        return original(args, timeout=timeout)
+
+    monkeypatch.setattr(service, '_run', inspect)
+    result = service.observe_local_worker_and_ee(
+        PROJECT,
+        worker,
+        verified,
+        selected_digest=worker.manifest_digest if defect == 'wrong-selection' else ee.manifest_digest,
+        request_fingerprint='5' * 64,
+        acknowledgement_fingerprint='6' * 64,
+        acknowledged_at=NOW + timedelta(seconds=1) if defect == 'before-ack' else NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(minutes=1),
+        clock=lambda: NOW,
+    )
+    if defect is not None:
+        assert result is None
+    else:
+        assert result is not None
+        assert result.worker.release == worker
+        assert result.ee_release == ee
+        assert result.measured_at == result.worker.observed_at == NOW
+        assert result.ee_registry_evidence_ref == verified.evidence_ref
+        assert len(result.measurement_evidence_ref) == 64
+        assert not result.execution_authorized and not result.delivery_authorized
+        assert count == 2
