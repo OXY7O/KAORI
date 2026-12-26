@@ -284,3 +284,55 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
     assert ('Console Evidence Required' in table) is not trust_ready
     assert ('Sign-In Required' in table) is (not fresh and (approval_ready or trust_ready))
     assert 'name="requester_id"' not in table and 'name="verifier_id"' not in table
+
+
+def test_expired_console_trust_action_requires_fresh_session_and_native_confirmation():
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation.host_routes import _checker_registry
+
+    template_root = Path(__file__).resolve().parents[2] / 'app/templates'
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(template_root),
+            ]
+        ),
+        autoescape=select_autoescape(),
+    )
+    env.globals.update(url_for=lambda view, **_: '/' + view, csrf_token=lambda: 'test-token')
+    env.filters['user_datetime'] = lambda _: '26 Dec 2026 05:30 WIB'
+    env.filters['environment_name'] = lambda value, **_: value
+    rows = [
+        dict(
+            host='pilot-worker',
+            principal='maker',
+            state='trust_only',
+            assignment_id=8,
+            trust_revision=1,
+            trust_available=False,
+            trust_expired=True,
+            renewal_ready=True,
+            trust_expires=datetime.now(UTC),
+            expires=None,
+            revision=0,
+            policy_id='',
+        )
+    ]
+    for fresh in (False, True):
+        html = env.get_template('infrastructure_automation/access_checker.html').render(
+            connection={'id': 2, 'name': 'Fixture'},
+            metadata_rows=[],
+            rows=rows,
+            fresh=fresh,
+            form={'csrf_token': '<token>'},
+            metadata_registry=_checker_registry([], 'metadata', ('username',), args={}),
+            credential_registry=_checker_registry(rows, 'credential', ('host', 'principal', 'state'), args={}),
+        )
+        assert 'Expired' in html and 'Trust Requester' in html and 'Credential Not Current' in html
+        assert ('Prepare Renewal' in html) is fresh
+        assert ('name="expected_revision" value="1"' in ' '.join(html.split())) is fresh
+        assert ('name="confirm_renewal"' in html) is fresh
+        assert ('data-kaori-native-dialog' in html) is fresh
+        assert 'name="requester_id"' not in html and 'name="verifier_id"' not in html

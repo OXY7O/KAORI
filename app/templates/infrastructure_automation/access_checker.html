@@ -105,7 +105,7 @@
                                 </tr>
                             {% else %}
                                 <tr><td colspan="5">
-                                    {% with empty_state_icon='database', empty_state_label='No Results', empty_state_title='No Metadata Requests', empty_state_description='No current requests match this view.' %}
+                                    {% with empty_state_icon="database", empty_state_label="No Results", empty_state_title="No Metadata Requests", empty_state_description="No current requests match this view." %}
                                         {% include "components/states/_empty_state.html" %}
                                     {% endwith %}
                                 </td></tr>
@@ -122,7 +122,7 @@
             {{ table_ui.inventory_block_header('shield-check', 'Credential Review Records', 'Independent local records; your own requests are excluded.',
                 'access-credential-loading', 'Loading credential review', none, result_count=credential_registry.pagination.total_items,
                 guide=info_tip.render('checker-credential-guide', 'Local Credential & SSH Trust', 'Review independent local records.',
-                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Record Exists indicates trust evidence presence, not current SSH authorization.', 'Neither action admits cluster execution.'], placement='right', variant='guide')) }}
+                ['Approve only current credential drafts from another principal.', 'Record console trust only after verifying the host fingerprint.', 'Expired trust must be retired before fresh independent console evidence can be recorded.', 'Credential renewal and approval remain separate; neither action admits cluster execution.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form(checker_endpoint, 'checker-credential-registry', 'access-credential-loading', credential_registry.pagination.per_page, page_param='credential_page', per_page_param='credential_per_page', path_params=path_params, aria_label='Filter credential reviews') %}
                     <input type="hidden" name="metadata_q" value="{{ metadata_registry.query }}">
@@ -132,7 +132,7 @@
                     <div>
                         <label class="{{ table_ui.filter_label_classes() }}" for="credential-review-state">Credential State</label>
                         <select id="credential-review-state" name="credential_state" class="{{ table_ui.filter_select_classes() }}">
-                            {% for value, label in [('', 'All States'), ('draft', 'Draft'), ('active', 'Active')] %}
+                            {% for value, label in [('', 'All States'), ('draft', 'Draft'), ('active', 'Active'), ('trust_only', 'Credential Not Current')] %}
                                 <option value="{{ value }}" {% if credential_registry.filter_value == value %}selected{% endif %}>{{ label }}</option>
                             {% endfor %}
                         </select>
@@ -157,21 +157,29 @@
                             {% for row in credential_registry.rows %}
                                 <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.host, 'Registered Host', 'server') }}</th>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.principal, 'Credential Principal', 'user-round') }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.principal, 'Trust Requester' if row.state == 'trust_only' else 'Credential Principal', 'user-round') }}</td>
                                     <td class="{{ table_ui.cell_classes() }}">
                                         <div class="space-y-1">
-                                            {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
-                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ ('Awaiting Approval' if row.approval_ready else 'Evidence Required') if row.state == 'draft' else 'Local Record' }}</p>
+                                            {% if row.state == 'trust_only' %}
+                                                {{ integration_status('warning', 'Credential Not Current', display='indicator') }}
+                                                <p class="text-xs text-content-muted whitespace-nowrap">Trust History Only</p>
+                                            {% else %}
+                                                {{ integration_status('warning' if row.state == 'draft' else 'normal', row.state|title, display='indicator') }}
+                                                <p class="text-xs text-content-muted whitespace-nowrap">{{ ('Awaiting Approval' if row.approval_ready else 'Evidence Required') if row.state == 'draft' else 'Local Record' }}</p>
+                                            {% endif %}
                                         </div>
                                     </td>
                                     <td class="{{ table_ui.cell_classes() }}">
-                                        {{ table_label.metadata_label('v' ~ row.revision, 'history') }}
+                                        {% if row.revision %}{{ table_label.metadata_label('v' ~ row.revision, 'history') }}{% else %}<span class="text-xs text-content-muted">Not Current</span>{% endif %}
                                     </td>
                                     <td class="{{ table_ui.cell_classes() }}">
                                         {% if not row.trust_revision %}
                                             {{ integration_status('unknown', 'Not Recorded', display='indicator') }}
                                         {% elif row.trust_available %}
                                             {{ integration_status('warning', 'Revoked', display='indicator') }}
+                                        {% elif row.trust_expired %}
+                                            {{ integration_status('warning', 'Expired', display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">{{ row.trust_expires|user_datetime }}</p>
                                         {% else %}
                                             {{ integration_status('info', 'Record Exists', display='indicator') }}
                                         {% endif %}
@@ -179,11 +187,20 @@
                                     <td class="{{ table_ui.cell_classes() }}">
                                         <div class="flex items-center gap-2 whitespace-nowrap">
                                             <i data-lucide="clock" class="h-3.5 w-3.5 shrink-0 text-content-muted" aria-hidden="true"></i>
-                                            <span class="text-xs font-medium text-content-primary">{{ row.expires|user_datetime }}</span>
+                                            <span class="text-xs font-medium text-content-primary">{{ row.expires|user_datetime if row.expires else 'Not Current' }}</span>
                                         </div>
                                     </td>
                                     <td class="{{ table_ui.cell_classes(true) }}">
-                                        {% if fresh and ((row.state == 'draft' and row.approval_ready) or (row.state == 'active' and row.trust_available and row.trust_ready)) %}
+                                        {% if fresh and row.renewal_ready %}
+                                            <button type="button" class="{{ table_ui.action_classes() }} whitespace-nowrap"
+                                                    data-dialog-target="expired-console-renewal-{{ row.assignment_id }}"
+                                                    aria-label="Prepare Renewal for {{ row.host }}">
+                                                <i data-lucide="refresh-cw" class="h-3.5 w-3.5" aria-hidden="true"></i>Prepare Renewal
+                                            </button>
+                                            {% include "infrastructure_automation/_expired_console_renewal.html" %}
+                                        {% elif row.trust_expired and row.state != 'draft' %}
+                                            <span class="text-xs text-content-muted">{{ 'Sign-In Required' if not fresh and row.renewal_ready else 'Renewal Review Required' }}</span>
+                                        {% elif fresh and ((row.state == 'draft' and row.approval_ready) or (row.state == 'active' and row.trust_available and row.trust_ready)) %}
                                             <form method="post"
                                                   action="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection.id) }}">
                                                 {{ form.csrf_token }}
@@ -206,7 +223,7 @@
                                 </tr>
                             {% else %}
                                 <tr><td colspan="7" class="p-0">
-                                    {% with empty_state_icon='shield-check', empty_state_label='No Results', empty_state_title='No Local Credential Records', empty_state_description='Independent credential drafts and SSH trust records will appear here.' %}
+                                    {% with empty_state_icon="shield-check", empty_state_label="No Results", empty_state_title="No Local Credential Records", empty_state_description="Independent credential drafts and SSH trust records will appear here." %}
                                         {% include "components/states/_empty_state.html" %}
                                     {% endwith %}
                                 </td></tr>

@@ -11,8 +11,9 @@ from flask import Blueprint, abort, current_app, make_response, redirect, render
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
 from werkzeug.exceptions import Forbidden
 from wtforms.validators import ValidationError
 
@@ -60,6 +61,7 @@ from app.infrastructure_automation.host_enrollment import (
 from app.infrastructure_automation.host_forms import (
     AutomationCredentialCheckerForm,
     AutomationCredentialDraftForm,
+    AutomationExpiredConsoleRenewalForm,
     AutomationHostEditForm,
     AutomationHostEnrollmentForm,
     AutomationHostRetirementForm,
@@ -94,12 +96,21 @@ from app.infrastructure_automation.ssh_import_review import (
 )
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
+    expired_console_renewal_ready,
+    expired_console_trust,
     latest_host_trust_revision,
     record_source_only_console_trust,
+    revoke_host_trust,
     source_only_console_trust_ready,
 )
-from app.models.automation import AutomationHostAccessBinding
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostAsset,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
+from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
 bp = Blueprint('infrastructure_automation_hosts', __name__)
@@ -899,7 +910,7 @@ def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> di
     needle = query.casefold()
     filter_name = 'expiry' if prefix == 'metadata' else 'state'
     filter_value = str(args.get(prefix + '_' + filter_name, '') or '')
-    allowed = {'', 'soon', 'later'} if prefix == 'metadata' else {'', 'draft', 'active'}
+    allowed = {'', 'soon', 'later'} if prefix == 'metadata' else {'', 'draft', 'active', 'trust_only'}
     if filter_value not in allowed:
         filter_value = ''
     now = datetime.now(UTC)
@@ -932,6 +943,60 @@ def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> di
     }
 
 
+def _expired_checker_trust_rows(connection_id: int, checker_id: int, *, now: datetime) -> list[dict]:
+    """Bounded metadata-only fallback for exact expired trust with no current credential row."""
+    trust = AutomationHostTrustRevision
+    other = aliased(AutomationHostTrustRevision)
+    assignment = AutomationInventoryAssignment
+    latest = select(func.max(other.revision_number)).where(other.assignment_id == trust.assignment_id).scalar_subquery()
+    candidates = db.session.execute(
+        select(assignment.id, AutomationHostAsset.name, User.username, trust.revision_number, trust.effective_until)
+        .select_from(assignment)
+        .join(AutomationHostAsset, AutomationHostAsset.id == assignment.host_id)
+        .join(trust, trust.assignment_id == assignment.id)
+        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == assignment.id)
+        .join(User, User.id == trust.requested_by_user_id)
+        .where(
+            assignment.integration_instance_id == connection_id,
+            assignment.enabled.is_(True),
+            AutomationHostAsset.lifecycle_status == 'registered',
+            trust.lifecycle_status == 'active',
+            trust.revision_number == latest,
+            trust.effective_until <= now,
+            trust.source_kind == 'independent_console',
+            trust.requested_by_user_id != checker_id,
+            AutomationHostAccessBinding.recorded_by_user_id != checker_id,
+            trust.host_revision == AutomationHostAccessBinding.host_revision,
+            trust.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
+            trust.host_key_digest == AutomationHostAccessBinding.host_key_digest,
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+        .order_by(AutomationHostAsset.name, assignment.id)
+        .limit(33)
+    ).all()
+    if len(candidates) > 32:
+        abort(409)
+    return [
+        dict(
+            assignment_id=assignment_id,
+            host=host,
+            principal=requester,
+            state='trust_only',
+            trust_revision=revision,
+            trust_expires=expiry,
+            trust_expired=True,
+            trust_available=False,
+            revision=0,
+            expires=None,
+            approval_ready=False,
+            trust_ready=False,
+            renewal_ready=False,
+        )
+        for assignment_id, host, requester, revision, expiry in candidates
+    ]
+
+
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -959,6 +1024,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         rows.append(
             {
                 'policy_id': policy.id,
+                'assignment_id': target.assignment_id,
                 'revision': revision.revision_number,
                 'requester_id': revision.requested_by_user_id,
                 'host': host_name,
@@ -967,30 +1033,64 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 'expires': revision.effective_until,
                 'trust_revision': latest.revision_number if latest else 0,
                 'trust_available': latest is None or latest.lifecycle_status == 'revoked',
+                'trust_expired': expired_console_trust(latest, now=datetime.now(UTC)),
+                'trust_expires': latest.effective_until if latest else None,
             }
         )
     fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     if request.method == 'GET':
         # Offer a decision only when the writer's exact current proof can qualify.
         # Never perform an approval during rendering, or retain the read locks.
+        if super_checker:
+            active_assignments = {row['assignment_id'] for row in rows if row['state'] == 'active'}
+            rows.extend(
+                row
+                for row in _expired_checker_trust_rows(connection_id, checker_id, now=datetime.now(UTC))
+                if row['assignment_id'] not in active_assignments
+            )
+        if len(rows) > 32:
+            abort(409)
+        renewal_seen = set()
         for row in rows:
             row['approval_ready'] = False
             row['trust_ready'] = False
+            row['renewal_ready'] = False
             try:
+                if (
+                    super_checker
+                    and row['trust_expired']
+                    and row['state'] != 'draft'
+                    and row['assignment_id'] not in renewal_seen
+                ):
+                    row['renewal_ready'] = expired_console_renewal_ready(
+                        actor_id=checker_id,
+                        connection_id=connection_id,
+                        assignment_id=row['assignment_id'],
+                        expected_revision=row['trust_revision'],
+                        now=datetime.now(UTC),
+                    )
+                    if row['renewal_ready']:
+                        renewal_seen.add(row['assignment_id'])
                 if row['state'] == 'draft':
                     row['approval_ready'] = source_only_credential_approval_ready(
-                        policy_id=row['policy_id'], approver_user_id=checker_id,
-                        expected_revision=row['revision'], now=datetime.now(UTC),
+                        policy_id=row['policy_id'],
+                        approver_user_id=checker_id,
+                        expected_revision=row['revision'],
+                        now=datetime.now(UTC),
                     )
                 elif row['state'] == 'active' and row['trust_available']:
                     row['trust_ready'] = source_only_console_trust_ready(
-                        policy_id=row['policy_id'], requester_id=row['requester_id'], verifier_id=checker_id,
-                        expected_revision=row['trust_revision'], expected_policy_revision=row['revision'],
+                        policy_id=row['policy_id'],
+                        requester_id=row['requester_id'],
+                        verifier_id=checker_id,
+                        expected_revision=row['trust_revision'],
+                        expected_policy_revision=row['revision'],
                         now=datetime.now(UTC),
                     )
             except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
                 row['approval_ready'] = False
                 row['trust_ready'] = False
+                row['renewal_ready'] = False
             finally:
                 db.session.rollback()
         instance_id = (
@@ -1075,6 +1175,62 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
     )
+
+
+@bp.post('/<int:connection_id>/access-checker/expired-console-renewal')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
+    """Prepare a future independent console review by revoking only expired exact trust."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not is_local_super_checker(current_user):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    form = AutomationExpiredConsoleRenewalForm()
+    if not form.validate_on_submit():
+        abort(400)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    actor_id = int(current_user.id)
+    action_url = url_for(
+        'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+    )
+    db.session.rollback()
+    try:
+        revoke_host_trust(
+            actor_id=actor_id,
+            connection_id=connection_id,
+            assignment_id=form.assignment_id.data,
+            expected_revision=form.expected_revision.data,
+            expired_console_renewal=True,
+        )
+    except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Renewal Preparation Not Recorded',
+            message='The expired trust record or independent checker scope no longer qualifies.',
+            detail='No SSH trust revision was recorded.',
+            action_url=action_url,
+            action_label='Open Access Checker',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Expired Trust Retired',
+            message='Prepare fresh independent console evidence for the next trust revision.',
+            detail='Previous evidence and audit retained. SSH access and execution remain blocked.',
+            action_url=action_url,
+            action_label='Open Access Checker',
+            committed_audit=True,
+        )
+    return redirect(action_url)
 
 
 @bp.route('/<int:connection_id>/runtime-preparation', methods=['GET', 'POST'])

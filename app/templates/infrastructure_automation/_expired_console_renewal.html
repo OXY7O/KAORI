@@ -1,0 +1,72 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/form_action_bar.html" as form_action_bar %}
+{% import "components/operational_callout.html" as operational_callout %}
+<dialog id="expired-console-renewal-{{ row.assignment_id }}"
+        data-kaori-native-dialog
+        data-kaori-dialog-reset-forms
+        aria-labelledby="expired-console-renewal-title-{{ row.assignment_id }}"
+        class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+    <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
+        <header class="flex shrink-0 items-start justify-between gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4">
+            <div class="flex min-w-0 items-start gap-3">
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-status-warning-soft text-status-warning-text"
+                      aria-hidden="true">
+                    <i data-lucide="refresh-cw" class="h-5 w-5"></i>
+                </span>
+                <div class="min-w-0">
+                    <h2 id="expired-console-renewal-title-{{ row.assignment_id }}"
+                        tabindex="-1"
+                        autofocus
+                        class="text-lg font-semibold leading-6 text-content-primary">Prepare SSH Trust Renewal</h2>
+                    <p class="mt-1 text-sm text-content-secondary">Retire the expired record before independent re-verification.</p>
+                </div>
+            </div>
+            <button type="button"
+                    data-kaori-dialog-close
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted"
+                    aria-label="Close renewal confirmation">
+                <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
+            </button>
+        </header>
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_hosts.prepare_expired_console_renewal', connection_id=connection.id) }}"
+              class="flex min-h-0 flex-1 flex-col"
+              autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="assignment_id" value="{{ row.assignment_id }}">
+            <input type="hidden"
+                   name="expected_revision"
+                   value="{{ row.trust_revision }}">
+            <div class="min-h-0 flex-1 space-y-4 overflow-y-auto bg-surface-page p-5">
+                <div class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <p class="text-xs text-content-muted">Selected Host</p>
+                            <p class="break-words text-sm font-semibold text-content-primary">{{ row.host }}</p>
+                        </div>
+                        <p class="text-xs font-medium text-content-secondary">Trust Revision {{ row.trust_revision }}</p>
+                    </div>
+                    {{ operational_callout.render('Expired SSH Trust', 'The original evidence and audit are retained; a fresh independent console proof is required.', icon='shield-alert', tone='warning', variant='semantic', compact_message=true) }}
+                    <p class="text-xs leading-5 text-content-secondary">This action records revocation only. It does not reimport credentials, renew a grant, reuse expired proof, connect to the host, or authorize execution.</p>
+                    <label class="flex items-start gap-2 text-sm font-medium text-content-primary">
+                        <input type="checkbox"
+                               name="confirm_renewal"
+                               value="yes"
+                               required
+                               class="mt-1 h-4 w-4 rounded border-outline-default accent-brand-primary">
+                        Retire this expired trust record.
+                    </label>
+                </div>
+            </div>
+            {% call form_action_bar.render('A separate fresh console review is required.', aria_label='SSH Trust Renewal Actions', embedded=true) %}
+                <button type="button"
+                        data-kaori-dialog-close
+                        class="{{ action_button.classes('secondary') }}">Cancel</button>
+                <button type="submit"
+                        class="{{ action_button.classes('primary') }}"
+                        data-operation-submit
+                        data-loading-label="Preparing Renewal"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i><span data-operation-submit-label>Prepare Renewal</span></button>
+            {% endcall %}
+        </form>
+    </section>
+</dialog>

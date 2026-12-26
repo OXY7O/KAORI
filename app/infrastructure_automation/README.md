@@ -531,3 +531,22 @@ The standard portable transition must attach the readonly volume before the
 application can qualify the evidence. No trust state, credential grants,
 remote preflight, worker admission or cluster execution is implied by
 publication. All such decisions retain their existing independent gates.
+
+
+
+### Expired console trust renewal preparation
+
+The local Access Checker exposes an explicit, recent-session, CSRF-protected
+preparation only for an independently recorded latest active trust revision
+whose original expiry has elapsed. It requires the exact disabled local
+connection and a distinct current canonical Super Admin checker with explicit
+permissions. The writer requalifies the assignment, binding, host revision,
+record, actor and expiry under the existing governed PostgreSQL transaction
+and appends the normal audited terminal revocation; prior proof, public-key
+history and expiry remain unchanged. Credential proof and grant expiry are
+separate: expired trust may be retired even without a current credential
+grant, but recording the next trust revision still requires fresh independent
+console evidence and a qualifying current grant. The UI lists metadata-only
+expired history with a bounded fallback, never provider or key details. No
+credential reimport, automatic revocation, proof reuse, host access or worker
+admission is performed.
