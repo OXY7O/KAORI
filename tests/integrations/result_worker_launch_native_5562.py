@@ -182,6 +182,43 @@ d=p/'4';d.mkdir();os.chown(d,1000,1000);d.chmod(0o700)
         assert qualified({**packet, 'kind': 'inspect', 'row': row, 'identifier': cid}) == b'EXACT_NATIVE_CREATED=PASS'
         assert gate.closed_namespace() == packet['binding']['namespace']
         gate.capture_closed()  # actual kernel capture for independent replay
+        # A separate synthetic probe uses the same created launch flags and
+        # isolated network, with no broker material or host connection. A
+        # successful invalid-intake refusal alone cannot prove /dev/shm works.
+        probe_code = """import base64, hashlib, os
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from app.common.secret_provider_contracts import SSHCredentialMaterial
+from app.infrastructure_automation.ephemeral_ssh import SSHMaterialTarget, _worker_tmpfs_root, prepare_ephemeral_ssh
+assert os.getpid()==1 and os.geteuid()==1000
+root=_worker_tmpfs_root()
+assert os.statvfs(root).f_blocks * os.statvfs(root).f_frsize == 64 * 1024 * 1024
+credential=SSHCredentialMaterial("fixture",Ed25519PrivateKey.generate())
+hosts=[]
+for i in range(1,4):
+ pub=Ed25519PrivateKey.generate().public_key().public_bytes(serialization.Encoding.OpenSSH,serialization.PublicFormat.OpenSSH).decode("ascii")
+ digest="sha256:"+hashlib.sha256(base64.b64decode(pub.split()[1])).hexdigest()
+ hosts.append(SSHMaterialTarget("kaori-"+str(i),"192.168.200."+str(i),22,pub,digest,credential))
+before=set(root.iterdir())
+with prepare_ephemeral_ssh(tuple(hosts)) as files:
+ assert files.config.parent.parent==root
+ assert files.config.stat().st_mode & 0o777 == 0o600
+ assert len(list(files.config.parent.glob("*.key")))==3
+assert set(root.iterdir())==before
+print("PRIVATE_SSH_TMPFS=PASS")
+"""
+        probe_args = [*args[:-8], '-B', '-c', probe_code]
+        probe = docker(*probe_args).decode()
+        try:
+            probe_row = json.loads(docker('inspect', probe))[0]
+            assert probe_row['HostConfig']['IpcMode'] == 'private'
+            assert probe_row['HostConfig']['ShmSize'] == 64 * 1024 * 1024
+            assert probe_row['HostConfig']['NetworkMode'] == packet['binding']['namespace']
+            assert docker('start', '-ai', probe, data=b'') == b'PRIVATE_SSH_TMPFS=PASS'
+            print('NATIVE_PRIVATE_SSH_TMPFS=PASS; three synthetic keys staged and cleared; no host access')
+        finally:
+            assert docker('rm', '-f', probe).decode() == probe
+            assert docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + probe) == b''
         result = subprocess.run(
             ['docker', 'start', '-ai', cid], input=b'', capture_output=True, timeout=15, check=False
         )

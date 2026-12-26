@@ -1,0 +1,257 @@
+"""Native production role startup fixture: no live database, provider or credentials.
+
+Creates a unique disposable volume and network with a synthetic public custody
+handoff, private independent role key, and structurally valid inert DB envelope.
+Runs the actual fixed prewarmed reviewer and DB-only owner entrypoints with
+their exact production mount/identity contract, except the isolated state volume.
+No database transaction or remote access is authorized by this fixture.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import time
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+
+def docker(*args: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(['docker', *args], input=data, capture_output=True, timeout=40, check=False)
+    if result.returncode:
+        raise ValueError('Disposable role fixture operation refused: ' + args[0])
+    return result.stdout.strip()
+
+
+def generate(project: str, image: str):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app.security.runtime_connection_contract import DATABASE_SCHEMA
+    from scripts.devcontainer.provision_native_startup import plan_worker_custody_enrollment
+    from scripts.devcontainer.worker_authority_principals import _encode
+    from scripts.worker_custody_recovery import SCHEMA, canonical, parse_intake
+    from tests.unit.test_worker_authority_principals_6460 import fixture
+
+    p, keys = fixture()
+    source = p.source_revision
+    now = datetime.now(UTC)
+    publics = [rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key() for _ in range(2)]
+    plan = plan_worker_custody_enrollment(
+        project=project, cluster_id=p.cluster, review_key=publics[0], measurement_key=publics[1]
+    )
+    refs = [
+        sha256(k.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+        for k in publics
+    ]
+    p = replace(p, project=project, review_identity_ref=refs[0], measurement_identity_ref=refs[1])
+    intake = canonical(
+        {
+            'schema': SCHEMA,
+            'project': project,
+            'cluster': p.cluster,
+            'source': source,
+            'image': image,
+            'issued_at': now.isoformat(),
+            'expires_at': (now + timedelta(minutes=15)).isoformat(),
+            'plan_fingerprint': plan.fingerprint,
+            **{
+                name + '_public_key': key.public_bytes(
+                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+                ).decode('ascii')
+                for name, key in zip(('review', 'measurement'), publics, strict=True)
+            },
+        }
+    )
+    parse_intake(intake, project=project, cluster=p.cluster, source=source, image=image, now=now)
+    handoff = canonical(
+        {
+            'schema': 'kaori.worker_custody.local_provision.readback.v1',
+            'project': project,
+            'cluster': p.cluster,
+            'source': source,
+            'image': image,
+            'plan_fingerprint': plan.fingerprint,
+            'intake_sha256': sha256(intake).hexdigest(),
+            'pins': {'review': p.review_root.hex(), 'measurement': p.runtime_root.hex()},
+        }
+    )
+    root = Path('/fixture') / project
+    values = {
+        'worker-custody-provision/intake.json': intake,
+        'worker-custody-provision/output/public-pins.json': handoff,
+        'worker-deployment-principals/registration/appointment.json': _encode(p),
+        'worker-deployment-principals/reviewer/identity.pem': keys['reviewer'].private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ),
+        'startup/postgresql-runtime.json': canonical(
+            {
+                'version': 1,
+                'material': {
+                    'schema': DATABASE_SCHEMA,
+                    'DATABASE_URL': 'postgresql://kaori_runtime:fixture-inert@db:5432/kaori?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+                },
+            }
+        ),
+        'ca/ca.crt': b'inert fixture only',
+        'public-ca.crt': b'inert fixture only',
+    }
+    for name, raw in values.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_bytes(raw)
+        path.chmod(0o600)
+    print(_encode(p).decode('ascii'))
+
+
+def orchestrate(checkout: str, tool_image: str, image: str):
+    from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerRequest, request_ref, request_wire
+    from app.bootstrap.runtime_decision_operator import encode_projection, project_current_decisions
+    from scripts.devcontainer import portable_worker_custody_setup as custody
+    from scripts.devcontainer.worker_authority_principals import parse_appointment, verify_role_proof
+    from scripts.devcontainer.worker_ledger_transport import decode_read_proof
+    from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
+    from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
+    from tests.integrations.test_runtime_decision_delivery_5562 import current
+
+    unique = uuid4().hex
+    project = 'kaori-dev-fresh-vscode-' + unique[:16]
+    state = project + '-fixture-private-state'
+    network = project + '_default'
+    volumes = [
+        state,
+        *(
+            project + '-' + name
+            for name in (
+                'issuer-authority',
+                'ssh-trust-authority',
+                'automation-worker-authority',
+                'remote-review-source',
+            )
+        ),
+    ]
+    made = []
+    net = None
+    roles = None
+    try:
+        for name in volumes:
+            assert name not in docker('volume', 'ls', '--format', '{{.Name}}').decode().splitlines()
+            assert docker('volume', 'create', '--label', 'kaori.fixture=' + unique, name).decode() == name
+            made.append(name)
+        net = docker('network', 'create', '--internal', '--label', 'kaori.fixture=' + unique, network).decode()
+        mount = f'type=volume,source={state},target=/fixture,volume-nocopy'
+        common = [
+            'run',
+            '--rm',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--mount',
+            mount,
+            '--mount',
+            f'type=bind,source={checkout},target=/workspace/kaori,readonly',
+            '--workdir',
+            '/workspace/kaori',
+            '--entrypoint',
+            'python',
+        ]
+        docker(
+            *common,
+            '--user',
+            '0:0',
+            tool_image,
+            '-B',
+            '-c',
+            'import os;os.chown("/fixture",1000,1000);os.chmod("/fixture",0o700)',
+        )
+        raw = docker(
+            *common,
+            '--user',
+            '1000:1000',
+            tool_image,
+            '-B',
+            '-m',
+            'tests.integrations.result_role_startup_native_5562',
+            'generate',
+            project,
+            image,
+        )
+        p = parse_appointment(raw)
+        assert p.project == project
+        # Only this isolated test process substitutes the fixture-owned volume.
+        # Its actual children run the unmodified production module and paths.
+        custody.VOLUME = state
+        scope = {
+            'KAORI_LOCAL_INVENTORY_PROVIDER_ID': '1',
+            'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID': '1',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT': 'kaori-automation',
+            'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT': 'development',
+        }
+        binding = OwnerTransportBinding(
+            project, p.cluster, p.source_revision, p.source_revision, image, checkout, p.connection_id, 1, scope
+        )
+        launch = LaunchIdentity(str(uuid4()), uuid4().hex * 2, 'a' * 64)
+        roles = PrewarmedLedger(binding, launch, current=lambda: True)
+        start = time.monotonic()
+        roles.prepare()
+        warm = time.monotonic() - start
+        assert set(roles.clients) == {'reviewer', 'owner'}
+        _, _, ledger, prep, review, scope, now, _ = getattr(current, '__wrapped__')()
+        projection = project_current_decisions(p, ledger, prep, review, scope, nonce=uuid4().hex * 2, now=now)
+        assert projection is not None
+        request = OwnerRequest('activate', launch, projection.scope, encode_projection(projection))
+        start = time.monotonic()
+        roles.bind(request_wire(request), projection.expires_at)
+        nonce = uuid4().hex * 2
+        proof = decode_read_proof(
+            roles.call('owner-prove', nonce, request_wire(request), projection.expires_at),
+            expected_nonce=nonce,
+        )
+        assert proof is not None and verify_role_proof(
+            p,
+            proof.statement,
+            proof.signature,
+            role='reviewer',
+            operation='authorize-result-transaction',
+            content_ref=request_ref(p, request),
+            nonce=nonce,
+            now=datetime.now(UTC),
+        )
+        elapsed = time.monotonic() - start
+        assert roles.close()
+        roles = None
+        assert not docker('ps', '-aq', '--filter', 'label=kaori.result.launch-nonce=' + launch.launch_nonce)
+        print(
+            f'NATIVE_PRODUCTION_ROLE_PAIR=PASS; prewarm={warm:.3f}s; bind+proof={elapsed:.3f}s; inert DB envelope, isolated fixture only'
+        )
+    finally:
+        if roles is not None and not roles.closed:
+            assert roles.close()
+        if net:
+            docker('network', 'rm', net)
+        for name in reversed(made):
+            assert docker('volume', 'inspect', '--format', '{{index .Labels "kaori.fixture"}}', name).decode() == unique
+            docker('volume', 'rm', name)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=('generate', 'host'))
+    parser.add_argument('target')
+    parser.add_argument('image')
+    parser.add_argument('--tool-image')
+    args = parser.parse_args()
+    if args.mode == 'generate':
+        generate(args.target, args.image)
+    else:
+        assert args.tool_image
+        orchestrate(args.target, args.tool_image, args.image)
+
+
+if __name__ == '__main__':
+    main()

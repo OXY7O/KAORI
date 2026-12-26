@@ -35,6 +35,8 @@ def test_fixed_worker_command_has_only_exact_read_only_mounts(spec):
     assert args[args.index('--cap-drop') + 1] == 'ALL'
     assert '--cap-add' not in args and '--privileged' not in args
     assert '--read-only' in args and '--interactive' in args
+    assert args[args.index('--ipc') + 1] == 'private'
+    assert args[args.index('--shm-size') + 1] == '64m'
     assert all(m.target.startswith(('/workspace/kaori/', '/run/kaori/')) for m in spec.mounts)
     assert all('readonly' in m.cli() for m in spec.mounts)
     assert len([m for m in spec.mounts if m.target.endswith('identity.pem')]) == 1
@@ -97,7 +99,8 @@ def inspection(spec):
             'Tmpfs': {'/tmp': 'rw,nosuid,nodev,size=64m,mode=1777'},
             'NetworkMode': spec.namespace,
             'PidMode': '',
-            'IpcMode': 'none',
+            'IpcMode': 'private',
+            'ShmSize': 64 * 1024 * 1024,
             'CapDrop': ['ALL'],
             'CapAdd': None,
             'SecurityOpt': ['no-new-privileges:true'],
@@ -139,6 +142,9 @@ def inspection(spec):
         'caps',
         'network',
         'pid',
+        'ipc_shared',
+        'ipc_disabled',
+        'shm_size',
         'extra_mount',
         'rw',
         'subpath',
@@ -167,6 +173,12 @@ def test_closed_launch_contract_refuses_drift(spec, drift):
         h['NetworkMode'] = 'host'
     elif drift == 'pid':
         h['PidMode'] = 'host'
+    elif drift == 'ipc_shared':
+        h['IpcMode'] = 'host'
+    elif drift == 'ipc_disabled':
+        h['IpcMode'] = 'none'
+    elif drift == 'shm_size':
+        h['ShmSize'] = 0
     elif drift == 'extra_mount':
         row['Mounts'].append({'Destination': '/var/run/docker.sock', 'RW': True})
     elif drift == 'rw':

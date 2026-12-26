@@ -204,6 +204,7 @@ def main() -> Never:
     import sys
     from uuid import UUID
 
+    from app.infrastructure_automation.ephemeral_ssh import _worker_tmpfs_root
     from app.infrastructure_automation.remote_execution_watchdog import _require_namespace_init
     from scripts.devcontainer.portable_docker import PROJECT
     from scripts.devcontainer.worker_attachment_install import _read_public
@@ -212,6 +213,7 @@ def main() -> Never:
     if len(sys.argv) != 6 or os.geteuid() != 1000 or os.getegid() != 1000:
         raise ValueError('Protected result worker entry refused')
     _require_namespace_init()
+    _worker_tmpfs_root()  # refuse before intake if private material tmpfs is absent
     project, connection, task_id, nonce, broker_pin = sys.argv[1:]
     if (
         PROJECT.fullmatch(project) is None
