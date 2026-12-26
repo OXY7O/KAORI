@@ -1,4 +1,4 @@
-"""Private operator job construction for separated reviewer and ledger reader."""
+"""Private operator job construction for separated reviewer and database-only roles."""
 
 from __future__ import annotations
 
@@ -45,7 +45,19 @@ def ledger_job(
     _binding(project, cluster, source, image)
     _binding(project, cluster, native_source, image)
     require(
-        operation in ('prove', 'read', 'decision-prove', 'decision-read', 'result-prove', 'result-read')
+        operation
+        in (
+            'prove',
+            'read',
+            'decision-prove',
+            'decision-read',
+            'result-prove',
+            'result-read',
+            'owner-prove',
+            'owner-run',
+            'owner-failure-prove',
+            'owner-failure-run',
+        )
         and type(connection_id) is int
         and 0 < connection_id <= 999999999
         and re.fullmatch(r'[a-f0-9]{64}', nonce) is not None,
@@ -54,7 +66,9 @@ def ledger_job(
     args = _job(
         project,
         checkout,
-        network='none' if operation in ('prove', 'decision-prove', 'result-prove') else project + '_default',
+        network='none'
+        if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove')
+        else project + '_default',
     )
     for name in ('intake.json', 'output/public-pins.json'):
         args += [
@@ -62,9 +76,9 @@ def ledger_job(
             _mount(project, RELATIVE + '/' + name, '/run/kaori/worker-attachment-input/' + name.rsplit('/', 1)[-1]),
         ]
     args += ['--mount', _mount(project, _REGISTRATION + '/registration', '/run/kaori/worker-deployment-principals')]
-    if operation in ('prove', 'decision-prove', 'result-prove'):
+    if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
         require(db_version is None and review_scope is None, 'Signer never receives database scope')
-        if operation in ('decision-prove', 'result-prove'):
+        if operation in ('decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
             args += ['--interactive']
         args += [
             '--mount',
@@ -103,12 +117,12 @@ def ledger_job(
             '--mount',
             f'type=volume,source={project}-ssh-trust-authority,target=/run/kaori/ssh-trust-authority,volume-nocopy,readonly',
         ]
-        if operation in ('decision-read', 'result-read'):
+        if operation in ('decision-read', 'result-read', 'owner-run', 'owner-failure-run'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
             ]
-        if operation == 'result-read':
+        if operation in ('result-read', 'owner-run', 'owner-failure-run'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',

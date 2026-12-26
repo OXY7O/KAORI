@@ -1,9 +1,9 @@
-"""Fixed private reviewer authentication and database-only ledger transport (#6460).
+"""Fixed private reviewer authentication and database-only ledger/owner transport (#6460/#5562).
 
 The signer has only the appointed reviewer identity, no network or database.
 The reader has the native runtime database material and public pins, no private
-role or custody identity. The only signed payload is a fixed current-ledger
-read challenge; no generic signing facility or authority receipt.
+role or custody identity. The signer accepts only fixed ledger read challenges
+or typed result-owner intents; no generic signing facility or authority receipt.
 """
 
 from __future__ import annotations
@@ -205,6 +205,37 @@ def main() -> None:
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None or _ID.fullmatch(nonce) is None:
         raise _deny()
     p, native = _context(project, cluster, native_source, image, int(connection))
+    if operation in ('owner-prove', 'owner-failure-prove', 'owner-run', 'owner-failure-run'):
+        from scripts.devcontainer.worker_result_transaction_transport import (
+            MAX_PACKET,
+            execute_owner_packet,
+            outcome_wire,
+            sign_request,
+        )
+
+        raw = sys.stdin.buffer.read(MAX_PACKET + 1)
+        if not 0 < len(raw) <= MAX_PACKET:
+            raise _deny()
+        if operation in ('owner-prove', 'owner-failure-prove'):
+            if version != '-' or _DB.exists():
+                raise _deny()
+            proof = sign_request(p, _role_key(), operation, nonce, raw, now=datetime.now(UTC))
+            if proof is None:
+                raise _deny()
+            sys.stdout.buffer.write(encode_read_proof(proof))
+            return
+        if (
+            _KEY.exists()
+            or re.fullmatch(r'[1-9][0-9]{0,8}', version) is None
+            or not os.statvfs('/run/kaori/remote-preflight-source').f_flag & os.ST_RDONLY
+        ):
+            raise _deny()
+        with redirect_stdout(sys.stderr):
+            app = create_locked_ledger_app(int(version))
+            with app.app_context():
+                result = execute_owner_packet(p, native, operation, nonce, raw)
+        sys.stdout.buffer.write(outcome_wire(result, nonce))
+        return
     if operation in ('decision-prove', 'decision-read', 'result-prove', 'result-read'):
         from app.bootstrap.result_key_operator import read_bound_result_context, result_read_ref, valid_result_scope
         from app.bootstrap.runtime_decision_operator import decision_read_ref, read_bound_decisions, valid_scope

@@ -783,6 +783,9 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'local_failure',
         'material_use',
         'late_material',
+        'owner_success',
+        'owner_failure',
+        'owner_unverified',
     ],
 )
 def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
@@ -945,6 +948,11 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
         db.session.flush()
 
     monkeypatch.setattr(paired, '_stage_replacement_revisions_and_audit', replacement_write)
+    if failure.startswith('owner_'):
+        _exercise_transaction_owner(
+            app, scope, evidence, intent, request, ack, prep, review, transition, monkeypatch, failure
+        )
+        return
     with app.app_context(), db.session.begin():
         checkpoint = paired._stage_paired_runtime_activation(source_path='/synthetic', **scope)
         rows = (
@@ -1176,6 +1184,232 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
                 assert job.result_summary_json['execution_authorized'] is False
             else:
                 assert observed is None
+
+
+def _exercise_transaction_owner(
+    app, scope, evidence, intent, request, ack, prep, review, transition, monkeypatch, scenario
+):
+    """Use real paired/start/material/result/failure PostgreSQL owner commits."""
+    import json
+
+    from app.bootstrap import remote_ssh_material_operator as material
+    from app.bootstrap import result_failure_operator as failure_service
+    from app.bootstrap import result_transaction_operator as owner
+    from app.bootstrap.result_failure_operator import ResultClosure, closure_ref
+    from app.bootstrap.result_key_operator import context_wire, decode_result_context
+    from app.bootstrap.runtime_decision_operator import encode_projection, project_current_decisions
+    from app.infrastructure_automation import remote_paired_activation as paired
+    from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+    from scripts.devcontainer import worker_result_transaction_transport as transport
+    from scripts.devcontainer.worker_authority_principals import Role, RoleProof, role_statement
+    from tests.integrations.test_ssh_material_broker_5204 import material_plan
+    from tests.unit.test_worker_authority_principals_6460 import fixture
+
+    p, keys = fixture()
+    p = replace(p, connection_id=scope['connection_id'])
+    native = (p.review_identity_ref, p.measurement_identity_ref, p.review_root, p.runtime_root)
+    ledger = RemoteRuntimeLedger(intent, request, ack, evidence.expires_at)
+    decision_scope = {k: scope[k] for k in ('request_fingerprint', 'worker_identity', 'runtime_identity')}
+    decision_scope['measurement_fingerprint'] = prep.measurement.fingerprint
+    projection = project_current_decisions(
+        p, ledger, prep, review, decision_scope, nonce='a' * 64, now=datetime.now(UTC)
+    )
+    assert projection is not None
+    evidence = replace(evidence, target_authority_ref=projection.target_authority_ref)
+    transition = replace(transition, target_authority_ref=projection.target_authority_ref)
+    for module in (service, job_service, claim_service, binding_service, state_service, paired, owner):
+        monkeypatch.setattr(module, 'read_current_remote_runtime_admission', lambda **_: evidence)
+    monkeypatch.setattr(paired, 'read_transition_admission', lambda *_, **__: transition)
+    monkeypatch.setattr(paired, '_read_bound_runtime_admission', lambda *_, **__: evidence)
+    monkeypatch.setattr(owner, 'discover_current_runtime_ledger', lambda **_: ledger)
+    monkeypatch.setattr(owner, 'resolve_current_runtime_preparation', lambda **_: prep)
+    monkeypatch.setattr(owner, 'review_remote_credential_transition', lambda **_: review)
+    monkeypatch.setattr(owner, 'read_protected_appointment', lambda **_: p)
+    monkeypatch.setattr(failure_service, 'read_protected_appointment', lambda **_: p)
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    app.config['APP_ENV'] = 'development'
+    launch = owner.LaunchIdentity(str(uuid4()), 'b' * 64, 'c' * 64)
+
+    def sign(req, role: Role = 'reviewer'):
+        proof = (
+            transport.sign_request(
+                p, keys[role], 'owner-prove', uuid4().hex * 2, owner.request_wire(req), now=datetime.now(UTC)
+            )
+            if role == 'reviewer'
+            else owner.authorize_request(p, keys[role], req, nonce=uuid4().hex * 2, now=datetime.now(UTC), role=role)
+        )
+        assert proof is not None
+        return proof
+
+    def invoke(req, observer=None):
+        reviewer = sign(req)
+        return transport.execute_owner_packet(
+            p,
+            native,
+            'owner-run',
+            reviewer.nonce,
+            transport.owner_packet(owner.request_wire(req), reviewer, observer),
+            source_path='/synthetic',
+        )
+
+    initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projection))
+    with app.app_context():
+        assert invoke(initial).status == 'refused'
+        assert not db.session().in_transaction()
+        if scenario == 'owner_unverified':
+            original = owner._readback
+            calls = 0
+
+            def delayed(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                return original(*args, **kwargs) if calls == 1 else None
+
+            monkeypatch.setattr(owner, '_readback', delayed)
+        out = invoke(initial, sign(initial, 'observer'))
+        if scenario == 'owner_unverified':
+            assert out.status == 'committed-unverified' and out.private_wire is None
+            assert invoke(initial, sign(initial, 'observer')).status == 'refused'
+            with db.session.begin():
+                (job,) = _jobs(scope)
+                assert job.status == 'queued' and job.celery_task_id is None
+                assert (
+                    len(
+                        db.session.execute(
+                            select(AuditEvent).where(
+                                AuditEvent.target_type == owner._LAUNCH_TARGET,
+                                AuditEvent.target_id == job.public_id,
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    == 1
+                )
+            return
+        assert out.status == 'committed' and out.private_wire is not None
+        scoped = json.loads(out.private_wire)['scope']
+        ctx = decode_result_context(out.private_wire, p, scoped, now=datetime.now(UTC))
+        assert ctx is not None and ctx.started_at is None and ctx.checkpoint_fingerprint == out.fingerprint
+        assert invoke(initial, sign(initial, 'observer')).status == 'refused'
+        stored = type('Stored', (), {'binding': ctx.binding})()
+        worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
+        start = worker.sign(
+            canonical_statement(
+                {
+                    'schema': 'kaori.automation.remote_facts_start.v1',
+                    'binding': selector,
+                    'task_id': launch.task_id,
+                    'result_key_receipt_fingerprint': receipt,
+                }
+            )
+        )
+        starter = owner.OwnerRequest('start', launch, ctx.scope, context_wire(ctx), start)
+        assert invoke(replace(starter, launch=replace(launch, container_id='d' * 64))).status == 'refused'
+        started = invoke(starter)
+        assert started.status == 'committed' and started.private_wire is not None
+        running = decode_result_context(started.private_wire, p, ctx.scope, now=datetime.now(UTC))
+        assert running is not None and running.started_at is not None
+        assert invoke(starter).status == 'refused'
+        if scenario == 'owner_failure':
+            now = datetime.now(UTC)
+            closure = ResultClosure(launch.container_id, launch.launch_nonce, 'timeout', now, True)
+            ref = closure_ref(running, closure)
+            proofs = []
+            failure_roles: tuple[tuple[Role, str], ...] = (
+                ('observer', 'observe-result-cessation'),
+                ('reviewer', 'confirm-result-failure'),
+            )
+            for role, operation in failure_roles:
+                nonce = uuid4().hex * 2
+                statement = role_statement(
+                    p,
+                    role=role,
+                    operation=operation,
+                    content_ref=ref,
+                    nonce=nonce,
+                    issued_at=now,
+                    expires_at=now + timedelta(seconds=30),
+                )
+                proofs.append(RoleProof(statement, keys[role].sign(statement), nonce))
+            raw = owner.failure_wire(running, launch, closure)
+            reviewer = transport.sign_request(
+                p,
+                keys['reviewer'],
+                'owner-failure-prove',
+                uuid4().hex * 2,
+                transport.failure_review_packet(raw, proofs[0]),
+                now=datetime.now(UTC),
+            )
+            assert reviewer is not None
+            bad = owner.failure_wire(running, replace(launch, container_id='d' * 64), closure)
+            assert (
+                transport.execute_owner_packet(
+                    p, native, 'owner-failure-run', reviewer.nonce, transport.owner_packet(bad, reviewer, proofs[0])
+                ).status
+                == 'refused'
+            )
+            packet = transport.owner_packet(raw, reviewer, proofs[0])
+            failed = transport.execute_owner_packet(p, native, 'owner-failure-run', reviewer.nonce, packet)
+            assert failed.status == 'committed' and failed.fingerprint
+            assert (
+                transport.execute_owner_packet(p, native, 'owner-failure-run', reviewer.nonce, packet).status
+                == 'refused'
+            )
+            with db.session.begin():
+                (job,) = _jobs(scope)
+                assert (
+                    job.status == 'expired'
+                    and job.result_summary_json is not None
+                    and job.result_summary_json['retry_authorized'] is False
+                )
+            return
+        now = datetime.now(UTC)
+        wire = _wire(
+            worker,
+            {
+                **_payload(),
+                'binding': selector,
+                'issued_at': now.isoformat(),
+                'expires_at': (now + timedelta(seconds=10)).isoformat(),
+            },
+        )
+        result = owner.OwnerRequest('result', launch, running.scope, context_wire(running), wire)
+        assert invoke(result).status == 'refused'
+        _, _, _, candidate, _, _ = getattr(material_plan, '__wrapped__')(monkeypatch)
+        candidate = replace(
+            candidate, context_sha256=sha256(context_wire(running)).hexdigest(), expires_at=running.expires_at
+        )
+        monkeypatch.setattr(material, '_resolve_plan', lambda *_: candidate)
+        use = owner.OwnerRequest('material', launch, running.scope, context_wire(running))
+        assert invoke(replace(use, operation='read-material')).status == 'refused'
+        marked = invoke(use)
+        assert marked.status == 'committed' and marked.private_wire is not None
+        read = invoke(replace(use, operation='read-material'))
+        assert read.status == 'current' and read.private_wire == marked.private_wire
+        assert invoke(use).status == 'refused'
+        # Sign a fresh result after the use marker, still within the exact receipt.
+        now = datetime.now(UTC)
+        wire = _wire(
+            worker,
+            {
+                **_payload(),
+                'binding': selector,
+                'issued_at': now.isoformat(),
+                'expires_at': (now + timedelta(seconds=5)).isoformat(),
+            },
+        )
+        committed = invoke(replace(result, payload=wire))
+        assert committed.status == 'committed' and committed.fingerprint
+        assert invoke(replace(result, payload=wire)).status == 'refused'
+        with db.session.begin():
+            (job,) = _jobs(scope)
+            assert job.status == 'partially_succeeded' and job.result_summary_json is not None
+            assert job.result_summary_json['full_preflight_verified'] is False
+            assert job.result_summary_json['execution_authorized'] is False
+            connection = db.session.get(IntegrationInstance, scope['connection_id'])
+            assert connection is not None and not connection.enabled
 
 
 @pytest.mark.parametrize('drift', ['none', 'inventory', 'registry', 'membership', 'source', 'enabled'])
