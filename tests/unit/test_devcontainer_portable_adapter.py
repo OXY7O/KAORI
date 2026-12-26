@@ -1660,4 +1660,3 @@ def test_worker_attachment_compose_projection_is_optional_and_inactive(monkeypat
     monkeypatch.setattr(subprocess, 'call', fake_call)
     assert compose([*TRANSPORT['compose_prefix'](PROJECT), 'config', '--quiet'], PROJECT, SOURCE) == 0
     assert len(calls) == 1
-

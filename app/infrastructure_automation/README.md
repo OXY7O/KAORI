@@ -684,4 +684,3 @@ it reconstructs the clean pinned source object, checks metadata and both
 read-only mounts, verifies source through the worker while review/execution
 remain disabled, and cleans only its generated fixture project. These are
 source/deployment-path QA, never live X300 admission or remote preflight.
-
