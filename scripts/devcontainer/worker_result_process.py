@@ -32,10 +32,11 @@ def _remaining(deadline: datetime) -> float:
 class ResultPipe:
     """A single frame at a time, with the original signed deadline."""
 
-    def __init__(self, process: subprocess.Popen[bytes]):
-        if process.stdin is None or process.stdout is None:
+    def __init__(self, process: subprocess.Popen[bytes], *, frame_max: int = _MAX):
+        if process.stdin is None or process.stdout is None or not _MAX <= frame_max <= 400128:
             raise _deny()
         self._process = process
+        self._max = frame_max
         self._read = process.stdout.fileno()
         self._write = process.stdin.fileno()
         self._buffer = bytearray()
@@ -44,7 +45,7 @@ class ResultPipe:
 
     def send(self, frame: dict, deadline: datetime) -> None:
         raw = canonical_statement(frame) + b'\n'
-        if len(raw) > _MAX:
+        if len(raw) > self._max:
             raise _deny()
         pending = memoryview(raw)
         try:
@@ -65,10 +66,10 @@ class ResultPipe:
     def receive(self, deadline: datetime) -> dict:
         try:
             while b'\n' not in self._buffer:
-                if len(self._buffer) >= _MAX or not select.select([self._read], [], [], _remaining(deadline))[0]:
+                if len(self._buffer) >= self._max or not select.select([self._read], [], [], _remaining(deadline))[0]:
                     raise _deny()
                 try:
-                    block = os.read(self._read, _MAX + 1 - len(self._buffer))
+                    block = os.read(self._read, self._max + 1 - len(self._buffer))
                 except BlockingIOError:
                     continue
                 if not block:
@@ -77,7 +78,7 @@ class ResultPipe:
             line, _, tail = self._buffer.partition(b'\n')
             self._buffer = bytearray(tail)
             packet = json.loads(line)
-            if len(line) + 1 > _MAX or type(packet) is not dict or canonical_statement(packet) != line:
+            if len(line) + 1 > self._max or type(packet) is not dict or canonical_statement(packet) != line:
                 raise _deny()
             _remaining(deadline)
             return packet

@@ -786,6 +786,7 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'owner_success',
         'owner_failure',
         'owner_unverified',
+        'owner_prewarm',
     ],
 )
 def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
@@ -1254,6 +1255,51 @@ def _exercise_transaction_owner(
         )
 
     initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projection))
+    if scenario == 'owner_prewarm':
+        from app.bootstrap import result_key_operator
+        from scripts.devcontainer.worker_ledger_transport import decode_read_proof
+        from scripts.devcontainer.worker_result_ledger_session import (
+            RoleSession,
+            owner_response,
+            reviewer_response,
+            session_request,
+        )
+
+        monkeypatch.setattr(result_key_operator, 'read_protected_appointment', lambda **_: p)
+        sign_role = RoleSession(p, launch, 'reviewer')
+        db_role = RoleSession(p, launch, 'owner')
+        for role_session in (sign_role, db_role):
+            role_session.bind(owner.request_wire(initial))
+
+        def positive(req, observer=None):
+            nonce = uuid4().hex * 2
+            raw = owner.request_wire(req)
+            op, challenge, raw = sign_role.accept(session_request('owner-prove', nonce, raw))
+            reply = reviewer_response(sign_role, keys['reviewer'], op, challenge, raw, now=datetime.now(UTC))
+            reviewer = decode_read_proof(reply, expected_nonce=nonce)
+            assert reviewer is not None
+            packet = transport.owner_packet(raw, reviewer, observer)
+            op, challenge, packet = db_role.accept(session_request('owner-run', nonce, packet))
+            result = owner_response(db_role, native, op, challenge, packet, source_path='/synthetic')
+            out = transport.decode_owner_outcome(result, expected_nonce=nonce)
+            assert out is not None
+            return out
+
+        def fresh_context(ctx):
+            nonce = uuid4().hex * 2
+            raw = canonical_statement({'scope': ctx.scope})
+            op, challenge, raw = sign_role.accept(session_request('result-prove', nonce, raw))
+            reply = reviewer_response(sign_role, keys['reviewer'], op, challenge, raw, now=datetime.now(UTC))
+            packet = canonical_statement({'scope': ctx.scope, 'proof': reply.hex()})
+            op, challenge, packet = db_role.accept(session_request('result-read', nonce, packet))
+            data = json.loads(owner_response(db_role, native, op, challenge, packet, source_path='/synthetic'))
+            assert data['state'] == 'current' and data['nonce'] == nonce and data['wire'] == context_wire(ctx).hex()
+    else:
+        positive = invoke
+
+        def fresh_context(ctx):
+            pass
+
     with app.app_context():
         assert invoke(initial).status == 'refused'
         assert not db.session().in_transaction()
@@ -1267,7 +1313,7 @@ def _exercise_transaction_owner(
                 return original(*args, **kwargs) if calls == 1 else None
 
             monkeypatch.setattr(owner, '_readback', delayed)
-        out = invoke(initial, sign(initial, 'observer'))
+        out = positive(initial, sign(initial, 'observer'))
         if scenario == 'owner_unverified':
             assert out.status == 'committed-unverified' and out.private_wire is None
             assert invoke(initial, sign(initial, 'observer')).status == 'refused'
@@ -1292,6 +1338,7 @@ def _exercise_transaction_owner(
         scoped = json.loads(out.private_wire)['scope']
         ctx = decode_result_context(out.private_wire, p, scoped, now=datetime.now(UTC))
         assert ctx is not None and ctx.started_at is None and ctx.checkpoint_fingerprint == out.fingerprint
+        fresh_context(ctx)
         assert invoke(initial, sign(initial, 'observer')).status == 'refused'
         stored = type('Stored', (), {'binding': ctx.binding})()
         worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
@@ -1307,10 +1354,11 @@ def _exercise_transaction_owner(
         )
         starter = owner.OwnerRequest('start', launch, ctx.scope, context_wire(ctx), start)
         assert invoke(replace(starter, launch=replace(launch, container_id='d' * 64))).status == 'refused'
-        started = invoke(starter)
+        started = positive(starter)
         assert started.status == 'committed' and started.private_wire is not None
         running = decode_result_context(started.private_wire, p, ctx.scope, now=datetime.now(UTC))
         assert running is not None and running.started_at is not None
+        fresh_context(running)
         assert invoke(starter).status == 'refused'
         if scenario == 'owner_failure':
             now = datetime.now(UTC)
@@ -1391,9 +1439,9 @@ def _exercise_transaction_owner(
         monkeypatch.setattr(material, '_resolve_plan', lambda *_: candidate)
         use = owner.OwnerRequest('material', launch, running.scope, context_wire(running))
         assert invoke(replace(use, operation='read-material')).status == 'refused'
-        marked = invoke(use)
+        marked = positive(use)
         assert marked.status == 'committed' and marked.private_wire is not None
-        read = invoke(replace(use, operation='read-material'))
+        read = positive(replace(use, operation='read-material'))
         assert read.status == 'current' and read.private_wire == marked.private_wire
         assert invoke(use).status == 'refused'
         # Sign a fresh result after the use marker, still within the exact receipt.
@@ -1407,7 +1455,7 @@ def _exercise_transaction_owner(
                 'expires_at': (now + timedelta(seconds=5)).isoformat(),
             },
         )
-        committed = invoke(replace(result, payload=wire))
+        committed = positive(replace(result, payload=wire))
         assert committed.status == 'committed' and committed.fingerprint
         assert invoke(replace(result, payload=wire)).status == 'refused'
         with db.session.begin():
