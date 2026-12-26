@@ -1,0 +1,40 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as operational_callout %}
+<dialog id="automation-runtime-preparation-dialog"
+        data-kaori-native-dialog
+        aria-labelledby="automation-runtime-preparation-title"
+        aria-describedby="automation-runtime-preparation-description"
+        class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 text-left shadow-2xl sm:w-[calc(100vw-3rem)]">
+    <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
+        <header class="flex shrink-0 items-center gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true">
+                <i data-lucide="server-cog" class="h-5 w-5"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+                <h2 id="automation-runtime-preparation-title" tabindex="-1" autofocus class="text-lg font-semibold leading-6 text-content-primary">Runtime Preparation</h2>
+                <p id="automation-runtime-preparation-description" class="mt-0.5 text-xs leading-5 text-content-muted">Review runtime readiness for {{ details.connection.name }}.</p>
+            </div>
+            <button type="button" data-kaori-dialog-close aria-label="Close Runtime Preparation"
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted">
+                <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
+            </button>
+        </header>
+        <div id="automation-runtime-preparation-slot"
+             hx-boost="true" hx-target="#automation-runtime-preparation-slot"
+             hx-select="[data-kaori-runtime-preparation-content]" hx-swap="innerHTML"
+             hx-push-url="false" hx-replace-url="false" hx-sync="this:drop"
+             class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-4 sm:p-5">
+            <p role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4 text-sm text-content-secondary">Loading runtime review…</p>
+        </div>
+        <template data-kaori-runtime-preparation-state="loading">
+            <p role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4 text-sm text-content-secondary">Loading runtime review…</p>
+        </template>
+        <template data-kaori-runtime-preparation-state="error">
+            {{ operational_callout.render('Runtime Review Unavailable', 'Close and reopen to check the current request.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+        </template>
+        <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
+            <p class="text-xs text-content-muted">No execution is authorized by this review.</p>
+            <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+        </footer>
+    </section>
+</dialog>

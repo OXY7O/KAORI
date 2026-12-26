@@ -183,6 +183,33 @@
         })
     }
 
+    // Runtime review stays in the same bounded dialog. Never replay a failed decision.
+    const renderRuntimePreparationState = (slot, state) => {
+        const template = slot.closest('dialog')?.querySelector('[data-kaori-runtime-preparation-state="' + state + '"]')
+        if (!(template instanceof HTMLTemplateElement)) return
+        slot.replaceChildren(template.content.cloneNode(true))
+        window.renderKaoriIcons?.()
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-runtime-preparation-slot' && event.detail?.elt?.matches('[data-kaori-dialog-open]')) {
+            renderRuntimePreparationState(slot, 'loading')
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id === 'automation-runtime-preparation-slot') renderRuntimePreparationState(slot, 'error')
+        })
+    }
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-runtime-preparation-slot' &&
+            !slot.querySelector('[data-kaori-runtime-preparation-content]')) {
+            renderRuntimePreparationState(slot, 'error')
+        }
+    })
+
     document.addEventListener('click', (event) => {
         const button =
             event.target instanceof Element ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null

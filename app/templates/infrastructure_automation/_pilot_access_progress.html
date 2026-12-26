@@ -24,7 +24,11 @@
             {% endif %}
             {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
-                   class="{{ table_ui.action_classes() }}"><i data-lucide="settings-2" class="h-3.5 w-3.5" aria-hidden="true"></i>Runtime Preparation</a>
+                   class="{{ table_ui.action_classes() }}"
+                   data-kaori-dialog-open data-dialog-target="automation-runtime-preparation-dialog"
+                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
+                   hx-target="#automation-runtime-preparation-slot" hx-select="[data-kaori-runtime-preparation-content]" hx-swap="innerHTML"
+                   hx-sync="#automation-runtime-preparation-slot:replace"><i data-lucide="settings-2" class="h-3.5 w-3.5" aria-hidden="true"></i>Runtime Preparation</a>
             {% endif %}
         </div>
     {% endset %}
@@ -186,6 +190,9 @@
                 resource_label='Hosts', rows_aria_label='Host access rows per page', control_name='pilot-access', page_param='access_page', per_page_param='access_per_page') }}
     {% endif %}
 </section>
+{% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+    {% include "infrastructure_automation/_runtime_preparation_dialog.html" %}
+{% endif %}
 {% if visible_hosts|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
