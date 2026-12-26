@@ -726,9 +726,21 @@ def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRele
 
 
 def main() -> None:
-    if len(sys.argv) != 5:
+    if len(sys.argv) not in (5, 7):
         raise _deny()
-    role, project, connection, nonce = sys.argv[1:]
+    role, project, connection, nonce = sys.argv[1:5]
+    launch = None
+    if len(sys.argv) == 7:
+        launch = sys.argv[6]
+        if (
+            sys.argv[5] != '--prewarm'
+            or role not in ('measurement-observer', 'measurement-reviewer', 'measurement-custody', 'measurement-writer')
+            or re.fullmatch(r'[a-f0-9]{64}', launch) is None
+        ):
+            raise _deny()
+        import signal
+
+        signal.alarm(180)
     if os.geteuid() != (0 if role == 'measurement-writer' else 1000):
         raise _deny()
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None:
@@ -738,6 +750,24 @@ def main() -> None:
         project, i['cluster'], i['source'], i['image'], int(connection), writer=role == 'measurement-writer'
     )
     release = obs.read_worker_release(_ROOT)
+    if launch is not None:
+        from scripts.devcontainer.worker_result_identity import public_release_hashes
+
+        sys.stdout.buffer.write(
+            _json(
+                {
+                    'schema': 'kaori.automation.producer_ready.v1',
+                    'role': role,
+                    'project': project,
+                    'connection': int(connection),
+                    'nonce': nonce,
+                    'launch': launch,
+                    'release_hashes': public_release_hashes(_ROOT),
+                }
+            )
+            + b'\n'
+        )
+        sys.stdout.buffer.flush()
     if role.startswith('measurement-'):
         _measurement_job(role, p, release, nonce)
     elif role == 'observer':

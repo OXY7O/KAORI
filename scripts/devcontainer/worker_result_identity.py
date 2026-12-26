@@ -75,12 +75,36 @@ def identity_source_bytes(source: Path) -> dict[str, bytes]:
     return result
 
 
+RELEASE_FILES = ('automation-worker-image', 'automation-worker-release.json')
+
+
+def public_release_bytes(source: Path) -> dict[str, bytes]:
+    """Only the two existing validated public immutable worker release pins."""
+    from scripts.devcontainer.worker_authority_observation import read_worker_release
+
+    read_worker_release(source)
+    result = {}
+    for name in RELEASE_FILES:
+        path = source / '.devcontainer' / name
+        if path.is_symlink() or not path.is_file():
+            raise _deny()
+        raw = path.read_bytes()
+        if not 0 < len(raw) <= 4096:
+            raise _deny()
+        result[name] = raw
+    return result
+
+
+def public_release_hashes(source: Path) -> dict[str, str]:
+    return {name: sha256(raw).hexdigest() for name, raw in public_release_bytes(source).items()}
+
+
 def prepare_identity_volume(project: str, nonce: str, image: str, source: Path) -> str:
     """One new public volume only. The pinned worker image writes no private state."""
     name = identity_volume_name(project, nonce)
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise _deny()
-    bodies = identity_source_bytes(source)
+    bodies = {**identity_source_bytes(source), **public_release_bytes(source)}
     if name in _docker('volume', 'ls', '--format', '{{.Name}}').splitlines():
         raise _deny()
     if _docker('volume', 'create', '--label', _LABEL + '=' + nonce, '--label', _PROJECT + '=' + project, name) != name:
@@ -120,7 +144,9 @@ for name,digest in expected.items():
 print('PUBLIC_IDENTITY_WRITTEN')
 """
         mount = f'type=volume,source={name},target=/identity,volume-nocopy'
-        pins = json.dumps(IDENTITY_DIGESTS, sort_keys=True, separators=(',', ':'))
+        pins = json.dumps(
+            {name: sha256(body).hexdigest() for name, body in bodies.items()}, sort_keys=True, separators=(',', ':')
+        )
         if (
             _docker(
                 *common,

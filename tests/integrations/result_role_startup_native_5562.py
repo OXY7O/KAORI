@@ -32,9 +32,12 @@ def generate(project: str, image: str):
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     from app.security.runtime_connection_contract import DATABASE_SCHEMA
-    from scripts.devcontainer.provision_native_startup import plan_worker_custody_enrollment
+    from scripts.devcontainer.provision_native_startup import (
+        plan_runtime_authority_enrollment,
+        plan_worker_custody_enrollment,
+    )
     from scripts.devcontainer.worker_authority_principals import _encode
-    from scripts.worker_custody_recovery import SCHEMA, canonical, parse_intake
+    from scripts.worker_custody_recovery import RUNTIME_SCHEMA, SCHEMA, canonical, parse_intake
     from tests.unit.test_worker_authority_principals_6460 import fixture
 
     p, keys = fixture()
@@ -81,11 +84,58 @@ def generate(project: str, image: str):
             'pins': {'review': p.review_root.hex(), 'measurement': p.runtime_root.hex()},
         }
     )
+    runtime_keys = [rsa.generate_private_key(public_exponent=65537, key_size=3072) for _ in range(2)]
+    runtime_publics = [key.public_key() for key in runtime_keys]
+    runtime_plan = plan_runtime_authority_enrollment(
+        project=project, cluster_id=p.cluster, admission_key=runtime_publics[0], transition_key=runtime_publics[1]
+    )
+    runtime_intake = canonical(
+        {
+            'schema': RUNTIME_SCHEMA,
+            'project': project,
+            'cluster': p.cluster,
+            'source': source,
+            'image': image,
+            'issued_at': now.isoformat(),
+            'expires_at': (now + timedelta(minutes=15)).isoformat(),
+            'plan_fingerprint': runtime_plan.fingerprint,
+            **{
+                name + '_public_key': key.public_bytes(
+                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+                ).decode('ascii')
+                for name, key in zip(('admission', 'transition'), runtime_publics, strict=True)
+            },
+        }
+    )
+    parse_intake(runtime_intake, project=project, cluster=p.cluster, source=source, image=image, now=now, runtime=True)
+    runtime_handoff = canonical(
+        {
+            'schema': 'kaori.runtime_authority.local_provision.readback.v1',
+            'project': project,
+            'cluster': p.cluster,
+            'source': source,
+            'image': image,
+            'plan_fingerprint': runtime_plan.fingerprint,
+            'intake_sha256': sha256(runtime_intake).hexdigest(),
+            'pins': {'admission': 'e' * 64, 'transition': 'f' * 64},
+        }
+    )
     root = Path('/fixture') / project
     values = {
         'worker-custody-provision/intake.json': intake,
         'worker-custody-provision/output/public-pins.json': handoff,
         'worker-deployment-principals/registration/appointment.json': _encode(p),
+        'runtime-authority-provision/intake.json': runtime_intake,
+        'runtime-authority-provision/output/public-pins.json': runtime_handoff,
+        **{
+            'runtime-authority-provision/identities/' + name + '.pem': key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+            for name, key in zip(('admission', 'transition'), runtime_keys, strict=True)
+        },
+        'worker-deployment-principals/observer/identity.pem': keys['observer'].private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ),
         'worker-custody-provision/identities/measurement.pem': native_keys[1].private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
         ),
@@ -257,13 +307,29 @@ def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | No
                 attempt = prepare_result_attempt(controller, gate, task_id=str(uuid4()), broker_pin='b' * 64)
                 warm = time.monotonic() - started
                 calls = []
+                completed = False
 
                 def absent():
+                    nonlocal completed
                     from app.bootstrap.runtime_decision_operator import decision_read_ref
                     from app.bootstrap.worker_authority_ledger_operator import _wire, ledger_read_ref
                     from app.common.credential_version_proof import canonical_statement
 
                     calls.append(True)
+                    from scripts.devcontainer.worker_producer_prewarm import FixedProducerPool
+
+                    pool = FixedProducerPool(
+                        binding, attempt.launch, uuid4().hex * 2, uuid4().hex * 2, uuid4().hex * 2, current=lambda: True
+                    )
+                    started = time.monotonic()
+                    pool.prepare()
+                    assert len(pool.ready) == 8 and not pool.used
+                    warm_producers = time.monotonic() - started
+                    assert pool.close()
+                    print(
+                        f'NATIVE_FIXED_PRODUCERS_PREWARM=PASS; eight exact existing roles ready in {warm_producers:.3f}s; zero inputs/signatures; exact teardown',
+                        flush=True,
+                    )
                     _, _, ledger, _, _, scope, now, _ = getattr(current, '__wrapped__')()
                     nonce = uuid4().hex * 2
                     attempt.ledger.bind_predecessor(p, _wire(ledger, p, nonce), nonce)
@@ -299,10 +365,11 @@ def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | No
                         f'NATIVE_PREACTIVATION_REVIEWER=PASS; bind predecessor + two exact real proofs; proof exchanges={time.monotonic() - started:.3f}s; inert database, no activation',
                         flush=True,
                     )
+                    completed = True
                     return None
 
                 outcome = attempt.execute(absent)
-                assert outcome.status == 'refused' and calls == [True] and gate.identifier is None
+                assert completed and outcome.status == 'refused' and calls == [True] and gate.identifier is None
                 assert attempt.execute(absent).status == 'refused' and calls == [True]
                 assert not docker(
                     'ps', '-aq', '--filter', 'label=kaori.result.launch-nonce=' + attempt.launch.launch_nonce

@@ -94,7 +94,17 @@ def decision_job(
 
 
 def deliver_runtime_decisions(
-    *, project, cluster, head, image, connection_id, measurement, current, ledger_reader=None
+    *,
+    project,
+    cluster,
+    head,
+    image,
+    connection_id,
+    measurement,
+    current,
+    ledger_reader=None,
+    producer_pool=None,
+    deadline=None,
 ):
     from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
     from scripts.devcontainer.worker_evidence_launcher import guarded_writer
@@ -181,6 +191,9 @@ def deliver_runtime_decisions(
 
     def run(role, body):
         context()
+        if producer_pool is not None:
+            require(deadline is not None, 'Exact prepared decision deadline required')
+            return json.loads(producer_pool.run('decision-' + role, encode(body), deadline))
         result = subprocess.run(
             ['docker', *args(role)], input=encode(body), capture_output=True, timeout=30, check=False
         )
@@ -211,12 +224,12 @@ def deliver_runtime_decisions(
         context()
         return result
 
-    guarded_writer(
-        args('writer'),
-        encode(body),
-        refresh,
-        success=b'CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
-    )
+    success = b'CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority'
+    if producer_pool is not None:
+        require(deadline is not None, 'Exact prepared decision deadline required')
+        producer_pool.writer('decision-writer', encode(body), refresh, deadline, success=success)
+    else:
+        guarded_writer(args('writer'), encode(body), refresh, success=success)
     context()
     print('CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
     return scope  # derived exclusively from the exact signed measurement, not a new selector

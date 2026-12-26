@@ -416,9 +416,17 @@ def _role_main():
     from scripts.devcontainer.worker_attachment_install import _read_public
     from scripts.devcontainer.worker_ledger_transport import _context, _role_key
 
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 6):
         raise _deny()
-    role, project, connection = sys.argv[1:]
+    role, project, connection = sys.argv[1:4]
+    launch = None
+    if len(sys.argv) == 6:
+        launch = sys.argv[5]
+        if sys.argv[4] != '--prewarm' or _HEX.fullmatch(launch) is None:
+            raise _deny()
+        import signal
+
+        signal.alarm(180)
     if role not in ('reviewer', 'admission', 'transition', 'writer') or os.geteuid() != (
         0 if role == 'writer' else 1000
     ):
@@ -434,6 +442,21 @@ def _role_main():
         raise _deny()
     p, _ = _context(project, old['cluster'], old['source'], old['image'], int(connection), writer=role == 'writer')
     pins = runtime_context(project, new['cluster'], new['source'], new['image'])
+    if launch is not None:
+        sys.stdout.buffer.write(
+            canonical_statement(
+                {
+                    'schema': 'kaori.automation.producer_ready.v1',
+                    'role': 'decision-' + role,
+                    'project': project,
+                    'connection': int(connection),
+                    'nonce': None,
+                    'launch': launch,
+                }
+            )
+            + b'\n'
+        )
+        sys.stdout.buffer.flush()
     raw = sys.stdin.buffer.readline(262145) if role == 'writer' else sys.stdin.buffer.read(262145)
     if not 0 < len(raw) <= 262144:
         raise _deny()

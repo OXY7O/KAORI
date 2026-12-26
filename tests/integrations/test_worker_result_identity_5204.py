@@ -65,3 +65,16 @@ def test_existing_volume_refuses_before_write(monkeypatch):
     with pytest.raises(ValueError):
         prepare_identity_volume(PROJECT, NONCE, 'sha256:' + 'd' * 64, Path(__file__).resolve().parents[2])
     assert calls == [('volume', 'ls', '--format', '{{.Name}}')]
+
+
+def test_attempt_public_release_pins_are_exact():
+    from hashlib import sha256
+
+    from scripts.devcontainer.worker_result_identity import RELEASE_FILES, public_release_bytes, public_release_hashes
+
+    root = Path(__file__).resolve().parents[2]
+    body = public_release_bytes(root)
+    assert set(body) == set(RELEASE_FILES)
+    assert public_release_hashes(root) == {
+        k: sha256((root / '.devcontainer' / k).read_bytes()).hexdigest() for k in RELEASE_FILES
+    }
