@@ -9,6 +9,7 @@ from scripts.devcontainer.worker_authority_delivery import review_worker_authori
 PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
 VOLUME = PROJECT + '-automation-worker-authority'
 DEST = '/run/kaori/automation-worker-authority'
+MOUNTPOINT = '/var/lib/docker/volumes/' + VOLUME + '/_data'
 SERVICES = ('workspace', 'automation-worker')
 
 
@@ -18,6 +19,7 @@ def fixture(*, present=True):
             {
                 'Name': VOLUME,
                 'Driver': 'local',
+                'Mountpoint': MOUNTPOINT,
                 'Options': {},
                 'Labels': {
                     'org.kaori.automation-worker-authority.project': PROJECT,
@@ -33,7 +35,7 @@ def fixture(*, present=True):
     for index, service in enumerate(SERVICES):
         services[service] = {
             'Id': str(index + 1) * 64,
-            'State': {'Running': True, 'Paused': False},
+            'State': {'Running': True, 'Paused': False, 'Restarting': False},
             'Config': {
                 'Labels': {
                     'com.docker.compose.project': PROJECT,
@@ -42,6 +44,8 @@ def fixture(*, present=True):
             },
             'HostConfig': {
                 'Privileged': False,
+                'Binds': None,
+                'VolumesFrom': None,
                 'Mounts': [
                     {
                         'Type': 'volume',
@@ -58,6 +62,7 @@ def fixture(*, present=True):
                 {
                     'Type': 'volume',
                     'Name': VOLUME,
+                    'Source': MOUNTPOINT,
                     'Destination': DEST,
                     'Driver': 'local',
                     'RW': False,
@@ -119,6 +124,21 @@ def test_exact_paired_metadata_matches_without_claiming_authority():
         'unpaired',
         'foreign_configured_mount',
         'unqualified_consumer',
+        'legacy_bind',
+        'legacy_bind_source_alias',
+        'tmpfs_overlap',
+        'volumes_from',
+        'malformed_binds',
+        'missing_required_binds',
+        'unknown_actual_type',
+        'incomplete_actual',
+        'bind_source_alias',
+        'bind_source_parent',
+        'malformed_tmpfs',
+        'malformed_volumes_from',
+        'missing_restart',
+        'missing_mountpoint',
+        'actual_source_drift',
     ],
 )
 def test_rejects_conflicting_or_unqualified_delivery_metadata(failure):
@@ -183,13 +203,57 @@ def test_rejects_conflicting_or_unqualified_delivery_metadata(failure):
         h['Source'] = 'foreign'
     elif failure == 'unqualified_consumer':
         services['other-worker'] = deepcopy(w)
+    elif failure == 'legacy_bind':
+        w['HostConfig']['Binds'] = ['/unrelated:' + DEST + ':rw']
+    elif failure == 'legacy_bind_source_alias':
+        w['HostConfig']['Binds'] = [MOUNTPOINT + ':/alternate:rw']
+    elif failure == 'tmpfs_overlap':
+        w['HostConfig']['Tmpfs'] = {DEST + '/root.pub': 'rw'}
+    elif failure == 'volumes_from':
+        w['HostConfig']['VolumesFrom'] = ['external-container:rw']
+    elif failure == 'malformed_binds':
+        w['HostConfig']['Binds'] = 'not-a-list'
+    elif failure == 'missing_required_binds':
+        w['HostConfig'].pop('Binds')
+    elif failure == 'unknown_actual_type':
+        w['Mounts'].append({'Type': 'unknown', 'Destination': '/unrelated', 'RW': False})
+    elif failure == 'incomplete_actual':
+        w['Mounts'].append({'Type': 'bind', 'Destination': '/unrelated', 'RW': False})
+    elif failure == 'bind_source_alias':
+        w['Mounts'].append({'Type': 'bind', 'Source': MOUNTPOINT, 'Destination': '/alternate', 'RW': True})
+    elif failure == 'bind_source_parent':
+        w['Mounts'].append(
+            {'Type': 'bind', 'Source': '/var/lib/docker/volumes', 'Destination': '/alternate', 'RW': True}
+        )
+    elif failure == 'malformed_tmpfs':
+        w['HostConfig']['Tmpfs'] = [DEST]
+    elif failure == 'malformed_volumes_from':
+        w['HostConfig']['VolumesFrom'] = 'not-a-list'
+    elif failure == 'missing_restart':
+        w['State'].pop('Restarting')
+    elif failure == 'missing_mountpoint':
+        volume[0].pop('Mountpoint')
+    elif failure == 'actual_source_drift':
+        m['Source'] = '/foreign'
     with pytest.raises(ValueError):
         review_worker_authority_delivery(PROJECT, volume, services)
 
 
 def test_unrelated_mount_is_not_treated_as_authority():
     volume, services = fixture()
-    services['workspace']['Mounts'].append({'Type': 'volume', 'Destination': '/run/kaori/ssh-trust-authority'})
+    w = services['workspace']
+    w['Mounts'].append(
+        {
+            'Type': 'volume',
+            'Name': PROJECT + '-ssh-trust-authority',
+            'Driver': 'local',
+            'Source': '/var/lib/docker/volumes/' + PROJECT + '-ssh-trust-authority/_data',
+            'Destination': '/run/kaori/ssh-trust-authority',
+            'RW': False,
+        }
+    )
+    w['HostConfig']['Binds'] = ['unrelated:/workspace/cache:rw']
+    w['HostConfig']['Tmpfs'] = {'/tmp': 'rw'}
     assert review_worker_authority_delivery(PROJECT, volume, services).status == 'mount_metadata_matched'
 
 
