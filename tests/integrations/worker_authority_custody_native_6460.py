@@ -942,6 +942,24 @@ def material_broker_fixture(mode):
         else:
             raise ValueError('BROKER_REPEATED_CREATE')
         print('NATIVE_MATERIAL_BROKER_INSTALL=PASS', flush=True)
+    elif mode == 'broker-facts':
+        # Only the disposable native fixture uses this explicit test path.
+        # The exact production worker still requires committed signed authorization.
+        transport, parent = acquire_material_broker_issuer(
+            plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
+        )
+        with patch('app.secrets_pki.native_credential_reader.resolve_deployment_authority', return_value=deployment):
+            material = read_material_with_issuer(
+                selection,
+                project=m['project'],
+                transport=transport,
+                issuer_token=parent,
+                deadline=datetime.now(UTC) + timedelta(seconds=42),
+                authority_current=lambda: True,
+            )
+        require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'GATED_PARENT_RETIRED')
+        require(material.private_key.public_key().public_bytes_raw().hex() == m['broker_ssh_public'], 'GATED_KEY_MATCH')
+        gated_remote_facts(m, material)
     else:
         from app.common.secret_provider_contracts import SecretProviderError
 
@@ -990,11 +1008,256 @@ def material_broker_fixture(mode):
         print('NATIVE_MATERIAL_BROKER_READ=PASS; scoped parent/child retired', flush=True)
 
 
-def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False):
+def gated_remote_facts(metadata, material):
+    from app.infrastructure_automation.ephemeral_ssh import SSHMaterialTarget, _worker_tmpfs_root, prepare_ephemeral_ssh
+    from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+    from app.infrastructure_automation.remote_preflight_source import prepare_remote_source_candidate
+    from app.infrastructure_automation.remote_runner_execution import _collect_supervised_native_facts
+    from app.infrastructure_automation.remote_runner_inputs import prepare_remote_runner_inputs
+    from scripts.devcontainer.worker_result_runtime import require_result_worker_identity
+
+    require_result_worker_identity()
+    root = _worker_tmpfs_root()
+    before = set(root.iterdir())
+    hosts = tuple(
+        SSHMaterialTarget(row['alias'], row['address'], 2222, row['host_key'], row['host_key_digest'], material)
+        for row in metadata['fixture_hosts']
+    )
+    targets = tuple(RemoteFactsTarget(row['alias'], row['asset_id'], row['role']) for row in metadata['fixture_hosts'])
+    start = time.monotonic()
+    with prepare_remote_source_candidate('/fixture-source') as source, prepare_ephemeral_ssh(hosts) as ssh:
+        # Exact strict SSH file contract, no credential echo or forwarded agent.
+        for host in hosts:
+            result = subprocess.run(
+                ['ssh', '-F', str(ssh.config), host.alias, 'id -u'], capture_output=True, timeout=10
+            )
+            if result.returncode:
+                category = next(
+                    (
+                        label
+                        for label, token in (
+                            ('auth', b'Permission denied'),
+                            ('timeout', b'timed out'),
+                            ('host-key', b'Host key verification failed'),
+                            ('identity', b'No user exists'),
+                        )
+                        if token in result.stderr
+                    ),
+                    'other',
+                )
+                print(f'GATED_SSH_REFUSED={category}; exit={result.returncode}', flush=True)
+            require(result.returncode == 0 and result.stdout.strip() == b'1000', 'GATED_EXACT_SSH_FIXTURE')
+        print('GATED_NATIVE_BROKER_SSH=PASS; 3/3 disposable SSH targets; scoped token retired', flush=True)
+        print('GATED_RUNNER_INPUT_PREPARATION', flush=True)
+        with prepare_remote_runner_inputs(source, ssh, targets) as inputs:
+            print('GATED_RUNNER_INPUT=PASS', flush=True)
+            os.environ.clear()
+            os.environ.update(dict(inputs.replacement_environment))
+            facts = _collect_supervised_native_facts(
+                root=inputs.private_data_dir, project=inputs.project_dir, inventory=inputs.inventory, targets=targets
+            )
+            require(
+                len(facts.hosts) == 3 and facts.changed is False and facts.execution_authorized is False,
+                'GATED_NATIVE_FACTS',
+            )
+            require(all(host.effective_user_id == 1000 for host in facts.hosts), 'GATED_FACTS_NONROOT')
+    require(set(root.iterdir()) == before, 'GATED_PRIVATE_TMPFS_CLEANUP')
+    print(
+        f'GATED_NATIVE_REMOTE_FACTS=PASS; 3/3 normalized facts; elapsed={time.monotonic() - start:.3f}s; disposable only',
+        flush=True,
+    )
+
+
+def gated_broker_fixture(
+    *,
+    provider,
+    network,
+    project,
+    gate_image,
+    ssh_image,
+    ee,
+    remote_source,
+    material_key,
+    metadata,
+    write_metadata,
+    broker_args,
+    identity,
+    module,
+):
+    from dataclasses import dataclass
+
+    from cryptography.hazmat.primitives import serialization
+
+    from scripts.devcontainer.worker_result_identity import prepare_identity_volume, remove_identity_volume
+    from scripts.devcontainer.worker_result_network import GateBinding, ResultNetworkGate
+
+    @dataclass(frozen=True)
+    class Host:
+        address: str
+        port: int
+
+    def d(*args):
+        return checked(['docker', *args], 'GATED_FIXTURE_DOCKER').decode().strip()
+
+    def inspect(cid):
+        return json.loads(d('inspect', cid))[0]
+
+    fixture = []
+    public = (
+        material_key.public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode('ascii')
+    )
+    start_ssh = """set -eu
+# Synthetic VM-like mount record for overlay fixture only; setup statvfs stays real.
+rm -f /etc/mtab
+printf "/dev/kaori-fixture-root / overlay rw 0 0\\n" > /etc/mtab
+mkdir -p /home/fixture/.ssh
+printf '%s\n' "$1" > /home/fixture/.ssh/authorized_keys
+chown -R fixture:fixture /home/fixture/.ssh
+chmod 700 /home/fixture/.ssh
+chmod 600 /home/fixture/.ssh/authorized_keys
+ssh-keygen -q -t ed25519 -N '' -f /tmp/host-ed25519
+exec /usr/sbin/sshd -D -e -p 2222 -h /tmp/host-ed25519 -o UsePAM=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o AllowUsers=fixture -o AllowTcpForwarding=no -o X11Forwarding=no
+"""
+    try:
+        hosts = []
+        for i in range(1, 4):
+            cid = d(
+                'run',
+                '-d',
+                '--pull',
+                'never',
+                '--network',
+                network,
+                '--label',
+                'kaori.gated-fixture=' + project,
+                '--log-driver',
+                'none',
+                '--entrypoint',
+                '/bin/sh',
+                ssh_image,
+                '-ec',
+                start_ssh,
+                'fixture',
+                public,
+            )
+            fixture.append(cid)
+            deadline = time.monotonic() + 10
+            while True:
+                result = run(['docker', 'exec', cid, 'cat', '/tmp/host-ed25519.pub'])
+                if result.returncode == 0:
+                    break
+                require(time.monotonic() < deadline, 'GATED_FIXTURE_SSH_START')
+                time.sleep(0.2)
+            key = ' '.join(result.stdout.decode().split()[:2])
+            digest = 'sha256:' + hashlib.sha256(base64.b64decode(key.split()[1])).hexdigest()
+            hosts.append(
+                {
+                    'alias': 'kaori-' + str(i),
+                    'asset_id': str(uuid4()),
+                    'role': 'control_plane' if i == 1 else 'worker',
+                    'address': inspect(cid)['NetworkSettings']['Networks'][network]['IPAddress'],
+                    'host_key': key,
+                    'host_key_digest': digest,
+                }
+            )
+        metadata['fixture_hosts'] = hosts
+        write_metadata()
+        provider_address = inspect(provider)['NetworkSettings']['Networks'][network]['IPAddress']
+        network_id = json.loads(d('network', 'inspect', network))[0]['Id']
+        binding = GateBinding(project, network_id, provider, provider_address, gate_image, uuid4().hex * 2)
+        with ResultNetworkGate(binding) as gate:
+            namespace = gate.closed_namespace()
+            # No HTTP or token before kernel admission, and local hostname is pinned.
+            code = (
+                "import socket;assert socket.gethostbyname('secret-store')=="
+                + repr(provider_address)
+                + "\ntry:\n socket.create_connection(('secret-store',8200),timeout=.6)\nexcept OSError: print('CLOSED')\nelse: raise AssertionError('gate open')"
+            )
+            require(
+                d(
+                    'run',
+                    '--rm',
+                    '--pull',
+                    'never',
+                    '--network',
+                    namespace,
+                    '--user',
+                    '1000:1000',
+                    '--cap-drop',
+                    'ALL',
+                    '--read-only',
+                    '--entrypoint',
+                    'python',
+                    ee,
+                    '-B',
+                    '-c',
+                    code,
+                )
+                == 'CLOSED',
+                'GATED_BROKER_CLOSED',
+            )
+            gate.activate(tuple(Host(row['address'], 2222) for row in hosts))
+            require(gate.verify_active(tuple(Host(row['address'], 2222) for row in hosts)), 'GATED_BROKER_OPEN')
+            args = broker_args.copy()
+            source = Path(__file__).resolve().parents[2]
+            image_id = json.loads(d('image', 'inspect', ee))[0]['Id']
+            identity_volume = prepare_identity_volume(project, binding.launch_nonce, image_id, source)
+            prepared_identity = binding.launch_nonce
+            for name in ('passwd', 'group'):
+                args += [
+                    '--mount',
+                    f'type=volume,source={identity_volume},target=/etc/{name},volume-subpath={name},volume-nocopy,readonly',
+                ]
+            args[args.index('--network') + 1] = namespace
+            args += [
+                '--cap-drop',
+                'ALL',
+                '--security-opt',
+                'no-new-privileges:true',
+                '--ipc',
+                'private',
+                '--shm-size',
+                '64m',
+                '--pids-limit',
+                '64',
+                '--mount',
+                f'type=bind,src={remote_source},dst=/fixture-source,readonly',
+                '--mount',
+                f'type=bind,src={identity},dst=/run/kaori/ssh-material-broker/identity.pem,readonly',
+                ee,
+                '-B',
+                '-m',
+                module,
+                'broker-facts',
+            ]
+            result = run(args, timeout=65)
+            print(result.stdout.decode('ascii', errors='replace').strip(), flush=True)
+            if result.returncode:
+                print('GATED_FIXTURE_CHILD_STATUS=' + str(result.returncode), flush=True)
+            require(result.returncode == 0 and b'GATED_NATIVE_REMOTE_FACTS=PASS' in result.stdout, 'GATED_BROKER_FACTS')
+            require(
+                gate.verify_active(tuple(Host(row['address'], 2222) for row in hosts)), 'GATED_BROKER_FINAL_READBACK'
+            )
+        print(
+            'GATED_BROKER_FIXTURE=PASS; exact TLS provider and three SSH endpoints; synthetic root representation; no deployment admission',
+            flush=True,
+        )
+    finally:
+        if prepared_identity is not None:
+            remove_identity_volume(project, prepared_identity)
+        for cid in fixture:
+            require(inspect(cid)['Config']['Labels']['kaori.gated-fixture'] == project, 'GATED_FIXTURE_CLEANUP_SCOPE')
+            require(d('rm', '-f', cid) == cid, 'GATED_FIXTURE_CLEANUP')
+
+
+def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False, gated=None):
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
     checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
     tag = uuid4().hex[:16]
-    network = 'kaori-worker-custody-fixture-' + tag
+    project = 'kaori-dev-fresh-vscode-' + tag
+    network = project + '_default' if gated else 'kaori-worker-custody-fixture-' + tag
     provider = None
     source = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix='kaori-worker-native-custody.') as directory:
@@ -1034,7 +1297,10 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
         (tls / 'server.key').chmod(0o644)
         (tls / 'server.crt').chmod(0o644)
         os.chmod(tls, 0o755)
-        checked(['docker', 'network', 'create', '--internal', network], 'CREATE_ISOLATED_NETWORK')
+        checked(
+            ['docker', 'network', 'create', '--internal', '--label', 'com.docker.compose.project=' + project, network],
+            'CREATE_ISOLATED_NETWORK',
+        )
         try:
             stage = 'DISPOSABLE_PROVIDER'
             provider = (
@@ -1050,6 +1316,10 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                         network,
                         '--network-alias',
                         'secret-store',
+                        '--label',
+                        'com.docker.compose.project=' + project,
+                        '--label',
+                        'com.docker.compose.service=secret-store',
                         '--read-only',
                         '--tmpfs',
                         '/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777',
@@ -1286,6 +1556,21 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             )
             require(b'NATIVE_MATERIAL_BROKER_INSTALL=PASS' in result, stage)
             print(result.decode('ascii').strip(), flush=True)
+            if gated:
+                stage = 'GATED_NATIVE_BROKER_FACTS'
+                gated_broker_fixture(
+                    provider=provider,
+                    network=network,
+                    project=project,
+                    material_key=material_key,
+                    metadata=metadata,
+                    write_metadata=write_metadata,
+                    broker_args=broker_args,
+                    identity=private,
+                    module=module,
+                    **gated,
+                )
+                return
             stage = 'NATIVE_MATERIAL_BROKER_READ'
             result = checked(
                 broker_args
@@ -1426,6 +1711,7 @@ def main():
             'custodian-measurement',
             'broker-install',
             'broker-read',
+            'broker-facts',
         ),
     )
     parser.add_argument('--runtime-authority', action='store_true')
@@ -1433,6 +1719,10 @@ def main():
     parser.add_argument('--worker-ref')
     parser.add_argument('--config')
     parser.add_argument('--revision')
+    parser.add_argument('--gate-image')
+    parser.add_argument('--ssh-image')
+    parser.add_argument('--facts-ee')
+    parser.add_argument('--remote-source')
     args = parser.parse_args()
     if args.mode == 'host':
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', args.tool_image or ''):
@@ -1443,14 +1733,27 @@ def main():
             and re.fullmatch(r'[a-f0-9]{40}', args.revision or '')
         ):
             parser.error('Connected smoke requires exact verified worker identity.')
-        host(args.tool_image, args.worker_ref, args.config, args.revision, runtime=args.runtime_authority)
+        gated = None
+        if any((args.gate_image, args.ssh_image, args.facts_ee, args.remote_source)):
+            if (
+                not all(
+                    re.fullmatch(r'sha256:[a-f0-9]{64}', value or '') for value in (args.gate_image, args.ssh_image)
+                )
+                or not re.fullmatch(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}', args.facts_ee or '')
+                or not args.remote_source
+            ):
+                parser.error('Exact isolated gate/SSH/selected-EE and reviewed source required.')
+            gated = dict(
+                gate_image=args.gate_image, ssh_image=args.ssh_image, ee=args.facts_ee, remote_source=args.remote_source
+            )
+        host(args.tool_image, args.worker_ref, args.config, args.revision, runtime=args.runtime_authority, gated=gated)
     elif args.mode == 'enroll':
         enroll()
     elif args.mode in ('provision-fixture', 'provision-runtime-fixture'):
         provision_fixture(runtime=args.mode == 'provision-runtime-fixture')
     elif args.mode.startswith('metadata-'):
         runtime_metadata_fixture(args.mode.removeprefix('metadata-'))
-    elif args.mode in ('broker-install', 'broker-read'):
+    elif args.mode in ('broker-install', 'broker-read', 'broker-facts'):
         material_broker_fixture(args.mode)
     elif args.mode == 'writer':
         isolated_writer()

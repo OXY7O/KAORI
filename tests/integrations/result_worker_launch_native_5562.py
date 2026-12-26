@@ -30,7 +30,7 @@ def child() -> None:
     spec = launch_contract(**{**packet['binding'], 'image_env': tuple(packet['binding']['image_env'])})
     mounts = tuple(
         mount
-        if mount.kind == 'bind'
+        if mount.kind == 'bind' or mount.target in ('/etc/passwd', '/etc/group')
         else WorkerMount(
             'volume',
             packet['volume'],
@@ -49,9 +49,15 @@ def child() -> None:
         raise ValueError('Fixture operation refused')
 
 
-def host(tool_image: str, gate_image: str) -> None:
+def details_image_id(image: str) -> str:
+    return json.loads(docker('image', 'inspect', image))[0]['Id']
 
-    root = Path(__file__).resolve().parents[2]
+
+def host(tool_image: str, gate_image: str, checkout: str | None = None) -> None:
+
+    # Production invokes Docker directly from its qualified controller. A
+    # daemon checkout path can differ from that process's read-only mount.
+    root = Path(checkout) if checkout else Path(__file__).resolve().parents[2]
     fixture = uuid4().hex
     project = 'kaori-dev-fresh-vscode-' + fixture[:16]
     volume = 'kaori-result-launch-fixture-' + fixture
@@ -71,6 +77,7 @@ def host(tool_image: str, gate_image: str) -> None:
     provider = None
     cid = None
     gate = None
+    identity_prepared = False
     created_volume = False
     try:
         assert docker('volume', 'create', '--label', 'kaori.fixture=' + fixture, volume).decode() == volume
@@ -128,6 +135,10 @@ d=p/'4';d.mkdir();os.chown(d,1000,1000);d.chmod(0o700)
         provider_address = observed['NetworkSettings']['Networks'][name]['IPAddress']
         nonce = uuid4().hex + uuid4().hex
         binding = GateBinding(project, net, provider, provider_address, gate_image, nonce)
+        from scripts.devcontainer.worker_result_identity import prepare_identity_volume
+
+        prepare_identity_volume(project, nonce, details_image_id(image), Path(__file__).resolve().parents[2])
+        identity_prepared = True
         gate = ResultNetworkGate(binding).__enter__()
         details = json.loads(docker('image', 'inspect', image))[0]
         packet = {
@@ -190,6 +201,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from app.common.secret_provider_contracts import SSHCredentialMaterial
 from app.infrastructure_automation.ephemeral_ssh import SSHMaterialTarget, _worker_tmpfs_root, prepare_ephemeral_ssh
+from scripts.devcontainer.worker_result_runtime import require_result_worker_identity
+import subprocess
+require_result_worker_identity()
 assert os.getpid()==1 and os.geteuid()==1000
 root=_worker_tmpfs_root()
 assert os.statvfs(root).f_blocks * os.statvfs(root).f_frsize == 64 * 1024 * 1024
@@ -204,6 +218,7 @@ with prepare_ephemeral_ssh(tuple(hosts)) as files:
  assert files.config.parent.parent==root
  assert files.config.stat().st_mode & 0o777 == 0o600
  assert len(list(files.config.parent.glob("*.key")))==3
+ assert subprocess.run(["ssh","-G","-F",str(files.config),"kaori-1"],capture_output=True).returncode==0
 assert set(root.iterdir())==before
 print("PRIVATE_SSH_TMPFS=PASS")
 """
@@ -236,6 +251,10 @@ print("PRIVATE_SSH_TMPFS=PASS")
             docker('rm', '-f', cid)
         if gate is not None:
             gate.close()
+        if identity_prepared:
+            from scripts.devcontainer.worker_result_identity import remove_identity_volume
+
+            remove_identity_volume(project, nonce)
         if provider is not None:
             docker('rm', '-f', provider)
         if created_volume:
@@ -248,12 +267,13 @@ def main() -> None:
     parser.add_argument('role', choices=('host', 'child'))
     parser.add_argument('--tool-image')
     parser.add_argument('--gate-image')
+    parser.add_argument('--checkout')
     args = parser.parse_args()
     if args.role == 'child':
         child()
     else:
         assert args.tool_image and args.gate_image
-        host(args.tool_image, args.gate_image)
+        host(args.tool_image, args.gate_image, args.checkout)
 
 
 if __name__ == '__main__':

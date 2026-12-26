@@ -197,6 +197,31 @@ def read_queued_context(
         raise ValueError('Protected queued worker context refused') from None
 
 
+def require_result_worker_identity() -> None:
+    """Exact public account mapping for the immutable selected EE; no host NSS."""
+    import grp
+    import os
+    import pwd
+    from hashlib import sha256
+    from pathlib import Path
+
+    from scripts.devcontainer.worker_result_identity import IDENTITY_DIGESTS
+
+    for name, digest in IDENTITY_DIGESTS.items():
+        path = Path('/etc') / name
+        if not os.statvfs(path).f_flag & os.ST_RDONLY or sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError('Protected worker account mapping refused')
+    account = pwd.getpwuid(1000)
+    if (account.pw_name, account.pw_uid, account.pw_gid, account.pw_dir, account.pw_shell) != (
+        'kaori-facts',
+        1000,
+        1000,
+        '/tmp',
+        '/usr/sbin/nologin',
+    ) or grp.getgrgid(1000).gr_name != 'kaori-facts':
+        raise ValueError('Protected worker account mapping refused')
+
+
 def main() -> Never:
     """Fixed protected PID-1 entrypoint; no alternate collector or command."""
     import os
@@ -214,6 +239,7 @@ def main() -> Never:
         raise ValueError('Protected result worker entry refused')
     _require_namespace_init()
     _worker_tmpfs_root()  # refuse before intake if private material tmpfs is absent
+    require_result_worker_identity()
     project, connection, task_id, nonce, broker_pin = sys.argv[1:]
     if (
         PROJECT.fullmatch(project) is None
