@@ -282,6 +282,7 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
     assert ('Approve Local Draft' in table) is (fresh and approval_ready)
     assert ('Record Console Trust' in table) is (fresh and trust_ready)
     assert ('Console Evidence Required' in table) is not trust_ready
+    assert ('data-kaori-credential-action-state="console-evidence-required"' in table) is not trust_ready
     assert ('Sign-In Required' in table) is (not fresh and (approval_ready or trust_ready))
     assert 'name="requester_id"' not in table and 'name="verifier_id"' not in table
 
@@ -337,3 +338,10 @@ def test_expired_console_trust_action_requires_fresh_session_and_native_confirma
         assert ('data-kaori-native-dialog' in html) is fresh
         assert ('data-kaori-dialog-open' in html and 'data-dialog-target="expired-console-renewal-8"' in html) is fresh
         assert 'name="requester_id"' not in html and 'name="verifier_id"' not in html
+        if fresh:
+            from re import search
+            dialog = search(r'<dialog[^>]+id="expired-console-renewal-8"[^>]*>', html)
+            assert dialog and 'text-left' in dialog.group(0)
+            assert 'History retained; fresh console proof required.' in html
+            assert 'Retires trust only; no grant, SSH connection, or execution.' in html
+            assert 'Fresh console review required.' in html
