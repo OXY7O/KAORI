@@ -165,6 +165,30 @@ def create_custom_role(
         selected_permission_ids=selected_permission_ids,
     )
 
+    role = _stage_custom_role(
+        actor=actor,
+        slug=slug,
+        display_name=display_name,
+        description=description,
+        is_active=is_active,
+        effective_permission_ids=effective_permission_ids,
+        clone_source=clone_source,
+    )
+    db.session.commit()
+    return role
+
+
+def _stage_custom_role(
+    *,
+    actor: User | None,
+    slug: str,
+    display_name: str | None,
+    description: str | None,
+    is_active: bool,
+    effective_permission_ids: set[int],
+    clone_source: Role | None,
+) -> Role:
+    """Transaction-owned persistence; caller must establish the exact authority first."""
     role = Role()
     role.name = slug
     role.display_name = (display_name or slug.replace('_', ' ').title()).strip()
@@ -190,7 +214,6 @@ def create_custom_role(
             'permission_count': len(effective_permission_ids),
         },
     )
-    db.session.commit()
     return role
 
 

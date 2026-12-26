@@ -11,10 +11,14 @@ fi
 case "${1:-}" in
     "") bootstrap_admin=true ;;
     --upgrade-only) bootstrap_admin=false ;;
+    --portable-6307)
+        [ "$#" -eq 1 ] && [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] || exit 2
+        bootstrap_admin=false
+        ;;
     --fresh-native)
         [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "${KAORI_NATIVE_FRESH_BOOTSTRAP:-}" = 1 ] || exit 1
         bootstrap_admin=true ;;
-    *) echo 'Usage: bootstrap-db.sh [--upgrade-only|--fresh-native]' >&2; exit 2 ;;
+    *) echo 'Usage: bootstrap-db.sh [--upgrade-only|--fresh-native|--portable-6307]' >&2; exit 2 ;;
 esac
 
 if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "$bootstrap_admin" = true ] && [ "${1:-}" != --fresh-native ]; then
@@ -43,6 +47,13 @@ PY
 )" || exit 1
 export KAORI_DB_MIGRATION_URL
 unset KAORI_MIGRATOR_PASSWORD
+
+# Installer-owned portable phase, after the existing checkpoint/fence.
+# Do not refresh global grants or seed RBAC during this schema-only step.
+if [ "${1:-}" = --portable-6307 ]; then
+    unset migration_password
+    exec sh scripts/init_db.sh --schema-only --portable-6307
+fi
 
 # Preflight all credentials and migration identity before mutating schema.
 sh scripts/init_db.sh --schema-only

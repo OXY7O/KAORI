@@ -737,3 +737,166 @@ def test_local_openbao_scope_is_independent_of_vault_and_material_use(scope_stor
     assert not scope_policy.evaluate_exact_openbao_scope(**{**selector, 'mount': 'other'}).allowed
     monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'other')
     assert not scope_policy.evaluate_exact_openbao_scope(**selector).allowed
+
+
+def _metadata_review_fixture(ids, monkeypatch):
+    principal = db.session.get(User, ids['viewer'])
+    for key in ('integrations.manage', 'inventory.view'):
+        module, action = key.split('.')
+        permission = Permission(key=key, module=module, action=action)
+        db.session.add(permission)
+        db.session.flush()
+        db.session.add(RolePermission(role_id=principal.role_id, permission_id=permission.id))
+    db.session.commit()
+    monkeypatch.setattr(scoped_grants, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(scoped_grants, '_target', lambda **_: ('', 'kaori-automation'))
+    monkeypatch.setattr(scoped_grants, '_require_kubespray_metadata_source', lambda **_: None)
+
+
+def test_kubespray_metadata_self_request_and_independent_super_approval(scope_store, monkeypatch):
+    ids = scope_store
+    _metadata_review_fixture(ids, monkeypatch)
+    principal = ids['viewer']
+    policy = scoped_grants.request_kubespray_metadata_grant(actor_user_id=principal, instance_id=ids['source'])
+    assert policy.scope_level == 'openbao_mount' and policy.permission_key == 'secrets_pki.view'
+    assert policy.mount == 'kaori-automation' and policy.principal_user_id == principal
+    assert policy.current_revision == 1 and policy.revisions[0].lifecycle_status == 'draft'
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        scoped_grants.request_kubespray_metadata_grant(actor_user_id=principal, instance_id=ids['source'])
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        scoped_grants.approve_kubespray_metadata_grant(
+            policy_id=policy.id,
+            approver_user_id=ids['approver'],
+            expected_revision=1,
+        )
+    checker = db.session.get(User, ids['approver'])
+    checker.is_super_admin = True
+    checker.auth_source = 'database'
+    db.session.commit()
+    approved = scoped_grants.approve_kubespray_metadata_grant(
+        policy_id=policy.id,
+        approver_user_id=checker.id,
+        expected_revision=1,
+    )
+    assert approved.current_revision == 2
+    active = ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=2).one()
+    draft = ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=1).one()
+    assert active.effective_from == active.approved_at
+    assert active.effective_until - active.approved_at == timedelta(minutes=15)
+    assert draft.effective_until - draft.effective_from == timedelta(minutes=15)
+    assert (
+        ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=2).one().lifecycle_status
+        == 'active'
+    )
+    assert Notification.query.filter_by(event_type='access_scope_grant_approved').count() == 1
+    monkeypatch.setattr(scope_policy, 'current_local_inventory_source', lambda *_a, **_k: object())
+    monkeypatch.setattr(scope_policy, 'local_security_review_enabled', lambda: True)
+    selector = dict(actor_user_id=principal, instance_id=ids['source'], provider_namespace='', mount='kaori-automation')
+    assert scope_policy.evaluate_exact_openbao_scope(**selector).allowed
+    checker.is_super_admin = False
+    db.session.commit()
+    assert not scope_policy.evaluate_exact_openbao_scope(**selector).allowed
+
+
+def test_kubespray_metadata_draft_cannot_be_approved_on_generic_route(scope_store, monkeypatch):
+    ids = scope_store
+    _metadata_review_fixture(ids, monkeypatch)
+    policy = scoped_grants.request_kubespray_metadata_grant(actor_user_id=ids['viewer'], instance_id=ids['source'])
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        scoped_grants.approve_scope_grant(policy_id=policy.id, approver_user_id=ids['approver'], expected_revision=1)
+    assert policy.current_revision == 1
+
+
+def test_metadata_review_controls_are_separate_and_csrf_protected():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    picker = (root / 'app/templates/infrastructure_automation/_access_reference_content.html').read_text()
+    checker = (root / 'app/templates/infrastructure_automation/access_checker.html').read_text()
+    routes = (root / 'app/infrastructure_automation/host_routes.py').read_text()
+    assert 'Request Metadata Review' in picker and 'csrf_token' in picker
+    assert 'Approve Metadata Visibility' in checker and 'csrf_token' in checker
+    assert 'def request_metadata_review(' in routes
+    assert 'def approve_metadata_review(' in routes
+    assert routes.count('approve_kubespray_metadata_grant(') == 1
+
+
+def test_metadata_routes_reject_bad_csrf_and_non_super_before_grant_write(monkeypatch):
+    from inspect import unwrap
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from uuid import UUID
+
+    from werkzeug.exceptions import BadRequest, Forbidden
+
+    from app.infrastructure_automation import host_routes
+
+    app = Flask(__name__)
+    app.config['SECRET_KEY'] = 'synthetic-only'
+    policy = UUID('79358be5-ecf4-451f-9ccd-058af7b03e04')
+    writer = Mock()
+    monkeypatch.setattr(host_routes, '_metadata_review_connection', Mock())
+    monkeypatch.setattr(host_routes, 'request_kubespray_metadata_grant', writer)
+    monkeypatch.setattr(host_routes, 'approve_kubespray_metadata_grant', writer)
+    with app.test_request_context(method='POST', data={'csrf_token': 'not-valid'}), pytest.raises(BadRequest):
+        unwrap(host_routes.request_metadata_review)(1, policy)
+    monkeypatch.setattr(host_routes, 'validate_csrf', Mock())
+    monkeypatch.setattr(
+        host_routes, 'current_user', SimpleNamespace(id=4, is_super_admin=False, auth_source='database')
+    )
+    with (
+        app.test_request_context(method='POST', data={'csrf_token': 'fixture', 'revision': '1'}),
+        pytest.raises(Forbidden),
+    ):
+        unwrap(host_routes.approve_metadata_review)(1, policy)
+    writer.assert_not_called()
+
+
+def test_ssh_import_request_and_super_admin_decision_share_real_inbox_and_audit(scope_store, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from app.infrastructure_automation import ssh_import_review as review
+    from app.models.audit import AuditEvent
+    from app.platform_operations.notifications.constants import WORK_INBOX_EVENT_TYPES
+
+    AuditEvent.__table__.create(bind=db.engine)
+    maker = db.session.get(User, scope_store['viewer'])
+    checker = db.session.get(User, scope_store['approver'])
+    maker.username, maker.auth_source = 'lethisa', 'database'
+    checker.username, checker.auth_source, checker.is_super_admin = 'super', 'database', True
+    db.session.commit()
+    maker_id, checker_id = maker.id, checker.id
+    db.session.rollback()
+    # SQLite fixture exercises persisted audit and notification rows. The
+    # production path uses the existing PostgreSQL lock and permission gate.
+    monkeypatch.setattr(review, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(review, 'lock_explicit_permissions', lambda *_: True)
+    monkeypatch.setattr(review, '_binding', lambda *_args, **_kwargs: ('dev-cluster', 'a' * 40))
+    monkeypatch.setattr(review, 'url_for', lambda _endpoint, connection_id, review_id: f'/review/{connection_id}/{review_id}')
+
+    raw = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    review.request_import_review(2, actor_id=maker_id, public_key=raw)
+    pending = AuditEvent.query.one()
+    inbox = Notification.query.one()
+    assert inbox.event_type in WORK_INBOX_EVENT_TYPES and inbox.user_id == checker_id
+    assert str(pending.id) in inbox.action_url
+    assert raw not in str(pending.metadata_json)
+    assert pending.metadata_json['provider_write'] is False
+    with pytest.raises(review.ImportReviewDenied):
+        review.review_import(2, pending.id, actor_id=maker_id, approve=True)
+    db.session.rollback()
+    with pytest.raises(review.ImportReviewDenied):
+        review.request_import_review(2, actor_id=maker_id, public_key=raw)
+    db.session.rollback()
+
+    review.review_import(2, pending.id, actor_id=checker_id, approve=True)
+    decision = AuditEvent.query.order_by(AuditEvent.id.desc()).first()
+    assert decision.actor_user_id == checker_id and decision.metadata_json['request_event_id'] == pending.id
+    assert decision.metadata_json['provider_write'] is False
+    assert not db.session.get(Notification, inbox.id).deck_visible
+    assert Notification.query.filter_by(user_id=maker_id, event_type='automation_ssh_import_review_approved').count() == 1
+    with pytest.raises(review.ImportReviewDenied):
+        review.review_import(2, pending.id, actor_id=checker_id, approve=True)
+    db.session.rollback()
+    AuditEvent.__table__.drop(bind=db.engine)

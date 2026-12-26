@@ -674,15 +674,93 @@ def test_atomic_preparation_rolls_back_all_records(atomic_preparation_context, m
         assert _audit(scope) == []
         assert _jobs(scope) == []
         for target_type in (claim_service._CLAIM_TARGET, state_service._TARGET):
-            assert db.session.execute(
-                select(AuditEvent.id).where(
-                    AuditEvent.target_type == target_type,
-                    AuditEvent.actor_user_id == scope['maker_id'],
-                )
-            ).first() is None
+            assert (
+                db.session.execute(
+                    select(AuditEvent.id).where(
+                        AuditEvent.target_type == target_type,
+                        AuditEvent.actor_user_id == scope['maker_id'],
+                    )
+                ).first()
+                is None
+            )
 
 
 def test_atomic_preparation_requires_transaction(atomic_preparation_context):
     app, scope, _ = atomic_preparation_context
     with app.app_context():
         assert state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope) is None
+
+
+@pytest.mark.parametrize('failure', ['none', 'expiry_before_start', 'revocation_before_result'])
+def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_preparation_context, monkeypatch, failure):
+    """A complete synthetic lifecycle is not dispatch or durable admission."""
+    from types import SimpleNamespace
+
+    app, scope, evidence = atomic_preparation_context
+    with app.app_context():
+        transaction = db.session.begin()
+        try:
+            stored = state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope)
+            assert stored is not None
+            job_id = stored.binding.job_public_id
+            claim = SimpleNamespace(job_public_id=job_id)
+            (job,) = _jobs(scope)
+            assert job.status == 'queued' and job.celery_task_id is None and job.attempt_count == 0
+            assert len(_audit(scope)) == len(_claims(job_id)) == len(_attempt_audit(job_id)) == 1
+
+            worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
+            task_id = str(uuid4())
+            assert _start(scope, claim, task_id, Ed25519PrivateKey.generate(), selector, receipt) is None
+            if failure == 'expiry_before_start':
+                monkeypatch.setattr(
+                    state_service,
+                    'read_current_remote_runtime_admission',
+                    lambda **_: replace(evidence, expires_at=datetime.now(UTC) - timedelta(seconds=1)),
+                )
+                assert _start(scope, claim, task_id, worker, selector, receipt) is None
+                (job,) = _jobs(scope)
+                assert job.status == 'queued' and job.attempt_count == 0 and job.celery_task_id is None
+            else:
+                assert _start(scope, claim, task_id, worker, selector, receipt) is not None
+                assert _start(scope, claim, task_id, worker, selector, receipt) is None
+                (job,) = _jobs(scope)
+                assert job.status == 'running' and job.attempt_count == 1 and job.celery_task_id == task_id
+
+                now = datetime.now(UTC)
+                payload = {
+                    **_payload(),
+                    'binding': selector,
+                    'issued_at': now.isoformat(),
+                    'expires_at': (now + timedelta(seconds=10)).isoformat(),
+                }
+                wire = _wire(worker, payload)
+                assert _intake(scope, claim, str(uuid4()), wire) is None
+                if failure == 'revocation_before_result':
+                    monkeypatch.setattr(state_service, 'read_current_remote_runtime_admission', lambda **_: None)
+                    assert _intake(scope, claim, task_id, wire) is None
+                    (job,) = _jobs(scope)
+                    assert job.status == 'running' and job.result_summary_json is None
+                else:
+                    assert _intake(scope, claim, task_id, wire)
+                    assert _intake(scope, claim, task_id, wire) is None
+                    (job,) = _jobs(scope)
+                    assert job.status == 'partially_succeeded'
+                    assert job.result_summary_json['full_preflight_verified'] is False
+                    assert job.result_summary_json['execution_authorized'] is False
+            assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+        finally:
+            transaction.rollback()
+
+        with db.session.begin():
+            assert _jobs(scope) == [] and _audit(scope) == []
+            assert _claims(job_id) == [] and _attempt_audit(job_id) == []
+            assert (
+                db.session.execute(
+                    select(AuditEvent.id).where(
+                        AuditEvent.actor_user_id == scope['maker_id'],
+                        AuditEvent.target_type != _TARGET,
+                    )
+                ).first()
+                is None
+            )
+            assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled

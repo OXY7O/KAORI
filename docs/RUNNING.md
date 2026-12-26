@@ -142,7 +142,23 @@ This is a local contributor qualification candidate, not the admitted universal 
 
 ### Native-first default — review candidate
 
-For a fresh unsynced Windows native, WSL, Linux native or macOS clone, open VS Code and choose **KAORI Development → Reopen in Container**. The portable host adapter opens a separate private terminal for first-run custody and administrator setup and reuses the same native lifecycle in a temporary trusted Linux Docker operator. The editor receives only the admitted workspace Compose model, not infrastructure credentials. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate) for platform requirements. Actual first login, reopen and rebuild require UAT; Linux native and macOS human UAT are deferred. Preserve original installed source and custody; no portable backup/restore or upgrade admission yet.
+For a fresh unsynced Windows native, WSL, Linux native or macOS clone, open VS Code and choose **KAORI Development → Reopen in Container**. The portable host adapter opens a separate private terminal for first-run custody and administrator setup and reuses the same native lifecycle in a temporary trusted Linux Docker operator. The editor receives only the admitted workspace Compose model, not infrastructure credentials. Once the post-start gate passes, select **KAORI: Flask (HTTPS)** and press F5 at `https://localhost:5443`. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate) for platform requirements. Actual first login, reopen and rebuild require UAT; Linux native and macOS human UAT are deferred. Preserve original installed source and custody; no portable backup/restore or upgrade admission yet.
+
+### Local HTTPS in VS Code
+
+Run **KAORI: Flask (HTTPS)** to serve on localhost:5443. F5 reuses the
+current local certificate and private key. If workspace recreation removed
+both files, F5 creates a new localhost-only certificate automatically. A
+replacement certificate has a new identity. VS Code explicitly forwards port
+5443 as HTTPS and requests the same local port, rather than silently using an
+alternate browser URL. Keep the forwarded port private. The launcher does not
+change browser or system trust. A newly generated certificate is self-signed;
+for trusted browser UAT, provision a localhost certificate and matching key
+from a CA already trusted by the browser into `~/.config/kaori/dev-tls/`
+(the private key must be mode 0600, the directory 0700). Do not bypass browser
+certificate warnings. Never copy the private key to the host trust store or
+Git. The private key remains outside the checkout and is not part of the
+KAORI bundle. HTTP on port 5000 remains an explicit debug option only.
 
 ### Database initialization and existing-state boundary
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -31,7 +32,7 @@ from app.integrations.secrets_management.secrets_pki.providers.issuer_transit im
     valid_transit_binding,
 )
 from app.secrets_pki.credential_issuer_resolution import IssuerPossessionChallenge
-from app.security.authority_files import read_authority_file
+from app.security.authority_files import list_authority_files, read_authority_file
 
 _AUTHORITY_DIR = Path('/run/kaori/issuer-authority')
 _DIGEST = re.compile(r'[a-f0-9]{64}')
@@ -41,6 +42,8 @@ _MAX_RECEIPT_LIFETIME = timedelta(hours=24)
 _MAX_OBSERVATION_AGE = timedelta(seconds=60)
 _DEPLOYMENT_SCHEMA = 'kaori.secrets.issuer_deployment.v1'
 _CUSTODY_SCHEMA = 'kaori.secrets.issuer_custody.v1'
+_CREDENTIAL_SCHEMA = 'kaori.secrets.typed_credential_evidence.v1'
+_MAX_CREDENTIAL_GENERATIONS = 64
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -74,7 +77,11 @@ def _actor(value: object) -> bool:
 
 def _read_authority_file(name: str) -> bytes | None:
     """Fixed issuer artifact names only; shared hardened read-only file reader."""
-    if name != 'root.pub' and re.fullmatch(r'(deployment|custody|credential)-[a-f0-9]{64}\.json', name) is None:
+    if (
+        name != 'root.pub'
+        and re.fullmatch(r'(?:(?:deployment|custody)-[a-f0-9]{64}|credential-[a-f0-9]{64}(?:-[0-9]{4})?)\.json', name)
+        is None
+    ):
         return None
     return read_authority_file(_AUTHORITY_DIR, name, max_bytes=_MAX_BYTES)
 
@@ -91,11 +98,18 @@ def _utc_time(value: object) -> datetime | None:
 
 def _signed_payload(name: str, schema: str, now: datetime) -> tuple[dict[str, object], datetime, datetime, str] | None:
     """Re-read independent pin and current receipt for every decision; no caching."""
-    if not isinstance(now, datetime) or now.utcoffset() is None:
-        return None
     pin = _read_authority_file('root.pub')
     raw = _read_authority_file(name)
     if pin is None or raw is None:
+        return None
+    return inspect_signed_authority(raw, pin, schema=schema, now=now)
+
+
+def inspect_signed_authority(
+    raw: bytes, pin: bytes, *, schema: str, now: datetime
+) -> tuple[dict[str, object], datetime, datetime, str] | None:
+    """Verify public bytes. This never establishes filesystem or runtime authority."""
+    if not isinstance(now, datetime) or now.utcoffset() is None or not 0 < len(raw) <= _MAX_BYTES:
         return None
     try:
         pin_text = pin.decode('ascii').strip()
@@ -331,10 +345,115 @@ class TypedCredentialEvidence:
     expires_at: datetime
 
 
-def credential_evidence_name(selector: ProviderCredentialVersionSelector) -> str:
-    """Fixed artifact name derived from canonical persisted selector only."""
+def credential_evidence_name(selector: ProviderCredentialVersionSelector, generation: int = 0) -> str:
+    """Stable legacy generation zero and bounded append-only subsequent filenames."""
+    if type(generation) is not int or not 0 <= generation < _MAX_CREDENTIAL_GENERATIONS:
+        raise ValueError('Credential evidence generation is not qualified.')
     digest = sha256(canonical_statement({'selector': asdict(selector)})).hexdigest()
-    return f'credential-{digest}.json'
+    suffix = f'-{generation:04d}' if generation else ''
+    return f'credential-{digest}{suffix}.json'
+
+
+def _credential_names(selector: ProviderCredentialVersionSelector) -> tuple[str, ...] | None:
+    return list_authority_files(
+        _AUTHORITY_DIR,
+        credential_evidence_name(selector).removesuffix('.json'),
+        max_matches=_MAX_CREDENTIAL_GENERATIONS,
+    )
+
+
+def inspect_credential_evidence_history(
+    selector: ProviderCredentialVersionSelector,
+    *,
+    deployment: DeploymentAuthority,
+    issuer_evidence_ref: str,
+    verification_key: Ed25519PublicKey,
+    now: datetime,
+    names: tuple[str, ...] | None,
+    read: Callable[[str], bytes | None],
+    pin: bytes,
+) -> tuple[TypedCredentialEvidence, ...] | None:
+    """Verify an entire contiguous same-authority history, including expired generations.
+
+    Expired proof is checked at its signed issuance time solely for historical
+    integrity, never for current authorization. Gaps, malformed receipts, overlaps
+    and future issuance fail closed. A protected root remains the storage trust
+    boundary (deleting an entire trailing suffix cannot be proven by these files).
+    """
+    if names is None or len(names) > _MAX_CREDENTIAL_GENERATIONS:
+        return None
+    expected = tuple(credential_evidence_name(selector, index) for index in range(len(names)))
+    if len(set(names)) != len(names) or set(names) != set(expected):
+        return None
+    history = []
+    for name in expected:
+        raw = read(name)
+        if raw is None:
+            return None
+        try:
+            issued = _utc_time(json.loads(raw)['payload']['issued_at'])
+        except (UnicodeError, ValueError, KeyError, TypeError, RecursionError):
+            return None
+        if issued is None or issued > now or (history and history[-1].expires_at > issued):
+            return None
+        result = inspect_signed_authority(raw, pin, schema=_CREDENTIAL_SCHEMA, now=issued)
+        if result is None:
+            return None
+        evidence = _qualify_typed_receipt(
+            selector,
+            deployment=deployment,
+            issuer_evidence_ref=issuer_evidence_ref,
+            verification_key=verification_key,
+            result=result,
+            now=issued,
+        )
+        if evidence is None:
+            return None
+        history.append(evidence)
+    return tuple(history)
+
+
+def credential_evidence_history(
+    selector: ProviderCredentialVersionSelector,
+    *,
+    deployment: DeploymentAuthority,
+    issuer_evidence_ref: str,
+    verification_key: Ed25519PublicKey,
+    now: datetime,
+) -> tuple[TypedCredentialEvidence, ...] | None:
+    """Use only the fixed read-only authority directory, re-read pin and names."""
+    pin = _read_authority_file('root.pub')
+    names = _credential_names(selector)
+    if pin is None or names is None:
+        return None
+    history = inspect_credential_evidence_history(
+        selector,
+        deployment=deployment,
+        issuer_evidence_ref=issuer_evidence_ref,
+        verification_key=verification_key,
+        now=now,
+        names=names,
+        read=_read_authority_file,
+        pin=pin,
+    )
+    if _read_authority_file('root.pub') != pin or _credential_names(selector) != names:
+        return None
+    return history
+
+
+def credential_publication_name(
+    selector: ProviderCredentialVersionSelector,
+    history: tuple[TypedCredentialEvidence, ...],
+    *,
+    issued_at: datetime,
+    evidence_ref: str,
+) -> str | None:
+    """Only append after the previous original expiry, or retry exact latest bytes."""
+    if history and history[-1].evidence_ref == evidence_ref and history[-1].issued_at == issued_at:
+        return credential_evidence_name(selector, len(history) - 1)
+    if len(history) >= _MAX_CREDENTIAL_GENERATIONS or (history and history[-1].expires_at > issued_at):
+        return None
+    return credential_evidence_name(selector, len(history))
 
 
 def resolve_typed_credential_evidence(
@@ -376,9 +495,28 @@ def resolve_typed_credential_evidence(
         or resolve_deployment_authority(scope, now=now) != deployment
     ):
         return None
-    result = _signed_payload(credential_evidence_name(selector), 'kaori.secrets.typed_credential_evidence.v1', now)
-    if result is None:
+    history = credential_evidence_history(
+        selector,
+        deployment=deployment,
+        issuer_evidence_ref=issuer_evidence_ref,
+        verification_key=verification_key,
+        now=now,
+    )
+    if not history:
         return None
+    latest = history[-1]
+    return latest if latest.issued_at <= now < latest.expires_at else None
+
+
+def _qualify_typed_receipt(
+    selector: ProviderCredentialVersionSelector,
+    *,
+    deployment: DeploymentAuthority,
+    issuer_evidence_ref: str,
+    verification_key: Ed25519PublicKey,
+    result: tuple[dict[str, object], datetime, datetime, str],
+    now: datetime,
+) -> TypedCredentialEvidence | None:
     payload, issued, expires, evidence_ref = result
     statement = provider_credential_version_statement(selector, issued_at=issued, expires_at=expires)
     signature = payload.get('issuer_signature')

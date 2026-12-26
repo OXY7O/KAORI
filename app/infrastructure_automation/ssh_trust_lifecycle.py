@@ -16,7 +16,13 @@ from app.infrastructure_automation.credential_scope_target import (
     exact_credential_target_current,
     exact_source_only_credential_draft_current,
 )
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.security_review import (
+    begin_security_review_transaction,
+    is_local_super_checker,
+    local_security_review_enabled,
+)
 from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence, console_target, resolve_console_evidence
 from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
 from app.models.automation import (
@@ -26,6 +32,7 @@ from app.models.automation import (
 )
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
+from app.models.user import User
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
@@ -58,7 +65,10 @@ def _locked_revocation_target(
         raise SSHTrustTransitionDenied('SSH trust revocation is not available.')
     connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
     assignment = db.session.get(
-        AutomationInventoryAssignment, assignment_id, populate_existing=True, with_for_update=True
+        AutomationInventoryAssignment,
+        assignment_id,
+        populate_existing=True,
+        with_for_update={'of': AutomationInventoryAssignment},
     )
     if (
         connection is None
@@ -94,7 +104,88 @@ def _revoked_revision(current: AutomationHostTrustRevision, actor_id: int) -> Au
     return record
 
 
-def revoke_host_trust(*, actor_id: int, connection_id: int, assignment_id: int, expected_revision: int) -> int:
+def expired_console_trust(revision: AutomationHostTrustRevision | None, *, now: datetime) -> bool:
+    """Expired active record is history, not current proof or execution trust."""
+    return bool(
+        revision is not None
+        and revision.lifecycle_status == 'active'
+        and now.utcoffset() is not None
+        and revision.effective_until.utcoffset() is not None
+        and revision.effective_until <= now
+    )
+
+
+def _expired_renewal_target_current(
+    assignment: AutomationInventoryAssignment,
+    current: AutomationHostTrustRevision | None,
+    *,
+    actor_id: int,
+    now: datetime,
+) -> bool:
+    if current is None or not expired_console_trust(current, now=now) or not local_security_review_enabled():
+        return False
+    connection = db.session.get(
+        IntegrationInstance,
+        assignment.integration_instance_id,
+        populate_existing=True,
+        with_for_update={'of': IntegrationInstance},
+    )
+    actor = db.session.get(User, actor_id, populate_existing=True, with_for_update={'of': User})
+    if connection is None or not is_source_only_inventory_preparation(connection) or not is_local_super_checker(actor):
+        return False
+    scoped = get_scoped_host_assignment(connection.id, assignment.host_id, lock=True)
+    if scoped is None or scoped.id != assignment.id:
+        return False
+    binding = db.session.get(AutomationHostAccessBinding, assignment.id, populate_existing=True, with_for_update=True)
+    if (
+        binding is None
+        or current.recorded_at.utcoffset() is None
+        or current.verified_at is None
+        or current.verified_at.utcoffset() is None
+        or binding.recorded_at.utcoffset() is None
+        or current.verified_at < binding.recorded_at
+        or not _console_actors_current(current.requested_by_user_id, actor_id)
+        or not lock_explicit_permissions(actor_id, {'secrets_pki.view'})
+        or console_target(
+            scoped,
+            binding,
+            revision_number=current.revision_number + 2,
+            requester_id=current.requested_by_user_id,
+            verifier_id=actor_id,
+        )
+        is None
+    ):
+        return False
+    # Check the committed record's exact shape at the instant it was recorded.
+    # This is not a current-proof check; the signed console evidence expired.
+    return trust_revision_candidate_matches(latest=current, assignment=scoped, binding=binding, now=current.recorded_at)
+
+
+def expired_console_renewal_ready(
+    *, actor_id: int, connection_id: int, assignment_id: int, expected_revision: int, now: datetime
+) -> bool:
+    """Read-only projection of the same scoped expired-history writer guard."""
+    if any(
+        type(value) is not int or value <= 0 for value in (actor_id, connection_id, assignment_id, expected_revision)
+    ):
+        return False
+    assignment = _locked_revocation_target(actor_id=actor_id, connection_id=connection_id, assignment_id=assignment_id)
+    current = latest_host_trust_revision(assignment.id, lock=True)
+    return bool(
+        current is not None
+        and current.revision_number == expected_revision
+        and _expired_renewal_target_current(assignment, current, actor_id=actor_id, now=now)
+    )
+
+
+def revoke_host_trust(
+    *,
+    actor_id: int,
+    connection_id: int,
+    assignment_id: int,
+    expected_revision: int,
+    expired_console_renewal: bool = False,
+) -> int:
     """Append a terminal revocation and mandatory audit atomically.
 
     No provider or SSH operation is performed. Expired evidence and disabled
@@ -107,12 +198,20 @@ def revoke_host_trust(*, actor_id: int, connection_id: int, assignment_id: int, 
             for value in (actor_id, connection_id, assignment_id, expected_revision)
         ):
             raise SSHTrustTransitionDenied('SSH trust revocation is not available.')
+        if type(expired_console_renewal) is not bool:
+            raise SSHTrustTransitionDenied('SSH trust revocation is not available.')
+        if expired_console_renewal:
+            begin_security_review_transaction()
         assignment = _locked_revocation_target(
             actor_id=actor_id, connection_id=connection_id, assignment_id=assignment_id
         )
         current = latest_host_trust_revision(assignment.id, lock=True)
         if current is None or current.revision_number != expected_revision or current.lifecycle_status != 'active':
             raise SSHTrustTransitionDenied('SSH trust revocation is not available.')
+        if expired_console_renewal and not _expired_renewal_target_current(
+            assignment, current, actor_id=actor_id, now=datetime.now(UTC)
+        ):
+            raise SSHTrustTransitionDenied('Expired SSH trust renewal is not available.')
         record = _revoked_revision(current, actor_id)
         db.session.add(record)
         db.session.flush()
@@ -128,6 +227,7 @@ def revoke_host_trust(*, actor_id: int, connection_id: int, assignment_id: int, 
                 'assignment_id': assignment.id,
                 'trust_revision': record.revision_number,
                 'execution_authorized': False,
+                **({'renewal_preparation': True} if expired_console_renewal else {}),
             },
         )
         revision = record.revision_number
@@ -305,6 +405,75 @@ def record_source_only_console_trust(
     )
 
 
+def _source_only_policy_current(
+    policy: ScopeAccessPolicy,
+    target: AutomationCredentialScopeTarget,
+    *,
+    requester_id: int,
+    verifier_id: int,
+    expected_policy_revision: int,
+    now: datetime,
+) -> bool:
+    revision = _latest_revision(policy.id)
+    if (
+        type(expected_policy_revision) is not int
+        or expected_policy_revision <= 0
+        or policy.current_revision != expected_policy_revision
+        or revision is None
+        or revision.revision_number != expected_policy_revision
+        or revision.requested_by_user_id != requester_id
+        or verifier_id == policy.principal_user_id
+        or not lock_explicit_permissions(
+            verifier_id,
+            {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'},
+        )
+    ):
+        return False
+    approved = review_source_only_credential_grant(
+        actor_user_id=policy.principal_user_id,
+        connection_id=target.ansible_connection_id,
+        assignment_id=target.assignment_id,
+        now=now,
+    )
+    return approved is not None and approved.policy_id == policy.id and approved.revision == expected_policy_revision
+
+
+def source_only_console_trust_ready(
+    *,
+    policy_id: str,
+    requester_id: int,
+    verifier_id: int,
+    expected_revision: int,
+    expected_policy_revision: int,
+    now: datetime,
+) -> bool:
+    """Presentation-only exact qualification; caller rolls back all read locks."""
+    policy = db.session.get(ScopeAccessPolicy, policy_id, populate_existing=True, with_for_update=True)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id, populate_existing=True, with_for_update=True)
+    return (
+        policy is not None
+        and target is not None
+        and _source_only_policy_current(
+            policy,
+            target,
+            requester_id=requester_id,
+            verifier_id=verifier_id,
+            expected_policy_revision=expected_policy_revision,
+            now=now,
+        )
+        and review_console_trust_activation(
+            policy,
+            target,
+            requester_id=requester_id,
+            verifier_id=verifier_id,
+            expected_revision=expected_revision,
+            now=now,
+            source_only=True,
+        )
+        is not None
+    )
+
+
 def _activate_host_console_trust(
     *,
     policy_id: str,
@@ -329,29 +498,14 @@ def _activate_host_console_trust(
         if policy is None or target is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         if expected_policy_revision is not None:
-            revision = _latest_revision(policy.id)
-            if (
-                not source_only
-                or type(expected_policy_revision) is not int
-                or expected_policy_revision <= 0
-                or policy.current_revision != expected_policy_revision
-                or revision is None
-                or revision.revision_number != expected_policy_revision
-                or revision.requested_by_user_id != requester_id
-                or verifier_id == policy.principal_user_id
-                or not lock_explicit_permissions(
-                    verifier_id,
-                    {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'},
-                )
-            ):
-                raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
-            approved = review_source_only_credential_grant(
-                actor_user_id=policy.principal_user_id,
-                connection_id=target.ansible_connection_id,
-                assignment_id=target.assignment_id,
+            if not source_only or not _source_only_policy_current(
+                policy,
+                target,
+                requester_id=requester_id,
+                verifier_id=verifier_id,
+                expected_policy_revision=expected_policy_revision,
                 now=datetime.now(UTC),
-            )
-            if approved is None or approved.policy_id != policy.id or approved.revision != expected_policy_revision:
+            ):
                 raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         evidence = review_console_trust_activation(
             policy,

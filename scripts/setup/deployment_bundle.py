@@ -23,6 +23,8 @@ SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
 PLAN_KEYS = ('release', 'image', 'postgres_image', 'redis_image', 'provider_image')
+WORKER_IMAGE_KEY = 'automation_worker_image'
+WORKER_IMAGE = re.compile(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[0-9a-f]{64}')
 PATHS = (
     'VERSION',
     'kaori',
@@ -93,7 +95,7 @@ def validate_plan(plan: dict | None) -> None:
         return
     require(
         isinstance(plan, dict)
-        and set(plan) == set(PLAN_KEYS)
+        and set(PLAN_KEYS) <= set(plan) <= {*PLAN_KEYS, WORKER_IMAGE_KEY}
         and all(isinstance(value, str) for value in plan.values()),
         'Invalid pinned release plan',
     )
@@ -102,6 +104,11 @@ def validate_plan(plan: dict | None) -> None:
         and all('/' in plan[key] and DIGEST.fullmatch(plan[key]) is not None for key in PLAN_KEYS[1:]),
         'Immutable release and infrastructure image digests required',
     )
+    if WORKER_IMAGE_KEY in plan:
+        require(
+            WORKER_IMAGE.fullmatch(plan[WORKER_IMAGE_KEY]) is not None,
+            'Immutable first-party automation worker image digest required',
+        )
 
 
 def parse_manifest(raw: bytes) -> dict:
@@ -176,6 +183,29 @@ def plan_lines(root: Path) -> list[str]:
     source = verify(root)
     plan = parse_manifest(protected_file(root / MANIFEST, 0o644))['release_plan']
     return ['unbound'] if plan is None else [source, *(plan[key] for key in PLAN_KEYS)]
+
+
+def automation_worker_image(root: Path) -> str | None:
+    """Read an optional pinned worker from the verified installer, not from environment overrides."""
+    verify(root)
+    plan = parse_manifest(protected_file(root / MANIFEST, 0o644))['release_plan']
+    return None if plan is None else plan.get(WORKER_IMAGE_KEY)
+
+
+def verify_cached_automation_worker(root: Path) -> str | None:
+    """Require the exact bundle-pinned image in local Docker; never pull or start it."""
+    pin = automation_worker_image(root)
+    if pin is None:
+        return None
+    raw = subprocess.check_output(
+        ['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', pin],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+    )
+    observed = json.loads(raw)
+    require(isinstance(observed, list) and pin in observed, 'Automation worker digest not present in local Docker')
+    return pin
 
 
 def pack(root: Path, plan: dict | None = None) -> bytes:
@@ -346,12 +376,15 @@ def main() -> None:
         print('Isolated qualification only; no services started, no release activation.')
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('build', 'verify', 'plan'))
+    parser.add_argument('action', choices=('build', 'verify', 'plan', 'worker-image', 'verify-worker-image'))
     parser.add_argument('value', nargs='?', default='')
     for key in PLAN_KEYS:
         parser.add_argument('--' + key.replace('_', '-'))
+    parser.add_argument('--automation-worker-image')
     args = parser.parse_args()
     plan = {key: getattr(args, key) for key in PLAN_KEYS}
+    if args.automation_worker_image is not None:
+        plan[WORKER_IMAGE_KEY] = args.automation_worker_image
     supplied = any(value is not None for value in plan.values())
     assert ROOT is not None
     if args.action == 'build':
@@ -362,6 +395,12 @@ def main() -> None:
         if args.action == 'plan':
             require(not args.value, 'Plan takes no arguments')
             print('\n'.join(plan_lines(ROOT)))
+        elif args.action in ('worker-image', 'verify-worker-image'):
+            require(not args.value, 'Worker image takes no arguments')
+            read_worker = (
+                verify_cached_automation_worker if args.action == 'verify-worker-image' else automation_worker_image
+            )
+            print(read_worker(ROOT) or 'disabled')
         else:
             print(verify(ROOT, args.value))
 

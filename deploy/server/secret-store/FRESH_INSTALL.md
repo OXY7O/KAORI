@@ -17,7 +17,19 @@ Two explicit modes exist. The original `fresh` path remains ENV-compatible for e
 
 Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The fresh CLI initializes OpenBao, presents only the five recovery shares on a private terminal for independent custody, and unseals using three shares in memory. The initial root token is passed only through stdin to the startup provisioner and registration bootstrap; it is never displayed or saved. The installer selects the independently provisioned native certificate Proxy, revokes the initial root token after canonical registration, and verifies registration again before starting workers. Native identity and recovery qualification remain pending. Interrupted initial authority handoff requires independent recovery, not a normal token prompt. Existing legacy installations are not silently migrated. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for an installed boundary. An interrupted initialization with lost transient authority requires independent recovery. Status uses target-scoped Compose inspection. Doctor holds the global lifecycle lock and a shared target lock, verifies the private native registration Proxy using the existing operator job, and stops its owned Proxy before checking workers and HTTP readiness. Foreground web holds a shared target lock; all other lifecycle actions require exclusive access. Doctor refuses pending transactions or existing operator services. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
 
-### VS Code native editor handoff — preliminary contributor UAT
+#The local native installer prepares the Kubespray Ed25519 Transit key and adds
+read-only access to its exact metadata path to the existing checkpoint
+operator identity. It does not grant signing, key administration, mount
+administration, or policy administration to that identity. No second operator
+token is needed. Server bootstrap policies are unchanged. This step does not
+issue signed deployment evidence or authorize Kubespray execution.
+
+An existing local target must use its approved native OpenBao administrator
+or recovery process to reconcile the previous, exact checkpoint policy in
+place. Do not reinitialize the store or replace a custom policy. An ordinary
+operator token cannot update its own permissions.
+
+## VS Code native editor handoff — preliminary contributor UAT
 
 From a separate clean Linux/WSL filesystem checkout, with a private interactive
 terminal and host UID/GID 1000, run:
@@ -62,6 +74,23 @@ From a protected operator terminal:
 fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-native01)
 "${fresh[@]}" exec secret-store sh
 ```
+
+### Guided local installer and OpenBao recovery access
+
+For a genuinely new Dev Container target, the guided local installer asks the
+designated custodian to choose a dedicated OpenBao recovery password. This is
+not the KAORI administrator password. Keep it in approved custody separately
+from the five unseal shares. The installer passes bootstrap authority directly
+to an isolated operator job in memory, and verifies the recovery account with
+three of the five original shares before and after retiring the initial root.
+The installer writes its completion receipt only after both checks succeed.
+There is no persistent root token and no routine provider token to copy.
+
+This fresh bootstrap step does not modify an existing OpenBao, install an
+inventory publisher, or admit SSH/Apply. If a bootstrap step fails, preserve
+the target and custody; do not initialize again or replay a partial attempt.
+The existing install's lack of recovery credentials is not repaired by
+reopening the Dev Container.
 
 Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). The installer already copies the approved HCL with declarative `audit "file" "kaori-operator"`, path `/openbao/audit/audit.jsonl` and non-raw logging. Do not run `bao audit enable`: OpenBao 2.7.3 rejects API audit management under this configuration. Canonical bootstrap verifies the exact device automatically; use `bao audit list` only for privileged diagnosis. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
 

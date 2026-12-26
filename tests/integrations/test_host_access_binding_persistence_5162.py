@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from flask import Flask, current_app
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import joinedload
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.access import scoped_grants
@@ -815,7 +816,9 @@ def test_credential_evidence_requires_current_issuer_and_provider_created_time(b
 def _activation_draft(store):
     actor, maker, request, validity = _credential_request(store)
     role = db.session.get(User, actor).role_record
-    checker = User(username='activation-checker', email='activation-checker@test.invalid', role_id=role.id)
+    checker = User(
+        username='activation-checker', email='activation-checker@test.invalid', role_id=role.id, is_super_admin=True
+    )
     db.session.add(checker)
     db.session.flush()
     checker_id = checker.id
@@ -894,9 +897,12 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
     assert decision.policy_id == policy_id
     assert decision.revision == 2
     if source_only:
-        assert credential_grants.review_current_credential_grant(
-            actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
-        ) is None
+        assert (
+            credential_grants.review_current_credential_grant(
+                actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
+            )
+            is None
+        )
         assert db.session.get(IntegrationInstance, connection_id).enabled is False
     db.session.rollback()
     monkeypatch.setattr(
@@ -905,17 +911,13 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
         lambda *args, **kwargs: replace(proof, evidence_ref='b' * 64),
     )
     assert (
-        reader(
-            actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
-        )
+        reader(actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC))
         is None
     )
     db.session.rollback()
     scoped_grants.revoke_scope_grant(policy_id=policy_id, actor_user_id=checker, expected_revision=2)
     assert (
-        reader(
-            actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
-        )
+        reader(actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC))
         is None
     )
     assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == 3
@@ -1029,7 +1031,9 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
     if source_only:
         # Stub only the independently issued typed proof; preserve the real
         # exact disabled reference selector and signed console reader.
-        monkeypatch.setattr(credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof)
+        monkeypatch.setattr(
+            credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof
+        )
         target = db.session.get(AutomationCredentialScopeTarget, policy_id)
         draft_intent = credential_grants.CredentialGrantIntent(
             connection_id=target.ansible_connection_id,
@@ -1264,6 +1268,14 @@ def test_source_only_credential_draft_persists_without_authority(request, monkey
     assert target.reference_fingerprint == intent.expected_reference_fingerprint
     assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
     assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
+    # Inventory receipt review eagerly loads the same assignments and retains
+    # them in the identity map before credential qualification.
+    assignment = (
+        AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
+        .filter_by(id=target.assignment_id)
+        .one()
+    )
+    assert assignment.host.id == target.host_id
     assert exact_source_only_credential_draft_current(policy, target, now=datetime.now(UTC), remote_candidate=remote)
     assert not exact_credential_target_current(policy, target, now=datetime.now(UTC))
     assert not exact_remote_credential_draft_current(policy, target, now=datetime.now(UTC))
@@ -1326,7 +1338,10 @@ def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_sto
 
 @pytest.mark.parametrize('remote', [False, True])
 @pytest.mark.parametrize('store_fixture', ['binding_store', 'activation_store'])
-def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, monkeypatch, remote, store_fixture):
+@pytest.mark.parametrize('duration', [None, 15, 30, 60])
+def test_authenticated_pilot_draft_handler_records_exact_self_scope(
+    request, monkeypatch, remote, store_fixture, duration
+):
     from inspect import unwrap
     from types import SimpleNamespace
     from uuid import UUID
@@ -1357,7 +1372,10 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
     handler = unwrap(host_routes.credential_draft)
     data = {'operation': 'remote' if remote else 'local', 'guard': guard}
+    if duration is not None:
+        data['validity_minutes'] = str(duration)
     for rejected, status in (
+        ({**data, 'validity_minutes': '120'}, 400),
         ({**data, 'operation': 'provision'}, 400),
         ({**data, 'guard': '0' * 64}, 409),
     ):
@@ -1389,6 +1407,7 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     assert policy.revisions[0].requested_by_user_id == actor
     assert policy.revisions[0].lifecycle_status == 'draft'
     assert policy.revisions[0].approved_by_user_id is None
+    assert policy.revisions[0].effective_until - policy.revisions[0].effective_from == timedelta(minutes=duration or 60)
     assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
     assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
     assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1
@@ -1427,7 +1446,23 @@ def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(bindi
     policy_id = policy.id
     db.session.remove()
     calls = []
-    checker = SimpleNamespace(id=checker_id, auth_session_issued_at=datetime.now(UTC))
+    checker = SimpleNamespace(
+        id=checker_id,
+        auth_session_issued_at=datetime.now(UTC),
+        is_active=True,
+        is_super_admin=True,
+        auth_source='database',
+        role_record=SimpleNamespace(
+            is_active=True,
+            permission_keys=lambda: {
+                'integrations.manage',
+                'inventory.view',
+                'secrets_pki.view',
+                'roles.manage',
+                'users.manage',
+            },
+        ),
+    )
     monkeypatch.setattr(host_routes, 'current_user', checker)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
     monkeypatch.setattr(host_routes, 'approve_source_only_credential_grant', lambda **kwargs: calls.append(kwargs))
@@ -1468,3 +1503,215 @@ def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(bindi
     assert calls == [{'policy_id': policy_id, 'approver_user_id': checker_id, 'expected_revision': 1}]
     assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == 1
     assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
+
+
+def _expired_console_renewal_fixture(activation_store):
+    actor, maker, intent = activation_store
+    key = Ed25519PrivateKey.generate().public_key()
+    public = key.public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode('ascii')
+    digest = 'sha256:' + sha256(base64.b64decode(public.split(' ')[1])).hexdigest()
+    actor, maker, checker, policy_id, _ = _activation_draft((actor, maker, replace(intent, host_key_digest=digest)))
+    _disable_preparation_connection(policy_id)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+    assignment = db.session.get(AutomationInventoryAssignment, target.assignment_id)
+    binding = db.session.get(AutomationHostAccessBinding, assignment.id)
+    now = datetime.now(UTC)
+    binding.recorded_at = now - timedelta(minutes=30)
+    record = AutomationHostTrustRevision(
+        assignment_id=assignment.id,
+        revision_number=1,
+        lifecycle_status='active',
+        host_revision=binding.host_revision,
+        reference_fingerprint=binding.reference_fingerprint,
+        address=assignment.host.address,
+        ssh_port=assignment.host.ssh_port,
+        algorithm='ssh-ed25519',
+        public_key=public,
+        host_key_digest=digest,
+        source_kind='independent_console',
+        evidence_ref='sha256:' + 'a' * 64,
+        requested_by_user_id=maker,
+        verified_by_user_id=checker,
+        recorded_by_user_id=checker,
+        verified_at=now - timedelta(minutes=20),
+        recorded_at=now - timedelta(minutes=19),
+        effective_until=now - timedelta(minutes=1),
+    )
+    db.session.add(record)
+    db.session.commit()
+    result = actor, maker, checker, target.assignment_id, target.ansible_connection_id
+    db.session.remove()
+    return result
+
+
+def test_expired_console_renewal_appends_only_revocation_without_current_credential(activation_store):
+    actor, maker, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+        == 2
+    )
+    rows = AutomationHostTrustRevision.query.order_by(AutomationHostTrustRevision.revision_number).all()
+    assert [row.lifecycle_status for row in rows] == ['active', 'revoked']
+    assert rows[0].effective_until == rows[1].effective_until
+    assert rows[0].evidence_ref == rows[1].evidence_ref
+    assert rows[0].public_key == rows[1].public_key
+    assert (
+        ScopeAccessPolicyRevision.query.join(
+            AutomationCredentialScopeTarget,
+            AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicyRevision.policy_id,
+        )
+        .filter(ScopeAccessPolicyRevision.lifecycle_status == 'active')
+        .count()
+        == 0
+    )
+    audit = Notification.query.filter_by(event_type='automation_host_trust_revoked').one()
+    assert audit.metadata_json['renewal_preparation'] is True
+    assert audit.metadata_json['execution_authorized'] is False
+
+
+@pytest.mark.parametrize(
+    'failure', ['unexpired', 'stale', 'self', 'foreign', 'non_super', 'permissions', 'revoked', 'audit']
+)
+def test_expired_console_renewal_denies_without_mutating_history(activation_store, monkeypatch, failure):
+    actor, maker, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    expected = 1
+    if failure == 'unexpired':
+        AutomationHostTrustRevision.query.one().effective_until = datetime.now(UTC) + timedelta(minutes=1)
+    elif failure == 'stale':
+        expected = 2
+    elif failure == 'self':
+        checker = maker
+    elif failure == 'foreign':
+        connection_id = IntegrationInstance.query.filter_by(provider_key='vault').one().id
+    elif failure == 'non_super':
+        db.session.get(User, checker).is_super_admin = False
+    elif failure == 'permissions':
+        permission = Permission.query.filter_by(key='inventory.view').one()
+        RolePermission.query.filter_by(permission_id=permission.id).delete()
+    elif failure == 'revoked':
+        AutomationHostTrustRevision.query.one().lifecycle_status = 'revoked'
+    elif failure == 'audit':
+
+        def fail(**kwargs):
+            raise RuntimeError('synthetic audit failure')
+
+        monkeypatch.setattr(ssh_trust_lifecycle, 'stage_operational_activity', fail)
+    db.session.commit()
+    db.session.remove()
+    with pytest.raises((ssh_trust_lifecycle.SSHTrustTransitionDenied, scoped_grants.ScopedGrantRejected, RuntimeError)):
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=expected,
+            expired_console_renewal=True,
+        )
+    assert AutomationHostTrustRevision.query.count() == 1
+    assert Notification.query.filter_by(event_type='automation_host_trust_revoked').count() == 0
+
+
+def test_expired_console_renewal_checker_fallback_and_http_guards(activation_store, monkeypatch):
+    from types import SimpleNamespace
+
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import host_routes
+
+    actor, maker, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    candidates = host_routes._expired_checker_trust_rows(connection_id, checker, now=datetime.now(UTC))
+    assert len(candidates) == 1
+    assert candidates[0]['assignment_id'] == assignment_id and candidates[0]['state'] == 'trust_only'
+    assert set(candidates[0]) == {
+        'assignment_id',
+        'host',
+        'principal',
+        'state',
+        'trust_revision',
+        'trust_expires',
+        'trust_expired',
+        'trust_available',
+        'revision',
+        'expires',
+        'approval_ready',
+        'trust_ready',
+        'renewal_ready',
+    }
+    assert host_routes._expired_checker_trust_rows(connection_id, maker, now=datetime.now(UTC)) == []
+    assert host_routes._expired_checker_trust_rows(connection_id + 999, checker, now=datetime.now(UTC)) == []
+    db.session.rollback()
+    assert ssh_trust_lifecycle.expired_console_renewal_ready(
+        actor_id=checker,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        expected_revision=1,
+        now=datetime.now(UTC),
+    )
+    db.session.rollback()
+    calls = []
+    user = SimpleNamespace(
+        id=checker,
+        auth_session_issued_at=datetime.now(UTC),
+        is_active=True,
+        is_super_admin=True,
+        auth_source='database',
+        role_record=SimpleNamespace(
+            is_active=True,
+            permission_keys=lambda: {
+                'integrations.manage',
+                'inventory.view',
+                'secrets_pki.view',
+                'roles.manage',
+                'users.manage',
+            },
+        ),
+    )
+    monkeypatch.setattr(host_routes, 'current_user', user)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'revoke_host_trust', lambda **kw: calls.append(kw))
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kw: None)
+    monkeypatch.setattr(host_routes, 'url_for', lambda *a, **kw: '/checker')
+    handler = host_routes.prepare_expired_console_renewal
+    while hasattr(handler, '__wrapped__'):
+        handler = handler.__wrapped__
+    payload = {'assignment_id': str(assignment_id), 'expected_revision': '1', 'confirm_renewal': 'yes'}
+
+    def reject(data, code):
+        with current_app.test_request_context('/checker', method='POST', data=data):
+            with pytest.raises(HTTPException) as denial:
+                handler(connection_id)
+            assert denial.value.code == code
+        db.session.rollback()
+
+    reject(payload | {'confirm_renewal': 'no'}, 400)
+    reject(payload | {'expected_revision': '0'}, 400)
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', True)
+    reject(payload, 400)
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
+    user.auth_session_issued_at = datetime.now(UTC) - timedelta(minutes=10)
+    reject(payload, 403)
+    user.auth_session_issued_at = datetime.now(UTC)
+    user.is_super_admin = False
+    reject(payload, 403)
+    user.is_super_admin = True
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '0')
+    reject(payload, 404)
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    assert calls == []
+    with current_app.test_request_context('/checker', method='POST', data=payload | {'actor_id': str(actor)}):
+        assert handler(connection_id).status_code == 302
+    assert calls == [
+        dict(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+    ]
+    assert AutomationHostTrustRevision.query.count() == 1

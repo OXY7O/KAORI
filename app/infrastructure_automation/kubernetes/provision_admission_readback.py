@@ -221,7 +221,7 @@ def read_current_provision_admission(
         expires = min(runtime.expires_at, access.expires_at, grant.grant.expires_at)
         if final < current or not _live(expires, final):
             return None
-        material: dict[str, object] = {
+        material = {
             'schema': 'kaori.kubespray.provision_admission_readback.v1',
             'run': binding.run_public_id,
             'claim': claim.fingerprint,

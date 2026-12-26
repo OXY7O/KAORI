@@ -5,6 +5,7 @@ from typing import TypedDict, Unpack
 import click
 from flask.cli import with_appcontext
 
+from app.infrastructure_automation.kubernetes.inventory_kv import render_inventory_publication_policy
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
     observe_inventory_store,
@@ -18,6 +19,7 @@ class _InventoryStoreOperationOptions(TypedDict):
     publish: bool
     check_ansible: bool
     plan: bool
+    show_policy: bool
 
 
 @click.command(
@@ -32,6 +34,7 @@ class _InventoryStoreOperationOptions(TypedDict):
 @click.option('--pod-cidr', required=True)
 @click.option('--service-cidr', required=True)
 @click.option('--plan', is_flag=True, help='Show exact provider data ACL path without token, I/O or writes.')
+@click.option('--show-policy', is_flag=True, help='With --plan, render the exact OpenBao create/read policy candidate.')
 @click.option('--publish', is_flag=True, help='Create immutable version 1; default is read/compare only.')
 @click.option(
     '--check-ansible', is_flag=True, help='Verify the exact readback with pinned Ansible inventory parser; read-only.'
@@ -50,18 +53,26 @@ def automation_inventory_store(
     _run_inventory_store(intent, **operation)
 
 
-def _run_inventory_store(intent: LocalInventoryStoreIntent, *, publish: bool, check_ansible: bool, plan: bool) -> None:
+def _run_inventory_store(
+    intent: LocalInventoryStoreIntent, *, publish: bool, check_ansible: bool, plan: bool, show_policy: bool = False
+) -> None:
+    if show_policy and not plan:
+        raise click.ClickException('Policy preview requires --plan and never performs a provider operation.')
     if plan:
         if publish or check_ansible:
             raise click.ClickException('Plan must be separate from publication and parser verification.')
         try:
             reference = plan_inventory_store(intent)
+            policy = render_inventory_publication_policy(reference) if show_policy else None
         except Exception:
             raise click.ClickException(
                 'Inventory plan blocked; review committed source, hosts and provider scope.'
             ) from None
         click.echo(f'Exact KV v2 ACL path: {reference.path.removeprefix("/v1/")}')
         click.echo('Expected version=1; PLAN ONLY: no provider access or write.')
+        if policy is not None:
+            click.echo('OpenBao policy candidate (not installed):')
+            click.echo(policy)
         return
     if publish and check_ansible:
         raise click.ClickException('Publish and parser verification must be separate operations.')

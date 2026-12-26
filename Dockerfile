@@ -132,6 +132,23 @@ RUN mkdir -p app/static/css app/static/vendor app/static/fonts \
     && npm run verify-frontend
 
 
+# Opt-in common image for an admitted local workspace and inventory publisher.
+# The publisher has no editor checkout bind; its code is part of the image.
+# Build from the exact admitted Git source, not an unreviewed worktree.
+FROM development AS development-inventory-publisher
+
+COPY --chown=0:0 app/ /workspace/kaori/app/
+COPY --chown=0:0 scripts/ /workspace/kaori/scripts/
+COPY --chown=0:0 migrations/ /workspace/kaori/migrations/
+COPY --chown=0:0 run.py /workspace/kaori/run.py
+COPY --chown=0:0 .vscode/automation-review.py /workspace/kaori/.vscode/automation-review.py
+COPY --from=frontend-build --chown=0:0 /build/app/static/css/output.css /workspace/kaori/app/static/css/output.css
+
+# Retain the named editor user; the publisher overlay runs as a separate UID.
+# hadolint ignore=DL3066
+USER vscode
+
+
 # Dedicated, unprivileged Ansible execution image; build only by explicit target.
 # The default build target remains production (defined below).
 # The native lifecycle creates workspace before VS Code attaches.
@@ -143,7 +160,9 @@ FROM development AS development-editor
 COPY --from=development-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=development-node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 USER root
-RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+# Pre-create the X11 socket directory before VS Code attaches as its non-root user.
+RUN install -d -o root -g root -m 1777 /tmp/.X11-unix \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 USER vscode
 
@@ -257,6 +276,10 @@ COPY --chown=kaori:kaori \
     scripts/server_database_boundary.py \
     scripts/server_migrate_db.sh \
     scripts/server_native_migrate.py \
+    scripts/inventory_native_enrollment.py \
+    scripts/ssh_native_enrollment.py \
+    scripts/ssh_enrollment_approval.py \
+    scripts/inventory_native_publish.py \
     scripts/report_native_publication.py \
     scripts/report_publication_handoff_writer.py \
     scripts/openbao_native_recovery.py \

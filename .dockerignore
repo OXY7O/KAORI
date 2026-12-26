@@ -37,7 +37,9 @@ node_modules
 # Production CSS comes from the isolated frontend-build stage, never local output.
 /app/static/css/output.css
 
-.vscode
+# Only the local review launcher may enter its explicit image stage.
+.vscode/*
+!.vscode/automation-review.py
 .devcontainer
 
 # Integration examples are repository/demo assets, never production runtime input.

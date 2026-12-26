@@ -320,9 +320,10 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     )
     assert 'data-kaori-tab-variant="content-tabs-server"' in detail
     assert 'data-kaori-readiness-explanation' not in detail
-    assert 'Review-Only Plan Evidence' in detail
+    assert detail.count('Review-Only Plan Evidence') == 1
+    assert detail.count('Generate Review-Only Plan') == 1
+    assert 'Plan Generation' not in detail
     assert 'No approved Kubespray Plan exists. Execution remains blocked.' in detail
-    assert 'Generate Review-Only Plan' in detail
     assert 'Current, qualified remote-host evidence required.' in detail
     assert 'ansible_plan_review' not in detail  # Rendered URL, never a Python endpoint label.
     assert '/plan-review' in detail

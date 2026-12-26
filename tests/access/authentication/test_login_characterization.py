@@ -182,3 +182,116 @@ def test_failed_captcha_never_enters_identity_budget_or_password_check(app, monk
     assert response.status_code == 302
     protection.assert_not_called()
     authenticate.assert_not_called()
+
+
+def test_issuer_confirmation_displays_same_account_without_logout(app, monkeypatch):
+    actor = SimpleNamespace(
+        id=2, username='super', auth_source='database', is_authenticated=True,
+        is_active=True, is_super_admin=True, auth_session_version=7,
+    )
+    monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
+    monkeypatch.setattr(auth_routes, 'current_user', actor)
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '2:7'
+    response = client.get('/auth/login?confirm_issuer=12&next=https://example.invalid')
+    assert response.status_code == 200
+    assert b'Confirm Your Identity' in response.data
+    assert b'data-kaori-identity-confirmation' in response.data
+    assert b'kaori-login-brand__ambient' not in response.data
+    assert b'Return to review' in response.data
+    assert b'OpenBao issuer review' in response.data
+    assert b'Remember Me' not in response.data
+    assert b'example.invalid' not in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '2:7'
+
+
+def test_issuer_confirmation_rejects_account_switch_before_authentication(app, monkeypatch):
+    actor = SimpleNamespace(
+        id=2, username='super', auth_source='database', is_authenticated=True,
+        is_active=True, is_super_admin=True, auth_session_version=7,
+    )
+    monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
+    monkeypatch.setattr(auth_routes, 'current_user', actor)
+    authenticate = Mock()
+    monkeypatch.setattr(auth_routes, 'authenticate', authenticate)
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    with app.test_request_context('/auth/login?confirm_issuer=12', method='POST',
+                                  data={'username': 'other', 'password': 'fixture'}):
+        session['_user_id'] = '2:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()
+        authenticate.assert_not_called()
+        assert session['_user_id'] == '2:7'
+
+
+def test_issuer_confirmation_keeps_session_while_mfa_is_pending(app, monkeypatch):
+    from flask import session
+
+    from app.access.authentication.mfa.policy import MfaGate
+
+    user = SimpleNamespace(id=2)
+    proof = SimpleNamespace(generation=7)
+    result = AuthResult(True, 'authenticated', source='database', user=user, local_credential_proof=proof)
+    monkeypatch.setattr(auth_routes, 'mfa_decision', lambda _: SimpleNamespace(gate=MfaGate.CHALLENGE))
+    with app.test_request_context():
+        session['_user_id'] = '2:7'
+        session['auth_session_ref'] = 'fixture-session'
+        response = auth_routes._complete_successful_login(result, next_url='/plans', confirm_issuer=12)
+        assert response.location.endswith('/auth/mfa')
+        assert session['_user_id'] == '2:7'
+        assert session['auth_session_ref'] == 'fixture-session'
+        assert session[auth_routes.MFA_PENDING_SESSION_KEY]['confirm_issuer'] == 12
+
+
+def test_issuer_confirmation_cannot_complete_mfa_under_a_different_session(app, monkeypatch):
+    from datetime import UTC, datetime
+
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
+    monkeypatch.setattr(auth_routes, '_active_local_issuer_checker', lambda: True)
+    finish = Mock()
+    monkeypatch.setattr(auth_routes, 'complete_pending_mfa_login', finish)
+    with app.test_request_context('/auth/mfa', method='POST'):
+        session['_user_id'] = '2:8'
+        session[auth_routes.MFA_PENDING_SESSION_KEY] = {
+            'user_id': 2, 'version': 7, 'attempts': 0, 'source': 'database',
+            'expires_at': datetime.now(UTC).timestamp() + 90, 'confirm_issuer': 12,
+            'next_url': auth_routes._issuer_return_url(12),
+        }
+        with pytest.raises(Forbidden):
+            auth_routes.mfa_challenge()
+        assert session['_user_id'] == '2:8'
+        assert auth_routes.MFA_PENDING_SESSION_KEY not in session
+        finish.assert_not_called()
+
+
+def test_issuer_confirmation_only_resumes_fixed_review_after_password(app, monkeypatch):
+    from flask import redirect, session
+
+    actor = SimpleNamespace(
+        id=2, username='super', auth_source='database', is_authenticated=True,
+        is_active=True, is_super_admin=True, auth_session_version=7,
+    )
+    monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
+    monkeypatch.setattr(auth_routes, 'current_user', actor)
+    auth = AuthResult(True, 'authenticated', source='database', user=actor,
+                      local_credential_proof=SimpleNamespace(generation=7))
+    monkeypatch.setattr(auth_routes, 'authenticate', Mock(return_value=auth))
+    monkeypatch.setattr(auth_routes, '_record_result', Mock())
+    complete = Mock(side_effect=lambda *_, next_url, **__: redirect(next_url))
+    monkeypatch.setattr(auth_routes, '_complete_successful_login', complete)
+    with app.test_request_context('/auth/login?confirm_issuer=12', method='POST',
+                                  data={'username': 'super', 'password': 'fixture',
+                                        'next': '/unrelated', 'remember': 'y'}):
+        session['_user_id'] = '2:7'
+        response = auth_routes.login()
+        assert response.location == auth_routes._issuer_return_url(12)
+        complete.assert_called_once_with(
+            auth, remember_requested=False, next_url=response.location, confirm_issuer=12,
+        )

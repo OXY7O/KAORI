@@ -1,0 +1,44 @@
+{% import "components/action_button.html" as action_button %}
+{% set inventory_check_id = 'automation-inventory-check-' ~ details.connection.id %}
+<dialog id="{{ inventory_check_id }}"
+        data-kaori-native-dialog
+        {% if inventory_check_fallback %} data-kaori-dialog-auto-open {% endif %}
+        aria-labelledby="{{ inventory_check_id }}-title"
+        aria-describedby="{{ inventory_check_id }}-help"
+        class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+    <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
+        <header class="flex shrink-0 items-start gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary"
+                  aria-hidden="true">
+                <i data-lucide="clipboard-check" class="h-5 w-5"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+                <h2 id="{{ inventory_check_id }}-title"
+                    tabindex="-1"
+                    autofocus
+                    class="text-lg font-semibold leading-6 text-content-primary">Check Inventory Configuration</h2>
+                <p id="{{ inventory_check_id }}-help"
+                   class="mt-1 text-sm leading-5 text-content-secondary">Check host roles and CIDRs without contacting hosts.</p>
+            </div>
+            <button type="button"
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted transition hover:border-outline-focus hover:bg-kaori-soft hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus"
+                    aria-label="Close inventory configuration check"
+                    data-kaori-dialog-close>
+                <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
+            </button>
+        </header>
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
+            {% set fallback = inventory_check_fallback|default({}) %}
+            {% with connection_id=details.connection.id, inventory_check_modal=true, pod_cidr=fallback.get('pod_cidr', ''), service_cidr=fallback.get('service_cidr', ''), preview=fallback.get('preview'), error=fallback.get('error'), review_snapshot=fallback.get('review_snapshot'), review_status=fallback.get('review_status'), review_sign_in_required=fallback.get('review_sign_in_required') %}
+                {% include "infrastructure_automation/_inventory_check_content.html" %}
+            {% endwith %}
+        </div>
+        <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
+                aria-label="Inventory Check Actions">
+            <p class="min-w-0 text-xs leading-5 text-content-muted">Checking does not submit a review request.</p>
+            <button type="button"
+                    data-kaori-dialog-close
+                    class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
+        </footer>
+    </section>
+</dialog>

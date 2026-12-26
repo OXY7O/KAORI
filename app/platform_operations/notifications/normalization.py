@@ -23,6 +23,7 @@ RAW_ERROR_PATTERNS = (
 
 _TITLE_CASE_OVERRIDES = {
     'api': 'API',
+    'acl': 'ACL',
     'configmap': 'ConfigMap',
     'csv': 'CSV',
     'http': 'HTTP',
@@ -35,9 +36,12 @@ _TITLE_CASE_OVERRIDES = {
     'mfa': 'MFA',
     'minio': 'MinIO',
     'oidc': 'OIDC',
+    'openbao': 'OpenBao',
+    'pki': 'PKI',
     'rbac': 'RBAC',
     's3': 'S3',
     'saml': 'SAML',
+    'ssh': 'SSH',
     'sso': 'SSO',
     'tls': 'TLS',
     'url': 'URL',

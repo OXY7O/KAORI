@@ -234,23 +234,24 @@ def available_host_access_references(*, actor_id: int, connection: IntegrationIn
         provider = db.session.get(IntegrationInstance, policy.integration_instance_id)
         if provider is None:
             continue
-        if policy.scope_level == 'openbao_mount':
-            namespace, mount = policy.provider_namespace, policy.mount
-            if namespace is None or mount is None:
-                continue
-            if (
-                local_inventory_deployment_ref(
-                    provider,
-                    namespace=namespace,
-                    mount=mount,
-                    environment=connection.environment,
-                    lock=False,
-                )
-                is None
-            ):
-                continue
+        if (
+            policy.scope_level == 'openbao_mount'
+            and local_inventory_deployment_ref(
+                provider,
+                namespace=policy.provider_namespace,
+                mount=policy.mount,
+                environment=connection.environment,
+                lock=False,
+            )
+            is None
+        ):
+            continue
         rows = db.session.execute(
-            select(SecretProviderRepresentation, SecretVersionObservation)
+            select(
+                SecretProviderRepresentation,
+                SecretVersionObservation,
+                SecretProviderRepresentation.path.like('ssh-enrollment/%').label('ssh_enrollment'),
+            )
             .options(
                 load_only(
                     SecretProviderRepresentation.id,
@@ -281,7 +282,7 @@ def available_host_access_references(*, actor_id: int, connection: IntegrationIn
         ).all()
         if len(rows) != collection.observed_count:
             continue
-        for representation, version in rows:
+        for representation, version, ssh_enrollment in rows:
             if (
                 not _matching_provider_source(connection, provider, representation)
                 or not _current_collection(representation, collection, now)
@@ -296,6 +297,7 @@ def available_host_access_references(*, actor_id: int, connection: IntegrationIn
                     'mount': representation.mount,
                     'provider': representation.provider_key,
                     'fingerprint_hint': representation.path_sha256[:12],
+                    'ssh_enrollment': bool(ssh_enrollment and representation.provider_key == 'openbao'),
                 }
             )
             if len(choices) > 24:

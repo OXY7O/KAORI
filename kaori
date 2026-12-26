@@ -23,6 +23,9 @@ if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]];
       if [[ $# -eq 6 && "$5" != --version ]]; then echo 'ABORT: exact stable version option required' >&2; exit 1; fi
       shift 2
       exec bash "$root/scripts/setup/environment.sh" upgrade-check --qualification "$@" ;;
+    inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery)
+      [[ "$#" = 4 && "$2" = --qualification && "$3" = --target ]] ||
+        { echo "Usage: kaori $1 --qualification --target NAME" >&2; exit 1; } ;;
     install|start|stop|restart|doctor|preflight)
       [[ "${2:-}" = --qualification ]] || { echo 'ABORT: qualification required' >&2; exit 1; } ;;
     *) echo 'ABORT: command not admitted for isolated deployment bundle' >&2; exit 1 ;;
@@ -44,6 +47,14 @@ Usage: ./kaori COMMAND [OPTIONS]
   stop       Stop a drained installed target, preserve all data
   restart    Stop then start an installed target
   status     Display target container state without secret values
+  inventory-publisher-check  Read-only status: --project EXISTING_LOCAL_PROJECT
+  native-transition-check    Check local checkpoint and image pins without making changes
+  inventory-publisher-enroll Native UAT only, from a pinned qualification bundle
+  ssh-credential-enroll Signed SSH credential enrollment, pinned native UAT only
+  ssh-credential-enroll-recovery Same scoped enrollment via authorized native recovery
+  inventory-publisher-recovery Existing supported local target with verified recovery custody
+  ssh-credential-check-local   Check the SSH approval offline for an installed DevContainer
+  ssh-credential-recover-local Enroll one approved credential via native DevContainer recovery
   doctor     Verify worker replies, Beat, registration and local HTTP readiness
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
@@ -183,6 +194,23 @@ esac
 
 # Environment routing precedes the existing local parser. The server adapter
 # validates its own target, release, locks and mutation authority.
+case "${1:-}" in
+  native-transition-check)
+    shift
+    exec bash "$root/scripts/devcontainer/native-transition-check.sh" "$@" ;;
+  inventory-publisher-check)
+    shift
+    exec python3 -I "$root/scripts/setup/inventory_publisher_check.py" "$@" ;;
+  ssh-credential-recover-local)
+    [[ $# = 3 && "$2" = --project ]] || abort 'usage: ssh-credential-recover-local --project EXISTING_LOCAL_PROJECT'
+    exec bash "$root/scripts/devcontainer/lifecycle.sh" ssh-credential-recover-local "$3" ;;
+  ssh-credential-check-local)
+    [[ $# = 3 && "$2" = --project ]] || abort 'usage: ssh-credential-check-local --project EXISTING_LOCAL_PROJECT'
+    exec bash "$root/scripts/devcontainer/lifecycle.sh" ssh-credential-check-local "$3" ;;
+  inventory-publisher-recovery)
+    [[ $# = 3 && "$2" = --project ]] || abort 'usage: inventory-publisher-recovery --project EXISTING_LOCAL_PROJECT'
+    exec bash "$root/scripts/devcontainer/lifecycle.sh" inventory-publisher-recovery "$3" ;;
+esac
 if [[ "${1:-}" = setup ]]; then
   shift
   exec bash "$root/scripts/setup/environment.sh" setup "$@"

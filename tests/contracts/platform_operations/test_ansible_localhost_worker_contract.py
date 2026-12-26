@@ -163,13 +163,16 @@ def test_automation_topology_rejects_missing_or_drifted_isolated_worker(old: str
     [
         {'app.infrastructure_automation.tasks.collect_localhost_facts': 'inventory'},
         {'app.infrastructure_automation.tasks.materialize_kubespray_plan_review': 'default'},
+        {'app.infrastructure_automation.tasks.verify_committed_kubespray_inventory_parser': 'default'},
         {'app.kubernetes.cluster.tasks.sync_all_clusters': 'automation'},
     ],
 )
 def test_automation_topology_rejects_wrong_or_unrelated_task_routes(route_change: dict[str, str]) -> None:
     topology = _pilot_topology()
     topology['routes'].update(route_change)
-    assert validate_automation_pilot(**topology)
+    assert 'Automation queue must route exactly the four named Infrastructure Automation tasks.' in (
+        validate_automation_pilot(**topology)
+    )
 
 
 def test_automation_topology_rejects_default_worker_and_beat_activation() -> None:
@@ -239,13 +242,12 @@ def test_portable_development_activation_rejects_topology_drift(drift):
 
 def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authority() -> None:
     workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
-    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  publish-worker-image:', 1)[0]
-    read_only_workflow = workflow.split('  publish-worker-image:', 1)[0] + workflow.split('  native-linux-facts:', 1)[1]
+    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
     assert '      - kaori/issue-6394-worker-artifact-qualification' in workflow
     assert 'permissions:\n  contents: read' in workflow
-    assert 'packages: write' not in read_only_workflow
-    assert 'id-token: write' not in read_only_workflow
-    assert 'docker push' not in read_only_workflow
+    assert 'packages: write' not in workflow
+    assert 'id-token: write' not in workflow
+    assert 'docker push' not in workflow
     assert 'ref: 63db48309cbb6d261c27cf54f60bfe885a21f770' in artifact_job
     assert 'org.opencontainers.image.revision=$GITHUB_SHA' in artifact_job
     assert 'docker save "$image" | gzip -n > worker-image.tar.gz' in artifact_job
@@ -268,31 +270,3 @@ def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authori
     assert artifact_job.index('Qualify actual missing-root denial') < artifact_job.index(
         'Upload bounded worker artifact'
     )
-
-
-def test_bundled_worker_draft_scan_does_not_upload_or_publish() -> None:
-    workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
-    ref = 'refs/heads/kaori/issue-6394-bundled-worker-review'
-    assert '      - kaori/issue-6394-bundled-worker-review' in workflow
-    scan = workflow.split('      - name: Scan qualified worker image and generate SPDX SBOM', 1)[1]
-    scan, remaining = scan.split('      - name: Retain exact tested worker image', 1)
-    assert ref in scan and '--format spdx-json' in scan and '--exit-code 10' in scan
-    assert 'SPDX SBOM SHA-256:' in scan
-    upload = remaining.split('  publish-worker-image:', 1)[0]
-    assert ref not in upload
-    assert upload.count("github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'") == 2
-
-
-def test_worker_publisher_is_separately_gated_on_the_official_build_branch() -> None:
-    workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
-    job = workflow.split('  publish-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
-    assert "github.repository == 'OXY7O/KAORI'" in job
-    assert "github.event_name == 'push'" in job
-    assert "github.ref == 'refs/heads/kaori/worker-image-build'" in job
-    assert "contains(github.event.head_commit.message, '[request-worker-publish]')" in job
-    assert 'needs: automation-worker-image' in job
-    assert 'environment: worker-public-publish' in job
-    assert 'WORKER_PACKAGE: ghcr.io/oxy7o/kaori-automation-worker' in job
-    assert job.index('Scan qualified worker image') < job.index('docker push')
-    assert job.index('docker push') < job.index('Verify signature and both attestations')
-    assert 'actions/upload-artifact' not in job

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import os
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 
@@ -297,3 +298,32 @@ def test_console_artifact_reader_rejects_writable_directory(monkeypatch, tmp_pat
     (tmp_path / 'root.pub').write_text('a' * 64)
     assert ssh_trust_authority._read_console_file('root.pub') is None
     assert ssh_trust_authority._read_console_file('../root.pub') is None
+
+
+def test_console_publisher_qualifies_same_exact_envelope(console_store):
+    from app.infrastructure_automation.ssh_trust_authority import qualify_console_artifact
+
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    assert qualify_console_artifact(target, files['root.pub'], files[name], now=now).evidence_ref == revision.evidence_ref
+    assert qualify_console_artifact(target, files['root.pub'], envelope(payload | {'source_kind': 'tofu'}), now=now) is None
+    assert qualify_console_artifact(target, files['root.pub'], files[name],
+                                    now=revision.effective_until) is None
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason='isolated root installer')
+def test_console_installer_is_independent_and_write_once(console_store, tmp_path):
+    from scripts.devcontainer.console_authority import install_console_envelope, install_console_root
+
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    pin = files['root.pub']
+    other_pin = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex().encode('ascii')
+    with pytest.raises(ValueError):
+        install_console_root(tmp_path, pin, issuer_pin=pin)
+    install_console_root(tmp_path, pin, issuer_pin=other_pin)
+    with pytest.raises(ValueError):
+        install_console_root(tmp_path, other_pin, issuer_pin=pin)
+    assert install_console_envelope(tmp_path, target, files[name], now=now) == revision.evidence_ref
+    assert install_console_envelope(tmp_path, target, files[name], now=now) == revision.evidence_ref
+    with pytest.raises(ValueError):
+        install_console_envelope(tmp_path, target, envelope(payload | {'console_asset_ref': 'd' * 64}), now=now)
+    assert (tmp_path / name).read_bytes() == files[name]

@@ -29,6 +29,13 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory
     resolve_local_inventory_scope,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.ssh_inventory import (
+    EnrolledSSHVersion,
+    qualify_enrolled_metadata_identity,
+    require_enrolled_record,
+    require_enrolled_scope,
+    retire_enrolled_metadata_identity,
+)
 from app.models.integration import IntegrationInstance
 from app.models.secrets_pki import SecretInventoryCollectionState
 
@@ -78,7 +85,11 @@ def _mark_failed(scope: LocalOpenBaoInventoryScope, started: datetime) -> None:
         db.session.rollback()
 
 
-def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) -> KV2CommitSummary:
+def collect_local_inventory(
+    scope: LocalOpenBaoInventoryScope, *, token: str, expected_ssh: EnrolledSSHVersion | None = None
+) -> KV2CommitSummary:
+    if expected_ssh is not None:
+        require_enrolled_scope(scope, expected_ssh)
     if (
         not isinstance(token, str)
         or not 1 <= len(token) <= 4096
@@ -103,13 +114,26 @@ def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) ->
         raise SecretProviderError('Canonical OpenBao endpoint required.')
     started = datetime.now(UTC)
     try:
-        _qualify(transport, scope, token)
-        evidence = collect_kv2_metadata_with_token(transport, mount=scope.mount, token=token)
-        _qualify(transport, scope, token)
+        if expected_ssh is None:
+            _qualify(transport, scope, token)
+            evidence = collect_kv2_metadata_with_token(transport, mount=scope.mount, token=token)
+            _qualify(transport, scope, token)
+        else:
+            _require_current_cluster(transport, cluster_id=scope.cluster_id)
+            qualify_enrolled_metadata_identity(transport, token)
+            try:
+                _require_mount(transport, scope, token)
+                evidence = collect_kv2_metadata_with_token(transport, mount=scope.mount, token=token)
+                require_enrolled_record(scope, evidence, expected_ssh)
+                qualify_enrolled_metadata_identity(transport, token)
+            finally:
+                _require_current_cluster(transport, cluster_id=scope.cluster_id)
+                retire_enrolled_metadata_identity(transport, token)
         return commit_local_openbao_inventory(scope, evidence)
     except Exception:
         db.session.rollback()
-        _mark_failed(scope, started)
+        if expected_ssh is None:
+            _mark_failed(scope, started)
         raise
 
 

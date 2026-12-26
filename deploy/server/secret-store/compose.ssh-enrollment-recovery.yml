@@ -1,0 +1,12 @@
+# Native custody ceremony only. No root, issuer or task token is mounted.
+services:
+  native-ssh-credential-enrollment:
+    entrypoint: ["python", "-m", "scripts.openbao_native_recovery"]
+    environment:
+      KAORI_NATIVE_SSH_RECOVERY: "1"
+    volumes:
+      - type: bind
+        source: ${KAORI_SSH_RECOVERY_READBACK:?Supply the empty isolated readback file}
+        target: /run/kaori/ssh-enrollment/recovery-readback
+        bind:
+          create_host_path: false

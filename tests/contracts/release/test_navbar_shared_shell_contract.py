@@ -58,3 +58,17 @@ def test_navbar_breadcrumb_disclosure_reuses_existing_alpine_menu_authority() ->
     assert 'toggleBreadcrumb()' in script
     assert 'const breadcrumbReturnTarget = this.breadcrumbOpen ? this.breadcrumbReturnTarget : null' in script
     assert 'this.restoreFocus(breadcrumbReturnTarget)' in script
+
+
+def test_navbar_displays_human_readable_role_not_internal_slug() -> None:
+    source = TARGET_PATH.read_text(encoding='utf-8')
+    assert 'current_user.role_display_name' in source
+    assert 'current_user.role_name|default' not in source
+
+
+def test_navbar_role_label_is_single_line_and_preserves_full_role_name() -> None:
+    source = TARGET_PATH.read_text(encoding='utf-8')
+    role = source.split('data-kaori-account-role', 1)[1].split('</p>', 1)[0]
+    assert 'truncate' in role
+    assert 'title="{{ current_user_role }}"' in role
+    assert 'Role: {{ current_user_role }}' in role

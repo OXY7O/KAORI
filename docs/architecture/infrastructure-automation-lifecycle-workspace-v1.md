@@ -49,9 +49,15 @@ Host Registry presents committed identity, intended role, and private management
 
 Host Configuration uses subsection Guides for Host Identity and Access & Inventory Role; redundant static field help is omitted, while field errors and their accessible references remain. Retirement is initiated from each qualified Host Registry row next to Edit, using the committed row revision, a unique native dialog, CSRF and typed confirmation. Edit contains only the update form. The inventory correlation fingerprint belongs to Inventory Evidence, not the table filter/row surface; it is not a provider receipt or execution admission.
 
-Add/Edit use the same shared Info Flow card header geometry for aligned primary and context headers. Registration scope and Plan-currentness limitations use compact semantic callouts, not loose footer text. Host retirement keeps the native dialog controller and POST validation, with shared evidence grid, a semantic impact callout, and an explicit typed-name confirmation section. No global destructive controller changes are needed.
+Add/Edit use the same shared Info Flow card header geometry for aligned primary and context headers. Registration scope and Plan-currentness limitations use compact semantic callouts, not loose footer text. Host retirement keeps the native dialog and POST validation. One shared detail shell presents the selected identity, role, connection, and endpoint. The inline Retire Host action sits beside exact-name confirmation on desktop and stacks on narrow screens; the embedded shared footer pairs Cancel with a concise cue. The native dialog opts into a client-side exact-name affordance that resets on Close or Escape. Server checks remain authoritative.
 
 Compact Host Add/Edit uses the shared balanced Form + Right Context geometry for aligned outer edges at desktop, with intrinsic context cards and default layout on validation or operation errors. The retirement impact callout uses a concise sentence; retirement remains inventory-only, audit history is preserved, the remote host is unchanged, and previous Plans require re-review after the fingerprint changes.
+
+## Overview: Automation at a glance
+
+Overview keeps its hero and estate summary. A title and a short instruction sit above one shared operational card. Inventory & Profiles summarizes host assignments and the available profile; Plans & Execution links to the readiness workspace and presents the latest visible committed job. Patching, Schedules, and Compliance share the card's roadmap section and are explicitly planned, not live metrics.
+
+Overview remains unscoped. Inventory and job data and links respect existing view permissions; selecting a connection remains with each destination. A count or latest job status never implies execution admission. Overview does not call a provider or create execution.
 
 ## Readiness & Plan presentation
 

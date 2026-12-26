@@ -6,8 +6,10 @@ caller owns the transaction and access scope; the result is not a permit.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
@@ -31,6 +33,7 @@ from app.models.secrets_pki import (
 )
 from app.secrets_pki.credential_issuer_resolution import IssuerResolutionTarget, issuer_candidate_key
 from app.secrets_pki.issuer_authority import (
+    DeploymentAuthority,
     TypedCredentialEvidence,
     resolve_deployment_authority,
     resolve_typed_credential_evidence,
@@ -77,9 +80,20 @@ def resolve_source_only_credential_evidence(
     return _resolve_qualified_credential_evidence(policy, target, now=now)
 
 
-def _resolve_qualified_credential_evidence(
+@dataclass(frozen=True, slots=True, repr=False)
+class QualifiedCredentialEvidenceSelection:
+    selector: ProviderCredentialVersionSelector
+    deployment: DeploymentAuthority
+    issuer_evidence_ref: str
+    verification_key: Ed25519PublicKey
+    approved_at: datetime | None
+    effective_until: datetime
+
+
+def _qualify_credential_evidence_selection(
     policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
-) -> TypedCredentialEvidence | None:
+) -> QualifiedCredentialEvidenceSelection | None:
+    """Resolve metadata and active issuer only; never infer access or proof."""
     source = db.session.get(
         IntegrationInstance, policy.integration_instance_id, populate_existing=True, with_for_update=True
     )
@@ -183,17 +197,28 @@ def _resolve_qualified_credential_evidence(
             version.provider_created_time,
         ),
     )
+    return QualifiedCredentialEvidenceSelection(
+        selector, deployment, latest.evidence_ref, key, latest.approved_at, latest.effective_until
+    )
+
+
+def _resolve_qualified_credential_evidence(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> TypedCredentialEvidence | None:
+    selection = _qualify_credential_evidence_selection(policy, target, now=now)
+    if selection is None:
+        return None
     evidence = resolve_typed_credential_evidence(
-        selector,
-        deployment=deployment,
-        issuer_evidence_ref=latest.evidence_ref,
-        verification_key=key,
+        selection.selector,
+        deployment=selection.deployment,
+        issuer_evidence_ref=selection.issuer_evidence_ref,
+        verification_key=selection.verification_key,
         now=now,
     )
     if (
         evidence is None
-        or latest.approved_at is None
-        or not latest.approved_at <= evidence.issued_at <= now < evidence.expires_at <= latest.effective_until
+        or selection.approved_at is None
+        or not selection.approved_at <= evidence.issued_at <= now < evidence.expires_at <= selection.effective_until
     ):
         return None
     return evidence

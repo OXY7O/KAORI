@@ -12,6 +12,8 @@ BEGIN
         RAISE EXCEPTION 'Wrong database, role or application_name for KAORI DevContainer grants';
     END IF;
     IF to_regclass('public.capsule_handoff_ledger_events') IS NULL
+        OR to_regclass('public.capsule_handoff_audit_batches') IS NULL
+        OR to_regclass('public.capsule_handoff_resource_consent_records') IS NULL
         OR to_regclass('public.audit_events') IS NULL
         OR to_regclass('public.alembic_version') IS NULL
     THEN
@@ -35,6 +37,10 @@ GRANT SELECT ON TABLE public.alembic_version TO kaori_runtime;
 -- START ledger must never inherit blanket mutation privileges.
 REVOKE ALL PRIVILEGES ON TABLE public.capsule_handoff_ledger_events FROM kaori_runtime;
 GRANT SELECT, INSERT ON TABLE public.capsule_handoff_ledger_events TO kaori_runtime;
+REVOKE ALL PRIVILEGES ON TABLE public.capsule_handoff_audit_batches FROM kaori_runtime;
+GRANT SELECT, INSERT ON TABLE public.capsule_handoff_audit_batches TO kaori_runtime;
+REVOKE ALL PRIVILEGES ON TABLE public.capsule_handoff_resource_consent_records FROM kaori_runtime;
+GRANT SELECT, INSERT ON TABLE public.capsule_handoff_resource_consent_records TO kaori_runtime;
 
 DO $$
 BEGIN
@@ -43,6 +49,16 @@ BEGIN
         OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_ledger_events', 'TRUNCATE')
         OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_ledger_events', 'SELECT')
         OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_ledger_events', 'INSERT')
+        OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'SELECT')
+        OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'INSERT')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'UPDATE')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'DELETE')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'TRUNCATE')
+        OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'SELECT')
+        OR NOT has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'INSERT')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'UPDATE')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'DELETE')
+        OR has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'TRUNCATE')
         OR has_schema_privilege('kaori_runtime', 'public', 'CREATE')
         OR NOT has_table_privilege('kaori_runtime', 'public.alembic_version', 'SELECT')
         OR has_table_privilege('kaori_runtime', 'public.alembic_version', 'INSERT')

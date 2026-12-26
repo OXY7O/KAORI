@@ -1,0 +1,13 @@
+# Explicit overlay only for the locked recovery enrollment action.
+services:
+  native-inventory-publisher-enrollment:
+    entrypoint: ["python", "-B", "-m", "scripts.openbao_native_recovery"]
+    environment:
+      KAORI_NATIVE_INVENTORY_RECOVERY: "1"
+    volumes:
+      - type: bind
+        source: ${KAORI_INVENTORY_RECOVERY_INTAKE:?Supply protected public enrollment admission}
+        target: /run/kaori/inventory-enrollment-admission.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -308,3 +308,65 @@ def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp
     with pytest.raises(RuntimeError):
         native._external_publication_scope(cluster, authority)
     assert preflight.call_count == 1
+
+
+def test_local_operator_can_only_read_kubespray_issuer_metadata():
+    path = 'kaori-x300-issuer/keys/kubespray-issuer'
+    local = native._checkpoint_proxy_policy(server=False)
+    server = native._checkpoint_proxy_policy(server=True)
+    legacy_local = native._checkpoint_proxy_policy(server=False, include_issuer=False)
+
+    assert local == legacy_local.rstrip() + '\n\npath "' + path + '" {\n  capabilities = ["read"]\n}\n'
+    assert path not in server
+    assert 'kaori-x300-issuer/sign/' not in local
+    assert 'kaori-x300-issuer/keys/*' not in local
+
+
+@pytest.mark.parametrize('case', ['legacy', 'current', 'unexpected', 'insufficient'])
+def test_local_issuer_policy_change_requires_native_admin_and_exact_previous_policy(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
+
+    monkeypatch.setenv('APP_ENV', 'development')
+    transport = Mock(endpoint=native.bootstrap.ENDPOINT)
+    monkeypatch.setattr(native, '_require_current_cluster', Mock())
+    create = Mock()
+    monkeypatch.setattr(native, '_provision_local_issuer', create)
+    old = native._checkpoint_proxy_policy(server=False, include_issuer=False)
+    expected = native._checkpoint_proxy_policy(server=False)
+    policies = {
+        'legacy': old,
+        'current': expected,
+        'unexpected': 'path "unexpected" { capabilities = ["read"] }',
+        'insufficient': old,
+    }
+    policy = {'policy': policies[case]}
+    path = '/v1/sys/policies/acl/' + native_checkpoint.POLICY
+
+    def read(_transport, _root, target):
+        if target == '/v1/auth/token/lookup-self':
+            return {'policies': ['root'] if case != 'insufficient' else [native_checkpoint.POLICY]}
+        if target == path:
+            return policy.copy()
+        return {'token_policies': [native_checkpoint.POLICY]}
+
+    def write(_transport, _root, target, body):
+        assert target == path
+        policy.update(body)
+
+    monkeypatch.setattr(native.bootstrap, '_data', read)
+    monkeypatch.setattr(native.bootstrap, '_read_metadata', Mock(return_value={}))
+    update = Mock(side_effect=write)
+    monkeypatch.setattr(native.bootstrap, '_write', update)
+    target = 'a1cbae17-8ed1-8b74-00a7-5814b41a62db'
+    if case in ('unexpected', 'insufficient'):
+        with pytest.raises(RuntimeError):
+            native.reconcile_local_issuer_read(transport, 'fixture', target)
+        create.assert_not_called()
+        update.assert_not_called()
+    else:
+        native.reconcile_local_issuer_read(transport, 'fixture', target)
+        assert policy == {'policy': expected}
+        assert update.call_count == (1 if case == 'legacy' else 0)
+        create.assert_called_once_with(transport, 'fixture', target)

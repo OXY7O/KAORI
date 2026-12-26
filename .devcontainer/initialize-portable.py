@@ -6,13 +6,18 @@ The temporary operator holds daemon authority; application services do not.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import json
 import ntpath
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +34,20 @@ PIPE_ENDPOINTS = {
 BOOTSTRAP_PATHS = (
     '.gitattributes', '.devcontainer', 'scripts/devcontainer', 'scripts/setup/internal-pki.sh',
     'kaori', 'Dockerfile', 'compose.yml', '.env.example',
+)
+
+
+# This narrower allowlist applies only to the worker-only action. It never
+# opens/rebuilds the editor and cannot run installation, recovery or SSH.
+WORKER_REFRESH_PATHS = (
+    '.gitattributes', 'compose.yml', '.env.example', '.devcontainer/initialize-portable.py',
+    '.devcontainer/Dockerfile.portable-operator', '.devcontainer/portable-operator.sh',
+    '.devcontainer/automation-worker-image', '.devcontainer/compose.devcontainer.yml',
+    '.devcontainer/compose.secret-store.yml', '.devcontainer/compose.fresh-openbao.yml',
+    '.devcontainer/compose.fresh-native.yml', 'scripts/devcontainer/portable_docker.py',
+    'scripts/devcontainer/portable_worker_refresh.py', 'scripts/devcontainer/lifecycle.sh',
+    'scripts/devcontainer/fresh-compose.sh', 'scripts/devcontainer/fresh-common.sh',
+    'scripts/devcontainer/local-recovery-bootstrap.sh',
 )
 
 
@@ -88,7 +107,7 @@ def verify_shell_line_endings() -> None:
                 'Linux shell files require LF; use a fresh exact-source clone')
 
 
-def preflight() -> tuple[str, str, str, str]:
+def preflight(*, worker_refresh: bool = False) -> tuple[str, str, str, str]:
     require(sys.version_info >= (3, 10), 'host Python 3.10 or newer required')
     platform = sys.platform
     require(platform in {'win32', 'darwin'} or platform.startswith('linux'), 'unsupported host OS')
@@ -106,7 +125,7 @@ def preflight() -> tuple[str, str, str, str]:
     sha = capture(['git', 'rev-parse', 'HEAD'])
     require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact source identity unavailable')
     for mode in ([], ['--cached']):
-        result = subprocess.run(['git', 'diff', '--quiet', *mode, '--', *BOOTSTRAP_PATHS], cwd=ROOT, check=False)
+        result = subprocess.run(['git', 'diff', '--quiet', *mode, '--', *(WORKER_REFRESH_PATHS if worker_refresh else BOOTSTRAP_PATHS)], cwd=ROOT, check=False)
         require(result.returncode == 0, 'commit bootstrap authority changes before opening the DevContainer')
     verify_shell_line_endings()
     context = capture(['docker', 'context', 'show'])
@@ -127,6 +146,26 @@ def preflight() -> tuple[str, str, str, str]:
 
 def docker(context: str, args: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(['docker', '--context', context, *args], cwd=ROOT, check=False, **kwargs)
+
+
+def require_cached_worker_for_lifecycle(context: str) -> None:
+    """Fail before private setup/custody when the committed worker digest is absent."""
+    path = ROOT / '.devcontainer/automation-worker-image'
+    require(not path.is_symlink(), 'invalid automation worker image pin')
+    if not path.exists():
+        return  # Older source without a registry pin retains its local build.
+    require(path.is_file() and path.stat().st_size <= 140, 'invalid automation worker image pin')
+    pin = path.read_text(encoding='ascii').removesuffix('\n')
+    require(re.fullmatch(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}', pin) is not None,
+            'invalid automation worker image pin')
+    try:
+        observed = docker(context, ['image', 'inspect', '--format', '{{json .RepoDigests}}', pin],
+                          capture_output=True, text=True, timeout=15)
+        digests = json.loads(observed.stdout) if observed.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        digests = None
+    require(isinstance(digests, list) and pin in digests,
+            f'approved worker digest not cached; after verifying registry evidence, pull {pin} on the local Docker context before reopening')
 
 
 def prepare_operator(context: str, sha: str) -> str:
@@ -153,13 +192,92 @@ def prepare_operator(context: str, sha: str) -> str:
     return image
 
 
-def operator_args(socket_source: str, identity: str, image: str, action: str) -> list[str]:
-    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and action in {'observe', 'install', 'start'},
+def prepare_native_transition_image(context: str, sha: str) -> str:
+    """Prepare only the exact Development editor dependency image; never start a target."""
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact transition source required')
+    tag = 'kaori-dev-native-transition:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True)
+    if existing.returncode:
+        build = docker(context, [
+            'build', '--target', 'development-editor', '--label', 'org.opencontainers.image.revision=' + sha,
+            '--tag', tag, '-f', str(ROOT / 'Dockerfile'), str(ROOT),
+        ])
+        require(build.returncode == 0, 'bounded Development image build failed')
+        existing = docker(context, check, capture_output=True, text=True)
+    require(existing.returncode == 0, 'transition image identity unavailable')
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(observed is not None and observed.group(2) == sha, 'transition image revision differs')
+    assert observed is not None
+    return observed.group(1)
+
+
+
+def prepare_publisher_tooling_image(context: str, sha: str) -> str:
+    """Build the existing source-bearing publisher target from exact committed bytes."""
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact publisher tooling source required')
+    tag = 'kaori-dev-publisher-tooling:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True)
+    if existing.returncode:
+        with tempfile.TemporaryFile() as archive:
+            exported = subprocess.run(['git', 'archive', sha], cwd=ROOT, stdout=archive, check=False)
+            require(exported.returncode == 0, 'exact publisher Git source unavailable')
+            archive.seek(0)
+            built = docker(context, [
+                'build', '--target', 'development-inventory-publisher',
+                '--label', 'org.opencontainers.image.revision=' + sha, '--tag', tag, '-',
+            ], stdin=archive)
+            require(built.returncode == 0, 'source-bearing publisher tooling build failed')
+        existing = docker(context, check, capture_output=True, text=True)
+    require(existing.returncode == 0, 'publisher tooling image unavailable')
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(observed is not None and observed.group(2) == sha, 'publisher tooling revision differs')
+    assert observed is not None
+    image = observed.group(1)
+    # The ordinary editor image has no installed modules. Refuse that image
+    # before opening a private recovery/checker or any protected state mount.
+    smoke = docker(context, [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'python',
+        '--workdir', '/workspace/kaori', image, '-B', '-c',
+        'from importlib.util import find_spec; '
+        'assert all(find_spec(name) is not None for name in ('
+        '"scripts.openbao_native_recovery","scripts.devcontainer.inventory_publisher_activation",'
+        '"scripts.devcontainer.inventory_editor_launch","app"))',
+    ])
+    require(smoke.returncode == 0, 'publisher tooling modules missing from isolated image')
+    return image
+
+
+def operator_args(
+    socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
+    *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
+) -> list[str]:
+    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
+    require(
+        (connection is None and action != 'issuer-prepare') or (
+            action == 'issuer-prepare' and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
+        ), 'invalid portable issuer connection',
+    )
+    require(
+        ((action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'publisher-setup-stage', 'apply-native-transition', 'publisher-failed-launch-reconcile'}) == (workspace_image is not None) or action == 'publisher-activate')
+        and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
+        'exact publisher workspace image required',
+    )
+    require(
+        (action == 'publisher-authentication-overlap-observe') == (observation_fingerprints is not None)
+        and (observation_fingerprints is None or (
+            type(observation_fingerprints) is tuple and len(observation_fingerprints) == 2
+            and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in observation_fingerprints)
+        )), 'exact pending Authentication request and TLS fingerprints required',
+    )
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action == 'observe' else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -168,9 +286,12 @@ def operator_args(socket_source: str, identity: str, image: str, action: str) ->
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action != 'observe':
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
-    return [*args, image, project, identity, action]
+    elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
+        args.append('--interactive')
+    selector = connection or workspace_image
+    return [*args, image, project, identity, action, *([selector] if selector else []), *(observation_fingerprints or ())]
 
 
 def private_terminal(command: list[str]) -> None:
@@ -205,7 +326,14 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
         require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'private console required')
         context, socket_source, actual_identity, actual_sha = preflight()
         require((context, actual_identity, actual_sha) == (expected_context, identity, sha), 'host identity changed')
+        require_cached_worker_for_lifecycle(context)
         image = prepare_operator(context, sha)
+        if action == 'install' and os.name == 'posix':
+            custody = Path.home() / '.kaori-deployment-signers' / identity
+            _private_signer_directory(custody.parent)
+            public_pin = ensure_deployment_signer(custody)
+            install_issuer_root(context, identity, image, public_pin)
+            print(f'KAORI deployment signer custody: {custody}', flush=True)
         code = docker(context, operator_args(socket_source, identity, image, action)).returncode
         return code
     finally:
@@ -221,14 +349,441 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
                 pass
 
 
+def qualified_issuer_root(path: Path, expected: str) -> bytes:
+    """Accept exactly the public Ed25519 hex pin named by deployment policy."""
+    require(re.fullmatch(r'[a-f0-9]{64}', expected) is not None, 'invalid approved SHA-256 fingerprint')
+    require(path.is_file() and not path.is_symlink(), 'regular public pin file required')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 66, 'invalid public pin file')
+        raw = source.read(67)
+    require(re.fullmatch(rb'[a-f0-9]{64}(?:\r?\n)?', raw) is not None, 'invalid Ed25519 public pin')
+    pin = raw.rstrip(b'\r\n')
+    digest = hashlib.sha256(bytes.fromhex(pin.decode('ascii'))).hexdigest()
+    require(hmac.compare_digest(digest, expected), 'issuer root fingerprint differs from approved configuration')
+    return pin + b'\n'
+
+
+_WRITE_ISSUER_ROOT = r"""
+import os, re, stat, sys, tempfile
+from pathlib import Path
+
+data = sys.stdin.buffer.read(66)
+if not re.fullmatch(rb'[a-f0-9]{64}\n', data):
+    sys.exit('Invalid issuer public pin')
+volume = Path(sys.argv[1])
+info = volume.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+    sys.exit('Invalid issuer authority directory')
+pin = volume / 'root.pub'
+fd, staged = tempfile.mkstemp(prefix='.root-pin-', dir=volume)
+try:
+    with os.fdopen(fd, 'wb') as output:
+        output.write(data)
+        output.flush()
+        os.fchmod(output.fileno(), 0o444)
+        os.fsync(output.fileno())
+    try:
+        os.link(staged, pin)
+    except FileExistsError:
+        with os.fdopen(os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as existing:
+            info = os.fstat(existing.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o022 or existing.read(67).rstrip(b'\r\n') != data[:-1]):
+                sys.exit('Existing issuer root differs; use the approved rotation procedure')
+finally:
+    os.unlink(staged)
+"""
+
+
+def _private_signer_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+        'unsafe deployment signer custody directory',
+    )
+
+
+def ensure_deployment_signer(custody: Path) -> bytes:
+    """Local deployment-admin custody; the runtime receives only the public pin."""
+    _private_signer_directory(custody)
+    private, public = custody / 'root.key', custody / 'root.pub'
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL is required for initial deployment signing')
+    if not os.path.lexists(private):
+        require(not os.path.lexists(public), 'deployment signer custody is incomplete; restore the original private file')
+        with tempfile.TemporaryDirectory(prefix='.issuer-', dir=custody) as staging:
+            candidate = Path(staging) / 'root.key'
+            result = subprocess.run(
+                [openssl, 'genpkey', '-algorithm', 'ED25519', '-out', str(candidate)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+            require(result.returncode == 0, 'deployment signer creation failed')
+            candidate.chmod(0o600)
+            with candidate.open('rb') as saved:
+                os.fsync(saved.fileno())
+            try:
+                os.link(candidate, private)
+            except FileExistsError:
+                pass  # A concurrent initializer cannot replace existing custody.
+    info = private.lstat()
+    require(
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+        and 0 < info.st_size <= 4096,
+        'unsafe deployment signer custody file',
+    )
+    result = subprocess.run(
+        [openssl, 'pkey', '-in', str(private), '-pubout', '-outform', 'DER'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    prefix = bytes.fromhex('302a300506032b6570032100')
+    require(result.returncode == 0 and result.stdout.startswith(prefix) and len(result.stdout) == len(prefix) + 32,
+            'deployment signer custody does not contain an Ed25519 signing key')
+    pin = result.stdout[len(prefix):].hex().encode('ascii') + b'\n'
+    with tempfile.TemporaryDirectory(prefix='.issuer-public-', dir=custody) as staging:
+        candidate = Path(staging) / 'root.pub'
+        candidate.write_bytes(pin)
+        candidate.chmod(0o600)
+        try:
+            os.link(candidate, public)
+        except FileExistsError:
+            pass
+    expected = hashlib.sha256(result.stdout[len(prefix):]).hexdigest()
+    require(qualified_issuer_root(public, expected) == pin, 'deployment signer custody public key differs')
+    return pin
+
+
+def stage_issuer_root(pin_path: Path, expected: str) -> int:
+    pin = qualified_issuer_root(pin_path, expected)
+    context, _, identity, sha = preflight()
+    install_issuer_root(context, identity, prepare_operator(context, sha), pin)
+    print('ISSUER_ROOT_PIN=STAGED; signed receipt and broker approval are separate.')
+    return 0
+
+
+def install_issuer_root(context: str, identity: str, image: str, pin: bytes) -> None:
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    volume = project + '-issuer-authority'
+    label = 'org.kaori.issuer-authority.project'
+    listed = docker(context, ['volume', 'ls', '--filter', 'name=' + volume, '--format', '{{.Name}}'],
+                    capture_output=True, text=True)
+    require(listed.returncode == 0, 'issuer authority volume discovery failed')
+    if volume not in listed.stdout.splitlines():
+        created = docker(context, ['volume', 'create', '--label', label + '=' + project, volume],
+                         capture_output=True, text=True)
+        require(created.returncode == 0 and created.stdout.strip() == volume, 'issuer authority creation failed')
+    inspected = docker(context, ['volume', 'inspect', volume], capture_output=True, text=True)
+    require(inspected.returncode == 0, 'issuer authority volume inspection failed')
+    items = json.loads(inspected.stdout)
+    require(
+        len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+        and not items[0].get('Options') and (items[0].get('Labels') or {}).get(label) == project,
+        'issuer authority volume is not qualified for this checkout',
+    )
+    run = docker(context, [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges:true', '--interactive', '--entrypoint', 'python',
+        '--mount', 'type=volume,source=' + volume + ',target=/issuer-authority,volume-nocopy',
+        image, '-I', '-c', _WRITE_ISSUER_ROOT, '/issuer-authority',
+    ], input=pin)
+    require(run.returncode == 0, 'issuer root pin not installed')
+
+
+def check_ssh_approval() -> int:
+    context, socket_source, identity, sha = preflight()
+    inspected = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}', STATE_VOLUME],
+                       capture_output=True, text=True)
+    require(inspected.returncode == 0 and inspected.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+            'existing portable state volume is required')
+    image = prepare_operator(context, sha)
+    return docker(context, operator_args(socket_source, identity, image, 'ssh-check')).returncode
+
+
+def publish_approved_issuer(connection: str) -> int:
+    """One-shot deployment-side publication; never mounts signer custody into Docker."""
+    require(os.name == 'posix' and re.fullmatch(r'[1-9][0-9]{0,8}', connection) is not None,
+            'invalid local issuer publication target')
+    context, socket_source, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(),
+            'installer deployment signer custody unavailable')
+    ensure_deployment_signer(custody)
+    operator = prepare_operator(context, sha)
+    prepared = docker(context, operator_args(socket_source, identity, operator, 'issuer-prepare', connection),
+                      stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'approved issuer statement unavailable')
+    statement = prepared.stdout
+    payload = json.loads(statement)
+    scope = payload['scope']
+    require(
+        json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement
+        and payload.get('schema') == 'kaori.secrets.issuer_deployment.v1'
+        and scope.get('provider_key') == 'openbao' and re.fullmatch(r'[a-f0-9]{64}', scope.get('deployment_ref', '')),
+        'public issuer statement scope is invalid',
+    )
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'deployment signing requires OpenSSL')
+    assert openssl is not None
+    with tempfile.TemporaryDirectory(prefix='kaori-approved-issuer-') as private_directory:
+        source = Path(private_directory) / 'statement'
+        source.write_bytes(statement)
+        signed = subprocess.run(
+            [openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(source)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False,
+        )
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'deployment signer failed')
+    envelope = json.dumps({'payload': payload, 'signature': signed.stdout.hex()}, sort_keys=True,
+                          separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(
+        len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+        and not items[0].get('Options')
+        and (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project,
+        'installed project issuer authority volume is not qualified',
+    )
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None,
+            'unique installed workspace unavailable')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None,
+            'installed workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024,
+            'exact verified issuer implementation unavailable')
+    # Public statement and envelope only. The app never receives the signing key or Docker access.
+    publisher = docker(context, [
+        'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/source:rw,nosuid,nodev,size=96m',
+        '--env', 'PYTHONDONTWRITEBYTECODE=1',
+        '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy',
+        '--entrypoint', 'sh', image, '-ec',
+        'tar xf - -C /source; cd /source; printf %s "$1" | base64 -d > approved.json; '
+        'printf %s "$2" | base64 -d > signed.json; '
+        'exec python -m scripts.devcontainer.issuer_receipt approved.json --install-signed signed.json',
+        'issuer-publisher', base64.b64encode(statement).decode('ascii'), base64.b64encode(envelope).decode('ascii'),
+    ], input=archive.stdout, stdout=subprocess.PIPE)
+    expected = 'ISSUER_RECEIPT_INSTALLED=' + hashlib.sha256(envelope).hexdigest()
+    require(publisher.returncode == 0 and publisher.stdout.decode('ascii').strip() == expected,
+            'installed issuer evidence readback did not match the signed envelope')
+    check = docker(context, [
+        'exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'python', '-B', '-c',
+        'import json,sys; from datetime import UTC,datetime; '
+        'from app.access.scope_policy import CredentialIssuerScope; '
+        'from app.secrets_pki.issuer_authority import resolve_deployment_authority; '
+        'a=resolve_deployment_authority(CredentialIssuerScope(**json.loads(sys.argv[1])),now=datetime.now(UTC)); '
+        'print(a.evidence_ref if a else "")',
+        json.dumps(scope, sort_keys=True, separators=(',', ':')),
+    ], stdout=subprocess.PIPE)
+    require(check.returncode == 0 and check.stdout.decode('ascii').strip() == expected.split('=', 1)[1],
+            'KAORI did not verify the installed receipt through its read-only authority mount')
+    print('KAORI_ISSUER_DEPLOYMENT_EVIDENCE=VERIFIED')
+    return 0
+
+
+
+def publish_initial_issuer_access_intent(deployment_ref: str, plan_digest: str) -> int:
+    """Qualify and sign one exact role intent with existing host-side custody only."""
+    require(os.name == 'posix' and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (deployment_ref, plan_digest)),
+            'invalid initial issuer Access selectors')
+    require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)), 'private terminal required')
+    context, _, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(), 'existing signer custody required')
+    ensure_deployment_signer(custody)
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None, 'unique existing workspace required')
+    source = docker(context, ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
+    require(source.returncode == 0 and source.stdout.decode('ascii').strip() == sha, 'workspace source changed')
+    nonce = secrets.token_hex(32)
+    command = ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'flask', '--app', 'run',
+               'prepare-initial-issuer-access-intent', '--deployment-ref', deployment_ref, '--plan-sha256', plan_digest, '--nonce', nonce]
+    prepared = docker(context, command, stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'exact current role assignment plan unavailable')
+    statement = prepared.stdout
+    payload = json.loads(statement)
+    require(set(payload) == {'schema','state','plan_sha256','deployment_ref','deployment_evidence_ref','nonce','issued_at','expires_at'} and
+            payload['schema'] == 'kaori.access.initial_issuer_role_assignment.v1' and payload['state'] == 'active' and
+            payload['deployment_ref'] == deployment_ref and payload['plan_sha256'] == plan_digest and payload['nonce'] == nonce and
+            json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement,
+            'exact intent payload is invalid')
+    print('Issue one bounded initial issuer Access assignment intent only; no role change, grant or enrollment.')
+    require(input('Type AUTHORIZE ' + plan_digest + ': ') == 'AUTHORIZE ' + plan_digest, 'operator authorization refused')
+    # Re-qualify the plan after prompt, regenerate fresh bounded statement and
+    # retain the exact same selectors. No arbitrary statement submitted to signer.
+    prepared = docker(context, command, stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'current plan unavailable')
+    statement = prepared.stdout
+    refreshed = json.loads(statement)
+    require({k:v for k,v in refreshed.items() if k not in {'issued_at','expires_at'}} == {k:v for k,v in payload.items() if k not in {'issued_at','expires_at'}} and
+            json.dumps(refreshed, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement,
+            'intent changed after authorization')
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL required')
+    with tempfile.TemporaryDirectory(prefix='kaori-access-intent-') as private_directory:
+        path = Path(private_directory) / 'statement'
+        path.write_bytes(statement)
+        signed = subprocess.run([openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(path)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False)
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'signer failed')
+    envelope = json.dumps({'payload': refreshed, 'signature': signed.stdout.hex()}, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local' and not items[0].get('Options') and
+            (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project, 'unqualified authority volume')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024, 'verified source unavailable')
+    publisher = docker(context, [
+        'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges:true', '--tmpfs', '/source:rw,nosuid,nodev,size=96m', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+        '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy', '--entrypoint', 'sh', image, '-ec',
+        'tar xf - -C /source; cd /source; printf %s "$1" | base64 -d > approved.json; printf %s "$2" | base64 -d > signed.json; '
+        'exec python -m scripts.devcontainer.issuer_access_intent approved.json signed.json',
+        'access-intent-publisher', base64.b64encode(statement).decode('ascii'), base64.b64encode(envelope).decode('ascii')], input=archive.stdout, stdout=subprocess.PIPE)
+    digest = hashlib.sha256(envelope).hexdigest()
+    require(publisher.returncode == 0 and publisher.stdout.decode('ascii').strip() == 'INITIAL_ISSUER_ACCESS_INTENT_INSTALLED=' + digest,
+            'intent installation not verified; retain evidence')
+    verified = docker(context, [*command, '--verify'], stdout=subprocess.PIPE)
+    require(verified.returncode == 0 and verified.stdout.decode('ascii').strip() == 'INITIAL_ISSUER_ACCESS_INTENT_VERIFIED=' + digest,
+            'runtime intent readback unavailable; no assignment')
+    print('INITIAL_ISSUER_ACCESS_INTENT=VERIFIED; no roles changed')
+    print('INTENT_NONCE=' + nonce)
+    return 0
+
+def publish_pending_issuer_custody(connection: str) -> int:
+    """Publish only a current committed challenge using existing independent custody."""
+    require(os.name == 'posix' and re.fullmatch(r'[1-9][0-9]{0,8}', connection) is not None,
+            'invalid issuer custody target')
+    require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+            'private independent operator terminal required')
+    context, _, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(), 'existing deployment custody required')
+    ensure_deployment_signer(custody)
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None,
+            'unique installed workspace required')
+    checked = docker(context, ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container,
+                               'git', 'rev-parse', 'HEAD'], stdout=subprocess.PIPE)
+    require(checked.returncode == 0 and checked.stdout.decode('ascii').strip() == sha, 'workspace source changed')
+    # Scope only this rollback-only metadata probe to the existing HTTPS Debug profile.
+    # This does not change the running editor environment or enable a writer.
+    command = ['exec', '--user', '1000:1000', '--workdir', '/workspace/kaori',
+               '--env', 'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1', container,
+               'python', '-B', '-m', 'scripts.devcontainer.issuer_custody', 'prepare', '--connection', connection]
+
+    def pending() -> bytes:
+        result = docker(context, command, stdout=subprocess.PIPE)
+        require(result.returncode == 0 and 0 < len(result.stdout) <= 16384, 'unique current committed challenge unavailable')
+        value = json.loads(result.stdout)
+        require(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == result.stdout
+                and value['possession']['schema'] == 'kaori.secrets.issuer_possession.v1'
+                and value['possession']['target']['provider_key'] == 'openbao', 'invalid public challenge')
+        return result.stdout
+
+    bundle = pending()
+    value = json.loads(bundle)
+    challenge = value['possession']['challenge_sha256']
+    require(re.fullmatch(r'[a-f0-9]{64}', challenge) is not None, 'invalid challenge selector')
+    statement = json.dumps(value['possession'], sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    print('Sign only this exact committed possession statement with the enrolled native Transit key and version.')
+    print('POSSESSION_INPUT_BASE64=' + base64.b64encode(statement).decode('ascii'))
+    print('KEY_VERSION=' + str(value['key_version']))
+    signature = input('Native versioned signature (vault:vN:...): ').strip().encode('ascii')
+    require(0 < len(signature) <= 128 and pending() == bundle, 'challenge changed or signature invalid')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+            and not items[0].get('Options') and
+            (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project, 'unqualified authority volume')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024, 'verified source unavailable')
+
+    def publisher(mode: str, approved: bytes = b'', envelope: bytes = b''):
+        require(mode in ('qualify', 'install'), 'invalid publisher mode')
+        suffix = ',readonly' if mode == 'qualify' else ''
+        arguments = [base64.b64encode(item).decode('ascii') for item in (bundle, signature, approved, envelope)]
+        return docker(context, [
+            'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+            '--tmpfs', '/source:rw,nosuid,nodev,size=96m', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+            '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy' + suffix,
+            '--entrypoint', 'sh', image, '-ec',
+            'tar xf - -C /source; cd /source; printf %s "$2" | base64 -d > bundle.json; '
+            'printf %s "$3" | base64 -d > signature.txt; '
+            'if [ "$1" = qualify ]; then exec python -m scripts.devcontainer.issuer_custody qualify --bundle bundle.json --signature signature.txt; fi; '
+            'printf %s "$4" | base64 -d > approved.json; printf %s "$5" | base64 -d > signed.json; '
+            'exec python -m scripts.devcontainer.issuer_custody install --bundle bundle.json --signature signature.txt --approved approved.json --signed signed.json',
+            'issuer-custody-publisher', mode, *arguments,
+        ], input=archive.stdout, stdout=subprocess.PIPE)
+
+    prepared = publisher('qualify')
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'native possession qualification failed')
+    print('Publish one signed custody receipt only. No issuer approval or execution.')
+    require(input('Type CUSTODY ' + challenge + ': ') == 'CUSTODY ' + challenge, 'operator custody decision refused')
+    require(pending() == bundle, 'committed challenge changed after operator approval')
+    prepared = publisher('qualify')
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'current exact possession proof expired')
+    payload = json.loads(prepared.stdout)
+    require(payload.get('schema') == 'kaori.secrets.issuer_custody.v1' and payload.get('challenge_sha256') == challenge
+            and payload.get('deployment_evidence_ref') == value['deployment_evidence_ref']
+            and json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == prepared.stdout,
+            'invalid custody signing input')
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL required')
+    with tempfile.TemporaryDirectory(prefix='kaori-issuer-custody-') as private_directory:
+        source = Path(private_directory) / 'statement'
+        source.write_bytes(prepared.stdout)
+        signed = subprocess.run([openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(source)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False)
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'existing independent signer refused')
+    envelope = json.dumps({'payload': payload, 'signature': signed.stdout.hex()}, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    require(pending() == bundle, 'challenge changed before publication')
+    installed = publisher('install', prepared.stdout, envelope)
+    require(installed.returncode == 0 and installed.stdout.decode('ascii').strip() == 'ISSUER_CUSTODY_INSTALLED=' + hashlib.sha256(envelope).hexdigest(),
+            'custody receipt readback failed; preserve evidence')
+    print('KAORI_ISSUER_CUSTODY_EVIDENCE=VERIFIED; checker must independently approve the pending revision')
+    return 0
+
+
+def ensure_canonical_editor_ingress(context: str, identity: str) -> None:
+    sys.path.insert(0, str(ROOT))
+    from scripts.devcontainer.inventory_editor_ingress_owner import ensure_editor_ingress
+
+    ensure_editor_ingress(context=context, project='kaori-dev-fresh-vscode-' + identity[:16], root=ROOT)
+
+
 def main() -> int:
     context, socket_source, identity, sha = preflight()
     image = prepare_operator(context, sha)
     observed = docker(context, operator_args(socket_source, identity, image, 'observe')).returncode
     if observed == 0:
+        ensure_canonical_editor_ingress(context, identity)
         return 0
     require(observed in {42, 43}, 'native target observation failed; preserve state')
     action = 'install' if observed == 42 else 'start'
+    require_cached_worker_for_lifecycle(context)
     if action == 'install':
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 5000))
@@ -247,6 +802,7 @@ def main() -> int:
             raise RuntimeError('private terminal did not report completion; do not replay partial setup')
     require(docker(context, operator_args(socket_source, identity, image, 'observe')).returncode == 0,
             'final native editor admission failed; preserve target')
+    ensure_canonical_editor_ingress(context, identity)
     return 0
 
 
@@ -254,6 +810,247 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) == 7 and sys.argv[1] == '--private' and sys.argv[2] in {'install', 'start'}:
             raise SystemExit(private_main(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
+        if len(sys.argv) == 4 and sys.argv[1] == '--stage-issuer-root':
+            raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
+        if len(sys.argv) == 4 and sys.argv[1] == '--authorize-initial-issuer-access':
+            raise SystemExit(publish_initial_issuer_access_intent(sys.argv[2], sys.argv[3]))
+        if len(sys.argv) == 3 and sys.argv[1] == '--publish-pending-issuer-custody':
+            raise SystemExit(publish_pending_issuer_custody(sys.argv[2]))
+        if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
+            raise SystemExit(publish_approved_issuer(sys.argv[2]))
+        if sys.argv[1:] == ['--requalify-native-recovery']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'run native recovery requalification in a separate private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-requalify-recovery')
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--stage-inventory-publisher-setup']:
+            payload = sys.stdin.buffer.read(8193)
+            require(0 < len(payload) <= 8192 and payload.isascii(), 'bounded signed pending setup intake required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tooling = prepare_publisher_tooling_image(context, sha)
+            image = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, image, 'publisher-setup-stage', workspace_image=tooling)
+            raise SystemExit(docker(context, args, input=payload).returncode)
+        if sys.argv[1:] in (['--stage-inventory-publisher'], ['--recover-inventory-publisher']):
+            recovery = sys.argv[1] == '--recover-inventory-publisher'
+            if recovery:
+                require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                        'run publisher recovery in a separate private terminal')
+                payload = None
+            else:
+                payload = sys.stdin.buffer.read(8193)
+                require(0 < len(payload) <= 8192 and payload.isascii(), 'bounded signed publisher intake required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            image = prepare_operator(context, sha)
+            action = 'publisher-recover' if recovery else 'publisher-stage'
+            args = operator_args(socket_source, identity, image, action)
+            raise SystemExit(docker(context, args, **({} if recovery else {'input': payload})).returncode)
+        if len(sys.argv) == 3 and sys.argv[1] == '--stage-inventory-publisher-workspace-decision':
+            candidate = sys.argv[2]
+            require(re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None, 'exact publisher workspace image required')
+            payload = sys.stdin.buffer.read(4097)
+            require(0 < len(payload) <= 4096 and payload.isascii(), 'bounded signed workspace decision required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-web-stage-decision', workspace_image=candidate)
+            raise SystemExit(docker(context, args, input=payload).returncode)
+        switch = len(sys.argv) == 3 and sys.argv[1] == '--switch-inventory-publisher-workspace'
+        reconcile = sys.argv[1:] == ['--reconcile-inventory-publisher-workspace']
+        resume = sys.argv[1:] == ['--resume-inventory-publisher-workspace']
+        repair_review = sys.argv[1:] == ['--repair-inventory-publisher-web-review']
+        return_editor = sys.argv[1:] == ['--return-inventory-publisher-to-editor']
+        if switch or reconcile or resume or repair_review or return_editor:
+            candidate = sys.argv[2] if switch else None
+            require(candidate is None or re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None,
+                    'exact publisher workspace image required')
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm publisher workspace switch in a separate private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            action = ('publisher-web-switch' if switch else 'publisher-web-reconcile' if reconcile else
+                      'publisher-web-return-editor' if return_editor else
+                      'publisher-web-repair-review' if repair_review else 'publisher-web-resume')
+            args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
+            if switch:
+                # The ordinary Development bridge owns 5443. Drain it before
+                # the installer binds the immutable workspace to that address.
+                # Only a committed installer switch retires the old owner;
+                # any refusal restores the original normal ingress.
+                sys.path.insert(0, str(ROOT))
+                from scripts.devcontainer.inventory_editor_ingress_owner import (
+                    ingress_state_directory,
+                    publisher_switch_ingress_lease,
+                )
+                project = 'kaori-dev-fresh-vscode-' + identity[:16]
+                directory = ingress_state_directory(project)
+                committed = False
+                assert candidate is not None
+                with publisher_switch_ingress_lease(directory, context=context, project=project, candidate=candidate,
+                                                    workspace_switch_committed=lambda: committed):
+                    result = docker(context, args)
+                    committed = result.returncode == 0
+                raise SystemExit(result.returncode)
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--reconcile-failed-inventory-launch']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'private failed inventory launch recovery terminal required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            tool_image = prepare_publisher_tooling_image(context, sha)
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-failed-launch-reconcile',
+                                 workspace_image=tool_image)
+            raise SystemExit(docker(context, args).returncode)
+        canonical_review = len(sys.argv) == 3 and sys.argv[1] == '--review-pending-inventory'
+        if canonical_review or sys.argv[1:] == ['--review-pending-inventory']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'private pending inventory checker terminal required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            if canonical_review:
+                tool_image = sys.argv[2]
+                require(re.fullmatch(r'sha256:[a-f0-9]{64}', tool_image) is not None,
+                        'exact signed canonical workspace image required')
+                project = 'kaori-dev-fresh-vscode-' + identity[:16]
+                observed = docker(context, ['ps', '--no-trunc', '-q',
+                                             '--filter', f'label=com.docker.compose.project={project}',
+                                             '--filter', 'label=com.docker.compose.service=workspace'],
+                                  capture_output=True, text=True)
+                workspace = observed.stdout.strip()
+                require(observed.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', workspace) is not None,
+                        'unique canonical workspace required')
+                inspected = docker(context, ['inspect', '--format',
+                                             '{{.Image}} {{.HostConfig.ReadonlyRootfs}} {{.State.Running}}',
+                                             workspace], capture_output=True, text=True)
+                require(inspected.returncode == 0 and inspected.stdout.strip() == f'{tool_image} true true',
+                        'canonical review requires the running immutable workspace')
+                operator = prepare_operator(context, sha)
+                args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
+                # The installer verifies the signed workspace receipt and
+                # exact listener. Never reserve a second browser bridge here.
+                raise SystemExit(docker(context, args).returncode)
+            tool_image = prepare_publisher_tooling_image(context, sha)
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-activate', workspace_image=tool_image)
+            sys.path.insert(0, str(ROOT))
+            from scripts.devcontainer.inventory_editor_browser_bridge import run_private_exclusive_checker
+            from scripts.devcontainer.inventory_editor_ingress_owner import ingress_state_directory
+
+            project = 'kaori-dev-fresh-vscode-' + identity[:16]
+            raise SystemExit(run_private_exclusive_checker(
+                context=context, project=project, image=tool_image,
+                ingress_state=ingress_state_directory(project),
+                operator_command=['docker', '--context', context, *args],
+            ))
+        if sys.argv[1:] in (['--plan-inventory-publisher-activation'], ['--activate-inventory-publisher']):
+            apply = sys.argv[1] == '--activate-inventory-publisher'
+            require(not apply or all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm local publisher activation in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            action = 'publisher-activate' if apply else 'publisher-activate-plan'
+            raise SystemExit(docker(context, operator_args(socket_source, identity, operator, action)).returncode)
+        if len(sys.argv) == 4 and sys.argv[1] == '--observe-pending-authentication-overlap':
+            fingerprints = tuple(sys.argv[2:])
+            require(all(re.fullmatch(r'[a-f0-9]{64}', value) for value in fingerprints)
+                    and not sys.stdin.isatty(), 'protected observer input and exact fingerprints required')
+            payload = sys.stdin.buffer.read(4097)
+            require(0 < len(payload) <= 4096 and payload.isascii(), 'bounded protected observer input required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-authentication-overlap-observe',
+                                 observation_fingerprints=fingerprints)
+            raise SystemExit(docker(context, args, input=payload).returncode)
+        if sys.argv[1:] == ['--prepare-publisher-tooling-image']:
+            context, _, _, sha = preflight()
+            candidate = prepare_publisher_tooling_image(context, sha)
+            print('PUBLISHER_TOOLING_IMAGE=' + candidate)
+            raise SystemExit(0)
+        if sys.argv[1:] == ['--prepare-native-transition-image']:
+            context, _, _, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            candidate = prepare_native_transition_image(context, sha)
+            print('NATIVE_TRANSITION_IMAGE=' + candidate)
+            raise SystemExit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == '--apply-native-transition':
+            candidate = sys.argv[2]
+            require(re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None,
+                    'exact reviewed candidate image ID required')
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm native Development recovery in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            image = docker(context, ['image', 'inspect', '--format',
+                                     '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', candidate],
+                           capture_output=True, text=True)
+            require(image.returncode == 0 and image.stdout.strip() == f'{candidate} {sha}',
+                    'candidate image must identify exact reviewed source')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'apply-native-transition', workspace_image=candidate)
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--prepare-native-transition-checkpoint']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm first transition checkpoint in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'prepare-transition-checkpoint')
+            raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--refresh-automation-worker']:
+            context, socket_source, identity, sha = preflight(worker_refresh=True)
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            raise SystemExit(docker(context, operator_args(socket_source, identity, operator, 'worker-refresh')).returncode)
+        if sys.argv[1:] == ['--check-ssh-approval']:
+            raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')
         raise SystemExit(main())
     except RuntimeError as exc:

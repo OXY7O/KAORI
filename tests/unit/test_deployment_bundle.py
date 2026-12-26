@@ -211,3 +211,56 @@ def test_packaged_shell_scripts_parse():
         if result.returncode or result.stderr:
             failures.append(f'{path}: {result.stderr.strip()}')
     assert not failures, '\n'.join(failures)
+
+
+def test_pack_carries_optional_first_party_worker_digest(checkout):
+    import io
+    import zipfile
+
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    plan = {
+        'release': 'v0.3.0',
+        'image': 'ghcr.io/oxy7o/kaori@sha256:' + 'b' * 64,
+        'postgres_image': 'docker.io/library/postgres@sha256:' + 'c' * 64,
+        'redis_image': 'docker.io/library/redis@sha256:' + 'd' * 64,
+        'provider_image': 'ghcr.io/openbao/openbao@sha256:' + 'e' * 64,
+        'automation_worker_image': pin,
+    }
+    import json
+
+    installer = checkout.parent / 'kaori-install.sh'
+    bundle.build(checkout, installer, plan)
+    description = json.loads(subprocess.check_output(['bash', installer, '--describe']))
+    assert description['release_plan']['automation_worker_image'] == pin
+
+    payload = bundle.pack(checkout, plan)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        assert bundle.parse_manifest(archive.read(bundle.MANIFEST))['release_plan']['automation_worker_image'] == pin
+
+    for invalid in (
+        'ghcr.io/oxy7o/kaori-automation-worker:latest',
+        'ghcr.io/other/kaori-automation-worker@sha256:' + 'a' * 64,
+    ):
+        with pytest.raises(ValueError, match='Immutable first-party automation worker'):
+            bundle.pack(checkout, {**plan, 'automation_worker_image': invalid})
+
+
+def test_preflight_requires_local_repository_digest(monkeypatch):
+    import json
+
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    monkeypatch.setattr(bundle, 'automation_worker_image', lambda root: pin)
+    calls = []
+
+    def inspect(args, **kwargs):
+        calls.append(args)
+        return json.dumps([pin]).encode()
+
+    monkeypatch.setattr(bundle.subprocess, 'check_output', inspect)
+    assert bundle.verify_cached_automation_worker(Path('/fixture')) == pin
+    assert calls == [['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', pin]]
+    monkeypatch.setattr(bundle.subprocess, 'check_output', lambda *args, **kwargs: b'[]')
+    with pytest.raises(ValueError, match='Automation worker digest not present'):
+        bundle.verify_cached_automation_worker(Path('/fixture'))
+    monkeypatch.setattr(bundle, 'automation_worker_image', lambda root: None)
+    assert bundle.verify_cached_automation_worker(Path('/fixture')) is None

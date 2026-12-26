@@ -335,6 +335,26 @@ def apply_bootstrap(
     return row.integration_instance_id, len(pending)
 
 
+def _jwt_config_readback_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """OpenBao 2.7 strips the terminal LF from PEM entries on readback."""
+    for name, value in expected.items():
+        stored = actual.get(name)
+        if stored == value:
+            continue
+        if not (
+            name == 'jwt_validation_pubkeys'
+            and isinstance(stored, list)
+            and isinstance(value, list)
+            and len(stored) == len(value)
+            and all(
+                isinstance(written, str) and returned in (written, written.removesuffix('\n'))
+                for returned, written in zip(stored, value, strict=True)
+            )
+        ):
+            return False
+    return True
+
+
 def _plan_runtime_reader_enrollment(
     transport: KV2HTTPTransport,
     token: str,
@@ -366,10 +386,15 @@ def _plan_runtime_reader_enrollment(
         elif current.get('type') != 'jwt':
             raise _deny()
         else:
-            for path, expected in ((config_path, enrollment.config), (role_path, enrollment.role_config)):
-                actual = _data(transport, token, path)
-                if actual is None or any(actual.get(k) != v for k, v in expected.items()):
-                    raise _deny()
+            config = _data(transport, token, config_path)
+            role = _data(transport, token, role_path)
+            if (
+                config is None
+                or role is None
+                or not _jwt_config_readback_matches(config, enrollment.config)
+                or any(role.get(k) != v for k, v in enrollment.role_config.items())
+            ):
+                raise _deny()
 
 
 def _verify_runtime_reader_enrollment(
@@ -388,7 +413,7 @@ def _verify_runtime_reader_enrollment(
         role = _data(transport, token, mount + '/role/' + enrollment.role)
         if config is None or role is None:
             raise _deny()
-        if any(config.get(k) != v for k, v in enrollment.config.items()) or any(
+        if not _jwt_config_readback_matches(config, enrollment.config) or any(
             role.get(k) != v for k, v in enrollment.role_config.items()
         ):
             raise _deny()

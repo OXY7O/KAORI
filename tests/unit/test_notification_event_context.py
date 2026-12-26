@@ -130,3 +130,20 @@ def test_resource_target_uses_recorded_identity_not_event_title(
     context = build_event_context(event_type, metadata, 'Repeated event title', recorded_message=message)
     assert context['target_type'] == expected_type
     assert context['target_name'] == expected_name
+
+
+@pytest.mark.parametrize(
+    ('title', 'expected'),
+    [
+        ('Ssh import review approved', 'SSH Import Review Approved'),
+        ('OpenBao deployment receipt verified', 'OpenBao Deployment Receipt Verified'),
+        ('inventory review superseded', 'Inventory Review Superseded'),
+        ('ssh and MFA checks', 'SSH And MFA Checks'),
+        ('Openbao TLS and API readiness', 'OpenBao TLS And API Readiness'),
+    ],
+)
+def test_notification_title_case_preserves_product_names_and_acronyms(title, expected):
+    from app.platform_operations.notifications.normalization import standardize_activity_title
+
+    assert standardize_activity_title(title) == expected
+    assert standardize_activity_title(expected) == expected

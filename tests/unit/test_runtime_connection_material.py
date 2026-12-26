@@ -290,3 +290,75 @@ assert Config.RESOLVER_TOKEN_SIGNING_KEY_SOURCE == 'protected-file'
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+
+@pytest.mark.parametrize('case', ['valid', 'bad_path', 'cookie_key', 'bad_key', 'fallback'])
+def test_protected_web_budget_overlap(tmp_path: Path, monkeypatch, case: str):
+    app = _app(tmp_path)
+    known_path = '/run/kaori/startup/login-budget-overlap.json'
+    raw = {'schema': 'kaori.login_budget.overlap.v1', 'budget_key': 'aa' * 32}
+    app.config.update(AUTH_LOGIN_BUDGET_MATERIAL_FILE=known_path,
+                      RATELIMIT_ENABLED=True, SECRET_KEY=b'b' * 32)
+    if case == 'bad_path':
+        app.config['AUTH_LOGIN_BUDGET_MATERIAL_FILE'] = '/tmp/not-qualified'
+    elif case == 'cookie_key':
+        app.config['SECRET_KEY'] = b'\xaa' * 32
+    elif case == 'bad_key':
+        raw['budget_key'] = 'not-a-key'
+    elif case == 'fallback':
+        app.config['RATELIMIT_IN_MEMORY_FALLBACK_ENABLED'] = True
+    read = material.read_protected_material
+    local_path = _write(tmp_path / 'overlap.json', raw)
+    monkeypatch.setattr(material, 'read_protected_material', lambda path, *, version: read(
+        local_path if path == known_path else path, version=version,
+    ))
+    if case == 'valid':
+        material.init_runtime_connections(app)
+        assert app.config['AUTH_LOGIN_BUDGET_PHASE'] == 'overlap'
+        assert app.config['AUTH_LOGIN_BUDGET_KEY'] == bytes.fromhex('aa' * 32)
+        assert app.config['SECRET_KEY'] == b'b' * 32
+    else:
+        with pytest.raises(material.RuntimeConnectionMaterialError):
+            material.init_runtime_connections(app)
+        assert 'AUTH_LOGIN_BUDGET_KEY' not in app.config
+
+
+def test_native_installer_generates_scoped_acl_and_matching_overlap_envelope(tmp_path):
+    import hashlib
+    import hmac
+
+    project = tmp_path / 'project'
+    redis = project / 'redis'
+    startup = project / 'startup'
+    redis.mkdir(mode=0o700, parents=True)
+    startup.mkdir(mode=0o700)
+    env = redis / 'redis.env'
+    env.touch(mode=0o600)
+    budget, password = 'ab' * 32, 'cd' * 32
+    source = redis / 'inventory-authentication-budget.json'
+    source.write_text(json.dumps({
+        'schema': 'kaori.login_budget.redis_acl.v1', 'budget_key': budget, 'password': password,
+    }))
+    source.chmod(0o600)
+    installer = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/fresh-common.sh').read_text()
+    code = installer.split("<<'PY' || abort 'Redis service material delivery failed'\n", 1)[1].split('\nPY\n', 1)[0]
+    # The shell owns the final Redis UID handoff; exercise its actual private
+    # material generation before that step, without touching any Docker target.
+    result = subprocess.run(
+        [sys.executable, '-I', '-c', code, str(project), 'fresh'],
+        capture_output=True, text=True, check=False, timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    lock = (redis / 'users.acl').read_text().splitlines()[1]
+    assert 'user kaori_inventory_authentication_budget on #' + hashlib.sha256(password.encode()).hexdigest() in lock
+    for kind in ('identity', 'origin-identity'):
+        prefix = f'kaori:login-{kind}:'
+        namespace = hmac.digest(bytes.fromhex(budget), (prefix + 'namespace:v1').encode(), 'sha256').hex()[:24]
+        assert f'~{prefix}v1:{namespace}:[0-3]' + '[0-9a-f]' * 4 in lock
+    assert ' ~* ' not in lock and ' +@all' not in lock and ' +select|2 ' in lock
+    overlap = startup / 'login-budget-overlap.json'
+    assert overlap.stat().st_mode & 0o777 == 0o600
+    assert json.loads(overlap.read_text()) == {
+        'version': 1, 'material': {'schema': 'kaori.login_budget.overlap.v1', 'budget_key': budget},
+    }

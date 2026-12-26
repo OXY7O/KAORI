@@ -16,4 +16,4 @@ try:
 except Exception:
     raise SystemExit("ABORT: schema or runtime role not admitted; no automatic migration") from None'
 python -m scripts.devcontainer.worker_readiness
-printf 'KAORI_DEVCONTAINER_READY=PASS; press F5 and verify login.\n'
+printf 'KAORI_DEVCONTAINER_READY=PASS; select KAORI: Flask (HTTPS), press F5 and verify https://localhost:5443/auth/login.\n'

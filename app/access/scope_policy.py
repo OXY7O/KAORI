@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
+from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     current_local_inventory_source,
 )
@@ -25,6 +26,7 @@ from app.models.rbac import Permission, Role, RolePermission
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.user import User
 from app.models.vault import VaultInstance
+from app.security.inventory_reviewer_locks import reviewer_lock_access, uses_reviewer_lock_boundary
 
 _SENSITIVE_PERMISSION = 'secrets_pki.view'
 VAULT_CASE_OPERATOR_PERMISSION = 'intelligence.decisions.create'
@@ -109,6 +111,34 @@ def _eligible_exact_revision_end(current: ScopeAccessPolicyRevision | None, *, i
     if starts is None or ends is None or approved is None or starts > instant or instant >= ends or approved > instant:
         return None
     return ends
+
+
+KUBESPRAY_METADATA_REVIEW_REASON = 'kubespray_ssh_metadata'
+
+
+def _current_kubespray_metadata_checker(revision: ScopeAccessPolicyRevision, actor: User | None) -> bool:
+    if (
+        not local_security_review_enabled()
+        or actor is None
+        or revision.requested_by_user_id != actor.id
+        or actor.role_record is None
+        or not {'integrations.manage', 'inventory.view', 'secrets_pki.view'}.issubset(
+            actor.role_record.permission_keys()
+        )
+        or revision.approved_by_user_id is None
+        or revision.approved_by_user_id == actor.id
+    ):
+        return False
+    reviewer = db.session.get(User, revision.approved_by_user_id, populate_existing=True)
+    return (
+        reviewer is not None
+        and reviewer.is_active
+        and reviewer.is_super_admin
+        and reviewer.auth_source == 'database'
+        and reviewer.role_record is not None
+        and reviewer.role_record.is_active
+        and {'roles.manage', 'users.manage'}.issubset(reviewer.role_record.permission_keys())
+    )
 
 
 def evaluate_exact_vault_scope(
@@ -224,6 +254,10 @@ def _evaluate_exact_metadata_scope(
             current = revisions.first()
             ends = _eligible_exact_revision_end(current, instant=instant)
             if ends is None or current is None:
+                continue
+            if current.change_reason == KUBESPRAY_METADATA_REVIEW_REASON and (
+                scope_level != 'openbao_mount' or not _current_kubespray_metadata_checker(current, actor)
+            ):
                 continue
             approved_matches.append((policy, current, ends))
             if len(approved_matches) > 1:
@@ -436,6 +470,8 @@ def _valid_issuer_scope(scope: CredentialIssuerScope) -> bool:
 
 
 def lock_explicit_permissions(actor_id: int, required: set[str]) -> bool:
+    if uses_reviewer_lock_boundary():
+        return reviewer_lock_access(actor_id, required)
     # Lock actual role membership rows, not only a previously loaded relationship.
     actor = db.session.execute(
         select(User).where(User.id == actor_id).with_for_update(of=User).execution_options(populate_existing=True)

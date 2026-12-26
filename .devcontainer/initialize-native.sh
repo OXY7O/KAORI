@@ -118,6 +118,13 @@ launch_private() {
 
 check_installed() {
   require_native_target
+  [[ ! -e "$state/publisher-editor-return.pending" && ! -L "$state/publisher-editor-return.pending" ]] || abort 'editor return pending; reconcile through same private installer action'
+  if [[ -e "$state/publisher-web-switch.pending" || -L "$state/publisher-web-switch.pending" ]]; then
+    abort 'publisher web transition pending; use the private --reconcile-inventory-publisher-workspace action'
+  fi
+  if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+    abort 'immutable publisher web workspace; use the private --resume-inventory-publisher-workspace action'
+  fi
   require_native_db_credentials
   for receipt in installed-source cluster-id; do
     [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&
@@ -154,6 +161,8 @@ else
   compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
   running=$("${compose[@]}" ps --status running --services)
   ready=true
+  automation_id=$(bundle_automation_container) || abort 'cannot inspect bundled automation worker'
+  [[ "$automation_id" =~ ^[a-f0-9]{64}$ ]] || ready=false
   for service in db redis secret-store inventory-worker registry-security-worker maintenance-worker \
     validation-worker runtime-worker analytics-worker reports-worker forecasting-worker \
     resolver-execution-worker resolver-maintenance-worker beat; do

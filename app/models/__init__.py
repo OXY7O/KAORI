@@ -14,6 +14,7 @@ from app.models.alertmanager import AlertmanagerInstance
 from app.models.analytics import AnalyticsSnapshot
 from app.models.archive import ArchiveArtifact, ArchiveStorageCandidate
 from app.models.audit import AuditEvent
+from app.models.authentication_action_proof import AuthenticationActionProof as AuthenticationActionProof
 from app.models.authentication_security import (
     AuthenticationAccountLockout,
     AuthenticationMfaFactor,

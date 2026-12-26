@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from html import escape
 from inspect import unwrap
@@ -154,8 +155,39 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 6
-    assert source.count("@permission_required('inventory.view')") == 6
+    # Assert every actual Blueprint handler has both guards, even when routes are added.
+    handlers = {}
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if not any(
+            isinstance(d, ast.Call)
+            and isinstance(d.func, ast.Attribute)
+            and isinstance(d.func.value, ast.Name)
+            and d.func.value.id == 'bp'
+            for d in node.decorator_list
+        ):
+            continue
+        handlers[node.name] = {
+            d.args[0].value
+            for d in node.decorator_list
+            if isinstance(d, ast.Call)
+            and isinstance(d.func, ast.Name)
+            and d.func.id == 'permission_required'
+            and d.args
+            and isinstance(d.args[0], ast.Constant)
+        }
+    assert {
+        'new',
+        'edit',
+        'retire',
+        'access_reference_picker',
+        'link_access_reference',
+        'credential_draft',
+        'access_checker',
+        'runtime_preparation',
+    } <= handlers.keys()
+    assert all({'integrations.manage', 'inventory.view'} <= permissions for permissions in handlers.values())
     preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
     assert 'GET' in preparation.methods and 'POST' in preparation.methods
     preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
@@ -171,6 +203,13 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'name="verifier_id"' not in checker_template
     draft = endpoints['platform_operations.infrastructure_automation_hosts.credential_draft']
     assert 'POST' in draft.methods and 'GET' not in draft.methods
+    link = endpoints['platform_operations.infrastructure_automation_hosts.link_access_reference']
+    assert 'POST' in link.methods and 'GET' not in link.methods
+    decorators = source.split('/access-reference', 1)[1].split('def link_access_reference', 1)[0]
+    picker = endpoints['platform_operations.infrastructure_automation_hosts.access_reference_picker']
+    assert 'GET' in picker.methods and 'POST' not in picker.methods
+    for permission in ('integrations.manage', 'inventory.view', 'secrets_pki.view'):
+        assert f"@permission_required('{permission}')" in decorators
     assert "@permission_required('secrets_pki.use_automation_credential')" in source
     assert "@permission_required('roles.manage')" in source
     assert "@permission_required('users.manage')" in source
@@ -185,7 +224,8 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'name="confirm_name"' in retirement
     assert 'data-kaori-native-dialog' in retirement
     assert 'data-kaori-dialog-close' in retirement
-    assert 'pattern="{{ host.name }}"' in retirement
+    assert 'pattern="{{ host.name | replace(' in retirement
+    assert 'data-kaori-exact-confirmation="{{ host.name }}"' in retirement
     assert "action_button.classes('critical')" in retirement
     assert 'password' not in shared + retirement and 'private_key' not in shared + retirement
 
@@ -436,7 +476,18 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Retires inventory only; audit retained, host unchanged; re-review Plans.' in rendered
     assert 'Selected Host' in rendered
+    assert rendered.count('data-kaori-retirement-panel') == 1
+    assert (
+        rendered.index('data-kaori-retirement-panel')
+        < rendered.index('Selected Host')
+        < rendered.index('Confirm Retirement')
+    )
+    assert rendered.count(f'id="retire-selected-host-{host.id}"') == 1
     assert 'Confirm Retirement' in rendered
+    assert 'data-kaori-exact-confirmation="control-01"' in rendered
+    assert 'Cancel keeps this host in inventory.' in rendered
+    assert rendered.index('data-kaori-host-retirement-confirmation') < rendered.index('type="submit"')
+    assert rendered.index('type="submit"') < rendered.index('aria-label="Host Retirement Actions"')
     assert 'Retirement Impact' in rendered
     assert 'placeholder="Enter host name"' in rendered
     assert 'max-w-3xl' in rendered
@@ -532,8 +583,13 @@ def test_host_form_and_guidance_use_same_header_geometry_and_no_redundant_field_
     assert 'field.errors' in template
     assert "operational_callout.render('Registration Boundary'" in template
     assert "operational_callout.render('Plan Review Required'" in template
-    assert 'detail_ui.evidence_grid(' in retirement
-    assert "operational_callout.render('Retirement Impact'" in retirement
+    assert 'detail_ui.evidence_grid(' not in retirement
+    assert 'detail_ui.inline_detail_shell_classes()' in retirement
+    assert 'detail_ui.header_identity_row()' in retirement
+    assert 'detail_ui.stacked_detail_row(' in retirement
+    assert 'form_action_bar.render(' in retirement
+    assert 'data-kaori-retirement-panel' in retirement
+    assert 'text-status-warning-text' in retirement
 
 
 def test_runtime_preparation_delegates_only_session_checker_and_current_request(monkeypatch):
@@ -541,7 +597,22 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
 
     app = create_app('testing')
     monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', False)
-    actor = SimpleNamespace(id=42)
+    actor = SimpleNamespace(
+        id=42,
+        is_active=True,
+        is_super_admin=True,
+        auth_source='database',
+        role_record=SimpleNamespace(
+            is_active=True,
+            permission_keys=lambda: {
+                'integrations.manage',
+                'inventory.view',
+                'secrets_pki.view',
+                'roles.manage',
+                'users.manage',
+            },
+        ),
+    )
     guard = 'a' * 64
     posture = {
         'selection': None,
@@ -571,6 +642,9 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
                 handler(17)
             assert error.value.code == status
 
+    actor.is_super_admin = False
+    denied(data, 403)
+    actor.is_super_admin = True
     denied({**data, 'guard': 'b' * 64}, 409)
     denied({**data, 'operation': 'execute'}, 400)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
@@ -589,3 +663,120 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
         response = handler(17)
     assert response.status_code == 302
     assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]
+
+
+def test_host_access_reference_post_never_accepts_key_material(monkeypatch):
+    from uuid import UUID
+
+    from werkzeug.exceptions import HTTPException
+
+    app = create_app('testing')
+    host_id = UUID('00000000-0000-4000-8000-000000000001')
+    fields = {
+        'csrf_token': 'test',
+        'host_revision': 'a' * 64,
+        'scope_ref': '00000000-0000-4000-8000-000000000002',
+        'secret_identity_id': '00000000-0000-4000-8000-000000000003',
+        'secret_version': '1',
+        'host_key_digest': 'sha256:' + 'b' * 64,
+    }
+    monkeypatch.setattr(host_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(host_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/plans')
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    seen = []
+    monkeypatch.setattr(host_routes, 'record_host_access_reference', lambda **kwargs: seen.append(kwargs))
+    handler = unwrap(host_routes.link_access_reference)
+    with app.test_request_context(method='POST', data={**fields, 'private_key': 'must-not-be-accepted'}):
+        with pytest.raises(HTTPException) as denial:
+            handler(17, host_id)
+        assert denial.value.code == 400
+    assert seen == []
+    with app.test_request_context(method='POST', data=fields):
+        assert handler(17, host_id).status_code == 303
+    assert len(seen) == 1
+    assert seen[0]['actor_id'] == 9
+    assert seen[0]['intent'].host_id == str(host_id)
+    assert seen[0]['allow_source_only_preparation'] is True
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    with app.test_request_context(method='POST', data=fields):
+        with pytest.raises(HTTPException) as denial:
+            handler(17, host_id)
+        assert denial.value.code == 403
+    assert len(seen) == 1
+
+
+def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
+    from uuid import UUID
+
+    app = create_app('testing')
+    loader = app.jinja_loader
+    assert loader is not None
+    app.jinja_loader = ChoiceLoader(
+        [DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader]
+    )
+    host_id = UUID('00000000-0000-4000-8000-000000000001')
+    conn = _connection(
+        readiness_status='validation_required',
+        metadata_json={'execution_enabled': False, 'mutation_authorized': False},
+    )
+    assignment = SimpleNamespace(id=8, host=SimpleNamespace(name='test-master'))
+    monkeypatch.setattr(host_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: conn)
+    monkeypatch.setattr(host_routes, '_scoped_assignment', lambda *args: assignment)
+    monkeypatch.setattr(host_routes, 'host_revision', lambda value: 'a' * 64)
+    monkeypatch.setattr(host_routes.db.session, 'get', lambda *args: None)
+    monkeypatch.setattr(host_routes, 'ssh_import_review_status', lambda *args, **kwargs: 'pending')
+    seen = []
+    choices = []
+    monkeypatch.setattr(
+        host_routes,
+        'available_host_access_references',
+        lambda **kwargs: seen.append(kwargs) or choices,
+    )
+    handler = unwrap(host_routes.access_reference_picker)
+    with app.test_request_context():
+        empty = handler(17, host_id).get_data(as_text=True)
+        assert 'SSH import review pending' in empty
+        assert 'name="secret_version"' not in empty
+        choices.append(
+            {
+                'scope_ref': 'scope',
+                'secret_identity_id': 'identity',
+                'version': 2,
+                'mount': 'lab-credentials',
+                'provider': 'openbao',
+                'fingerprint_hint': 'aabbccddeeff',
+            }
+        )
+        html = handler(17, host_id).get_data(as_text=True)
+        assert 'OpenBao · Provider Metadata · Ref aabbccddeeff · v2' in html and 'name="secret_version" value="2"' in html
+        assert 'lab-credentials' not in html  # Internal mount is intentionally not exposed in the picker.
+        assert 'name="private_key"' not in html and 'type="file"' not in html
+    assert seen[0]['actor_id'] == 9
+    assert seen[0]['connection'] is conn
+
+
+def test_reference_accepts_canonical_openssh_sha256_fingerprint():
+    import base64
+
+    fingerprint = bytes(range(32))
+    openssh = base64.b64encode(fingerprint).decode().rstrip('=')
+    canonical = 'sha256:' + fingerprint.hex()
+    assert host_routes._host_reference_digest(canonical) == canonical
+    assert host_routes._host_reference_digest('SHA256:' + openssh) == canonical
+    for invalid in (
+        'SHA256:' + openssh + '=',
+        'SHA256:' + 'A' * 42 + 'B',
+        'SHA256:' + openssh[:-1],
+        'MD5:00:01',
+        'ssh-ed25519 AAAA',
+        '-----BEGIN OPENSSH PRIVATE KEY-----',
+    ):
+        assert host_routes._host_reference_digest(invalid) is None

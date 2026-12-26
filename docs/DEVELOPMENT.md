@@ -22,7 +22,8 @@ regression require actual runtime evidence.
 
 Prerequisites: Git, VS Code with Dev Containers, host Python 3.10+ available
 as the executable `python`, a local Linux Docker Engine 29.7.2 or newer with
-Compose, a private desktop terminal, and an unused loopback port 5000.
+Compose, a private desktop terminal, and unused loopback ports 5000 (native lifecycle)
+and 5443 (HTTPS editor review).
 Windows uses Docker Desktop Linux containers and the local named pipe, not
 WSL Remote. macOS uses Docker Desktop and Terminal. Linux/WSL uses the local
 rootful Unix socket, UID/GID 1000 and a supported desktop terminal (Windows
@@ -50,8 +51,38 @@ administrator when needed. It reuses the existing native bootstrap,
 registration, schema and worker-before-Beat admission. No manual project
 or port selection is needed. Do not record the private terminal or start
 a second bootstrap. Only status returns to the editor. Once
-KAORI_DEVCONTAINER_READY=PASS is reported, press F5 (KAORI: Flask Debug)
-and visit http://localhost:5000/auth/login.
+`KAORI_DEVCONTAINER_READY=PASS` is reported, select **KAORI: Flask (HTTPS)**
+in Run and Debug, press F5 and visit `https://localhost:5443/auth/login`.
+VS Code forwards 5443 explicitly as HTTPS; keep the port private and local
+port 5443 unchanged. The HTTP profiles remain available only for explicit
+debugging, not governed automation review. Follow the local certificate
+trust procedure in [RUNNING.md](RUNNING.md#local-https-in-vs-code).
+
+Deleting Docker containers and volumes is not the same as a virgin checkout.
+A previously installed checkout can still contain ignored `.env`, `secrets/`
+and local review scope configuration. Use a clean clone without these files
+for an intentional fresh install; preserve the old checkout and independent
+recovery custody separately. Do not reuse old provider IDs or startup receipts.
+
+When the checkout contains `.devcontainer/automation-worker-image`, the
+portable lifecycle uses that exact committed GHCR digest, not a mutable tag
+or a local rebuild. Before first install or stopped-target startup, verify the
+registry publication's signature, source provenance and SBOM, then fetch the
+approved digest into the same local Docker context. For Linux/WSL, run from
+the trusted checkout:
+
+```bash
+docker pull "$(cat .devcontainer/automation-worker-image)"
+```
+
+The host checks the cached RepoDigest before private setup/custody and checks
+it again before starting the lifecycle. The operator also checks the image
+before the scoped worker startup; no implicit pull or substitute build is
+allowed. A cache check is not cryptographic verification. This is a separate
+worker package, not an additional KAORI web instance or a grant to run
+Kubespray. A missing image stops setup before provider initialization; preserve
+any existing target and correct the prerequisite rather than retrying partial
+bootstrap.
 
 ### Portable operator trust and storage
 

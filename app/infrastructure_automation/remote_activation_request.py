@@ -20,8 +20,9 @@ from app.infrastructure_automation.remote_preflight_target import (
     SourceOnlyActivationIntent,
     review_source_only_activation_intent,
 )
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import begin_security_review_transaction, is_local_super_checker
 from app.models.audit import AuditEvent
+from app.models.user import User
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 _TARGET = 'automation_remote_activation_request'
@@ -367,6 +368,14 @@ def _previous_ack(row: AuditEvent, *, connection_id: int) -> dict[str, Any] | No
     return record if payload_fingerprint(revoked) == payload_fingerprint(expected) else None
 
 
+def _runtime_super_checker(user_id: int) -> bool:
+    # The caller has already locked the runtime permission set in order.
+    if not lock_explicit_permissions(user_id, {'roles.manage', 'users.manage'}):
+        return False
+    user = db.session.get(User, user_id, populate_existing=True, with_for_update={'of': User})
+    return is_local_super_checker(user)
+
+
 def acknowledge_remote_activation_request(
     *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str
 ) -> dict[str, Any]:
@@ -385,6 +394,8 @@ def acknowledge_remote_activation_request(
         for actor_id in sorted((maker_id, checker_id)):
             if not lock_explicit_permissions(actor_id, _PERMISSIONS):
                 raise _deny()
+        if not _runtime_super_checker(checker_id):
+            raise _deny()
         now = datetime.now(UTC)
         request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
         if request is None or request.get('request_fingerprint') != request_fingerprint:
@@ -441,6 +452,8 @@ def review_current_activation_acknowledgement(
         for actor_id in sorted((maker_id, checker_id)):
             if not lock_explicit_permissions(actor_id, _PERMISSIONS):
                 return None
+        if not _runtime_super_checker(checker_id):
+            return None
         request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
         if request is None or request.get('request_fingerprint') != request_fingerprint:
             return None
@@ -534,6 +547,7 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
     previous = _latest_request(connection_id)
     current = None
     available = previous is None
+    retry_after = None
     if previous is not None:
         old = previous.metadata_json
         if (
@@ -548,12 +562,11 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
             raise _deny()
         available = now >= expiry
         if not available:
-            previous_actor_id = previous.actor_user_id
-            if previous_actor_id is None:
-                raise _deny()
             current = review_current_activation_request(
-                connection_id=connection_id, actor_id=previous_actor_id, now=now
+                connection_id=connection_id, actor_id=previous.actor_user_id, now=now
             )
+            if current is None and actor_id == previous.actor_user_id:
+                retry_after = expiry.isoformat()
     selection = None
     if available:
         try:
@@ -568,6 +581,7 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
     may_ack = (
         current is not None
         and current['requested_by'] != actor_id
+        and _runtime_super_checker(actor_id)
         and (
             latest is None
             or (
@@ -606,11 +620,36 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
         if current is not None and ack is not None and actor_id in (ack['requested_by'], ack['acknowledged_by'])
         else None
     )
+    # Project only the caller's current participation, without leaking a
+    # different maker's request or turning an acknowledgement into admission.
+    visible_request = current is not None and (may_ack or current['requested_by'] == actor_id or handoff is not None)
+    if handoff is not None:
+        status = 'authority_handoff_ready'
+    elif may_ack:
+        status = 'super_review_required'
+    elif (
+        current is not None
+        and historical is not None
+        and historical['request_fingerprint'] == current['request_fingerprint']
+        and actor_id in (historical['requested_by'], historical['acknowledged_by'])
+    ):
+        status = 'acknowledgement_not_current'
+        retry_after = current['expires_at']
+    elif visible_request:
+        status = 'awaiting_independent_review'
+    elif retry_after is not None:
+        status = 'stale_request_window'
+    elif selection is not None:
+        status = 'request_ready'
+    elif available:
+        status = 'access_preparation_required'
+    else:
+        status = 'request_unavailable'
     return {
+        'status': status,
+        'retry_after': retry_after,
         'selection': selection,
-        'request': current
-        if current is not None and (may_ack or current['requested_by'] == actor_id or handoff is not None)
-        else None,
+        'request': current if visible_request else None,
         'may_ack': may_ack,
         'withdrawal': withdrawal,
         'handoff': handoff,

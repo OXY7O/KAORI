@@ -1,68 +1,130 @@
 {% extends "layouts/app.html" %}
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/action_button.html" as action_button %}
-{% import "components/table.html" as table_ui %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/operational_section_card.html" as section_card %}
+{% import "components/operational_callout.html" as operational_callout %}
+{% import "components/info_tip.html" as info_tip %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
 {% block title %}Runtime Preparation · Infrastructure Automation · KAORI{% endblock title %}
 {% block dashboard_content %}
+    {% set plans_url = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) %}
+    {% set review_states = {
+        'authority_handoff_ready': ('Awaiting Runtime Measurement', 'Acknowledged', 'info', 'Awaiting Independent Runtime Measurement', 'The deployment authority must measure and admit the exact worker and target.'),
+        'super_review_required': ('Review Required', 'Pending Review', 'warning', 'Review Current Runtime Request', 'Acknowledgement records independent review only; it does not activate the worker.'),
+        'acknowledgement_not_current': ('Acknowledgement Not Current', 'Not Current', 'warning', 'Acknowledgement Is No Longer Current', 'Verify current evidence before submitting a new request.'),
+        'awaiting_independent_review': ('Awaiting Review', 'Pending Review', 'info', 'Awaiting Independent Super Admin Review', 'Return before the review window expires.'),
+        'stale_request_window': ('Request Not Current', 'Not Current', 'warning', 'Previous Request Is No Longer Current', 'Review changed access or inventory evidence before submitting a new request.'),
+        'request_ready': ('Ready for Review Request', 'Ready to Request', 'info', 'Current Access Evidence Qualifies', 'Submit a request for independent review.'),
+        'access_preparation_required': ('Access Preparation Required', 'Not Ready', 'warning', 'Complete Access Preparation First', 'Review current inventory, credential records and independently verified SSH trust in Plans.'),
+        'request_unavailable': ('No Current Request', 'Not Recorded', 'unknown', 'No Current Runtime Request', 'No current request is available for your review.')
+        } %}
+    {% set state = review_states.get(posture.status, review_states['request_unavailable']) %}
     <div class="space-y-6">
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
-                    {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
+                    {% call page_hero.intro('shield-check', 'Kubespray · Infrastructure Automation', 'server-cog') %}
                         <h1 class="{{ page_hero.title_classes() }}">Runtime Preparation</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Independent maker/checker review for {{ connection_name }}. Execution remains blocked.</p>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Prepare runtime readiness and independent review for {{ connection_name }}.</p>
+                        <div class="{{ page_hero.metadata_row_classes() }}">
+                            {{ page_hero.meta_label('server', connection_name) }}
+                            {{ page_hero.meta_label('shield-check', 'Independent Review') }}
+                            {{ page_hero.meta_label('lock-keyhole', 'Execution Governance') }}
+                        </div>
                     {% endcall %}
-                    <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
-                       class="{{ action_button.classes('secondary') }}">Back to Plans</a>
                 </div>
+                {{ page_hero.context_card('Runtime preparation context', 'Runtime Review', 'Activation Readiness', 'Execution Not Admitted', 'warning',
+                    [('clipboard-check', 'Review State', state[1], 'Current request posture'),
+                    ('user-round-check', 'Review Session', 'Recent' if fresh else 'Sign-In Required', 'Decision authentication')],
+                    'Back to Plans', plans_url, action_icon='arrow-left') }}
             </div>
         </section>
-        <section class="{{ table_ui.block_classes() }} p-5 space-y-4">
-            <h2 class="text-base font-semibold text-content-primary">Runtime Activation Request</h2>
-            {% if not fresh %}
-                <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
-            {% endif %}
-            {% if posture.request %}
-                <p class="text-sm text-content-secondary">Maker {{ posture.request.requested_by }} · Expires {{ posture.request.expires_at }}</p>
-                <p class="break-all text-xs text-content-secondary">Source {{ posture.request.profile_sha }} · EE {{ posture.request.execution_environment_digest }}</p>
-            {% elif not posture.selection %}
-                <p class="text-sm text-content-secondary">No eligible current request. Complete independent access preparation or wait for the existing request window to expire.</p>
-            {% endif %}
-            {% if fresh and posture.selection %}
-                <form method="post"
-                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
-                    {{ form.csrf_token }}
-                    <input type="hidden" name="operation" value="request">
-                    <input type="hidden" name="guard" value="{{ posture.selection }}">
-                    <button type="submit" class="{{ action_button.classes('primary') }}">Request Runtime Review</button>
-                </form>
-            {% endif %}
-            {% if fresh and posture.may_ack %}
-                <form method="post"
-                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
-                    {{ form.csrf_token }}
-                    <input type="hidden" name="operation" value="acknowledge">
-                    <input type="hidden" name="guard" value="{{ posture.request.request_fingerprint }}">
-                    <button type="submit" class="{{ action_button.classes('primary') }}">Acknowledge Request</button>
-                </form>
-            {% endif %}
-            {% if fresh and posture.withdrawal %}
-                <form method="post"
-                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
-                    {{ form.csrf_token }}
-                    <input type="hidden" name="operation" value="withdraw">
-                    <input type="hidden" name="guard" value="{{ posture.withdrawal }}">
-                    <button type="submit" class="{{ action_button.classes('critical') }}">Withdraw Acknowledgement</button>
-                </form>
-            {% endif %}
-            {% if posture.handoff %}
-                <h2 class="text-base font-semibold text-content-primary">Independent Authority Handoff</h2>
-                <p class="text-sm text-content-secondary">Current request and acknowledgement only. Independent worker measurement and admission must still qualify.</p>
-                <textarea readonly
-                          rows="12"
-                          aria-label="Current runtime preparation handoff"
-                          class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
-            {% endif %}
-        </section>
+        {{ operational_callout.render('Independent Runtime Review', 'Runtime preparation records review evidence only. Independent runtime admission remains required.', icon='shield-check', tone='info', variant='neutral', compact_message=true) }}
+        {% if not fresh %}
+            <div role="status">
+                {{ operational_callout.render('Recent Sign-In Required', 'Sign out and sign in again before submitting a decision.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+            </div>
+        {% endif %}
+        <div class="space-y-3">
+            {{ section_intro.render('Runtime Activation', 'Review the request state and complete the next eligible step.') }}
+            {% set header_badge %}
+                {{ info_tip.render('runtime-preparation-guide', 'Runtime Activation Request', 'Runtime review is separate from execution admission.',
+                    ['Complete inventory, credential records and independent SSH trust in Plans.',
+                    'A Super Admin acknowledgement does not activate the worker.',
+                    'Only an independent deployment authority may measure and admit the exact worker and target.'], placement='right', variant='guide') }}
+                {{ integration_status(state[2], state[0], display='indicator') }}
+            {% endset %}
+            {% call section_card.render('Runtime Activation Request', 'Prepare or review the current source-only request.', 'clipboard-check',
+                id='runtime-activation-request', header_badge=header_badge, body_classes='p-4 sm:p-5 space-y-4') %}
+                <div class="flex flex-col gap-4 rounded-lg border border-outline-subtle bg-surface-card p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0 flex-1">
+                        <p class="text-sm font-semibold text-content-primary">{{ state[3] }}</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ state[4] }}</p>
+                    </div>
+                    {% if posture.status == 'access_preparation_required' %}
+                        <a href="{{ plans_url }}" class="{{ action_button.classes('secondary') }}"><i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>Review Access Evidence</a>
+                    {% endif %}
+                </div>
+                {% if posture.request or (posture.retry_after and posture.status in ('acknowledgement_not_current', 'stale_request_window')) %}
+                    <dl class="grid gap-3 rounded-lg border border-outline-subtle bg-surface-card p-4 sm:grid-cols-2">
+                        {% if posture.request %}
+                            <div>
+                                <dt class="text-xs font-medium text-content-muted">Review Expires</dt>
+                                <dd class="mt-1 text-sm font-semibold text-content-primary">{{ posture.request.expires_at|user_datetime }}</dd>
+                            </div>
+                        {% endif %}
+                        {% if posture.retry_after and posture.status in ('acknowledgement_not_current', 'stale_request_window') %}
+                            <div>
+                                <dt class="text-xs font-medium text-content-muted">New Request After</dt>
+                                <dd class="mt-1 text-sm font-semibold text-content-primary">{{ posture.retry_after|user_datetime }}</dd>
+                            </div>
+                        {% endif %}
+                    </dl>
+                {% endif %}
+                {% if fresh and (posture.selection or posture.may_ack or posture.withdrawal) %}
+                    <div class="flex flex-wrap items-center justify-end gap-2 border-t border-outline-subtle pt-4">
+                    {% if fresh and posture.selection %}
+                        <form method="post"
+                              action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                            {{ form.csrf_token }}
+                            <input type="hidden" name="operation" value="request">
+                            <input type="hidden" name="guard" value="{{ posture.selection }}">
+                            <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>Request Runtime Review</button>
+                        </form>
+                    {% endif %}
+                    {% if fresh and posture.may_ack %}
+                        <form method="post"
+                              action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                            {{ form.csrf_token }}
+                            <input type="hidden" name="operation" value="acknowledge">
+                            <input type="hidden" name="guard" value="{{ posture.request.request_fingerprint }}">
+                            <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="check" class="h-4 w-4" aria-hidden="true"></i>Acknowledge Request</button>
+                        </form>
+                    {% endif %}
+                    {% if fresh and posture.withdrawal %}
+                        <form method="post"
+                              action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                            {{ form.csrf_token }}
+                            <input type="hidden" name="operation" value="withdraw">
+                            <input type="hidden" name="guard" value="{{ posture.withdrawal }}">
+                            <button type="submit" class="{{ action_button.classes('critical') }}"><i data-lucide="undo-2" class="h-4 w-4" aria-hidden="true"></i>Withdraw Acknowledgement</button>
+                        </form>
+                    {% endif %}
+                    </div>
+                {% endif %}
+            {% endcall %}
+        </div>
+        {% if posture.handoff %}
+            <div class="space-y-3">
+                {{ section_intro.render('Independent Authority', 'Review the current authority handoff evidence.') }}
+                {% call section_card.render('Authority Handoff Details', 'For the deployment authority only; not a receipt or execution permit.', 'file-check', id='runtime-authority-handoff') %}
+                    <textarea readonly
+                              rows="6"
+                              aria-label="Current runtime preparation handoff"
+                              class="w-full rounded-lg border border-outline-default bg-surface-default p-3 font-mono text-xs leading-5 text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
+                {% endcall %}
+            </div>
+        {% endif %}
     </div>
 {% endblock dashboard_content %}

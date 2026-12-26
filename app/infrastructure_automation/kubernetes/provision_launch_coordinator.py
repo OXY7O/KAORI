@@ -158,6 +158,50 @@ def _stage_current_provision_launch(
     return _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approver)
 
 
+class _ProvisionStartDenied(ValueError):
+    """Roll back a queued transition if its one-use claim cannot be staged."""
+
+
+def _stage_queued_provision_start(
+    *,
+    current: ProvisionLaunchBinding,
+    task_id: str,
+    grant: VerifiedProvisionGrant,
+) -> bool:
+    """Start the exact adopted delivery under the Plan and Run row locks."""
+    session = db.session()
+    run = session.scalar(
+        select(JobExecution)
+        .where(JobExecution.public_id == current.run_public_id)
+        .with_for_update(of=JobExecution)
+        .execution_options(populate_existing=True)
+    )
+    now = datetime.now(UTC)
+    if (
+        run is None
+        or run.operation != KUBESPRAY_APPLY_OPERATION
+        or run.celery_task_id != task_id
+        or run.status != 'queued'
+        or run.attempt_count != 0
+        or run.max_attempts != 1
+        or run.started_at is not None
+        or run.completed_at is not None
+        or run.cancel_requested_at is not None
+        or grant.grant.binding != current
+        or now >= grant.grant.expires_at
+        or (run.expires_at is not None and now >= run.expires_at)
+    ):
+        return False
+    run.status = 'running'
+    run.attempt_count = 1
+    run.started_at = now
+    run.heartbeat_at = now
+    run.expires_at = min(run.expires_at or grant.grant.expires_at, grant.grant.expires_at)
+    run.progress_message = 'Isolated Kubespray worker started'
+    session.flush()
+    return True
+
+
 def _commit_current_provision_launch(
     *, run_public_id: str, task_id: str, worker_fingerprint: str, provision_source: ProvisionSourceCandidate
 ) -> CommittedProvisionEvidence | None:
@@ -165,29 +209,35 @@ def _commit_current_provision_launch(
 
     Caller must be the independently measured isolated worker, and own its
     original task delivery and qualified source context. This returns evidence
-    only; no credentials, transport, release of resource locks, or Run status
-    change. A consumed claim is never retried if post-commit readback fails.
+    only; the queued-to-running transition and one-use claim commit atomically.
+    No credentials, transport, resource release or terminal status change.
+    A consumed claim is never retried if post-commit readback fails.
     """
     session = db.session()
     if session.in_transaction() or session.new or session.dirty or session.deleted:
         return None
 
-    with session.begin():
-        bound = _current_provision_launch_binding(
-            run_public_id=run_public_id,
-            task_id=task_id,
-            worker_fingerprint=worker_fingerprint,
-            provision_source=provision_source,
-        )
-        if bound is None:
-            return None
-        current, approver = bound
-        verified = read_verified_provision_grant(current=current, now=datetime.now(UTC))
-        if verified is None or verified.grant.approved_by != approver:
-            return None
-        staged = _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approver)
-        if staged is None:
-            return None
+    try:
+        with session.begin():
+            bound = _current_provision_launch_binding(
+                run_public_id=run_public_id,
+                task_id=task_id,
+                worker_fingerprint=worker_fingerprint,
+                provision_source=provision_source,
+            )
+            if bound is None:
+                return None
+            current, approver = bound
+            verified = read_verified_provision_grant(current=current, now=datetime.now(UTC))
+            if verified is None or verified.grant.approved_by != approver:
+                return None
+            if not _stage_queued_provision_start(current=current, task_id=task_id, grant=verified):
+                return None
+            staged = _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approver)
+            if staged is None or read_verified_provision_grant(current=current, now=datetime.now(UTC)) != verified:
+                raise _ProvisionStartDenied
+    except (_ProvisionStartDenied, SQLAlchemyError):
+        return None
 
     if not _observe_committed_provision_claim(claim=staged, current=current, task_id=task_id, expected_grant=verified):
         return None

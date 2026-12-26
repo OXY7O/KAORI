@@ -1799,6 +1799,17 @@ def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
     assert prompt.call_count == 5
 
 
+def test_collect_shares_rejects_provider_oversized_share_before_recovery(capsys):
+    valid = tuple(bytes([n]) * 33 for n in (1, 2, 3))
+    oversized = base64.b64encode(bytes([4]) * 34).decode()
+    prompt = Mock(side_effect=[valid[0].hex(), oversized, valid[1].hex(), valid[2].hex()])
+    assert recovery.collect_recovery_shares(prompt) == valid
+    captured = capsys.readouterr()
+    assert 'Invalid share format' in captured.err
+    assert oversized not in captured.out + captured.err
+    assert prompt.call_count == 4
+
+
 @pytest.mark.parametrize(
     ('action', 'target', 'accepted', 'confirmation_count'),
     [
@@ -1894,3 +1905,163 @@ def test_install_recovery_keeps_provider_proof_and_authentication(
 def test_collect_shares_interrupt_propagates():
     with pytest.raises(KeyboardInterrupt):
         recovery.collect_recovery_shares(Mock(side_effect=KeyboardInterrupt))
+
+
+def test_local_install_retries_rejected_password_before_quorum(monkeypatch, capsys):
+    transport = Mock()
+    attempts = Mock(side_effect=[recovery.InvalidOperatorPassword(), 'test-token'])
+    monkeypatch.setattr(recovery, 'operator_login', attempts)
+    monkeypatch.setattr(recovery, 'hidden', Mock(side_effect=['wrong-local-test', 'correct-local-test']))
+    assert recovery.install_operator_login(transport) == 'test-token'
+    assert attempts.call_count == 2
+    output = capsys.readouterr()
+    assert 'try again' in output.err
+    assert 'local-test' not in output.err
+
+
+def test_local_install_retries_only_two_explicit_password_rejections(monkeypatch):
+    transport = Mock()
+    for error, count in [(recovery.InvalidOperatorPassword, 3), (recovery.SecretProviderError, 1)]:
+        attempts = Mock(side_effect=error())
+        monkeypatch.setattr(recovery, 'operator_login', attempts)
+        monkeypatch.setattr(recovery, 'hidden', Mock(return_value='private-test-input'))
+        with pytest.raises(error):
+            recovery.install_operator_login(transport)
+        assert attempts.call_count == count
+
+
+@pytest.mark.parametrize(
+    ('code', 'body', 'retryable'),
+    [
+        (400, {'errors': ['invalid credentials']}, True),
+        (400, {'errors': ['invalid username or password']}, True),
+        (403, {'errors': ['invalid credentials']}, False),
+        (400, {'errors': ['user is locked out']}, False),
+        (400, {'errors': ['invalid credentials'], 'auth': {'client_token': 'uncertain'}}, False),
+        (500, {'errors': ['invalid credentials']}, False),
+    ],
+)
+def test_retryable_password_rejection_requires_unambiguous_provider_response(code, body, retryable):
+    transport = Mock()
+    transport._request.return_value = (code, body)
+    with pytest.raises(recovery.SecretProviderError) as result:
+        recovery.operator_login(transport, 'private-test-input')
+    assert isinstance(result.value, recovery.InvalidOperatorPassword) is retryable
+    assert transport._request.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ('error', 'expected'),
+    [
+        (recovery.InvalidOperatorPassword, 'OpenBao recovery password rejected (no authority issued)'),
+        (recovery.SecretProviderError, 'independent operator authentication'),
+    ],
+)
+def test_operator_authentication_abort_diagnostic_is_bounded(monkeypatch, error, expected):
+    from types import SimpleNamespace
+
+    tty = Mock()
+    tty.isatty.return_value = True
+    monkeypatch.setattr(
+        recovery,
+        'sys',
+        SimpleNamespace(
+            argv=['operator', 'verify', '00000000-0000-0000-0000-000000000002'], stdin=tty, stdout=tty, stderr=tty
+        ),
+    )
+    monkeypatch.setattr(recovery, 'recovery_target', Mock(return_value='kaori-app-uat-example'))
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in (
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(recovery, 'confirm_recovery_input', Mock())
+    monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock())
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    monkeypatch.setattr(recovery, 'hidden', Mock(return_value='synthetic-password'))
+    login = Mock(side_effect=error('synthetic-private-error'))
+    proof = Mock()
+    monkeypatch.setattr(recovery, 'operator_login', login)
+    monkeypatch.setattr(recovery, 'prove_quorum', proof)
+    with pytest.raises(SystemExit) as result:
+        recovery.main()
+    message = str(result.value)
+    assert expected in message
+    assert 'No automatic retry' in message
+    assert 'synthetic-private-error' not in message
+    assert 'synthetic-password' not in message
+    login.assert_called_once()
+    proof.assert_not_called()
+
+
+def test_ssh_evidence_dispatch_collects_quorum_before_operator_login(monkeypatch):
+    """Exercise the actual dispatch, not just the recovery target allowlist."""
+    from types import SimpleNamespace
+
+    from scripts import ssh_evidence_delegation
+
+    tty = Mock()
+    tty.isatty.return_value = True
+    cluster = '00000000-0000-0000-0000-000000000002'
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    monkeypatch.setattr(
+        recovery,
+        'sys',
+        SimpleNamespace(
+            argv=['operator', 'delegate-ssh-evidence', cluster, 'fixture.verified'],
+            stdin=tty,
+            stdout=tty,
+            stderr=tty,
+        ),
+    )
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_LOCAL_RECOVERY_TARGET', project)
+    monkeypatch.setenv('KAORI_LOCAL_SSH_RECOVERY', '1')
+    monkeypatch.setenv('KAORI_NATIVE_SSH_RECOVERY', '1')
+    monkeypatch.setenv('KAORI_LOCAL_SSH_EVIDENCE_RECOVERY', '1')
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in (
+        'KAORI_SERVER_NATIVE_TARGET',
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(recovery.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock())
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    delegation = Mock(cluster=cluster)
+    monkeypatch.setattr(ssh_evidence_delegation, 'read_intake', Mock(return_value=delegation))
+    events = []
+    monkeypatch.setattr(recovery, 'confirm_recovery_input', lambda confirmation, message: events.append(confirmation))
+    shares = (b'fixture-share-1', b'fixture-share-2', b'fixture-share-3')
+    monkeypatch.setattr(recovery, 'collect_recovery_shares', lambda prompt: events.append('shares') or shares)
+    monkeypatch.setattr(recovery, 'hidden', lambda prompt: events.append('password') or 'fixture-only')
+    monkeypatch.setattr(recovery, 'operator_login', lambda *args: events.append('operator') or 'fixture-token')
+    monkeypatch.setattr(recovery, 'verify_operator_boundary', Mock())
+
+    def proof(*args, **kwargs):
+        events.append('proof')
+        assert kwargs['prepared_shares'] == shares
+        assert kwargs['ssh_evidence'] is delegation
+        assert kwargs['verify_identity'] is True
+
+    monkeypatch.setattr(recovery, 'prove_quorum', proof)
+    monkeypatch.setattr(recovery, 'revoke', lambda *args: events.append('revoke'))
+    delegation.write_handoff.side_effect = lambda: events.append('handoff')
+    recovery.main()
+    assert events == [project, 'PUBLISH-SSH-EVIDENCE', 'shares', 'password', 'operator', 'proof', 'revoke', 'handoff']
+    delegation.retire.assert_not_called()

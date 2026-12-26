@@ -111,16 +111,24 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     registration = client.get('/integrations/ansible/connections/new')
     assert registration.status_code == 200
     assert b'Validate Source' in registration.data
-    # The reviewed source appears as a hint, never as a submitted default.
-    for field_name, placeholder in (
-        (b'name', b'Kubespray Development'),
+    # The profile supplies the pre-reviewed source; name is still operator input.
+    name_field = re.search(rb'<input\b[^>]*\bid="name"[^>]*>', registration.data)
+    assert name_field is not None
+    assert b'placeholder="Kubespray Development"' in name_field.group()
+    assert not re.search(rb'\bvalue="[^"]+"', name_field.group())
+    for field_name, pinned_value in (
         (b'repository', REPOSITORY.encode()),
         (b'revision', SOURCE_CANDIDATE_SHA.encode()),
     ):
         field = re.search(rb'<input\b[^>]*\bid="' + field_name + rb'"[^>]*>', registration.data)
         assert field is not None, field_name
-        assert b'placeholder="' + placeholder + b'"' in field.group()
-        assert not re.search(rb'\bvalue="[^"]+"', field.group()), field_name
+        assert b'value="' + pinned_value + b'"' in field.group()
+        assert b'readonly' in field.group()
+    assert b'ansible-git-source-validation-guide' in registration.data
+    assert b'You do not need to paste a SHA.' not in registration.data
+    assert b'No image reference recorded' in registration.data
+    details = re.search(rb'<details\b[^>]*aria-label="Ansible execution image"[^>]*>', registration.data)
+    assert details is not None and not re.search(rb'\sopen(?=\s|>)', details.group())
 
     missing_source = client.post(
         '/integrations/ansible/connections/new',
@@ -506,3 +514,105 @@ def test_initial_ee_reference_preserves_registered_hosts_and_rejects_other_chang
         assert assignment.integration_instance_id == identity
         assert assignment.role == 'control_plane'
         assert AutomationInventoryAssignment.query.count() == 1
+
+def test_first_ee_pin_preserves_exact_terminal_inventory_receipt_and_job(app, monkeypatch):
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from app.infrastructure_automation.kubernetes import inventory_receipt
+    from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
+    from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
+    from app.infrastructure_automation.kubernetes.inventory_parser_job import PARSER_OPERATION, parser_parameters
+    from app.integrations.orchestration.configuration_automation.providers.ansible import service
+    from app.models.job import JobExecution
+    from app.models.user import User
+    from app.platform_operations.jobs.fingerprint import payload_fingerprint
+
+    monkeypatch.setattr(service, 'local_provider_enabled', lambda: True)
+    # No provider credentials or HTTP calls. The real historical receipt
+    # verifier still rederives source, exact hosts, networks and document hash.
+    endpoint = 'https://synthetic-provider.invalid:8200'
+    monkeypatch.setattr(inventory_receipt, '_provider_origin', lambda *_: endpoint)
+    client = app.test_client()
+    data = _input(environment='development')
+    checked = client.post('/integrations/ansible/connections/new', data={**data, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)
+    assert proof
+    assert client.post('/integrations/ansible/connections/new', data={
+        **data, 'action': 'save', 'source_test_proof': proof.group(1).decode(),
+    }).status_code == 302
+    with app.app_context():
+        connection = IntegrationInstance.query.filter_by(provider_key='ansible').one()
+        identity = connection.id
+        actor = User(username='parser-reviewer', email='parser@test.invalid')
+        provider = IntegrationInstance(name='Synthetic Provider', integration_type='secrets_pki',
+                                       provider_key='openbao', adapter_key='openbao_http_v1',
+                                       enabled=True, lifecycle_status='active')
+        db.session.add_all([actor, provider])
+        db.session.flush()
+        assignments = []
+        for index in range(3):
+            host = AutomationHostAsset(name=f'lab-node-{index}', environment='development',
+                                       address=f'192.168.31.{index + 10}')
+            db.session.add(host)
+            db.session.flush()
+            assignment = AutomationInventoryAssignment(integration_instance_id=identity, host_id=host.id,
+                                                        role='control_plane' if index == 0 else 'worker', enabled=True)
+            db.session.add(assignment)
+            assignments.append(assignment)
+        db.session.flush()
+        pod, service_cidr = '10.233.64.0/18', '10.233.0.0/18'
+        document = build_inventory_document(connection, assignments, pod_cidr=pod, service_cidr=service_cidr,
+                                            allow_source_only_preparation=True)
+        cluster = '123e4567-e89b-42d3-a456-426614174000'
+        reference = InventoryStoreReference(provider.id, 'openbao', cluster, 'approved-kv', identity, '')
+        fp = digest(stored_document(reference, document))
+        receipt = {
+            'schema_version': 1, 'provider_id': provider.id, 'provider_key': 'openbao',
+            'provider_origin_sha256': sha256(endpoint.encode()).hexdigest(), 'cluster_id': cluster,
+            'mount': 'approved-kv', 'version': 1, 'source_repository': document['source_repository'],
+            'source_sha': document['source_sha'], 'host_registry_fingerprint': document['host_registry_fingerprint'],
+            'pod_cidr': pod, 'service_cidr': service_cidr, 'fingerprint': fp,
+            'observed_at': datetime.now(UTC).isoformat(), 'execution_authorized': False,
+            'ansible_inventory_parser': 'verified', 'ansible_core_version': ANSIBLE_CORE_VERSION,
+        }
+        connection.metadata_json = {**connection.metadata_json, 'local_inventory_store_receipt': receipt}
+        original = dict(connection.metadata_json)
+        params = parser_parameters(fp)
+        job = JobExecution(job_type='infrastructure_automation', operation=PARSER_OPERATION,
+                           workload_class='validation', queue_name='automation', status='succeeded',
+                           requested_by_user_id=actor.id, integration_type='configuration_automation',
+                           integration_instance_id=identity, scope_type='ansible_source_connection',
+                           scope_key=str(identity), celery_task_id='synthetic-parser-task',
+                           deduplication_key='synthetic-parser-dedup', parameter_fingerprint=payload_fingerprint(params),
+                           result_type=PARSER_OPERATION, result_summary_json=params, completed_at=datetime.now(UTC))
+        db.session.add(job)
+        db.session.commit()
+        job_id = job.id
+        assert inventory_receipt.committed_inventory_receipt_review(connection).state == 'historical_aligned'
+        assert service.initial_ee_reference_update_allowed(connection)
+    url = f'/integrations/ansible/connections/{identity}/configure'
+    form = client.get(url)
+    scope = re.search(rb'name="configuration_scope"[^>]*value="([^"]+)"', form.data)
+    assert scope and b'Save Changes' in form.data
+    proposed = {**data, 'configuration_scope': scope.group(1).decode(), 'execution_environment_digest': 'sha256:' + 'a' * 64}
+    validated = client.post(url, data={**proposed, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', validated.data)
+    assert proof and proof.group(1)
+    save = {**proposed, 'action': 'save', 'source_test_proof': proof.group(1).decode()}
+    assert client.post(url, data=save).status_code == 302
+    assert client.post(url, data=save).status_code == 409
+    with app.app_context():
+        connection = db.session.get(IntegrationInstance, identity)
+        assert connection.metadata_json['local_inventory_store_receipt'] == receipt
+        assert connection.metadata_json['configuration_history'][0]['configuration'] == original
+        assert connection.metadata_json['execution_environment_digest'] == proposed['execution_environment_digest']
+        assert {k: v for k, v in connection.metadata_json.items() if k not in {'configuration_history', 'execution_environment_digest'}} == {
+            k: v for k, v in original.items() if k != 'execution_environment_digest'
+        }
+        assert inventory_receipt.committed_inventory_receipt_review(connection).state == 'historical_aligned'
+        persisted = db.session.get(JobExecution, job_id)
+        assert persisted.status == 'succeeded' and persisted.result_summary_json == params
+        assert JobExecution.query.count() == 1
+        assert AutomationInventoryAssignment.query.count() == 3
+        assert not connection.enabled and connection.metadata_json['mutation_authorized'] is False

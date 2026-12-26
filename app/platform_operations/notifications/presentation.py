@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from flask import current_app, has_app_context
+
 from app.models.notification import Notification
 from app.models.user import User
 from app.platform_operations.notifications.event_catalog import build_event_context, event_category_for_key, event_label
@@ -336,6 +338,19 @@ def _serialize_notification(
         'changed_fields': changed_fields(metadata),
         **event_context,
     }
+
+    project_key = None
+    if notification.event_type.startswith('automation_issuer_setup_'):
+        project_key = 'kaori_issuer_setup_notification_status'
+    elif notification.event_type.startswith('automation_inventory_review_'):
+        project_key = 'kaori_inventory_review_notification_status'
+    if project_key is not None and has_app_context():
+        project_status = current_app.extensions.get(project_key)
+        if callable(project_status):
+            projection = project_status(notification)
+            if projection is not None:
+                item.update(projection)
+                item['title'] = standardize_activity_title(item['title']) or 'Operational Activity'
 
     if include_metadata:
         item.update(

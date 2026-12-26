@@ -16,6 +16,12 @@ from sqlalchemy import select
 from app.access.authentication.lockout_policy import LockoutMode
 from app.extensions.db import db
 from app.models.authentication_security import AuthenticationSecurityPolicy
+from app.security.inventory_reviewer_locks import (
+    authentication_locked_login_policy,
+    reviewer_locked_login_policy,
+    uses_authentication_lock_boundary,
+    uses_reviewer_lock_boundary,
+)
 
 # Bounded keyed buckets across known and unknown identities. Collisions can
 # temporarily throttle unrelated identities; they cannot lock their accounts.
@@ -84,10 +90,12 @@ def origin_identity_bucket(username: str, origin: str | None, secret: str | byte
     return f'kaori:login-origin-identity:v1:{namespace}:{bucket:05x}'
 
 
-def _shared_storage_configuration() -> tuple[str, str | bytes]:
+def _shared_storage_configuration() -> tuple[str, tuple[str | bytes, ...]]:
     config = current_app.config
     uri = config.get('RATELIMIT_STORAGE_URI')
     secret = config.get('SECRET_KEY')
+    phase = config.get('AUTH_LOGIN_BUDGET_PHASE', 'legacy')
+    scoped = config.get('AUTH_LOGIN_BUDGET_KEY')
     try:
         if (
             not config.get('RATELIMIT_ENABLED')
@@ -96,12 +104,24 @@ def _shared_storage_configuration() -> tuple[str, str | bytes]:
             or config.get('RATELIMIT_IN_MEMORY_FALLBACK')
             or not isinstance(uri, str)
             or urlsplit(uri).scheme not in {'redis', 'rediss'}
-            or not isinstance(secret, (str, bytes))
-            or len(secret) < 16
-            or secret in ('change-me', b'change-me')
         ):
             raise LoginProtectionUnavailable('Shared login protection is unavailable.')
-        return uri, secret
+        if phase not in ('legacy', 'overlap', 'dedicated'):
+            raise LoginProtectionUnavailable('Shared login protection phase is unavailable.')
+        if phase != 'dedicated' and (
+            not isinstance(secret, (str, bytes)) or len(secret) < 16 or secret in ('change-me', b'change-me')
+        ):
+            raise LoginProtectionUnavailable('Shared login protection is unavailable.')
+        if phase == 'legacy':
+            if scoped is not None:
+                raise LoginProtectionUnavailable('Shared login protection phase is unavailable.')
+            return uri, (secret,)
+        if type(scoped) is not bytes or len(scoped) != 32:
+            raise LoginProtectionUnavailable('Scoped login budget material is unavailable.')
+        cookie_key = secret.encode() if isinstance(secret, str) else secret
+        if isinstance(cookie_key, bytes) and hmac.compare_digest(cookie_key, scoped):
+            raise LoginProtectionUnavailable('Scoped login budget material must be independent.')
+        return uri, (secret, scoped) if phase == 'overlap' else (scoped,)
     except (ValueError, TypeError) as exc:
         raise LoginProtectionUnavailable('Shared login protection is unavailable.') from exc
 
@@ -119,33 +139,45 @@ def _shared_budget(uri: str, bucket: str, *, limit: int) -> bool:
 
 def shared_identity_budget(username: str) -> bool:
     """Return whether this request exceeds its finite shared identity budget."""
-    uri, secret = _shared_storage_configuration()
-    return _shared_budget(uri, identity_bucket(username, secret), limit=REQUEST_LIMIT)
+    uri, keys = _shared_storage_configuration()
+    return any([_shared_budget(uri, identity_bucket(username, key), limit=REQUEST_LIMIT) for key in keys])
 
 
 def shared_origin_identity_budget(username: str, origin: str | None) -> bool:
     """Apply the same additional budget to all identities, including unknown ones."""
-    uri, secret = _shared_storage_configuration()
-    return _shared_budget(uri, origin_identity_bucket(username, origin, secret), limit=ORIGIN_REQUEST_LIMIT)
+    uri, keys = _shared_storage_configuration()
+    return any([
+        _shared_budget(uri, origin_identity_bucket(username, origin, key), limit=ORIGIN_REQUEST_LIMIT) for key in keys
+    ])
 
 
 def probe_shared_login_protection() -> None:
     """Exercise the exact Redis script in separate expiring deployment probe buckets."""
-    uri, secret = _shared_storage_configuration()
-    probe_key = identity_bucket('', secret).rsplit(':', 1)[0] + ':qualification-probe'
-    _shared_budget(uri, probe_key, limit=REQUEST_LIMIT)
-    if current_app.config.get('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED'):
-        origin_probe = origin_identity_bucket('', '127.0.0.1', secret).rsplit(':', 1)[0] + ':qualification-probe'
-        _shared_budget(uri, origin_probe, limit=ORIGIN_REQUEST_LIMIT)
+    uri, keys = _shared_storage_configuration()
+    for key in keys:
+        probe_key = identity_bucket('', key).rsplit(':', 1)[0] + ':qualification-probe'
+        _shared_budget(uri, probe_key, limit=REQUEST_LIMIT)
+        if current_app.config.get('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED'):
+            origin_probe = origin_identity_bucket('', '127.0.0.1', key).rsplit(':', 1)[0] + ':qualification-probe'
+            _shared_budget(uri, origin_probe, limit=ORIGIN_REQUEST_LIMIT)
 
 
 def read_login_policy(*, lock: bool = False) -> tuple[LockoutMode, int]:
     statement = select(AuthenticationSecurityPolicy.lockout_mode, AuthenticationSecurityPolicy.lockout_revision).where(
         AuthenticationSecurityPolicy.id == 1
     )
-    if lock:
-        statement = statement.with_for_update(read=True, of=AuthenticationSecurityPolicy)
-    row = db.session.execute(statement).one_or_none()
+    if lock and uses_authentication_lock_boundary():
+        row = authentication_locked_login_policy()
+        if row is None:
+            raise LoginProtectionUnavailable('Protected Authentication login policy is unavailable.')
+    elif lock and uses_reviewer_lock_boundary():
+        row = reviewer_locked_login_policy()
+        if row is None:
+            raise LoginProtectionUnavailable('Protected reviewer login policy is unavailable.')
+    else:
+        if lock:
+            statement = statement.with_for_update(read=True, of=AuthenticationSecurityPolicy)
+        row = db.session.execute(statement).one_or_none()
     mode = LockoutMode(row[0]) if row is not None else LockoutMode.DISABLED
     revision = int(row[1]) if row is not None else 1
     if revision < 1:
