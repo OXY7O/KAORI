@@ -32,6 +32,7 @@ from app.common.credential_version_proof import canonical_statement
 from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof, verify_role_proof
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof
+from scripts.devcontainer.worker_result_key_client import PrewarmedResultKeys
 from scripts.devcontainer.worker_result_key_delivery import ResultKeyOffer
 from scripts.devcontainer.worker_result_key_transport import (
     _role_call,
@@ -246,7 +247,9 @@ class ConnectedParentPorts:
         current: Callable[[], bool],
         clock: Callable[[], datetime],
         exchange: RoleExchange | None = None,
+        key_roles: PrewarmedResultKeys | None = None,
     ):
+        self.key_roles = key_roles
         self.p, self.binding, self.worker, self.launch = p, binding, worker, launch
         self.capture, self.current, self.clock = capture, current, clock
         self.exchange = exchange
@@ -269,6 +272,7 @@ class ConnectedParentPorts:
             image=self.binding.image,
             checkout=self.binding.checkout,
             reviewer_exchange=self.exchange,
+            guarded_exchange=self.key_roles.call if self.key_roles is not None else None,
             current_context=lambda: read_current_result(
                 self.p,
                 self.binding,
@@ -381,6 +385,7 @@ def _run_connected_attempt(
     current: Callable[[], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     prewarmed: PrewarmedLedger | None = None,
+    key_roles: PrewarmedResultKeys | None = None,
 ) -> OwnerOutcome:
     """Observe a closed launch, activate once, then use only its committed exact context.
 
@@ -402,6 +407,13 @@ def _run_connected_attempt(
             raise ValueError('Protected activation refused')
         launch = worker.observe_created()
         capture = capture_created(worker)
+        if key_roles is not None and (
+            key_roles.binding != binding
+            or key_roles.launch != launch
+            or key_roles.closed
+            or set(key_roles.clients) != {'custody', 'writer'}
+        ):
+            raise ValueError('Protected prewarmed key binding mismatch')
         request = OwnerRequest('activate', launch, projection.scope, encode_projection(projection))
         if prewarmed is not None:
             if prewarmed.binding != binding or prewarmed.launch != launch:
@@ -460,7 +472,9 @@ def _run_connected_attempt(
             return OwnerOutcome('teardown-unverified', outcome.fingerprint)
         return outcome
 
-    ports = ConnectedParentPorts(p, binding, worker, launch, capture, current=current, clock=clock, exchange=exchange)
+    ports = ConnectedParentPorts(
+        p, binding, worker, launch, capture, current=current, clock=clock, exchange=exchange, key_roles=key_roles
+    )
     try:
         outcome = run_committed_attempt(p, queued, launch, ports, clock=clock)
     except Exception:
@@ -496,14 +510,23 @@ def run_connected_attempt(
     current: Callable[[], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     prewarmed: PrewarmedLedger | None = None,
+    key_roles: PrewarmedResultKeys | None = None,
 ) -> OwnerOutcome:
     """When supplied, the one-attempt prewarmed role pair must be retired on every outcome."""
     try:
         outcome = _run_connected_attempt(
-            p, binding, projection, worker, current=current, clock=clock, prewarmed=prewarmed
+            p, binding, projection, worker, current=current, clock=clock, prewarmed=prewarmed, key_roles=key_roles
         )
     except Exception:
         outcome = OwnerOutcome('commit-unknown')
-    if prewarmed is not None and not prewarmed.close():
+    try:
+        key_closed = key_roles is None or key_roles.close()
+    except Exception:
+        key_closed = False
+    try:
+        ledger_closed = prewarmed is None or prewarmed.close()
+    except Exception:
+        ledger_closed = False
+    if not (key_closed and ledger_closed):
         return OwnerOutcome('teardown-unverified', outcome.fingerprint)
     return outcome

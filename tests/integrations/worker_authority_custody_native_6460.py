@@ -314,8 +314,10 @@ def sign(purpose):
         # reviewer role is a separate network-disabled process.
         from concurrent.futures import ThreadPoolExecutor
 
+        from app.bootstrap.result_transaction_operator import LaunchIdentity
         from scripts.devcontainer import worker_result_key_transport as delivery_transport
 
+        launch = LaunchIdentity(value.scope['task_id'], value.scope['launch_nonce'], 'a' * 64)
         req = delivery_transport.DeliveryRequest(value, offer, 'e' * 64, 'f' * 64)
         approved = delivery_transport.authorize_delivery(
             p, keys['reviewer'], delivery_transport.delivery_request_wire(req), now=datetime.now(UTC)
@@ -337,11 +339,18 @@ def sign(purpose):
 
                 def custody():
                     try:
-                        delivery_transport.serve_guarded(p, 'custody', child_reader, child_writer)
+                        delivery_transport.serve_prewarmed_guarded(
+                            p, 'custody', launch, child_reader, child_writer, current=lambda: True
+                        )
                     finally:
                         child_writer.close()
 
                 child = pool.submit(custody)
+                require(
+                    json.loads(delivery_transport._line(parent_reader))
+                    == delivery_transport.guarded_ready('custody', launch),
+                    'NATIVE_GUARDED_PREWARM_READY',
+                )
                 delivery_transport._send(parent_writer, delivery_transport.custody_packet(approved))
                 nonces = set()
                 while True:
@@ -367,7 +376,10 @@ def sign(purpose):
             json.loads(guarded_wire)['payload']['public_key'] == offer.public_key.hex(),
             'NATIVE_GUARDED_RESULT_READBACK',
         )
-        print('NATIVE_GUARDED_RESULT_KEY=PASS; three fresh exact challenges, native signature verified', flush=True)
+        print(
+            'NATIVE_GUARDED_RESULT_KEY=PASS; prewarmed launch, three fresh exact challenges, native signature verified',
+            flush=True,
+        )
 
     print('NATIVE_' + purpose.upper() + '_CUSTODY=PASS')
 

@@ -91,6 +91,15 @@ def key_role_fixture():
 
     packet = json.loads(sys.stdin.buffer.readline(131073))
     p = parse_appointment(bytes.fromhex(packet['appointment']))
+    if packet['role'] == 'writer-prewarmed':
+        from app.bootstrap.result_transaction_operator import LaunchIdentity
+
+        assert set(packet) == {'appointment', 'role', 'launch'}
+        launch = LaunchIdentity(**packet['launch'])
+        transport.serve_prewarmed_guarded(
+            p, 'writer', launch, sys.stdin.buffer, sys.stdout.buffer, current=lambda: True
+        )
+        return
     if packet['role'] == 'writer':
         assert set(packet) == {'appointment', 'role'}
         transport.serve_guarded(p, 'writer', sys.stdin.buffer, sys.stdout.buffer)
@@ -292,7 +301,29 @@ def host(image: str, tool_image: str, mode: str):
                 ['docker', *writer_args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
             ) as writer_proc:
                 assert writer_proc.stdin is not None and writer_proc.stdout is not None
-                writer_proc.stdin.write(wire({'role': 'writer', 'appointment': wire(p).hex()}) + b'\n' + intake + b'\n')
+                if mode == 'prewarmed':
+                    launch = {
+                        'task_id': scope['task_id'],
+                        'launch_nonce': scope['launch_nonce'],
+                        'container_id': 'f' * 64,
+                    }
+                    writer_proc.stdin.write(
+                        wire({'role': 'writer-prewarmed', 'appointment': wire(p).hex(), 'launch': launch}) + b'\n'
+                    )
+                    writer_proc.stdin.flush()
+                    assert select.select(
+                        [writer_proc.stdout], [], [], max(0, (expiry - datetime.now(UTC)).total_seconds())
+                    )[0]
+                    assert json.loads(writer_proc.stdout.readline(131073)) == {
+                        'schema': 'kaori.automation.result_key_role_ready.v1',
+                        'role': 'writer',
+                        'launch': launch,
+                    }
+                    writer_proc.stdin.write(intake + b'\n')
+                else:
+                    writer_proc.stdin.write(
+                        wire({'role': 'writer', 'appointment': wire(p).hex()}) + b'\n' + intake + b'\n'
+                    )
                 writer_proc.stdin.flush()
                 seen = set()
                 while True:
@@ -309,7 +340,10 @@ def host(image: str, tool_image: str, mode: str):
                     seen.add(nonce)
                     writer_proc.stdin.write(review('reviewer-current', nonce=nonce) + b'\n')
                     writer_proc.stdin.flush()
-            print('DISPOSABLE_GUARDED_RESULT_WRITER=PASS; exact worker offer, fresh reviewer challenges', flush=True)
+            print(
+                'DISPOSABLE_GUARDED_RESULT_WRITER=PASS; exact worker offer, fresh reviewer challenges; mode=' + mode,
+                flush=True,
+            )
             return wire({'payload': json.loads(statement), 'signature': signature.hex()})
 
         publish('runtime-root.pub', p['runtime_root'].encode())
@@ -405,7 +439,7 @@ def host(image: str, tool_image: str, mode: str):
                 'expires_at': expiry.isoformat(),
             }
             receipt = wire({'payload': payload, 'signature': keys['runtime'].sign(wire(payload)).hex()})
-            if mode == 'guarded':
+            if mode in ('guarded', 'prewarmed'):
                 receipt = guarded_publish(offer)
             else:
                 publish('result-key-' + digest(binding) + '.json', receipt)
@@ -451,7 +485,7 @@ def host(image: str, tool_image: str, mode: str):
                     'expires_at': expiry.isoformat(),
                 }
             )
-            signer = keys['reviewer'] if mode in ('success', 'guarded') else keys['observer']
+            signer = keys['reviewer'] if mode in ('success', 'guarded', 'prewarmed') else keys['observer']
             send(
                 {
                     'kind': 'start-confirmed',
@@ -499,7 +533,7 @@ def main():
     parser.add_argument('mode', choices=('child', 'host', 'key-role'))
     parser.add_argument('--worker-image')
     parser.add_argument('--tool-image')
-    parser.add_argument('--case', choices=('success', 'denied', 'timeout', 'guarded'), default='success')
+    parser.add_argument('--case', choices=('success', 'denied', 'timeout', 'guarded', 'prewarmed'), default='success')
     args = parser.parse_args()
     if args.mode == 'child':
         child()
