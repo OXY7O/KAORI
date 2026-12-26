@@ -174,3 +174,73 @@ def run_material_result_namespace(
             return None
 
     run_result_worker_namespace(p, context, reader=reader, writer=writer, collect=collect, clock=clock)
+
+
+def read_queued_context(
+    p: PrincipalAppointment, reader: BinaryIO, *, task_id: str, launch_nonce: str, now: datetime
+) -> ResultKeyContext:
+    """Only the exact initially committed queued attempt may enter PID 1."""
+    try:
+        packet = _receive(reader, 'queued-context', {'scope', 'context'})
+        raw = bytes.fromhex(packet['context'])
+        if raw.hex() != packet['context']:
+            raise ValueError()
+        value = decode_result_context(raw, p, packet['scope'], now=now)
+        if (
+            value is None
+            or value.started_at is not None
+            or (value.scope['task_id'], value.scope['launch_nonce']) != (task_id, launch_nonce)
+        ):
+            raise ValueError()
+        return value
+    except Exception:
+        raise ValueError('Protected queued worker context refused') from None
+
+
+def main() -> Never:
+    """Fixed protected PID-1 entrypoint; no alternate collector or command."""
+    import os
+    import re
+    import sys
+    from uuid import UUID
+
+    from app.infrastructure_automation.remote_execution_watchdog import _require_namespace_init
+    from scripts.devcontainer.portable_docker import PROJECT
+    from scripts.devcontainer.worker_attachment_install import _read_public
+    from scripts.devcontainer.worker_ledger_transport import _context
+
+    if len(sys.argv) != 6 or os.geteuid() != 1000 or os.getegid() != 1000:
+        raise ValueError('Protected result worker entry refused')
+    _require_namespace_init()
+    project, connection, task_id, nonce, broker_pin = sys.argv[1:]
+    if (
+        PROJECT.fullmatch(project) is None
+        or re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None
+        or str(UUID(task_id)) != task_id
+        or any(re.fullmatch(r'[a-f0-9]{64}', value) is None for value in (nonce, broker_pin))
+        or any(
+            not os.statvfs(path).f_flag & os.ST_RDONLY
+            for path in (
+                '/workspace/kaori/app',
+                '/workspace/kaori/scripts',
+                '/run/kaori/automation-worker-authority',
+                '/run/kaori/issuer-authority',
+                '/run/kaori/remote-preflight-source',
+                '/run/kaori/ssh-material-broker/identity.pem',
+            )
+        )
+    ):
+        raise ValueError('Protected result worker entry refused')
+    intake = json.loads(_read_public('intake.json'))
+    p, _ = _context(project, intake['cluster'], intake['source'], intake['image'], int(connection))
+    context = read_queued_context(p, sys.stdin.buffer, task_id=task_id, launch_nonce=nonce, now=datetime.now(UTC))
+    run_material_result_namespace(
+        p, context, reader=sys.stdin.buffer, writer=sys.stdout.buffer, expected_broker_public_sha256=broker_pin
+    )
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        raise SystemExit('Protected result worker entry refused; preserve target.') from None
