@@ -39,7 +39,8 @@ def generate(project: str, image: str):
     p, keys = fixture()
     source = p.source_revision
     now = datetime.now(UTC)
-    publics = [rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key() for _ in range(2)]
+    native_keys = [rsa.generate_private_key(public_exponent=65537, key_size=3072) for _ in range(2)]
+    publics = [key.public_key() for key in native_keys]
     plan = plan_worker_custody_enrollment(
         project=project, cluster_id=p.cluster, review_key=publics[0], measurement_key=publics[1]
     )
@@ -84,6 +85,9 @@ def generate(project: str, image: str):
         'worker-custody-provision/intake.json': intake,
         'worker-custody-provision/output/public-pins.json': handoff,
         'worker-deployment-principals/registration/appointment.json': _encode(p),
+        'worker-custody-provision/identities/measurement.pem': native_keys[1].private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ),
         'worker-deployment-principals/reviewer/identity.pem': keys['reviewer'].private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
         ),
@@ -113,6 +117,7 @@ def orchestrate(checkout: str, tool_image: str, image: str):
     from scripts.devcontainer import portable_worker_custody_setup as custody
     from scripts.devcontainer.worker_authority_principals import parse_appointment, verify_role_proof
     from scripts.devcontainer.worker_ledger_transport import decode_read_proof
+    from scripts.devcontainer.worker_result_key_client import PrewarmedResultKeys
     from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
     from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
     from tests.integrations.test_runtime_decision_delivery_5562 import current
@@ -136,6 +141,7 @@ def orchestrate(checkout: str, tool_image: str, image: str):
     made = []
     net = None
     roles = None
+    key_roles = None
     try:
         for name in volumes:
             assert name not in docker('volume', 'ls', '--format', '{{.Name}}').decode().splitlines()
@@ -201,6 +207,17 @@ def orchestrate(checkout: str, tool_image: str, image: str):
         roles.prepare()
         warm = time.monotonic() - start
         assert set(roles.clients) == {'reviewer', 'owner'}
+        key_roles = PrewarmedResultKeys(binding, launch, current=lambda: True)
+        key_start = time.monotonic()
+        key_roles.prepare()
+        key_warm = time.monotonic() - key_start
+        assert set(key_roles.clients) == {'custody', 'writer'} and not any(
+            client.used for client in key_roles.clients.values()
+        )
+        print(
+            f'NATIVE_GUARDED_KEY_ROLE_STARTUP=PASS; prewarm={key_warm:.3f}s; inert provider; no request or signature',
+            flush=True,
+        )
         _, _, ledger, prep, review, scope, now, _ = getattr(current, '__wrapped__')()
         projection = project_current_decisions(p, ledger, prep, review, scope, nonce=uuid4().hex * 2, now=now)
         assert projection is not None
@@ -223,6 +240,8 @@ def orchestrate(checkout: str, tool_image: str, image: str):
             now=datetime.now(UTC),
         )
         elapsed = time.monotonic() - start
+        assert key_roles.close()
+        key_roles = None
         assert roles.close()
         roles = None
         assert not docker('ps', '-aq', '--filter', 'label=kaori.result.launch-nonce=' + launch.launch_nonce)
@@ -230,6 +249,8 @@ def orchestrate(checkout: str, tool_image: str, image: str):
             f'NATIVE_PRODUCTION_ROLE_PAIR=PASS; prewarm={warm:.3f}s; bind+proof={elapsed:.3f}s; inert DB envelope, isolated fixture only'
         )
     finally:
+        if key_roles is not None and not key_roles.closed:
+            assert key_roles.close()
         if roles is not None and not roles.closed:
             assert roles.close()
         if net:

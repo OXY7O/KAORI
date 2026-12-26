@@ -129,3 +129,257 @@ def test_guarded_parent_pipe_enforces_unique_currentness_challenges(context, mon
             [], b'{}', value, lambda challenge: calls.append(challenge) or b'{}', terminal='result-key-installed'
         )
     assert calls == [nonce]
+
+
+def test_guarded_ready_launch_cannot_consume_another_context(context):  # noqa: F811
+    import io
+    from dataclasses import asdict
+
+    import pytest
+
+    from app.bootstrap.result_transaction_operator import LaunchIdentity
+    from scripts.devcontainer.worker_result_session import ResultWorkerSession
+
+    p, keys, value, now = context
+    offer = ResultWorkerSession(value).offer()
+    req = svc.DeliveryRequest(value, offer, 'b' * 64, 'c' * 64)
+    raw = svc.authorize_delivery(p, keys['reviewer'], svc.delivery_request_wire(req), now=now)
+    assert raw is not None
+    launch = LaunchIdentity(value.scope['task_id'], 'e' * 64, 'f' * 64)
+    stream = io.BytesIO(svc.custody_packet(raw) + b'\n')
+    out = io.BytesIO()
+    with pytest.raises(ValueError):
+        svc.serve_prewarmed_guarded(p, 'custody', launch, stream, out, current=lambda: True, clock=lambda: now)
+    assert (
+        out.getvalue()
+        == svc.canonical_statement(
+            {'schema': 'kaori.automation.result_key_role_ready.v1', 'role': 'custody', 'launch': asdict(launch)}
+        )
+        + b'\n'
+    )
+
+
+def test_connected_prewarms_guarded_roles_without_cold_fallback(context, monkeypatch):  # noqa: F811
+    from app.bootstrap.result_transaction_operator import LaunchIdentity
+    from scripts.devcontainer.worker_result_key_client import guarded_role_job
+    from tests.integrations.test_worker_result_connected_5562 import binding
+
+    p, keys, value, now = context
+    b = binding(p)
+    launch = LaunchIdentity(value.scope['task_id'], value.scope['launch_nonce'], 'f' * 64)
+    custody = guarded_role_job(b, launch, 'custody')
+    writer = guarded_role_job(b, launch, 'writer')
+    assert custody[0] == writer[0] == 'create'
+    assert custody[custody.index('--network') + 1] == p.project + '_default'
+    assert writer[writer.index('--network') + 1] == 'none'
+    assert '--cap-add' not in custody and writer[writer.index('--cap-add') + 1] == 'DAC_OVERRIDE'
+    assert not any('postgresql-runtime' in a or 'reviewer/identity.pem' in a for a in custody + writer)
+    assert any('identities/measurement.pem' in a for a in custody)
+    assert not any('identities/measurement.pem' in a for a in writer)
+    assert custody[-4:] == writer[-4:] == ['--prewarm', launch.task_id, launch.launch_nonce, launch.container_id]
+    offer = ResultWorkerSession(value).offer()
+    seen = []
+
+    def review(operation, nonce, raw, deadline):
+        assert deadline == value.expires_at
+        if operation == 'reviewer-key':
+            res = svc.authorize_delivery(p, keys['reviewer'], raw, now=now)
+            assert res is not None
+            return res
+        proof = svc.confirm_current_context(p, keys['reviewer'], value, nonce=nonce, now=now)
+        assert proof is not None
+        return svc.current_response(value, proof)
+
+    def guarded(role, raw, context, refresh, terminal):
+        seen.append(role)
+        item = svc._parse(raw)
+        authorization = svc.decode_authorized_delivery(bytes.fromhex(item['approved']), p, now=now)
+        assert authorization is not None
+        proof = refresh('a' * 64 if role == 'custody' else 'b' * 64)
+        assert proof
+        if role == 'custody':
+            return {'kind': terminal, 'signature': keys['runtime'].sign(authorization.candidate.statement).hex()}
+        return {'kind': terminal}
+
+    def fallback(*_a, **_kw):
+        raise AssertionError('unexpected cold role')
+
+    monkeypatch.setattr(svc, '_role_call', fallback)
+    monkeypatch.setattr(svc, '_guarded_call', fallback)
+    assert svc.deliver_result_key(
+        p,
+        value,
+        offer,
+        source=b.source,
+        image=b.image,
+        checkout=b.checkout,
+        current_context=lambda: value,
+        reviewer_exchange=review,
+        guarded_exchange=guarded,
+    )
+    assert seen == ['custody', 'writer']
+    seen.clear()
+    assert not svc.deliver_result_key(
+        p,
+        value,
+        offer,
+        source=b.source,
+        image=b.image,
+        checkout=b.checkout,
+        current_context=lambda: value,
+        reviewer_exchange=review,
+        guarded_exchange=fallback,
+    )
+    assert seen == []
+
+
+def test_guarded_client_one_use_with_bounded_pipe(context):  # noqa: F811
+    import json
+    import subprocess
+    import sys
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from app.bootstrap.result_transaction_operator import LaunchIdentity
+    from scripts.devcontainer.worker_result_key_client import GuardedClient
+
+    _, _, value, _ = context
+    launch = LaunchIdentity(value.scope['task_id'], value.scope['launch_nonce'], 'f' * 64)
+    ready = svc.guarded_ready('writer', launch)
+    script = (
+        'import sys,json;print(' + repr(json.dumps(ready, sort_keys=True, separators=(',', ':'))) + ',flush=True);'
+        'sys.stdin.buffer.readline();print('
+        + repr(json.dumps({'kind': 'verify-current', 'challenge': 'a' * 64}, sort_keys=True, separators=(',', ':')))
+        + ',flush=True);'
+        'sys.stdin.buffer.readline();print('
+        + repr(json.dumps({'kind': 'result-key-installed'}, sort_keys=True, separators=(',', ':')))
+        + ',flush=True)'
+    )
+    proc = subprocess.Popen(
+        [sys.executable, '-B', '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    try:
+        client = GuardedClient(proc, launch, 'writer')
+        client.ready(datetime.now(UTC) + timedelta(seconds=10))
+        seen = []
+        answer = client.call(b'{}', value, lambda n: seen.append(n) or b'{}', 'result-key-installed')
+        assert answer == {'kind': 'result-key-installed'} and seen == ['a' * 64]
+        with pytest.raises(ValueError):
+            client.call(b'{}', value, lambda _: b'{}', 'result-key-installed')
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+
+def test_guarded_client_rejects_duplicate_challenge(context):  # noqa: F811
+    import json
+    import subprocess
+    import sys
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from app.bootstrap.result_transaction_operator import LaunchIdentity
+    from scripts.devcontainer.worker_result_key_client import GuardedClient
+
+    _, _, value, _ = context
+    launch = LaunchIdentity(value.scope['task_id'], value.scope['launch_nonce'], 'f' * 64)
+    ready = svc.guarded_ready('custody', launch)
+    challenge = json.dumps({'kind': 'verify-current', 'challenge': 'a' * 64}, sort_keys=True, separators=(',', ':'))
+    script = (
+        'import sys;print(' + repr(json.dumps(ready, sort_keys=True, separators=(',', ':'))) + ',flush=True);'
+        'sys.stdin.buffer.readline();print(' + repr(challenge) + ',flush=True);'
+        'sys.stdin.buffer.readline();print(' + repr(challenge) + ',flush=True);sys.stdin.buffer.readline()'
+    )
+    proc = subprocess.Popen(
+        [sys.executable, '-B', '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    try:
+        client = GuardedClient(proc, launch, 'custody')
+        client.ready(datetime.now(UTC) + timedelta(seconds=10))
+        seen = []
+        with pytest.raises(ValueError):
+            client.call(b'{}', value, lambda nonce: seen.append(nonce) or b'{}', 'signed-result-key')
+        assert seen == ['a' * 64] and client.used
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+
+def test_guarded_role_rejects_mount_and_policy_drift(context):  # noqa: F811
+    from app.bootstrap.result_transaction_operator import LaunchIdentity
+    from scripts.devcontainer.worker_result_key_client import guarded_role_job, qualify_guarded_role
+    from scripts.devcontainer.worker_result_launch import WorkerMount
+    from tests.integrations.test_worker_result_connected_5562 import binding
+
+    p, _, value, _ = context
+    b = binding(p)
+    launch = LaunchIdentity(value.scope['task_id'], value.scope['launch_nonce'], 'f' * 64)
+    role = 'writer'
+    args = guarded_role_job(b, launch, role)
+    mounts = []
+    observed = []
+    for i, arg in enumerate(args):
+        if arg == '--mount':
+            fields = dict(a.split('=', 1) for a in args[i + 1].split(',') if '=' in a)
+            mount = WorkerMount(fields['type'], fields['source'], fields['target'], fields.get('volume-subpath'))
+            row = mount.host_config()
+            ro = 'readonly' in args[i + 1].split(',')
+            if not ro:
+                row.pop('ReadOnly')
+            mounts.append(row)
+            observed.append(
+                {
+                    'Type': mount.kind,
+                    'Destination': mount.target,
+                    'RW': not ro,
+                    **({'Name': mount.source} if mount.kind == 'volume' else {'Source': mount.source}),
+                }
+            )
+    row = {
+        'Id': 'a' * 64,
+        'Image': b.image,
+        'State': {'Status': 'created', 'Running': False, 'Pid': 0},
+        'Config': {
+            'User': '0:0',
+            'Entrypoint': ['python'],
+            'WorkingDir': '/workspace/kaori',
+            'Cmd': args[args.index(b.image) + 1 :],
+            'Healthcheck': {'Test': ['NONE']},
+            'OpenStdin': True,
+            'Tty': False,
+            'Env': ['PATH=/usr/bin'],
+            'Labels': {'kaori.result.key-role': role, 'kaori.result.launch-nonce': launch.launch_nonce},
+        },
+        'HostConfig': {
+            'Mounts': mounts,
+            'NetworkMode': 'none',
+            'PidMode': '',
+            'IpcMode': 'none',
+            'Privileged': False,
+            'ReadonlyRootfs': True,
+            'CapDrop': ['ALL'],
+            'CapAdd': ['CAP_DAC_OVERRIDE'],
+            'SecurityOpt': ['no-new-privileges:true'],
+            'RestartPolicy': {'Name': 'no', 'MaximumRetryCount': 0},
+            'AutoRemove': False,
+            'PidsLimit': 64,
+            'LogConfig': {'Type': 'none', 'Config': {}},
+            'Tmpfs': {'/tmp': 'rw,nosuid,nodev,size=64m'},
+        },
+        'Mounts': observed,
+    }
+
+    def check():
+        return qualify_guarded_role('a' * 64, args, launch, role, b.image, ('PATH=/usr/bin',), row)
+
+    assert check()
+    mounts[0].pop('ReadOnly')
+    assert not check()
+    mounts[0]['ReadOnly'] = True
+    assert check()
+    row['HostConfig']['CapAdd'] = ['CAP_SYS_ADMIN']
+    assert not check()

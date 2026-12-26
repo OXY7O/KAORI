@@ -29,6 +29,7 @@ from app.bootstrap.result_key_operator import (
     decode_result_context,
     valid_result_context,
 )
+from app.bootstrap.result_transaction_operator import LaunchIdentity, _valid_launch
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
 from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
@@ -357,21 +358,36 @@ def _send(writer: BinaryIO, raw: bytes) -> None:
 
 
 def serve_guarded(
-    p: PrincipalAppointment, role: str, reader: BinaryIO, writer: BinaryIO, *, clock=lambda: datetime.now(UTC)
+    p: PrincipalAppointment,
+    role: str,
+    reader: BinaryIO,
+    writer: BinaryIO,
+    *,
+    clock=lambda: datetime.now(UTC),
+    expected_launch: LaunchIdentity | None = None,
+    binding_current: Callable[[], bool] = lambda: True,
 ) -> None:
     raw = _line(reader)
     obj = _parse(raw)
     approved = bytes.fromhex(obj['approved'])
     signature = bytes.fromhex(obj['signature']) if obj['signature'] is not None else None
     value = decode_authorized_delivery(approved, p, now=clock())
-    if value is None or custody_packet(approved, signature) != raw:
+    if value is None or custody_packet(approved, signature) != raw or not binding_current():
         raise _deny()
     req = value.request
+    if expected_launch is not None and (req.context.scope['task_id'], req.context.scope['launch_nonce']) != (
+        expected_launch.task_id,
+        expected_launch.launch_nonce,
+    ):
+        raise _deny()
 
     def current():
+        if not binding_current():
+            return None
         nonce = secrets.token_hex(32)
         _send(writer, canonical_statement({'kind': 'verify-current', 'challenge': nonce}))
-        return verify_current_response(_line(reader), p, req.context, nonce=nonce, now=clock())
+        result = verify_current_response(_line(reader), p, req.context, nonce=nonce, now=clock())
+        return result if binding_current() else None
 
     if role == 'custody' and signature is None:
         sig = sign_result_key(
@@ -403,6 +419,30 @@ def serve_guarded(
         _send(writer, canonical_statement({'kind': 'result-key-installed'}))
     else:
         raise _deny()
+
+
+def guarded_ready(role: str, launch: LaunchIdentity) -> dict:
+    if role not in ('custody', 'writer') or not _valid_launch(launch):
+        raise _deny()
+    return {'schema': 'kaori.automation.result_key_role_ready.v1', 'role': role, 'launch': asdict(launch)}
+
+
+def serve_prewarmed_guarded(
+    p: PrincipalAppointment,
+    role: str,
+    launch: LaunchIdentity,
+    reader: BinaryIO,
+    writer: BinaryIO,
+    *,
+    current: Callable[[], bool],
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> None:
+    # No role operation, token issuance or writer access before exact queued
+    # context and fresh reviewer proofs arrive. This role has one request only.
+    if not current():
+        raise _deny()
+    _send(writer, canonical_statement(guarded_ready(role, launch)))
+    serve_guarded(p, role, reader, writer, clock=clock, expected_launch=launch, binding_current=current)
 
 
 def result_key_job(
@@ -468,19 +508,38 @@ def main() -> None:
     from scripts.devcontainer.worker_attachment_install import _read_public
     from scripts.devcontainer.worker_ledger_transport import _context, _role_key
 
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 8):
         raise _deny()
-    role, project, connection = sys.argv[1:]
+    role, project, connection = sys.argv[1:4]
+    launch = None
+    if len(sys.argv) == 8:
+        if sys.argv[4] != '--prewarm' or role not in ('custody', 'writer'):
+            raise _deny()
+        launch = LaunchIdentity(*sys.argv[5:8])
+        if not _valid_launch(launch):
+            raise _deny()
+        import signal
+
+        signal.alarm(180)  # prewarm lifetime only; queued context deadline is unchanged
     if role not in _ROLES or os.geteuid() != (0 if role == 'writer' else 1000):
         raise _deny()
     intake = json.loads(_read_public('intake.json'))
     if intake['project'] != project:
         raise _deny()
-    p, _ = _context(
-        project, intake['cluster'], intake['source'], intake['image'], int(connection), writer=role == 'writer'
-    )
+
+    def binding():
+        return _context(
+            project, intake['cluster'], intake['source'], intake['image'], int(connection), writer=role == 'writer'
+        )
+
+    p, native = binding()
     if role in ('custody', 'writer'):
-        serve_guarded(p, role, sys.stdin.buffer, sys.stdout.buffer)
+        if launch is None:
+            serve_guarded(p, role, sys.stdin.buffer, sys.stdout.buffer)
+        else:
+            serve_prewarmed_guarded(
+                p, role, launch, sys.stdin.buffer, sys.stdout.buffer, current=lambda: binding() == (p, native)
+            )
         return
     raw = sys.stdin.buffer.read(_MAX + 1)
     if role == 'reviewer-key':
@@ -601,6 +660,7 @@ def deliver_result_key(
     checkout: str,
     current_context: Callable[[], ResultKeyContext | None],
     reviewer_exchange: Callable[[str, str, bytes, datetime], bytes] | None = None,
+    guarded_exchange: Callable[[str, bytes, ResultKeyContext, Callable[[str], bytes], str], dict] | None = None,
 ) -> bool:
     """Connect isolated roles; caller supplies fresh authenticated DB readback.
 
@@ -650,20 +710,24 @@ def deliver_result_key(
         if value is None or value.request != req:
             raise _deny()
         current()
-        signed = _guarded_call(
-            args('custody'), custody_packet(approved), context, refresh, terminal='signed-result-key'
+        signed = (
+            guarded_exchange('custody', custody_packet(approved), context, refresh, 'signed-result-key')
+            if guarded_exchange is not None
+            else _guarded_call(
+                args('custody'), custody_packet(approved), context, refresh, terminal='signed-result-key'
+            )
         )
         if set(signed) != {'kind', 'signature'}:
             raise _deny()
         signature = bytes.fromhex(signed['signature'])
         signed_result_key(value.candidate, signature, p.runtime_root, now=datetime.now(UTC))
         current()
-        installed = _guarded_call(
-            args('writer'),
-            custody_packet(approved, signature),
-            context,
-            refresh,
-            terminal='result-key-installed',
+        installed = (
+            guarded_exchange('writer', custody_packet(approved, signature), context, refresh, 'result-key-installed')
+            if guarded_exchange is not None
+            else _guarded_call(
+                args('writer'), custody_packet(approved, signature), context, refresh, terminal='result-key-installed'
+            )
         )
         if installed != {'kind': 'result-key-installed'}:
             raise _deny()
