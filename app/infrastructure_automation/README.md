@@ -706,3 +706,24 @@ authority/source, appointing review/observer/provenance principals, or
 enabling remote review. It does not require normal users to enter
 recovery credentials for each Run. Keep the actual independent signer,
 policy and activation boundaries separate.
+
+After the completed custody setup, the portable deployment operator may use
+`.devcontainer/initialize-portable.py --stage-worker-attachment` under the
+same lifecycle locks and explicit deployment authorization. It validates
+the protected historical intake and public-pin handoff against the current
+Development project, cluster, running image and committed ancestry. Fresh
+purpose-specific native workload metadata readback independently matches
+each pin and denies opposite-purpose metadata access; no new recovery,
+privilege grant or signing is needed. It creates only the two fixed local
+named volumes, initializes the root-owned authority directory with the two
+completed public pins using an isolated networkless create-only writer, and
+fetches the exact public remote source into the separate source volume
+using an isolated unprivileged public-network job with no operator or
+provider identity. Published worker source verification and public-root
+readback both use actual read-only mounts. The protected opt-in marker is
+published last, only after exact readbacks and source/hand-off currentness.
+An existing marker or volume/partial attempt refuses; inspect rather than
+overwrite. This action stages attachment only; current workspace and
+worker are not recreated, no runtime or actor approval is inferred, and
+review/execution remain disabled. A separately authorized canonical
+workspace reopen and worker refresh are required to realize the new mounts.
