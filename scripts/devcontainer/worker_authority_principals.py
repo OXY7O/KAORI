@@ -43,6 +43,7 @@ _OPERATIONS = {
             'authorize-result-key',
             'deliver-result-key',
             'confirm-result-start',
+            'confirm-result-context',
             'confirm-result-failure',
             'authorize-material-read',
             'authorize-result-transaction',

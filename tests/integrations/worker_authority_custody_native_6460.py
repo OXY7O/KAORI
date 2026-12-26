@@ -309,6 +309,66 @@ def sign(purpose):
         wire = signed_result_key(candidate, sig, p.runtime_root, now=datetime.now(UTC))
         require(json.loads(wire)['payload']['public_key'] == offer.public_key.hex(), 'NATIVE_RESULT_KEY_READBACK')
         print('NATIVE_RESULT_KEY_SIGNATURE=PASS; stale authorization refused', flush=True)
+        # Exercise the fixed guarded role pipe against the real native Transit
+        # signer. The reviewer key here is synthetic test-only; the deployed
+        # reviewer role is a separate network-disabled process.
+        from concurrent.futures import ThreadPoolExecutor
+
+        from scripts.devcontainer import worker_result_key_transport as delivery_transport
+
+        req = delivery_transport.DeliveryRequest(value, offer, 'e' * 64, 'f' * 64)
+        approved = delivery_transport.authorize_delivery(
+            p, keys['reviewer'], delivery_transport.delivery_request_wire(req), now=datetime.now(UTC)
+        )
+        require(approved is not None, 'NATIVE_GUARDED_RESULT_APPROVAL')
+        assert approved is not None
+        checked = delivery_transport.decode_authorized_delivery(approved, p, now=datetime.now(UTC))
+        require(checked is not None, 'NATIVE_GUARDED_RESULT_CANONICAL')
+        assert checked is not None
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            read_in, write_in = os.pipe()
+            read_out, write_out = os.pipe()
+            with (
+                os.fdopen(read_in, 'rb') as child_reader,
+                os.fdopen(write_out, 'wb') as child_writer,
+                os.fdopen(write_in, 'wb') as parent_writer,
+                os.fdopen(read_out, 'rb') as parent_reader,
+            ):
+
+                def custody():
+                    try:
+                        delivery_transport.serve_guarded(p, 'custody', child_reader, child_writer)
+                    finally:
+                        child_writer.close()
+
+                child = pool.submit(custody)
+                delivery_transport._send(parent_writer, delivery_transport.custody_packet(approved))
+                nonces = set()
+                while True:
+                    frame = json.loads(delivery_transport._line(parent_reader))
+                    if frame['kind'] == 'signed-result-key':
+                        require(len(nonces) == 3, 'NATIVE_GUARDED_RESULT_CHALLENGES')
+                        guarded_sig = bytes.fromhex(frame['signature'])
+                        break
+                    nonce = frame['challenge']
+                    require(
+                        frame['kind'] == 'verify-current' and nonce not in nonces, 'NATIVE_GUARDED_RESULT_CHALLENGE'
+                    )
+                    nonces.add(nonce)
+                    proof = delivery_transport.confirm_current_context(
+                        p, keys['reviewer'], value, nonce=nonce, now=datetime.now(UTC)
+                    )
+                    require(proof is not None, 'NATIVE_GUARDED_RESULT_CURRENTNESS')
+                    assert proof is not None
+                    delivery_transport._send(parent_writer, delivery_transport.current_response(value, proof))
+                child.result(timeout=5)
+        guarded_wire = signed_result_key(checked.candidate, guarded_sig, p.runtime_root, now=datetime.now(UTC))
+        require(
+            json.loads(guarded_wire)['payload']['public_key'] == offer.public_key.hex(),
+            'NATIVE_GUARDED_RESULT_READBACK',
+        )
+        print('NATIVE_GUARDED_RESULT_KEY=PASS; three fresh exact challenges, native signature verified', flush=True)
+
     print('NATIVE_' + purpose.upper() + '_CUSTODY=PASS')
 
 
