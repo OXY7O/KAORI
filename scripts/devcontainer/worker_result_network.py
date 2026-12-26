@@ -1,0 +1,344 @@
+"""One-attempt default-deny network for the protected remote facts launcher.
+
+The outer lifecycle owner must independently qualify its deployment/image and
+provider ID. No worker or credential is launched here. The gate starts closed,
+and only a committed post-start material plan may open four exact TCP endpoints.
+The workload shares the gate's network namespace, never its NET_ADMIN capability.
+No host firewall, global Docker network changes, DNS, or IPv6 allow rules.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
+from ipaddress import IPv4Address, IPv4Network
+from typing import Protocol
+
+_PRIVATE = tuple(IPv4Network(cidr) for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+_TABLE = 'kaori_result'
+_LABEL = 'kaori.result.egress-nonce'
+_ID = re.compile(r'[a-f0-9]{64}')
+_PROJECT = re.compile(r'kaori-[a-z0-9][a-z0-9-]{0,94}')
+Endpoint = tuple[str, int]
+Endpoints = tuple[Endpoint, ...]
+
+
+class EndpointHost(Protocol):
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def port(self) -> int: ...
+
+
+def _deny() -> ValueError:
+    return ValueError('Protected result network refused')
+
+
+def _address(value: str) -> str:
+    try:
+        address = IPv4Address(value)
+        if str(address) == value and any(address in network for network in _PRIVATE):
+            return value
+    except (TypeError, ValueError):
+        pass
+    raise _deny()
+
+
+def _validate(endpoints: Endpoints, *, closed: bool = False) -> None:
+    if type(endpoints) is not tuple:
+        raise _deny()
+    if closed and not endpoints:
+        return
+    if (
+        len(endpoints) != 4
+        or endpoints[0][1] != 8200
+        or len({_address(address) for address, _ in endpoints}) != 4
+        or any(type(port) is not int or not 1 <= port <= 65535 for _, port in endpoints)
+    ):
+        raise _deny()
+
+
+def exact_endpoints(provider_address: str, hosts: Sequence[EndpointHost]) -> Endpoints:
+    endpoints = ((_address(provider_address), 8200), *((host.address, host.port) for host in hosts))
+    _validate(endpoints)
+    return endpoints
+
+
+def ruleset(endpoints: Endpoints) -> str:
+    _validate(endpoints, closed=True)
+    rules = [f'table inet {_TABLE} {{']
+    for chain, field, port_field, state in (
+        ('output', 'daddr', 'dport', '{ new, established }'),
+        ('input', 'saddr', 'sport', 'established'),
+    ):
+        rules.append(f' chain {chain} {{ type filter hook {chain} priority -150; policy drop;')
+        for address, port in endpoints:
+            rules.append(f' ip {field} {address} tcp {port_field} {port} ct state {state} accept')
+        rules.append(' }')
+    rules.append('}')
+    return '\n'.join(rules) + '\n'
+
+
+def expected_readback(endpoints: Endpoints) -> dict:
+    _validate(endpoints, closed=True)
+    scope = {'family': 'inet', 'table': _TABLE}
+    rows: list[dict] = [{'table': {'family': 'inet', 'name': _TABLE}}]
+    for chain in ('output', 'input'):
+        rows.append(
+            {'chain': {**scope, 'name': chain, 'type': 'filter', 'hook': chain, 'prio': -150, 'policy': 'drop'}}
+        )
+    for chain, address_field, port_field, state_op, state in (
+        ('output', 'daddr', 'dport', '==', {'set': ['established', 'new']}),
+        ('input', 'saddr', 'sport', 'in', 'established'),
+    ):
+        for address, port in endpoints:
+            rows.append(
+                {
+                    'rule': {
+                        **scope,
+                        'chain': chain,
+                        'expr': [
+                            {
+                                'match': {
+                                    'op': '==',
+                                    'left': {'payload': {'protocol': 'ip', 'field': address_field}},
+                                    'right': address,
+                                }
+                            },
+                            {
+                                'match': {
+                                    'op': '==',
+                                    'left': {'payload': {'protocol': 'tcp', 'field': port_field}},
+                                    'right': port,
+                                }
+                            },
+                            {'match': {'op': state_op, 'left': {'ct': {'key': 'state'}}, 'right': state}},
+                            {'accept': None},
+                        ],
+                    }
+                }
+            )
+    return {'nftables': rows}
+
+
+def matches_readback(data: dict, endpoints: Endpoints) -> bool:
+    try:
+        if type(data) is not dict or set(data) != {'nftables'} or type(data['nftables']) is not list:
+            return False
+        observed = []
+        for row in data['nftables']:
+            if type(row) is not dict or len(row) != 1:
+                return False
+            key, value = next(iter(row.items()))
+            if key == 'metainfo':
+                continue
+            if key not in ('table', 'chain', 'rule') or type(value) is not dict:
+                return False
+            observed.append({key: {k: v for k, v in value.items() if k != 'handle'}})
+        # nft may group rules by chain, so compare each exact chain projection.
+        expected = expected_readback(endpoints)['nftables']
+        return (
+            [row for row in observed if 'rule' not in row] == [row for row in expected if 'rule' not in row]
+            and all(
+                [row for row in observed if row.get('rule', {}).get('chain') == chain]
+                == [row for row in expected if row.get('rule', {}).get('chain') == chain]
+                for chain in ('input', 'output')
+            )
+            and len(observed) == len(expected)
+        )
+    except Exception:
+        return False
+
+
+def _docker(*args: str, stdin: str | None = None) -> str:
+    # Never surface native error output, which can include deployment identifiers.
+    try:
+        return subprocess.run(
+            ['docker', *args], input=stdin, check=True, text=True, capture_output=True, timeout=15
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise _deny() from None
+
+
+def _inspect(identifier: str, kind: str = 'container') -> dict:
+    if not _ID.fullmatch(identifier):
+        raise _deny()
+    row = json.loads(_docker(kind, 'inspect', identifier))
+    if type(row) is not list or len(row) != 1 or row[0]['Id'] != identifier:
+        raise _deny()
+    return row[0]
+
+
+@dataclass(frozen=True, slots=True)
+class GateBinding:
+    project: str
+    network_id: str
+    provider_id: str
+    provider_address: str
+    image: str
+    launch_nonce: str
+
+    def validate(self) -> None:
+        if (
+            not _PROJECT.fullmatch(self.project)
+            or not _ID.fullmatch(self.network_id)
+            or not _ID.fullmatch(self.provider_id)
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', self.image)
+            or not _ID.fullmatch(self.launch_nonce)
+            or _address(self.provider_address) != self.provider_address
+        ):
+            raise _deny()
+
+    def verify_provider(self) -> None:
+        self.validate()
+        network = _inspect(self.network_id, 'network')
+        provider = _inspect(self.provider_id)
+        labels = provider['Config']['Labels']
+        attached = provider['NetworkSettings']['Networks'][self.project + '_default']
+        if (
+            network['Name'] != self.project + '_default'
+            or network['Driver'] != 'bridge'
+            or network['Scope'] != 'local'
+            or network['Labels']['com.docker.compose.project'] != self.project
+            or labels['com.docker.compose.project'] != self.project
+            or labels['com.docker.compose.service'] != 'secret-store'
+            or not provider['State']['Running']
+            or attached['NetworkID'] != self.network_id
+            or attached['IPAddress'] != self.provider_address
+        ):
+            raise _deny()
+
+
+class ResultNetworkGate:
+    """Host-only lifecycle; the caller owns exact worker launch and removal."""
+
+    def __init__(self, binding: GateBinding):
+        binding.verify_provider()
+        self.binding = binding
+        self.identifier: str | None = None
+        self._active = False
+
+    def __enter__(self) -> ResultNetworkGate:
+        b = self.binding
+        identifier = _docker(
+            'run',
+            '-d',
+            '--pull',
+            'never',
+            '--network',
+            b.network_id,
+            '--label',
+            _LABEL + '=' + b.launch_nonce,
+            '--add-host',
+            'secret-store:' + b.provider_address,
+            '--cap-drop',
+            'ALL',
+            '--cap-add',
+            'NET_ADMIN',
+            '--read-only',
+            '--user',
+            '0:0',
+            '--security-opt',
+            'no-new-privileges:true',
+            '--log-driver',
+            'none',
+            '--restart',
+            'no',
+            '--no-healthcheck',
+            '--entrypoint',
+            '/bin/sh',
+            b.image,
+            '-c',
+            'exec sleep 120',
+        )
+        if not _ID.fullmatch(identifier):
+            raise _deny()
+        self.identifier = identifier
+        try:
+            self._verify_container()
+            _docker('exec', '-i', identifier, 'nft', '-f', '-', stdin=ruleset(()))
+            self._verify_rules(())
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def _verify_container(self) -> str:
+        identifier = self.identifier
+        if identifier is None:
+            raise _deny()
+        b = self.binding
+        b.verify_provider()
+        row = _inspect(identifier)
+        host, config = row['HostConfig'], row['Config']
+        networks = row['NetworkSettings']['Networks']
+        if (
+            not row['State']['Running']
+            or row['Image'] != b.image
+            or config['Labels'].get(_LABEL) != b.launch_nonce
+            or config['User'] != '0:0'
+            or host['Privileged']
+            or not host['ReadonlyRootfs']
+            or host['CapDrop'] != ['ALL']
+            or host['CapAdd'] != ['CAP_NET_ADMIN']
+            or host['SecurityOpt'] != ['no-new-privileges:true']
+            or host['PidMode'] == 'host'
+            or host['NetworkMode'] not in (b.network_id, b.project + '_default')
+            or row['Mounts']
+            or len(networks) != 1
+            or next(iter(networks.values()))['NetworkID'] != b.network_id
+        ):
+            raise _deny()
+        return identifier
+
+    def _verify_rules(self, endpoints: Endpoints) -> None:
+        identifier = self._verify_container()
+        readback = json.loads(_docker('exec', identifier, 'nft', '-j', 'list', 'table', 'inet', _TABLE))
+        if not matches_readback(readback, endpoints):
+            raise _deny()
+
+    def closed_namespace(self) -> str:
+        if self._active:
+            raise _deny()
+        self._verify_rules(())
+        return 'container:' + self._verify_container()
+
+    def activate(self, hosts: Sequence[EndpointHost]) -> Endpoints:
+        """Only after committed material-use readback; no second activation."""
+        identifier = self._verify_container()
+        if self._active:
+            raise _deny()
+        self._verify_rules(())
+        endpoints = exact_endpoints(self.binding.provider_address, hosts)
+        self._active = True  # no retry, even when kernel readback fails
+        _docker('exec', '-i', identifier, 'nft', '-f', '-', stdin=f'delete table inet {_TABLE}\n' + ruleset(endpoints))
+        self._verify_rules(endpoints)
+        return endpoints
+
+    def verify_active(self, hosts: Sequence[EndpointHost]) -> bool:
+        try:
+            if not self._active:
+                return False
+            self._verify_rules(exact_endpoints(self.binding.provider_address, hosts))
+            return True
+        except Exception:
+            return False
+
+    def close(self) -> None:
+        identifier = self.identifier
+        if identifier is not None:
+            row = _inspect(identifier)
+            if row['Config']['Labels'].get(_LABEL) != self.binding.launch_nonce:
+                raise _deny()
+            # Remove only the exact gate we created. Worker owner must remove its
+            # consumer first; Docker refuses removing a shared namespace in use.
+            if _docker('rm', '-f', identifier) != identifier:
+                raise _deny()
+            self.identifier = None
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
