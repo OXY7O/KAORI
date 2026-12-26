@@ -1731,6 +1731,9 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
             'approve': True,
         },
     ]
+    # A prior expired record must appear below the current role record regardless of storage order.
+    grants.insert(0, {**grants[0], 'id': 'old', 'principal_label': 'owner-history-fixture',
+                      'display_state': 'expired', 'blocks_request': False})
     html = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
             'admin': True,
@@ -1752,6 +1755,9 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert 'Request Revoker Grant' in html
     assert html.count('Approve Scoped Grant') == 1
     assert 'owner-fixture' in html and 'checker-fixture' in html
+    assert html.index('owner-fixture') < html.index('owner-history-fixture')
+    assert 'data-kaori-issuer-grant-actions' in html
+    assert html.index('checker-fixture') < html.index('data-kaori-issuer-grant-actions')
     assert 'Transient Inspection Token' in html
     assert 'development qualification' in html.lower()
 
