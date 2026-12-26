@@ -695,6 +695,37 @@ runtime, or authorize execution. This is an internal source contract, not an
 application API or manual JSON export; a separately authenticated deployment
 transport and independent observation/provenance/custody remain required.
 
+#### Protected deployment principal appointment
+
+The existing portable private operator now has a create-only
+`--prepare-worker-principals CONNECTION_ID` action. It binds the exact
+Development project, registered connection, clean source, workspace image
+and completed native custody readback under existing lifecycle locks.
+After explicit deployment confirmation, an isolated networkless job creates
+three separate role-authentication identities (reviewer, observer and
+registry verifier) and a public appointment registration. Role identity
+files remain in separate operator-only compartments; only the registration
+subdirectory may be mounted read-only as the appointment input. Custodian
+identity is bound to the two existing verified native workload identities
+and distinct Transit verification pins, never an additional recovery root.
+External principal IDs derive from the registered public identities, with a
+separate namespace from Application user IDs. No file in the web/worker
+authority volume is written by this registration.
+
+The controller accepts only bounded role-specific proofs bound to the
+appointment fingerprint, project, exact connection, controller-generated
+challenge and canonical observation or registry evidence hash. The
+protected deployment ledger readback adapter authenticates the reviewer
+before opening its fresh transaction. It discovers the current committed
+request/ack selectors for the appointed connection, reuses the existing
+canonical locked ledger validation, checks the same role and appointment
+again, and always rolls back its transaction. The response carries the
+exact challenge and redacted canonical ledger; no browser route, arbitrary
+query, account impersonation, request creation or signing operation exists.
+A successful registration is not delivery authorization, runtime
+admission or execution. Isolated role producers and the live private
+transport must still be connected and measured before issuing any receipt.
+
 #### Optional portable deployment attachment and setup
 
 The portable operator projects an existing protected, project-scoped

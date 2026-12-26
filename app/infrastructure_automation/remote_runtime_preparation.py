@@ -11,10 +11,11 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, TypedDict
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation import remote_activation_request as activation
 from app.infrastructure_automation.remote_activation_request import (
     _selector,
     _time,
@@ -31,6 +32,7 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     RuntimeMeasurementEvidence,
     resolve_remote_runtime_measurement,
 )
+from app.models.audit import AuditEvent
 
 
 class _AcknowledgementScope(TypedDict):
@@ -145,6 +147,57 @@ def resolve_current_runtime_ledger(
         if final is None or final != first or final[1].expires_at <= datetime.now(UTC):
             return None
         return final[1]
+    except Exception:
+        return None
+
+
+def discover_current_runtime_ledger(*, connection_id: int) -> RemoteRuntimeLedger | None:
+    """Discover the current committed selectors, then acquire canonical locks.
+
+    Only a protected deployment reader may call this for its registered
+    connection. Preliminary lookups do not lock ahead of the existing actor
+    lock order, and cannot substitute for canonical request/ack qualification.
+    """
+    try:
+        if type(connection_id) is not int or connection_id <= 0 or not _qualified_transaction():
+            return None
+
+        def latest(target_type: str):
+            return db.session.execute(
+                select(AuditEvent.actor_user_id, AuditEvent.action, AuditEvent.metadata_json)
+                .where(AuditEvent.target_type == target_type, AuditEvent.target_id == str(connection_id))
+                .order_by(AuditEvent.id.desc())
+                .limit(1)
+            ).one_or_none()
+
+        request, ack = latest(activation._TARGET), latest(activation._ACK_TARGET)
+        if (
+            request is None
+            or ack is None
+            or request.action != activation._ACTION
+            or ack.action != activation._ACK_ACTION
+            or type(request.actor_user_id) is not int
+            or type(ack.actor_user_id) is not int
+            or request.actor_user_id <= 0
+            or ack.actor_user_id <= 0
+            or request.actor_user_id == ack.actor_user_id
+            or type(request.metadata_json) is not dict
+            or type(ack.metadata_json) is not dict
+        ):
+            return None
+        fingerprint = request.metadata_json.get('request_fingerprint')
+        if (
+            type(fingerprint) is not str
+            or len(fingerprint) != 64
+            or ack.metadata_json.get('request_fingerprint') != fingerprint
+        ):
+            return None
+        return resolve_current_runtime_ledger(
+            connection_id=connection_id,
+            maker_id=request.actor_user_id,
+            checker_id=ack.actor_user_id,
+            request_fingerprint=fingerprint,
+        )
     except Exception:
         return None
 
