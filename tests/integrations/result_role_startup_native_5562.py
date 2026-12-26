@@ -10,6 +10,7 @@ No database transaction or remote access is authorized by this fixture.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import time
 from dataclasses import replace
@@ -102,6 +103,7 @@ def generate(project: str, image: str):
         ),
         'ca/ca.crt': b'inert fixture only',
         'public-ca.crt': b'inert fixture only',
+        'ssh-material-broker/identity.pem': b'inert fixture only',
     }
     for name, raw in values.items():
         path = root / name
@@ -111,7 +113,7 @@ def generate(project: str, image: str):
     print(_encode(p).decode('ascii'))
 
 
-def orchestrate(checkout: str, tool_image: str, image: str):
+def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | None = None):
     from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerRequest, request_ref, request_wire
     from app.bootstrap.runtime_decision_operator import encode_projection, project_current_decisions
     from scripts.devcontainer import portable_worker_custody_setup as custody
@@ -140,6 +142,7 @@ def orchestrate(checkout: str, tool_image: str, image: str):
     ]
     made = []
     net = None
+    provider = None
     roles = None
     key_roles = None
     try:
@@ -147,7 +150,16 @@ def orchestrate(checkout: str, tool_image: str, image: str):
             assert name not in docker('volume', 'ls', '--format', '{{.Name}}').decode().splitlines()
             assert docker('volume', 'create', '--label', 'kaori.fixture=' + unique, name).decode() == name
             made.append(name)
-        net = docker('network', 'create', '--internal', '--label', 'kaori.fixture=' + unique, network).decode()
+        net = docker(
+            'network',
+            'create',
+            '--internal',
+            '--label',
+            'kaori.fixture=' + unique,
+            '--label',
+            'com.docker.compose.project=' + project,
+            network,
+        ).decode()
         mount = f'type=volume,source={state},target=/fixture,volume-nocopy'
         common = [
             'run',
@@ -201,6 +213,72 @@ def orchestrate(checkout: str, tool_image: str, image: str):
         binding = OwnerTransportBinding(
             project, p.cluster, p.source_revision, p.source_revision, image, checkout, p.connection_id, 1, scope
         )
+        if gate_image is not None:
+            from scripts.devcontainer import worker_result_launch
+            from scripts.devcontainer.result_controller_attempt import prepare_result_attempt
+            from scripts.devcontainer.result_controller_binding import ResultControllerBinding
+            from scripts.devcontainer.worker_result_network import GateBinding, ResultNetworkGate
+
+            # Fixture-only volume substitution; actual production children
+            # see their exact documented protected destinations, never live state.
+            worker_result_launch.VOLUME = state
+            provider = docker(
+                'run',
+                '-d',
+                '--pull',
+                'never',
+                '--network',
+                net,
+                '--label',
+                'kaori.fixture=' + unique,
+                '--label',
+                'com.docker.compose.project=' + project,
+                '--label',
+                'com.docker.compose.service=secret-store',
+                '--cap-drop',
+                'ALL',
+                '--user',
+                '1000:1000',
+                '--log-driver',
+                'none',
+                '--entrypoint',
+                'python',
+                image,
+                '-B',
+                '-c',
+                'import time;time.sleep(120)',
+            ).decode()
+            row = json.loads(docker('inspect', provider))[0]
+            addr = row['NetworkSettings']['Networks'][network]['IPAddress']
+            g = GateBinding(project, net, provider, addr, gate_image, uuid4().hex * 2)
+            controller = ResultControllerBinding(p, binding, lambda: True)
+            started = time.monotonic()
+            with ResultNetworkGate(g) as gate:
+                attempt = prepare_result_attempt(controller, gate, task_id=str(uuid4()), broker_pin='b' * 64)
+                warm = time.monotonic() - started
+                calls = []
+
+                def absent():
+                    calls.append(True)
+                    return None
+
+                outcome = attempt.execute(absent)
+                assert outcome.status == 'refused' and calls == [True] and gate.identifier is None
+                assert attempt.execute(absent).status == 'refused' and calls == [True]
+                assert not docker(
+                    'ps', '-aq', '--filter', 'label=kaori.result.launch-nonce=' + attempt.launch.launch_nonce
+                )
+                from scripts.devcontainer.worker_result_identity import identity_volume_name
+
+                assert (
+                    identity_volume_name(project, attempt.launch.launch_nonce)
+                    not in docker('volume', 'ls', '--format', '{{.Name}}').decode().splitlines()
+                )
+            print(
+                f'NATIVE_PREPARED_ATTEMPT=PASS; closed worker and four ready roles in {warm:.3f}s; absent projection denied; all exact attempt resources retired; no DB/SSH/signature',
+                flush=True,
+            )
+            return
         launch = LaunchIdentity(str(uuid4()), uuid4().hex * 2, 'a' * 64)
         roles = PrewarmedLedger(binding, launch, current=lambda: True)
         start = time.monotonic()
@@ -253,6 +331,9 @@ def orchestrate(checkout: str, tool_image: str, image: str):
             assert key_roles.close()
         if roles is not None and not roles.closed:
             assert roles.close()
+        if provider is not None:
+            assert json.loads(docker('inspect', provider))[0]['Config']['Labels']['kaori.fixture'] == unique
+            assert docker('rm', '-f', provider).decode() == provider
         if net:
             docker('network', 'rm', net)
         for name in reversed(made):
@@ -266,12 +347,13 @@ def main():
     parser.add_argument('target')
     parser.add_argument('image')
     parser.add_argument('--tool-image')
+    parser.add_argument('--gate-image')
     args = parser.parse_args()
     if args.mode == 'generate':
         generate(args.target, args.image)
     else:
         assert args.tool_image
-        orchestrate(args.target, args.tool_image, args.image)
+        orchestrate(args.target, args.tool_image, args.image, args.gate_image)
 
 
 if __name__ == '__main__':
