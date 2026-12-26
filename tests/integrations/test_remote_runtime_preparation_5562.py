@@ -44,7 +44,14 @@ def preparation(monkeypatch):
             'request_fingerprint': _SCOPE['request_fingerprint'],
             'expires_at': intent.expires_at.isoformat(),
         },
-        ack={'request_fingerprint': _SCOPE['request_fingerprint'], 'acknowledgement_fingerprint': 'f' * 64},
+        ack={
+            'request_fingerprint': _SCOPE['request_fingerprint'],
+            'acknowledgement_fingerprint': 'f' * 64,
+            'connection_id': _SCOPE['connection_id'],
+            'requested_by': _SCOPE['maker_id'],
+            'acknowledged_by': _SCOPE['checker_id'],
+            'expires_at': intent.expires_at.isoformat(),
+        },
         measurement=RuntimeMeasurementEvidence('1' * 64, now - timedelta(seconds=1), now + timedelta(seconds=40)),
     )
     monkeypatch.setattr(
@@ -123,6 +130,171 @@ def test_changed_measurement_during_final_readback_denies(preparation, monkeypat
 
 def test_non_postgresql_transaction_denied(preparation, monkeypatch):
     session = service.db.session()
-    session.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+    monkeypatch.setattr(session, 'get_bind', lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite')))
     monkeypatch.setattr(service.db, 'session', lambda: session)
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
+
+
+def _ledger_scope():
+    return {key: value for key, value in _SCOPE.items() if key not in ('worker_identity', 'runtime_identity')}
+
+
+def _complete_ack(preparation):
+    preparation.ack.update(
+        connection_id=_SCOPE['connection_id'],
+        requested_by=_SCOPE['maker_id'],
+        acknowledged_by=_SCOPE['checker_id'],
+        expires_at=(datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+    )
+
+
+def test_deployment_ledger_available_before_measurement(preparation, monkeypatch):
+    _complete_ack(preparation)
+    monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: pytest.fail('measurement read'))
+    result = service.resolve_current_runtime_ledger(**_ledger_scope())
+    assert result is not None
+    assert result.intent == preparation.scope.intent
+    assert result.request == preparation.request
+    assert result.acknowledgement == preparation.ack
+    assert result.expires_at.isoformat() == preparation.ack['expires_at']
+    assert not hasattr(result, 'targets')
+    assert not hasattr(result, 'measurement')
+    assert result.runtime_activation_authorized is False
+    assert result.execution_authorized is False
+    assert result.mutation_authorized is False
+
+
+@pytest.mark.parametrize('missing', ['scope', 'request', 'ack'])
+def test_deployment_ledger_requires_current_prerequisites(preparation, missing):
+    _complete_ack(preparation)
+    setattr(preparation, missing, None)
+    assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
+
+def test_deployment_ledger_refuses_expired_ack(preparation):
+    _complete_ack(preparation)
+    preparation.ack['expires_at'] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
+
+def test_deployment_ledger_refuses_changed_check_after_readback(preparation, monkeypatch):
+    _complete_ack(preparation)
+    replies = iter((preparation.ack, {**preparation.ack, 'acknowledgement_fingerprint': '8' * 64}))
+    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: next(replies))
+    assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
+
+def test_deployment_ledger_refuses_changed_target_after_readback(preparation, monkeypatch):
+    _complete_ack(preparation)
+    changed = replace(_TARGETS[0], asset_id='00000000-0000-4000-8000-000000000099')
+    replies = iter((preparation.scope, replace(preparation.scope, targets=(changed, *_TARGETS[1:]))))
+    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
+    assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
+
+def test_deployment_ledger_refuses_non_postgresql_transaction(preparation, monkeypatch):
+    _complete_ack(preparation)
+    session = service.db.session()
+    monkeypatch.setattr(session, 'get_bind', lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite')))
+    monkeypatch.setattr(service.db, 'session', lambda: session)
+    assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
+
+def test_deployment_ledger_real_postgresql_current_and_revoked(monkeypatch):
+    import os
+    from uuid import uuid4
+
+    from app import create_app
+    from app.extensions.db import db
+    from app.infrastructure_automation import remote_activation_request as activation
+    from app.models.audit import AuditEvent
+    from app.models.integration import IntegrationInstance
+    from app.models.user import User
+
+    if os.getenv('KAORI_QA_POSTGRES_RUNTIME_ADMISSION') != '1':
+        pytest.skip('Requires disposable PostgreSQL runtime admission fixture')
+    app = create_app('testing')
+    with app.app_context():
+        assert db.engine.dialect.name == 'postgresql'
+        unique = uuid4().hex
+        now = datetime.now(UTC)
+        with db.session.begin():
+            maker = User()
+            maker.username, maker.email = f'maker-{unique}', f'maker-{unique}@example.invalid'
+            checker = User()
+            checker.username, checker.email = f'checker-{unique}', f'checker-{unique}@example.invalid'
+            connection = IntegrationInstance()
+            connection.integration_type = 'configuration_automation'
+            connection.provider_key = 'ansible'
+            connection.adapter_key = 'ansible'
+            connection.name = f'ledger-{unique}'
+            connection.enabled = False
+            db.session.add_all([maker, checker, connection])
+            db.session.flush()
+            conn, maker_id, checker_id = connection.id, maker.id, checker.id
+            intent = SourceOnlyActivationIntent(
+                conn,
+                maker_id,
+                SOURCE_CANDIDATE_SHA,
+                'sha256:' + 'b' * 64,
+                'c' * 64,
+                'd' * 64,
+                'e' * 64,
+                now + timedelta(minutes=2),
+            )
+            request = activation._record(intent, issued_at=now, expires_at=intent.expires_at)
+            ack = activation._ack_record(request, checker_id=checker_id, acknowledged_at=now)
+            db.session.add_all(
+                [
+                    AuditEvent(
+                        actor_user_id=maker_id,
+                        target_type=activation._TARGET,
+                        target_id=str(conn),
+                        action=activation._ACTION,
+                        summary='Fixture request',
+                        metadata_json=request,
+                    ),
+                    AuditEvent(
+                        actor_user_id=checker_id,
+                        target_type=activation._ACK_TARGET,
+                        target_id=str(conn),
+                        action=activation._ACK_ACTION,
+                        summary='Fixture acknowledgement',
+                        metadata_json=ack,
+                    ),
+                ]
+            )
+        # The fixture substitutes only independent access qualification. The
+        # actual ledger queries, PostgreSQL locks and record validation run.
+        monkeypatch.setattr(activation, 'review_enabled', lambda: True)
+        monkeypatch.setattr(activation, 'lock_explicit_permissions', lambda *args: True)
+        monkeypatch.setattr(activation, '_runtime_super_checker', lambda actor: actor == checker_id)
+        monkeypatch.setattr(activation, 'review_source_only_activation_intent', lambda **kwargs: intent)
+        monkeypatch.setattr(
+            service, '_review_source_only_runtime_scope', lambda **kwargs: _SourceOnlyRuntimeScope(intent, _TARGETS)
+        )
+        args: service._AcknowledgementScope = {
+            'connection_id': conn,
+            'maker_id': maker_id,
+            'checker_id': checker_id,
+            'request_fingerprint': request['request_fingerprint'],
+        }
+        with db.session.begin():
+            result = service.resolve_current_runtime_ledger(**args)
+            assert result is not None
+            assert (result.request, result.acknowledgement) == (request, ack)
+            assert not result.execution_authorized
+        with db.session.begin():
+            revoked = activation._revocation_record(ack, actor_id=checker_id, now=datetime.now(UTC))
+            db.session.add(
+                AuditEvent(
+                    actor_user_id=checker_id,
+                    target_type=activation._ACK_TARGET,
+                    target_id=str(conn),
+                    action=activation._ACK_REVOKE,
+                    summary='Fixture revocation',
+                    metadata_json=revoked,
+                )
+            )
+        with db.session.begin():
+            assert service.resolve_current_runtime_ledger(**args) is None
