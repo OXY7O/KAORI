@@ -67,7 +67,9 @@ def _run_provision_native(
         if dict(os.environ) != dict(environment):
             return None
         admission = _read_canonical_provision_admission(
-            prepared, task_id=task_id, provision_source=provision_source,
+            prepared,
+            task_id=task_id,
+            provision_source=provision_source,
         )
         if admission is None or datetime.now(UTC) >= admission.expires_at:
             return None

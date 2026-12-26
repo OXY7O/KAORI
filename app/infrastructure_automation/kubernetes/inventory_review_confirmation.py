@@ -58,8 +58,13 @@ class InventoryReviewSnapshot:
 
 
 def _inventory_approval_context(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str, include_snapshot: bool,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
+    include_snapshot: bool,
 ) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot | None]:
     """Derive scope from the current, locked pending event and canonical snapshot."""
     if type(request_event_id) is not int or not 0 < request_event_id < 2**63:
@@ -68,7 +73,9 @@ def _inventory_approval_context(
     if event is None or event.id != request_event_id:
         raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
     pending = audit.pending_inventory_review_inputs(
-        intent.connection_id, viewer_id=checker_id, expected_event_id=request_event_id,
+        intent.connection_id,
+        viewer_id=checker_id,
+        expected_event_id=request_event_id,
     )
     if pending != (intent.pod_cidr, intent.service_cidr, expected_request):
         raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
@@ -99,19 +106,31 @@ def _inventory_approval_context(
 
 
 def inventory_approval_proof_binding(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
 ) -> tuple[InventoryDecisionProofBinding, datetime]:
     binding, expiry, _ = _inventory_approval_context(
-        intent, checker_id=checker_id, session_generation=session_generation,
-        request_event_id=request_event_id, expected_request=expected_request, include_snapshot=False,
+        intent,
+        checker_id=checker_id,
+        session_generation=session_generation,
+        request_event_id=request_event_id,
+        expected_request=expected_request,
+        include_snapshot=False,
     )
     return binding, expiry
 
 
 def observe_inventory_approval_snapshot(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
 ) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]:
     """Return the canonical display projection under the same locked review observation."""
     if not uses_reviewer_lock_boundary():
@@ -119,8 +138,12 @@ def observe_inventory_approval_snapshot(
     try:
         begin_security_review_transaction()
         binding, expiry, snapshot = _inventory_approval_context(
-            intent, checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request, include_snapshot=True,
+            intent,
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
+            include_snapshot=True,
         )
         assert snapshot is not None
         return binding, expiry, snapshot
@@ -129,8 +152,12 @@ def observe_inventory_approval_snapshot(
 
 
 def observe_inventory_approval_binding(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
 ) -> tuple[InventoryDecisionProofBinding, datetime]:
     """Lock and resolve the exact pending event, without approving or issuing a proof."""
     if not uses_reviewer_lock_boundary():
@@ -138,28 +165,41 @@ def observe_inventory_approval_binding(
     try:
         begin_security_review_transaction()
         return inventory_approval_proof_binding(
-            intent, checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request,
+            intent,
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
         )
     finally:
         db.session.rollback()
 
 
 def commit_inventory_approval_with_proof(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str, proof_handle: str,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
+    proof_handle: str,
 ) -> dict[str, Any]:
     """Re-resolve the action, then commit proof consumption and decision together."""
     committed = False
     try:
         begin_security_review_transaction()
         binding, _ = inventory_approval_proof_binding(
-            intent, checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request,
+            intent,
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
         )
         stage_consume_inventory_decision_proof(binding, proof_handle, now=datetime.now(UTC))
         decision = audit._stage_inventory_review_decision(
-            intent, actor_id=checker_id, expected_request=expected_request,
+            intent,
+            actor_id=checker_id,
+            expected_request=expected_request,
             expected_request_event_id=request_event_id,
         )
         db.session.commit()
@@ -169,9 +209,16 @@ def commit_inventory_approval_with_proof(
         if not committed:
             db.session.rollback()
 
+
 def confirm_inventory_approval_identity(
-    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
-    request_event_id: int, expected_request: str, password: str, totp_code: str,
+    intent: LocalInventoryStoreIntent,
+    *,
+    checker_id: int,
+    session_generation: int,
+    request_event_id: int,
+    expected_request: str,
+    password: str,
+    totp_code: str,
     observe_binding: Callable[..., tuple[InventoryDecisionProofBinding, datetime]] | None = None,
     expected_observation: tuple[InventoryDecisionProofBinding, datetime] | None = None,
 ) -> str:
@@ -180,8 +227,12 @@ def confirm_inventory_approval_identity(
     This is for a protected boundary that already verified the originating
     session and CSRF. Do not mount it on the mutable editor web application.
     """
-    arguments = CanonicalReviewIdentity(checker_id=checker_id, session_generation=session_generation,
-                                        request_event_id=request_event_id, expected_request=expected_request)
+    arguments = CanonicalReviewIdentity(
+        checker_id=checker_id,
+        session_generation=session_generation,
+        request_event_id=request_event_id,
+        expected_request=expected_request,
+    )
 
     def check_budget() -> User:
         actor = db.session.get(User, checker_id)
@@ -221,7 +272,8 @@ def confirm_inventory_approval_identity(
                 # Existing IPC transports expiry as whole UTC seconds. It may
                 # only shorten the canonical deadline by its rounding bound.
                 if (
-                    observed != binding or not isinstance(observed_expiry, datetime)
+                    observed != binding
+                    or not isinstance(observed_expiry, datetime)
                     or observed_expiry.utcoffset() != timedelta(0)
                     or not timedelta(0) <= expiry - observed_expiry < timedelta(seconds=1)
                 ):
@@ -257,59 +309,106 @@ class CanonicalInventoryReviewAuthority:
     confirm_identity: Callable[..., str]
 
     def _arguments(
-        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+        self,
+        *,
+        checker_id: int,
+        session_generation: int,
+        request_event_id: int,
+        expected_request: str,
     ) -> CanonicalReviewIdentity:
         if (
-            type(checker_id) is not int or checker_id != self.checker_id
-            or type(session_generation) is not int or not 0 < session_generation < 2**63
-            or type(request_event_id) is not int or request_event_id != self.request_event_id
-            or type(expected_request) is not str or expected_request != self.request_fingerprint
+            type(checker_id) is not int
+            or checker_id != self.checker_id
+            or type(session_generation) is not int
+            or not 0 < session_generation < 2**63
+            or type(request_event_id) is not int
+            or request_event_id != self.request_event_id
+            or type(expected_request) is not str
+            or expected_request != self.request_fingerprint
             or re.fullmatch(r'[a-f0-9]{64}', expected_request) is None
         ):
             raise ActionProofDenied('Protected canonical reviewer request is not current.')
-        return CanonicalReviewIdentity(checker_id=checker_id, session_generation=session_generation,
-                                       request_event_id=request_event_id, expected_request=expected_request)
+        return CanonicalReviewIdentity(
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
+        )
 
     def observe(
-        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+        self,
+        *,
+        checker_id: int,
+        session_generation: int,
+        request_event_id: int,
+        expected_request: str,
     ) -> tuple[InventoryDecisionProofBinding, datetime, InventoryReviewSnapshot]:
-        arguments = self._arguments(checker_id=checker_id, session_generation=session_generation,
-                                    request_event_id=request_event_id, expected_request=expected_request)
+        arguments = self._arguments(
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
+        )
         binding, expires, snapshot = self.observe_snapshot(**arguments)
         if (
             type(binding) is not InventoryDecisionProofBinding
             or (binding.actor_id, binding.session_generation) != (checker_id, session_generation)
-            or type(binding.intent_digest) is not str or re.fullmatch(r'[a-f0-9]{64}', binding.intent_digest) is None
-            or not isinstance(expires, datetime) or expires.utcoffset() != timedelta(0)
+            or type(binding.intent_digest) is not str
+            or re.fullmatch(r'[a-f0-9]{64}', binding.intent_digest) is None
+            or not isinstance(expires, datetime)
+            or expires.utcoffset() != timedelta(0)
             or expires <= datetime.now(UTC)
             or type(snapshot) is not InventoryReviewSnapshot
-            or type(snapshot.fingerprint) is not str or re.fullmatch(r'[a-f0-9]{64}', snapshot.fingerprint) is None
-            or type(snapshot.control_planes) is not int or type(snapshot.workers) is not int
+            or type(snapshot.fingerprint) is not str
+            or re.fullmatch(r'[a-f0-9]{64}', snapshot.fingerprint) is None
+            or type(snapshot.control_planes) is not int
+            or type(snapshot.workers) is not int
             or (snapshot.control_planes, snapshot.workers) != (1, 2)
         ):
             raise ActionProofDenied('Protected canonical reviewer observation is not current.')
         return binding, expires, snapshot
 
     def confirm(
-        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
-        password: str, totp_code: str,
+        self,
+        *,
+        checker_id: int,
+        session_generation: int,
+        request_event_id: int,
+        expected_request: str,
+        password: str,
+        totp_code: str,
     ) -> str:
         binding, expires, _ = self.observe(
-            checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request,
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
         )
         return self.confirm_identity(
-            checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request,
-            password=password, totp_code=totp_code, expected_observation=(binding, expires),
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
+            password=password,
+            totp_code=totp_code,
+            expected_observation=(binding, expires),
         )
 
     def approve(
-        self, *, checker_id: int, session_generation: int, request_event_id: int, expected_request: str,
+        self,
+        *,
+        checker_id: int,
+        session_generation: int,
+        request_event_id: int,
+        expected_request: str,
         proof_handle: str,
     ) -> None:
-        arguments = self._arguments(checker_id=checker_id, session_generation=session_generation,
-                                    request_event_id=request_event_id, expected_request=expected_request)
+        arguments = self._arguments(
+            checker_id=checker_id,
+            session_generation=session_generation,
+            request_event_id=request_event_id,
+            expected_request=expected_request,
+        )
         if type(proof_handle) is not str or re.fullmatch(r'[A-Za-z0-9_-]{43}', proof_handle) is None:
             raise ActionProofDenied('Protected canonical reviewer proof is unavailable.')
         self.deliver_decision(**arguments, proof_handle=proof_handle)

@@ -562,6 +562,8 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
             raise _deny()
         available = now >= expiry
         if not available:
+            if not _actor(previous.actor_user_id):
+                raise _deny()
             current = review_current_activation_request(
                 connection_id=connection_id, actor_id=previous.actor_user_id, now=now
             )

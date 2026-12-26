@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from typing import cast
 
 from flask import Blueprint, abort, render_template, request
 from flask.typing import ResponseReturnValue
@@ -25,6 +26,7 @@ from app.infrastructure_automation.workspace import (
     build_automation_workspace,
 )
 from app.models.integration import IntegrationInstance
+from app.models.user import User
 from app.secrets_pki.issuer_web import (
     issuer_enrollment_entry_available,
     issuer_preparation_response,
@@ -46,7 +48,10 @@ def index() -> ResponseReturnValue:
         # Preserve old inventory pagination and connection deep links.
         if any(key in request.args for key in ('asset_page', 'asset_per_page', 'asset_q', 'asset_role', 'asset_ssh')):
             tab = 'inventory'
-        elif any(key in request.args for key in ('access_page', 'access_per_page', 'access_q', 'access_role', 'access_reference')):
+        elif any(
+            key in request.args
+            for key in ('access_page', 'access_per_page', 'access_q', 'access_role', 'access_reference')
+        ):
             tab = 'lifecycle'
         elif 'connection_id' in request.args:
             tab = 'lifecycle'
@@ -82,7 +87,7 @@ def index() -> ResponseReturnValue:
         or not can_inventory
         or not current_user.has_permission('secrets_pki.view')
         or not local_security_review_enabled()
-        or not is_local_break_glass(current_user)
+        or not is_local_break_glass(cast(User, current_user))
         or current_user.username != 'super'
     ):
         abort(404)
@@ -94,7 +99,7 @@ def index() -> ResponseReturnValue:
         or re.fullmatch(r'[1-9][0-9]{0,17}', review_event) is None
         or not can_inventory
         or not local_security_review_enabled()
-        or not is_local_break_glass(current_user)
+        or not is_local_break_glass(cast(User, current_user))
     ):
         abort(404)
     try:
@@ -184,7 +189,7 @@ def index() -> ResponseReturnValue:
             setup = setup_review_posture(details['connection'], issuer_scope, current_user)
             if setup and (setup['can_approve'] or setup['can_verify']):
                 setup['recent_sign_in_required'] = not (
-                    login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+                    login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
                 )
             if setup and setup['state'] == 'verified' and setup['receipt_verified']:
                 setup['enrollment_entry_available'] = issuer_enrollment_entry_available(issuer_scope)
@@ -201,7 +206,7 @@ def index() -> ResponseReturnValue:
             connection=details['connection'], plan=details['plan'], actor_id=int(current_user.id), now=datetime.now(UTC)
         )
         details['plan_acknowledgement_fresh'] = login_fresh() and has_recent_kaori_admission(
-            current_user, now=datetime.now(UTC)
+            cast(User, current_user), now=datetime.now(UTC)
         )
     if (
         tab == 'lifecycle'
@@ -220,7 +225,7 @@ def index() -> ResponseReturnValue:
         and details['connection'].lifecycle_status == 'active'
     ):
         details['preflight_ui'] = {
-            'fresh': login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+            'fresh': login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
             'can_review': details['connection'].enabled is True,
         }
     if (
@@ -231,8 +236,12 @@ def index() -> ResponseReturnValue:
         details['inbox_plan_changed'] = True
         details.pop('plan_acknowledgement', None)
     return render_template(
-        template, active_tab=tab, selecting_scope=selecting_scope, review_event=review_event,
-        ssh_import_event=ssh_import_event, **context
+        template,
+        active_tab=tab,
+        selecting_scope=selecting_scope,
+        review_event=review_event,
+        ssh_import_event=ssh_import_event,
+        **context,
     )
 
 
