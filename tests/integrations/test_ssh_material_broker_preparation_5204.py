@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -101,3 +102,59 @@ def test_preparation_exact_and_read_only(monkeypatch, preparation, drift):  # no
         assert intent.execution_authorized is False
         assert selected.path not in repr(intent)
         assert calls == 2
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'denied', 'stale_after_start', 'wrong_fingerprint'])
+def test_guarded_install_uses_only_current_exact_intent(monkeypatch, scenario):
+    from app.bootstrap import ssh_material_broker_preparation as service
+    from app.bootstrap.ssh_material_broker import material_broker_install_fingerprint
+    from app.common.secret_provider_contracts import SecretProviderError
+
+    selection = _selection()
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key()
+    fingerprint = material_broker_install_fingerprint(selection, project=project, public_key=key)
+    intent = service.MaterialBrokerInstallIntent(
+        fingerprint,
+        'a' * 64,
+        'b' * 64,
+        'c' * 64,
+        ('d' * 64, 'e' * 64, 'f' * 64),
+        '1' * 64,
+        datetime.now(UTC) + timedelta(seconds=20),
+    )
+    reads = 0
+    writes = []
+
+    def current(**kwargs):
+        nonlocal reads
+        reads += 1
+        if scenario == 'stale_after_start' and reads > 2:
+            return selection, replace(intent, source_evidence_sha256='2' * 64)
+        return selection, intent
+
+    def native(selected, **kwargs):
+        assert selected == selection
+        callback = kwargs['authority_current']
+        for i in range(3):
+            if not callback(fingerprint if scenario != 'wrong_fingerprint' else '0' * 64):
+                raise SecretProviderError('refused')
+            writes.append(i)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(service, '_prepare_material_broker_install', current)
+    monkeypatch.setattr(service, 'install_material_broker', native)
+    result = service.install_prepared_material_broker(
+        connection_id=1,
+        maker_id=2,
+        checker_id=3,
+        request_fingerprint=intent.request_fingerprint,
+        project=project,
+        public_key=key,
+        transport=cast(service.KV2HTTPTransport, SimpleNamespace()),
+        bootstrap_root='synthetic-only',
+        expected_intent=intent,
+        installation_authority_current=lambda current: scenario != 'denied' and current == intent,
+    )
+    assert (result is not None) == (scenario == 'valid')
+    assert len(writes) == (3 if scenario == 'valid' else 1 if scenario == 'stale_after_start' else 0)
