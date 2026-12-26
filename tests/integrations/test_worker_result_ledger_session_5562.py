@@ -302,3 +302,32 @@ def test_role_readback_refuses_substituted_volume_or_security_flag(bound):
     volume['Source'] = next(m.source for m in mounts if m.kind == 'volume')
     row['HostConfig']['SecurityOpt'] = []
     assert not qualify_role_row('f' * 64, args, launch, 'reviewer', b.image, row)
+
+
+def test_predecessor_read_phase_requires_exact_request_and_decision(current):  # noqa: F811
+    from app.bootstrap.worker_authority_ledger_operator import _wire
+    from app.common.credential_version_proof import canonical_statement
+    from scripts.devcontainer.worker_result_ledger_session import RoleSession, reviewer_response, session_request
+
+    p, keys, ledger, prep, review, scope, now, _ = current
+    launch = LaunchIdentity(str(uuid4()), 'a' * 64, 'b' * 64)
+    session = RoleSession(p, launch, 'reviewer', clock=lambda: now)
+    session.bind_predecessor(_wire(ledger, p, 'c' * 64), 'c' * 64)
+    body = canonical_statement({'request_fingerprint': scope['request_fingerprint']})
+    op, nonce, raw = session.accept(session_request('ledger-prove', 'd' * 64, body))
+    proof = decode_read_proof(
+        reviewer_response(session, keys['reviewer'], op, nonce, raw, now=now), expected_nonce=nonce
+    )
+    assert proof is not None
+    decision_body = canonical_statement({'scope': scope})
+    op, nonce, raw = session.accept(session_request('decision-prove', 'e' * 64, decision_body))
+    assert reviewer_response(session, keys['reviewer'], op, nonce, raw, now=now)
+    with pytest.raises(ValueError):
+        session.accept(
+            session_request(
+                'decision-prove',
+                'f' * 64,
+                canonical_statement({'scope': {**scope, 'measurement_fingerprint': '0' * 64}}),
+            )
+        )
+    assert session.closed

@@ -34,14 +34,20 @@ def _deny() -> ValueError:
 
 
 def read_current_projection(
-    controller: ResultControllerBinding, scope: dict, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    controller: ResultControllerBinding,
+    scope: dict,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    reader: Callable[[dict], dict] | None = None,
 ) -> DecisionProjection | None:
     """Fresh challenge-correlated DB-only projection, never select a newer scope."""
     try:
         if not valid_scope(scope) or not controller.current():
             return None
         p = controller.appointment
-        response = collect_current_ledger(p.project, p.connection_id, decision=scope)
+        response = (
+            reader(scope) if reader is not None else collect_current_ledger(p.project, p.connection_id, decision=scope)
+        )
         if response['state'] != 'current' or not controller.current():
             return None
         raw = bytes.fromhex(response['wire'])

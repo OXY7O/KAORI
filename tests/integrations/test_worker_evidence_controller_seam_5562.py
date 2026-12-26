@@ -44,7 +44,7 @@ def test_prepared_measurement_requires_exact_bound_producer(current, fault):  # 
         return cast(Any, attempt)
 
     def produce(actual):
-        assert actual == controller
+        assert actual.controller == controller
         events.append('produce')
         return projection
 

@@ -10,14 +10,13 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from app.bootstrap.result_transaction_operator import OwnerOutcome
     from app.bootstrap.runtime_decision_operator import DecisionProjection
     from scripts.devcontainer.result_controller_attempt import PreparedResultAttempt
-    from scripts.devcontainer.result_controller_binding import ResultControllerBinding
 
 from scripts.devcontainer import worker_authority_observation as obs
 from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT, source_path
@@ -233,7 +232,7 @@ def guarded_writer(
 
 def execute_prepared_measurement(
     prepare: Callable[[], PreparedResultAttempt],
-    produce: Callable[[ResultControllerBinding], DecisionProjection | None],
+    produce: Callable[[PreparedResultAttempt], DecisionProjection | None],
     *,
     project: str,
     cluster: str,
@@ -262,7 +261,7 @@ def execute_prepared_measurement(
         connection_id,
     ) or not controller.current():
         return OwnerOutcome('refused' if prepared.abandon() else 'teardown-unverified')
-    return prepared.execute(lambda: produce(controller))
+    return prepared.execute(lambda: produce(prepared))
 
 
 def main(
@@ -429,14 +428,27 @@ def main(
             'expires_at': datetime.fromisoformat(ledger['expires_at']),
         }
 
-        def complete_measurement(result_controller: ResultControllerBinding | None = None) -> DecisionProjection | None:
+        def complete_measurement(result_attempt: PreparedResultAttempt | None = None) -> DecisionProjection | None:
+            result_controller = result_attempt.controller if result_attempt is not None else None
+            if result_attempt is not None:
+                assert result_controller is not None
+                result_attempt.ledger.bind_predecessor(result_controller.appointment, bytes.fromhex(wire), ledger_nonce)
             capture = obs.capture_paired_observer(project, release, ee, scope=scope)
+            measurement_deadline = min(
+                scope['expires_at'], ee.expires_at, datetime.fromisoformat(capture['finished']) + timedelta(seconds=60)
+            )
+
+            def read_ledger(decision: dict | None = None):
+                if result_attempt is not None:
+                    return result_attempt.ledger.collect_predecessor(deadline=measurement_deadline, decision=decision)
+                return collect_current_ledger(project, connection_id, decision=decision)
+
             pair = run(
                 'measurement-observer', observer_nonce, encoded({**common, 'registry': registry, 'capture': capture})
             )
             # Fresh independent ledger read must have identical content, ignoring
             # only the prior challenge nonce. Never substitute a newer request.
-            fresh = collect_current_ledger(project, connection_id)
+            fresh = read_ledger()
             require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
             renewed = json.loads(bytes.fromhex(fresh['wire']))
             require(
@@ -468,6 +480,9 @@ def main(
             current()
             signed = json.loads(run('measurement-custody', statement_nonce, encoded(evidence)))
             evidence.update(signed)
+            # The original signed expiry may be shorter than observation +60.
+            measured = json.loads(bytes.fromhex(evidence['statement']))
+            measurement_deadline = min(measurement_deadline, datetime.fromisoformat(measured['expires_at']))
             current()
             args = producer_job(
                 project=project,
@@ -483,7 +498,7 @@ def main(
 
             def refresh():
                 current()
-                fresh = collect_current_ledger(project, connection_id)
+                fresh = read_ledger()
                 require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
                 newer = json.loads(bytes.fromhex(fresh['wire']))
                 require(
@@ -511,11 +526,12 @@ def main(
                     connection_id=connection_id,
                     measurement=evidence,
                     current=current,
+                    ledger_reader=read_ledger if result_attempt is not None else None,
                 )
                 if result_controller is not None:
                     from scripts.devcontainer.result_controller_attempt import read_current_projection
 
-                    return read_current_projection(result_controller, decision_scope)
+                    return read_current_projection(result_controller, decision_scope, reader=read_ledger)
             return
 
         if prepare_result is not None:

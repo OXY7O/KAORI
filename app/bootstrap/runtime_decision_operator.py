@@ -269,6 +269,7 @@ def read_bound_decisions(
     nonce: str,
     statement: bytes,
     signature: bytes,
+    expected_predecessor: RemoteRuntimeLedger | None = None,
 ) -> bytes | None:
     try:
 
@@ -297,7 +298,7 @@ def read_bound_decisions(
         try:
             begin_security_review_transaction()
             ledger = discover_current_runtime_ledger(connection_id=p.connection_id)
-            if ledger is None:
+            if ledger is None or (expected_predecessor is not None and ledger != expected_predecessor):
                 return None
             args = {
                 'connection_id': p.connection_id,

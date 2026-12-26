@@ -27,8 +27,19 @@ from app.bootstrap.result_key_operator import (
     valid_result_scope,
 )
 from app.bootstrap.result_transaction_operator import LaunchIdentity, _evidence, _valid_launch, decode_request
-from app.bootstrap.runtime_decision_operator import DecisionProjection
+from app.bootstrap.runtime_decision_operator import (
+    DecisionProjection,
+    decision_read_ref,
+    decode_projection,
+    valid_scope,
+)
+from app.bootstrap.worker_authority_ledger_operator import (
+    decode_bound_ledger,
+    ledger_read_ref,
+    read_bound_ledger_result,
+)
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
 from scripts.devcontainer.worker_authority_principals import (
     PrincipalAppointment,
     RoleProof,
@@ -50,6 +61,8 @@ _REVIEW = frozenset(
     ('owner-prove', 'result-prove', 'reviewer-key', 'reviewer-current', 'reviewer-start', 'reviewer-material')
 )
 _OWNER = frozenset(('owner-run', 'result-read'))
+_PRE_REVIEW = frozenset(('ledger-prove', 'decision-prove'))
+_PRE_OWNER = frozenset(('ledger-read', 'decision-read'))
 
 
 def _deny() -> ValueError:
@@ -97,6 +110,9 @@ class RoleSession:
         if not _valid_launch(launch) or role not in ('reviewer', 'owner'):
             raise _deny()
         self.p, self.launch, self.role, self.clock = p, launch, role, clock
+        self.predecessor: RemoteRuntimeLedger | None = None
+        self.decision_scope: dict | None = None
+        self.last_projection: DecisionProjection | None = None
         self.projection: DecisionProjection | None = None
         self.activation: bytes | None = None
         self.job: str | None = None
@@ -104,6 +120,60 @@ class RoleSession:
         self.seen: set[str] = set()
         self.writes: set[str] = set()
         self.closed = False
+
+    def bind_predecessor(self, raw: bytes, nonce: str) -> None:
+        """One exact already-authenticated request/ack snapshot, before activation."""
+        try:
+            if (
+                self.closed
+                or self.predecessor is not None
+                or self.projection is not None
+                or _ID.fullmatch(nonce) is None
+            ):
+                raise _deny()
+            predecessor = decode_bound_ledger(raw, appointment=self.p, nonce=nonce, now=self.clock())
+            if predecessor is None:
+                raise _deny()
+            self.predecessor = predecessor
+            self.seen.add(nonce)
+        except Exception:
+            self.closed = True
+            raise _deny() from None
+
+    def _accept_pre(self, raw: bytes) -> tuple[str, str, bytes]:
+        predecessor = self.predecessor
+        if predecessor is None or self.clock() >= predecessor.expires_at:
+            raise _deny()
+        item = _frame(raw)
+        op, nonce, body = item['operation'], item['nonce'], bytes.fromhex(item['wire'])
+        if (
+            session_request(op, nonce, body) != raw
+            or op not in (_PRE_REVIEW if self.role == 'reviewer' else _PRE_OWNER)
+            or _ID.fullmatch(nonce) is None
+            or nonce in self.seen
+            or len(self.seen) >= 96
+        ):
+            raise _deny()
+        packet = _frame(body)
+        read = op.endswith('-read')
+        if op.startswith('ledger-'):
+            if (
+                set(packet) != ({'request_fingerprint', 'proof'} if read else {'request_fingerprint'})
+                or packet['request_fingerprint'] != predecessor.request['request_fingerprint']
+            ):
+                raise _deny()
+        else:
+            if (
+                set(packet) != ({'scope', 'proof'} if read else {'scope'})
+                or not valid_scope(packet['scope'])
+                or packet['scope']['request_fingerprint'] != predecessor.request['request_fingerprint']
+            ):
+                raise _deny()
+            if self.decision_scope is not None and packet['scope'] != self.decision_scope:
+                raise _deny()
+            self.decision_scope = dict(packet['scope'])
+        self.seen.add(nonce)
+        return op, nonce, body
 
     def bind(self, raw: bytes) -> None:
         try:
@@ -114,6 +184,12 @@ class RoleSession:
                 raise _deny()
             projection = _evidence(req, self.p, self.clock())
             if type(projection) is not DecisionProjection:
+                raise _deny()
+            if self.predecessor is not None and (
+                projection.scope != self.decision_scope
+                or projection.expires_at > self.predecessor.expires_at
+                or (self.role == 'owner' and projection != self.last_projection)
+            ):
                 raise _deny()
             self.projection, self.activation = projection, raw
         except Exception:
@@ -150,7 +226,11 @@ class RoleSession:
     def accept(self, raw: bytes) -> tuple[str, str, bytes]:
         try:
             projection = self.projection
-            if self.closed or projection is None or self.clock() >= (self.expiry or projection.expires_at):
+            if self.closed:
+                raise _deny()
+            if projection is None:
+                return self._accept_pre(raw)
+            if self.clock() >= (self.expiry or projection.expires_at):
                 raise _deny()
             item = _frame(raw)
             operation, nonce, body = item['operation'], item['nonce'], bytes.fromhex(item['wire'])
@@ -232,6 +312,22 @@ def reviewer_response(
     p = session.p
     if session.role != 'reviewer' or key.public_key().public_bytes_raw() != p.reviewer_key:
         raise _deny()
+    if operation in _PRE_REVIEW:
+        predecessor = session.predecessor
+        if predecessor is None or session.projection is not None or now >= predecessor.expires_at:
+            raise _deny()
+        action = 'read-ledger' if operation == 'ledger-prove' else 'read-decisions'
+        ref = ledger_read_ref(p) if operation == 'ledger-prove' else decision_read_ref(p, json.loads(raw)['scope'])
+        statement = role_statement(
+            p,
+            role='reviewer',
+            operation=action,
+            content_ref=ref,
+            nonce=nonce,
+            issued_at=now,
+            expires_at=min(predecessor.expires_at, now + timedelta(seconds=60)),
+        )
+        return encode_read_proof(RoleProof(statement, key.sign(statement), nonce))
     if operation == 'owner-prove':
         proof = sign_request(p, key, operation, nonce, raw, now=now)
         if proof is None:
@@ -275,6 +371,52 @@ def owner_response(
     p = session.p
     if session.role != 'owner':
         raise _deny()
+    if operation in _PRE_OWNER:
+        from app.bootstrap.runtime_decision_operator import read_bound_decisions
+
+        predecessor = session.predecessor
+        if predecessor is None or session.projection is not None or session.clock() >= predecessor.expires_at:
+            raise _deny()
+        packet = json.loads(raw)
+        proof = decode_read_proof(bytes.fromhex(packet['proof']), expected_nonce=nonce)
+        if proof is None:
+            raise _deny()
+        if operation == 'ledger-read':
+            value = read_bound_ledger_result(
+                project=p.project,
+                cluster=p.cluster,
+                connection_id=p.connection_id,
+                verified_native=native,
+                nonce=nonce,
+                statement=proof.statement,
+                signature=proof.signature,
+            )
+            if (
+                value is None
+                or value.state != 'current'
+                or value.wire is None
+                or decode_bound_ledger(value.wire, appointment=p, nonce=nonce, now=session.clock()) != predecessor
+            ):
+                raise _deny()
+            body = value.wire
+            schema = 'kaori.automation.ledger_transport_result.v1'
+        else:
+            scope = packet['scope']
+            body = read_bound_decisions(
+                p=p,
+                verified_native=native,
+                scope=scope,
+                nonce=nonce,
+                statement=proof.statement,
+                signature=proof.signature,
+                expected_predecessor=predecessor,
+            )
+            projection = decode_projection(body, p, scope, nonce=nonce, now=session.clock()) if body else None
+            if projection is None or body is None:
+                raise _deny()
+            session.last_projection = projection
+            schema = 'kaori.automation.runtime_decision_transport_result.v1'
+        return canonical_statement({'schema': schema, 'nonce': nonce, 'state': 'current', 'wire': body.hex()})
     if operation == 'owner-run':
         outcome = execute_owner_packet(p, native, operation, nonce, raw, source_path=source_path)
         if outcome.status in ('commit-unknown', 'committed-unverified'):
@@ -364,18 +506,27 @@ def serve_role(
         {'schema': 'kaori.automation.result_role_ready.v1', 'role': session.role, 'launch': asdict(session.launch)}
     )
     _send(writer, ready)
-    item = _frame(_line(reader))
-    raw = bytes.fromhex(item['activation'])
-    if canonical_statement({'activation': raw.hex()}) != canonical_statement(item) or not current():
-        raise _deny()
-    session.bind(raw)
-    _send(writer, canonical_statement({'bound': sha256(raw).hexdigest()}))
-    for _ in range(97):
+    for _ in range(99):
         line = reader.readline(_MAX + 1)
         if line == b'':
             return
         if len(line) > _MAX or not line.endswith(b'\n') or not current():
             raise _deny()
+        item = _frame(line[:-1])
+        if set(item) == {'predecessor', 'nonce'}:
+            raw = bytes.fromhex(item['predecessor'])
+            if item['predecessor'] != raw.hex():
+                raise _deny()
+            session.bind_predecessor(raw, item['nonce'])
+            _send(writer, canonical_statement({'predecessor_bound': sha256(raw).hexdigest()}))
+            continue
+        if set(item) == {'activation'}:
+            raw = bytes.fromhex(item['activation'])
+            if item['activation'] != raw.hex():
+                raise _deny()
+            session.bind(raw)
+            _send(writer, canonical_statement({'bound': sha256(raw).hexdigest()}))
+            continue
         operation, nonce, raw = session.accept(line[:-1])
         response = invoke(operation, nonce, raw)
         if not current():

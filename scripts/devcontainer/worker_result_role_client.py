@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict
@@ -10,7 +11,13 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 from app.bootstrap.result_transaction_operator import LaunchIdentity, _valid_launch
+from app.bootstrap.runtime_decision_operator import decision_read_ref, decode_projection, valid_scope
+from app.bootstrap.worker_authority_ledger_operator import decode_bound_ledger, ledger_read_ref
+from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
 from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
+from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, verify_role_proof
+from scripts.devcontainer.worker_ledger_transport import decode_read_proof
 from scripts.devcontainer.worker_result_ledger_session import Role, session_request, session_response
 from scripts.devcontainer.worker_result_process import ResultPipe
 from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
@@ -79,6 +86,7 @@ class RoleClient:
         self.launch, self.role = launch, role
         self.is_ready = False
         self.bound = False
+        self.predecessor_bound = False
         self.dead = False
         self.seen: set[str] = set()
 
@@ -95,6 +103,19 @@ class RoleClient:
             raise _deny()
         self.is_ready = True
 
+    def bind_predecessor(self, raw: bytes, nonce: str, deadline: datetime) -> None:
+        if not self.is_ready or self.bound or self.predecessor_bound or self.dead:
+            raise _deny()
+        try:
+            self.pipe.send({'predecessor': raw.hex(), 'nonce': nonce}, deadline)
+            if self.pipe.receive(deadline) != {'predecessor_bound': sha256(raw).hexdigest()}:
+                raise _deny()
+            self.predecessor_bound = True
+            self.seen.add(nonce)
+        except Exception:
+            self.dead = True
+            raise
+
     def bind(self, raw: bytes, deadline: datetime) -> None:
         if not self.is_ready or self.bound or self.dead:
             raise _deny()
@@ -108,7 +129,13 @@ class RoleClient:
             raise
 
     def call(self, operation: str, nonce: str, raw: bytes, deadline: datetime) -> bytes:
-        if not self.bound or self.dead or nonce in self.seen or len(self.seen) >= 96:
+        pre = (
+            self.predecessor_bound
+            and not self.bound
+            and operation
+            in (('ledger-prove', 'decision-prove') if self.role == 'reviewer' else ('ledger-read', 'decision-read'))
+        )
+        if (not self.bound and not pre) or self.dead or nonce in self.seen or len(self.seen) >= 96:
             raise _deny()
         self.seen.add(nonce)
         try:
@@ -230,6 +257,9 @@ class PrewarmedLedger:
         self.processes: dict[Role, subprocess.Popen[bytes]] = {}
         self.clients: dict[Role, RoleClient] = {}
         self.closed = False
+        self.appointment: PrincipalAppointment | None = None
+        self.predecessor: RemoteRuntimeLedger | None = None
+        self.predecision: dict | None = None
 
     def prepare(self) -> None:
         if (
@@ -276,6 +306,97 @@ class PrewarmedLedger:
         except Exception:
             self.close()
             raise
+
+    def bind_predecessor(self, p: PrincipalAppointment, raw: bytes, nonce: str) -> None:
+        if (
+            self.closed
+            or self.predecessor is not None
+            or not self.current()
+            or set(self.clients) != {'reviewer', 'owner'}
+            or (p.project, p.cluster, p.connection_id)
+            != (self.binding.project, self.binding.cluster, self.binding.connection_id)
+        ):
+            raise _deny()
+        now = datetime.now(UTC)
+        ledger = decode_bound_ledger(raw, appointment=p, nonce=nonce, now=now)
+        if ledger is None:
+            raise _deny()
+        deadline = min(ledger.expires_at, now + timedelta(seconds=45))
+        for client in self.clients.values():
+            client.bind_predecessor(raw, nonce, deadline)
+        self.appointment, self.predecessor = p, ledger
+
+    def collect_predecessor(self, *, deadline: datetime, decision: dict | None = None) -> dict:
+        """One challenge-correlated, independently authenticated fresh DB read, no cold fallback."""
+        p = self.appointment
+        ledger = self.predecessor
+        now = datetime.now(UTC)
+        if (
+            self.closed
+            or p is None
+            or ledger is None
+            or not self.current()
+            or not now < deadline <= min(ledger.expires_at, now + timedelta(seconds=60))
+        ):
+            raise _deny()
+        item: dict[str, object]
+        if decision is None:
+            item = {'request_fingerprint': ledger.request['request_fingerprint']}
+            prove, read, action, ref = 'ledger-prove', 'ledger-read', 'read-ledger', ledger_read_ref(p)
+            schema = 'kaori.automation.ledger_transport_result.v1'
+        else:
+            if (
+                not valid_scope(decision)
+                or decision['request_fingerprint'] != ledger.request['request_fingerprint']
+                or (self.predecision is not None and self.predecision != decision)
+            ):
+                raise _deny()
+            self.predecision = dict(decision)
+            item = {'scope': decision}
+            prove, read, action, ref = (
+                'decision-prove',
+                'decision-read',
+                'read-decisions',
+                decision_read_ref(p, decision),
+            )
+            schema = 'kaori.automation.runtime_decision_transport_result.v1'
+        nonce = secrets.token_hex(32)
+        raw = self.clients['reviewer'].call(prove, nonce, canonical_statement(item), deadline)
+        proof = decode_read_proof(raw, expected_nonce=nonce)
+        if (
+            proof is None
+            or not verify_role_proof(
+                p,
+                proof.statement,
+                proof.signature,
+                role='reviewer',
+                operation=action,
+                content_ref=ref,
+                nonce=nonce,
+                now=datetime.now(UTC),
+            )
+            or not self.current()
+        ):
+            raise _deny()
+        output = self.clients['owner'].call(read, nonce, canonical_statement({**item, 'proof': raw.hex()}), deadline)
+        value = json.loads(output)
+        if (
+            set(value) != {'schema', 'nonce', 'state', 'wire'}
+            or value['schema'] != schema
+            or value['nonce'] != nonce
+            or value['state'] != 'current'
+            or canonical_statement(value) != output
+        ):
+            raise _deny()
+        wire = bytes.fromhex(value['wire'])
+        if wire.hex() != value['wire'] or not self.current():
+            raise _deny()
+        if decision is None:
+            if decode_bound_ledger(wire, appointment=p, nonce=nonce, now=datetime.now(UTC)) != ledger:
+                raise _deny()
+        elif decode_projection(wire, p, decision, nonce=nonce, now=datetime.now(UTC)) is None:
+            raise _deny()
+        return value
 
     def bind(self, raw: bytes, deadline: datetime) -> None:
         if self.closed or set(self.clients) != {'reviewer', 'owner'} or not self.current():
