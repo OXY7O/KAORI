@@ -8,6 +8,7 @@ grant, source admission, or authorization to run.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -15,7 +16,12 @@ from hashlib import sha256
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.bootstrap.ssh_material_broker import material_broker_install_fingerprint
+from app.bootstrap.ssh_material_broker import (
+    MaterialBrokerPlan,
+    install_material_broker,
+    material_broker_install_fingerprint,
+)
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import (
     _qualify_credential_evidence_selection,
@@ -28,6 +34,7 @@ from app.infrastructure_automation.remote_runtime_preparation import (
     _qualified_transaction,
     _read_current_ledger,
 )
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 from app.models.secrets_pki import SecretProviderRepresentation
 from app.secrets_pki.native_credential_reader import NativeCredentialSelection, _paths
@@ -40,12 +47,13 @@ class MaterialBrokerInstallIntent:
     request_fingerprint: str
     acknowledgement_fingerprint: str
     member_fingerprints: tuple[str, ...]
+    source_evidence_sha256: str
     expires_at: datetime
     deployment_authorized: bool = field(default=False, init=False)
     execution_authorized: bool = field(default=False, init=False)
 
 
-def prepare_material_broker_install(
+def _prepare_material_broker_install(
     *,
     connection_id: int,
     maker_id: int,
@@ -53,8 +61,8 @@ def prepare_material_broker_install(
     request_fingerprint: str,
     project: str,
     public_key: rsa.RSAPublicKey,
-) -> MaterialBrokerInstallIntent | None:
-    """Read the same exact disabled prerequisites twice under canonical locks."""
+) -> tuple[NativeCredentialSelection, MaterialBrokerInstallIntent] | None:
+    """Keep the exact selection private to the protected deployment adapter."""
     try:
         if not _qualified_transaction() or not isinstance(public_key, rsa.RSAPublicKey):
             return None
@@ -143,6 +151,17 @@ def prepare_material_broker_install(
                 request_fingerprint,
                 ack,
                 tuple(members),
+                sha256(
+                    canonical_statement(
+                        {
+                            'schema': 'kaori.automation.ssh_material_broker_source_evidence.v1',
+                            'request': request_fingerprint,
+                            'acknowledgement': ack,
+                            'members': members,
+                            'credential_evidence': evidence_refs,
+                        }
+                    )
+                ).hexdigest(),
                 expires,
             )
             return current, selection, intent, tuple(evidence_refs)
@@ -153,6 +172,90 @@ def prepare_material_broker_install(
         final = collect(datetime.now(UTC))
         if final is None or first != final or final[2].expires_at <= datetime.now(UTC):
             return None
-        return final[2]
+        return final[1], final[2]
+    except Exception:
+        return None
+
+
+def prepare_material_broker_install(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    project: str,
+    public_key: rsa.RSAPublicKey,
+) -> MaterialBrokerInstallIntent | None:
+    """Return only the redacted decision; never disclose the material selector."""
+    prepared = _prepare_material_broker_install(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        project=project,
+        public_key=public_key,
+    )
+    return None if prepared is None else prepared[1]
+
+
+def install_prepared_material_broker(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    project: str,
+    public_key: rsa.RSAPublicKey,
+    transport: KV2HTTPTransport,
+    bootstrap_root: str,
+    expected_intent: MaterialBrokerInstallIntent,
+    installation_authority_current: Callable[[MaterialBrokerInstallIntent], bool],
+) -> MaterialBrokerPlan | None:
+    """Source seam for the independently admitted provider-owner ceremony.
+
+    The protected caller owns root custody, the qualified transaction and an
+    independently admitted exact decision. This function is not a registered
+    CLI, job, browser action, or authority source. The native installer verifies
+    initial-only absence, audit, exact cluster and each write separately.
+    On refusal/unknown partial provider write, preserve target; never retry.
+    """
+    try:
+
+        def read_current():
+            return _prepare_material_broker_install(
+                connection_id=connection_id,
+                maker_id=maker_id,
+                checker_id=checker_id,
+                request_fingerprint=request_fingerprint,
+                project=project,
+                public_key=public_key,
+            )
+
+        prepared = read_current()
+        if (
+            type(expected_intent) is not MaterialBrokerInstallIntent
+            or prepared is None
+            or prepared[1] != expected_intent
+            or expected_intent.expires_at <= datetime.now(UTC)
+            or installation_authority_current(expected_intent) is not True
+        ):
+            return None
+
+        def authority_current(fingerprint: str) -> bool:
+            return (
+                fingerprint == expected_intent.install_fingerprint
+                and expected_intent.expires_at > datetime.now(UTC)
+                and read_current() == prepared
+                and installation_authority_current(expected_intent) is True
+            )
+
+        return install_material_broker(
+            prepared[0],
+            project=project,
+            public_key=public_key,
+            transport=transport,
+            bootstrap_root=bootstrap_root,
+            authority_current=authority_current,
+        )
     except Exception:
         return None
