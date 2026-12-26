@@ -20,6 +20,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
 from app.infrastructure_automation.remote_runtime_measurement import _selector, _time
 from scripts.devcontainer.portable_docker import PROJECT
 from scripts.devcontainer.worker_authority_delivery import review_worker_authority_delivery
@@ -29,6 +30,7 @@ from scripts.devcontainer.worker_authority_inputs import (
     WorkerObservation,
     WorkerReviewInputs,
     compare_worker_authority_inputs,
+    compare_worker_measurement_inputs,
 )
 
 _HEX = re.compile(r'[a-f0-9]{64}')
@@ -140,7 +142,9 @@ def _policy_valid(policy: AuthorityPolicy) -> bool:
     )
 
 
-def _qualify(policy: AuthorityPolicy, snapshot: _Snapshot, *, now: datetime) -> WorkerInputComparison | None:
+def _qualify(
+    policy: AuthorityPolicy, snapshot: _Snapshot, *, purpose: Literal['review', 'measurement'], now: datetime
+) -> WorkerInputComparison | None:
     """Re-use accepted checks and bind the actual inspected worker configuration."""
     deployment = snapshot.deployment
     if type(deployment) is not DeploymentReview or type(deployment.current) is not WorkerReviewInputs:
@@ -157,7 +161,21 @@ def _qualify(policy: AuthorityPolicy, snapshot: _Snapshot, *, now: datetime) -> 
         or _CONFIG.fullmatch(current.artifact.config_digest) is None
     ):
         return None
-    comparison = compare_worker_authority_inputs(current, snapshot.observations, snapshot.provenance, now=now)
+    if purpose == 'review':
+        comparison = compare_worker_authority_inputs(current, snapshot.observations, snapshot.provenance, now=now)
+    else:
+        measurement = snapshot.measurement
+        if type(measurement) is not MeasurementReview:
+            return None
+        comparison = compare_worker_measurement_inputs(
+            current,
+            snapshot.observations,
+            snapshot.provenance,
+            request=measurement.request,
+            acknowledgement=measurement.acknowledgement,
+            checker_id=measurement.checker_id,
+            now=now,
+        )
     if comparison is None:
         return None
     mount = review_worker_authority_delivery(policy.project, deployment.volume, deployment.consumers)
@@ -212,7 +230,8 @@ def _prepare_measurement(
     checker = measurement.checker_id
     request, ack = measurement.request, measurement.acknowledgement
     if (
-        type(request) is not dict
+        type(target) is not SourceOnlyActivationIntent
+        or type(request) is not dict
         or type(ack) is not dict
         or not _actor(checker)
         or checker
@@ -260,6 +279,7 @@ def _prepare_measurement(
     measured = measurement.measured_at
     if (
         selector is None
+        or tuple(sorted(selector.items())) != comparison.selector
         or acknowledged is None
         or deadline is None
         or not acknowledged <= measured <= issued <= now < deadline
@@ -339,7 +359,7 @@ class WorkerAuthorityController:
             issued = self._clock()
             if not _policy_valid(current_policy) or current_policy != policy or not _utc(issued) or issued < started:
                 return None
-            comparison = _qualify(policy, snapshot, now=issued)
+            comparison = _qualify(policy, snapshot, purpose=purpose, now=issued)
             if comparison is None:
                 return None
             if purpose == 'review':
@@ -371,7 +391,7 @@ class WorkerAuthorityController:
                 or final != snapshot
             ):
                 return None
-            final_comparison = _qualify(policy, final, now=now)
+            final_comparison = _qualify(policy, final, purpose=purpose, now=now)
             if final_comparison is None:
                 return None
             final_prepared = (

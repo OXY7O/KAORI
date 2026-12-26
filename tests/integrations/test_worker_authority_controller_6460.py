@@ -333,9 +333,148 @@ def _measurement(h):
     )
 
 
+def _source_only_measurement(h):
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+    from app.infrastructure_automation.remote_runtime_measurement import _selector
+
+    current = h.deployment.current
+    target = current.target
+    intent = SourceOnlyActivationIntent(
+        target.connection_id,
+        target.actor_id,
+        target.source_sha,
+        target.ee_digest,
+        target.inventory_fingerprint,
+        target.host_registry_fingerprint,
+        target.access_fingerprint,
+        target.expires_at,
+    )
+    h.deployment = replace(h.deployment, current=replace(current, target=intent))
+    measurement = _measurement(h)
+    selector = _selector(
+        measurement.request,
+        measurement.acknowledgement,
+        connection_id=intent.connection_id,
+        maker_id=intent.actor_id,
+        checker_id=measurement.checker_id,
+        worker_identity=current.worker_identity,
+        runtime_identity=current.runtime_id,
+        request_fingerprint=measurement.request['request_fingerprint'],
+    )
+    assert selector is not None
+    h.observation = replace(h.observation, selector=selector)
+    return measurement
+
+
+def test_source_only_activation_measurement_precedes_runtime_admission():
+    h = Harness()
+    m = _source_only_measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: m)
+    assert result is not None
+    assert json.loads(result.content)['payload']['selector'] == h.observation.selector
+    assert not result.runtime_activation_authorized
+    assert not result.execution_authorized
+    assert h.controller().prepare_worker_review() is None
+    assert len(h.requests) == 1
+
+
+def test_source_only_controller_output_reaches_existing_runtime_preparation(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import remote_runtime_measurement as reader
+    from app.infrastructure_automation import remote_runtime_preparation as preparation
+    from app.infrastructure_automation.remote_preflight_target import _SourceOnlyRuntimeScope
+    from tests.integrations.test_remote_result_handoff_5555 import _TARGETS
+
+    h = Harness()
+    m = _source_only_measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: m)
+    assert result is not None
+    current = h.deployment.current
+    scope = _SourceOnlyRuntimeScope(current.target, _TARGETS)
+    state = SimpleNamespace(request=m.request, ack=m.acknowledgement)
+    files = {'runtime-root.pub': h.policy.runtime_root.hex().encode('ascii'), result.name: result.content}
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(preparation, 'datetime', FixtureClock)
+    monkeypatch.setattr(
+        preparation,
+        'db',
+        SimpleNamespace(
+            session=lambda: SimpleNamespace(
+                in_transaction=lambda: True,
+                new=set(),
+                dirty=set(),
+                deleted=set(),
+                get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                execute=lambda statement: SimpleNamespace(scalar_one=lambda: 'read committed'),
+            )
+        ),
+    )
+    for service in (reader, preparation):
+        monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
+        monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: state.ack)
+    monkeypatch.setattr(preparation, '_review_source_only_runtime_scope', lambda **kwargs: scope)
+    monkeypatch.setattr(reader, '_read_measurement_file', files.get)
+    args = {
+        'connection_id': current.target.connection_id,
+        'maker_id': current.target.actor_id,
+        'checker_id': m.checker_id,
+        'request_fingerprint': m.request['request_fingerprint'],
+        'worker_identity': current.worker_identity,
+        'runtime_identity': current.runtime_id,
+    }
+    prepared = preparation.resolve_current_runtime_preparation(**args)
+    assert prepared is not None
+    assert prepared.measurement.fingerprint == sha256(result.content).hexdigest()
+    assert prepared.targets == _TARGETS
+    assert not prepared.runtime_activation_authorized
+    assert not prepared.execution_authorized
+    assert not prepared.mutation_authorized
+    state.ack = None
+    assert preparation.resolve_current_runtime_preparation(**args) is None
+
+
+def test_measurement_rejects_enabled_target_review_as_activation_intent():
+    h = Harness()
+    m = _measurement(h)
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
+def test_measurement_refuses_observation_from_worker_review_selector_domain():
+    h = Harness()
+    old = h.observation
+    m = _source_only_measurement(h)
+    h.observation = old
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
+@pytest.mark.parametrize('case', ['expired', 'wrong-source', 'scope-drift'])
+def test_source_only_measurement_rejects_stale_or_changed_canonical_intent(case):
+    h = Harness()
+    m = _source_only_measurement(h)
+    current = h.deployment.current
+    target = current.target
+    if case == 'expired':
+        target = replace(target, expires_at=NOW)
+    elif case == 'wrong-source':
+        target = replace(target, source_sha='0' * 40)
+    else:
+        target = replace(target, access_fingerprint='0' * 64)
+    h.deployment = replace(h.deployment, current=replace(current, target=target))
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert h.requests == []
+
+
 def test_measurement_binds_ack_and_fresh_observation_to_separate_pinned_key():
     h = Harness()
-    measurement = _measurement(h)
+    measurement = _source_only_measurement(h)
     result = h.controller().prepare_runtime_measurement(lambda: measurement)
     assert result is not None
     envelope = json.loads(result.content)
@@ -377,7 +516,7 @@ def test_measurement_binds_ack_and_fresh_observation_to_separate_pinned_key():
 )
 def test_measurement_refuses_invalid_or_changed_request_ack_and_evidence(case):
     h = Harness()
-    m = _measurement(h)
+    m = _source_only_measurement(h)
     if case == 'checker-is-custodian':
         m = replace(m, checker_id=13, acknowledgement=m.acknowledgement | {'acknowledged_by': 13})
     elif case == 'checker-is-maker':
@@ -446,7 +585,7 @@ def test_measurement_candidate_matches_existing_reader_and_expires_at_freshness_
     from app.infrastructure_automation import remote_runtime_measurement
 
     h = Harness()
-    m = _measurement(h)
+    m = _source_only_measurement(h)
     result = h.controller().prepare_runtime_measurement(lambda: m)
     assert result is not None
     selector = json.loads(result.content)['payload']['selector']

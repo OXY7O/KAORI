@@ -590,8 +590,11 @@ worker digest is the EE digest. No fallback to other mounts or shared issuer key
 
 For review, it submits only the canonical bounded
 `kaori.automation.remote_worker_review.v1` statement to its specific custody
-port. For measurement, it binds the existing current request/acknowledgement
-selector, independent EE observation and evidence reference to
+port, using the enabled runtime's exact review target. Measurement instead
+requires the canonical source-only activation intent before runtime admission;
+it compares the independent observation against the existing request/ack
+selector, never an enabled-target review selector or a fabricated runtime
+target. It binds that selector, independent EE observation and evidence reference to
 `kaori.automation.remote_runtime_measurement.v1`; measurement must be after
 acknowledgement and expire no later than 60 seconds after observation. The
 deadline never extends target, provenance or request expiry. It verifies the
