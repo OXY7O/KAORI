@@ -20,8 +20,10 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement, verify_statement
-from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+from app.infrastructure_automation.remote_preflight_target import RemoteTargetReview, SourceOnlyActivationIntent
 from app.infrastructure_automation.remote_runtime_measurement import _selector, _time
+from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+from app.infrastructure_automation.remote_worker_review import worker_review_selector
 from scripts.devcontainer.portable_docker import PROJECT
 from scripts.devcontainer.worker_authority_delivery import (
     install_worker_authority_candidate,
@@ -30,12 +32,14 @@ from scripts.devcontainer.worker_authority_delivery import (
 )
 from scripts.devcontainer.worker_authority_inputs import (
     RegistryProvenance,
+    WorkerArtifact,
     WorkerInputComparison,
     WorkerObservation,
     WorkerReviewInputs,
     compare_worker_authority_inputs,
     compare_worker_measurement_inputs,
 )
+from scripts.devcontainer.worker_authority_observation import ObservedDeploymentWorker, VerifiedRegistryWorker
 
 _HEX = re.compile(r'[a-f0-9]{64}')
 _CONFIG = re.compile(r'sha256:[a-f0-9]{64}')
@@ -309,6 +313,143 @@ def _prepare_measurement(
         },
         expires,
     )
+
+
+def bind_verified_worker_ports(
+    policy: AuthorityPolicy,
+    deployment: DeploymentReview,
+    observed: ObservedDeploymentWorker,
+    verified: VerifiedRegistryWorker,
+    *,
+    authenticate_observer: Callable[[AuthorityPolicy, dict[str, object], ObservedDeploymentWorker], bool],
+    authenticate_provenance: Callable[[AuthorityPolicy, VerifiedRegistryWorker], bool],
+    now: datetime,
+    ledger: RemoteRuntimeLedger | None = None,
+) -> tuple[WorkerObservation, RegistryProvenance] | None:
+    """Bind the two concrete evidence sources to already authenticated ports.
+
+    Actor appointment and both authentication callbacks belong to the protected
+    deployment authority, never web, worker or the observations themselves.
+    The callbacks must authenticate the exact observation plus selector and
+    the exact independent registry result respectively. This is still only
+    controller input, not EE measurement, a signature or a delivery permit.
+    """
+    try:
+        if (
+            not _policy_valid(policy)
+            or not _utc(now)
+            or type(deployment) is not DeploymentReview
+            or type(deployment.current) is not WorkerReviewInputs
+            or type(observed) is not ObservedDeploymentWorker
+            or type(verified) is not VerifiedRegistryWorker
+            or not callable(authenticate_observer)
+            or not callable(authenticate_provenance)
+            or authenticate_observer is authenticate_provenance
+            or not _utc(observed.observed_at)
+            or not _utc(verified.verified_at)
+            or not _utc(verified.expires_at)
+            or not verified.verified_at <= now < verified.expires_at
+            or not timedelta(0) < verified.expires_at - verified.verified_at <= timedelta(minutes=15)
+            or not _hex(verified.evidence_ref)
+            or observed.project != policy.project
+            or observed.release != verified.release
+            or observed.volume != deployment.volume
+            or observed.consumers != deployment.consumers
+            or not _hex(deployment.target_authority_ref)
+        ):
+            return None
+        current = deployment.current
+        artifact = WorkerArtifact(
+            observed.release.platform,
+            None,
+            observed.release.manifest_digest,
+            observed.release.config_digest,
+        )
+        if (
+            current.artifact != artifact
+            or current.runtime_id != observed.runtime_id
+            or current.runtime_revision != observed.runtime_revision
+            or observed.runtime_revision != observed.release.source_revision
+            or current.worker_identity != observed.worker_identity
+            or (current.reviewer_id, current.observer_id, current.provenance_verifier_id)
+            != (policy.reviewer_id, policy.observer_id, policy.provenance_verifier_id)
+            or current.target.actor_id
+            in (policy.reviewer_id, policy.observer_id, policy.provenance_verifier_id, policy.custodian_id)
+            or review_worker_authority_delivery(policy.project, observed.volume, observed.consumers).status
+            != 'mount_metadata_matched'
+        ):
+            return None
+        if ledger is None and type(current.target) is RemoteTargetReview:
+            selector = worker_review_selector(current.source, current.target, worker_identity=current.worker_identity)
+        elif (
+            type(ledger) is RemoteRuntimeLedger
+            and type(current.target) is SourceOnlyActivationIntent
+            and ledger.intent == current.target
+            and ledger.expires_at > now
+        ):
+            checker = ledger.acknowledgement.get('acknowledged_by')
+            if (
+                type(checker) is not int
+                or checker <= 0
+                or checker
+                in (
+                    policy.reviewer_id,
+                    policy.observer_id,
+                    policy.provenance_verifier_id,
+                    policy.custodian_id,
+                )
+            ):
+                return None
+            selector = _selector(
+                ledger.request,
+                ledger.acknowledgement,
+                connection_id=current.target.connection_id,
+                maker_id=current.target.actor_id,
+                checker_id=checker,
+                worker_identity=current.worker_identity,
+                runtime_identity=current.runtime_id,
+                request_fingerprint=ledger.request['request_fingerprint'],
+            )
+            if selector is None:
+                return None
+        else:
+            return None
+        # Preserve immutable comparison across the independently authenticated
+        # port callbacks. No mutable callback changes may silently enter the
+        # existing controller's snapshot.
+        original = deepcopy((policy, deployment, observed, verified, selector, ledger))
+        if authenticate_observer(policy, selector, observed) is not True:
+            return None
+        if authenticate_provenance(policy, verified) is not True:
+            return None
+        if original != (policy, deployment, observed, verified, selector, ledger):
+            return None
+        obs = WorkerObservation(
+            policy.observer_id,
+            dict(selector),
+            observed.runtime_id,
+            observed.runtime_revision,
+            artifact,
+            observed.observed_at,
+        )
+        provenance = RegistryProvenance(
+            policy.provenance_verifier_id, artifact, verified.evidence_ref, verified.expires_at
+        )
+        if ledger is None:
+            comparison = compare_worker_authority_inputs(current, (obs,), (provenance,), now=now)
+        else:
+            comparison = compare_worker_measurement_inputs(
+                current,
+                (obs,),
+                (provenance,),
+                request=ledger.request,
+                acknowledgement=ledger.acknowledgement,
+                checker_id=ledger.acknowledgement['acknowledged_by'],
+                now=now,
+            )
+        return (obs, provenance) if comparison is not None else None
+    except Exception:
+        return None
 
 
 class WorkerAuthorityController:
