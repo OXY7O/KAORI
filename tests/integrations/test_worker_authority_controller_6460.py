@@ -1,0 +1,455 @@
+"""Isolated controller behavior; no actual credentials, roots, mounts or dispatch."""
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
+from app.infrastructure_automation.remote_preflight_target import RemoteTargetReview
+from app.infrastructure_automation.remote_worker_review import worker_review_selector
+from scripts.devcontainer.worker_authority_inputs import (
+    RegistryProvenance,
+    WorkerArtifact,
+    WorkerObservation,
+    WorkerReviewInputs,
+)
+
+NOW = datetime(2026, 12, 26, tzinfo=UTC)
+PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
+VOLUME = PROJECT + '-automation-worker-authority'
+DEST = '/run/kaori/automation-worker-authority'
+MOUNT = '/var/lib/docker/volumes/' + VOLUME + '/_data'
+EE = 'sha256:' + '2' * 64
+
+
+def _fixture():
+    from scripts.devcontainer.worker_authority_controller import AuthorityPolicy, DeploymentReview
+
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '1' * 64)
+    target = RemoteTargetReview(
+        7,
+        8,
+        SOURCE_CANDIDATE_SHA,
+        EE,
+        '3' * 64,
+        '4' * 64,
+        '5' * 64,
+        (),
+        NOW + timedelta(minutes=5),
+    )
+    artifact = WorkerArtifact('linux/amd64', 'sha256:' + '6' * 64, 'sha256:' + '7' * 64, 'sha256:' + '8' * 64)
+    current = WorkerReviewInputs(
+        source,
+        target,
+        'automation@fixture',
+        '9' * 64,
+        'a' * 40,
+        artifact,
+        10,
+        11,
+        12,
+        NOW - timedelta(minutes=2),
+    )
+    selector = worker_review_selector(source, target, worker_identity=current.worker_identity)
+    observation = WorkerObservation(
+        11, selector, current.runtime_id, current.runtime_revision, artifact, NOW - timedelta(seconds=10)
+    )
+    provenance = RegistryProvenance(12, artifact, 'b' * 64, NOW + timedelta(minutes=3))
+    volume = [
+        {
+            'Name': VOLUME,
+            'Driver': 'local',
+            'Mountpoint': MOUNT,
+            'Options': {},
+            'Scope': 'local',
+            'Labels': {
+                'org.kaori.automation-worker-authority.project': PROJECT,
+                'org.kaori.automation-worker-authority.purpose': 'independent-review',
+            },
+        }
+    ]
+    consumers = {}
+    for service, identity in (('workspace', '1' * 64), ('automation-worker', current.runtime_id)):
+        consumers[service] = {
+            'Id': identity,
+            'Image': artifact.config_digest,
+            'State': {'Running': True, 'Paused': False, 'Restarting': False},
+            'Config': {'Labels': {'com.docker.compose.project': PROJECT, 'com.docker.compose.service': service}},
+            'HostConfig': {
+                'Privileged': False,
+                'Binds': None,
+                'VolumesFrom': None,
+                'Mounts': [
+                    {
+                        'Type': 'volume',
+                        'Source': VOLUME,
+                        'Target': DEST,
+                        'ReadOnly': True,
+                        'VolumeOptions': {'NoCopy': True},
+                    }
+                ],
+            },
+            'Mounts': [
+                {'Type': 'volume', 'Name': VOLUME, 'Source': MOUNT, 'Destination': DEST, 'Driver': 'local', 'RW': False}
+            ],
+        }
+    review_key = Ed25519PrivateKey.generate()
+    measurement_key = Ed25519PrivateKey.generate()
+    policy = AuthorityPolicy(
+        PROJECT,
+        10,
+        11,
+        12,
+        13,
+        review_key.public_key().public_bytes_raw(),
+        measurement_key.public_key().public_bytes_raw(),
+    )
+    deployment = DeploymentReview(current, volume, consumers, 'c' * 64)
+    return policy, deployment, observation, provenance, review_key, measurement_key
+
+
+class Harness:
+    def __init__(self):
+        self.policy, self.deployment, self.observation, self.provenance, self.review_key, self.measurement_key = (
+            _fixture()
+        )
+        self.now = NOW
+        self.requests = []
+        self.after_sign = lambda: None
+        self.signer = self.review_key
+        self.signer_id = 13
+
+    def controller(self):
+        from scripts.devcontainer.worker_authority_controller import WorkerAuthorityController
+
+        return WorkerAuthorityController(
+            read_policy=lambda: self.policy,
+            read_deployment=lambda: self.deployment,
+            read_observations=lambda: (self.observation,),
+            read_provenance=lambda: (self.provenance,),
+            request_worker_review=self.sign_review,
+            request_runtime_measurement=self.sign_measurement,
+            clock=lambda: self.now,
+        )
+
+    def sign_review(self, statement):
+        from scripts.devcontainer.worker_authority_controller import CustodianSignature
+
+        self.requests.append(('review', statement))
+        signature = self.signer.sign(statement)
+        self.after_sign()
+        return CustodianSignature(self.signer_id, signature)
+
+    def sign_measurement(self, statement):
+        from scripts.devcontainer.worker_authority_controller import CustodianSignature
+
+        self.requests.append(('measurement', statement))
+        signature = self.measurement_key.sign(statement)
+        self.after_sign()
+        return CustodianSignature(self.signer_id, signature)
+
+
+def test_worker_review_orchestrates_independent_evidence_and_verifies_exact_canonical_output():
+    harness = Harness()
+    result = harness.controller().prepare_worker_review()
+    assert result is not None
+    assert result.name == 'worker-' + sha256(canonical_statement(harness.observation.selector)).hexdigest() + '.json'
+    envelope = json.loads(result.content)
+    assert envelope['payload'] == {
+        'schema': 'kaori.automation.remote_worker_review.v1',
+        'state': 'active',
+        'selector': harness.observation.selector,
+        'provenance_evidence_ref': 'b' * 64,
+        'target_authority_ref': 'c' * 64,
+        'reviewer_id': 10,
+        'issued_at': NOW.isoformat(),
+        'expires_at': (NOW + timedelta(minutes=3)).isoformat(),
+    }
+    assert harness.requests == [('review', canonical_statement(envelope['payload']))]
+    harness.review_key.public_key().verify(bytes.fromhex(envelope['signature']), harness.requests[0][1])
+    assert result.expires_at == NOW + timedelta(minutes=3)
+    assert not result.execution_authorized
+    assert not result.delivery_authorized
+    assert not result.runtime_activation_authorized
+
+
+@pytest.mark.parametrize(
+    'case',
+    [
+        'same-custodian',
+        'wrong-reviewer',
+        'same-key',
+        'wrong-project',
+        'missing-volume',
+        'writable',
+        'wrong-container',
+        'wrong-config',
+        'absent-config',
+        'wrong-observer',
+        'wrong-provenance',
+        'stale-provenance',
+        'bad-owner-proof',
+    ],
+)
+def test_invalid_scope_refuses_before_asking_custodian(case):
+    h = Harness()
+    if case == 'same-custodian':
+        h.policy = replace(h.policy, custodian_id=11)
+    elif case == 'wrong-reviewer':
+        h.policy = replace(h.policy, reviewer_id=99)
+    elif case == 'same-key':
+        h.policy = replace(h.policy, runtime_root=h.policy.review_root)
+    elif case == 'wrong-project':
+        h.policy = replace(h.policy, project='kaori-dev-fresh-vscode-' + 'f' * 16)
+    elif case == 'missing-volume':
+        h.deployment = replace(h.deployment, volume=[])
+    elif case == 'writable':
+        h.deployment.consumers['automation-worker']['Mounts'][0]['RW'] = True
+    elif case == 'wrong-container':
+        h.deployment.consumers['automation-worker']['Id'] = 'f' * 64
+    elif case == 'wrong-config':
+        h.deployment.consumers['automation-worker']['Image'] = 'sha256:' + 'f' * 64
+    elif case == 'absent-config':
+        artifact = replace(h.deployment.current.artifact, config_digest=None)
+        h.deployment = replace(h.deployment, current=replace(h.deployment.current, artifact=artifact))
+        h.observation = replace(h.observation, artifact=artifact)
+        h.provenance = replace(h.provenance, artifact=artifact)
+    elif case == 'wrong-observer':
+        h.observation = replace(h.observation, observer_id=99)
+    elif case == 'wrong-provenance':
+        h.provenance = replace(h.provenance, verifier_id=99)
+    elif case == 'stale-provenance':
+        h.provenance = replace(h.provenance, expires_at=NOW)
+    elif case == 'bad-owner-proof':
+        h.deployment = replace(h.deployment, target_authority_ref='bad')
+    assert h.controller().prepare_worker_review() is None
+    assert h.requests == []
+
+
+@pytest.mark.parametrize(
+    'case',
+    [
+        'wrong-key',
+        'wrong-custodian',
+        'expired',
+        'mount-mutated-in-place',
+        'scope-replaced',
+        'clock-rollback',
+        'root-rotation',
+    ],
+)
+def test_invalid_custodian_or_changed_readback_never_yields_candidate(case):
+    h = Harness()
+    if case == 'wrong-key':
+        h.signer = h.measurement_key
+    elif case == 'wrong-custodian':
+        h.signer_id = 12
+    elif case == 'expired':
+        h.after_sign = lambda: setattr(h, 'now', NOW + timedelta(minutes=3))
+    elif case == 'mount-mutated-in-place':
+        h.after_sign = lambda: h.deployment.consumers['automation-worker']['Mounts'][0].update(RW=True)
+    elif case == 'scope-replaced':
+        h.after_sign = lambda: setattr(h, 'deployment', replace(h.deployment, target_authority_ref='d' * 64))
+    elif case == 'clock-rollback':
+        h.after_sign = lambda: setattr(h, 'now', NOW - timedelta(seconds=1))
+    elif case == 'root-rotation':
+        h.after_sign = lambda: setattr(
+            h, 'policy', replace(h.policy, review_root=Ed25519PrivateKey.generate().public_key().public_bytes_raw())
+        )
+    assert h.controller().prepare_worker_review() is None
+    assert len(h.requests) == 1
+
+
+def _measurement(h):
+    from scripts.devcontainer.worker_authority_controller import MeasurementReview
+
+    current = h.deployment.current
+    expiry = (NOW + timedelta(minutes=2)).isoformat()
+    request = {
+        'connection_id': 7,
+        'requested_by': 8,
+        'request_fingerprint': 'd' * 64,
+        'profile_sha': SOURCE_CANDIDATE_SHA,
+        'remote_candidate_sha': REMOTE_CANDIDATE_SHA,
+        'expires_at': expiry,
+        'inventory_fingerprint': current.target.inventory_fingerprint,
+        'host_registry_fingerprint': current.target.host_registry_fingerprint,
+        'access_fingerprint': current.target.access_fingerprint,
+        'execution_environment_digest': EE,
+        'runtime_activation_authorized': False,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    acknowledgement = {
+        'connection_id': 7,
+        'requested_by': 8,
+        'acknowledged_by': 14,
+        'request_fingerprint': 'd' * 64,
+        'acknowledgement_fingerprint': 'e' * 64,
+        'expires_at': expiry,
+        'acknowledged_at': (NOW - timedelta(seconds=20)).isoformat(),
+        'runtime_activation_authorized': False,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    return MeasurementReview(
+        request, acknowledgement, 14, EE, 'f' * 64, 11, h.observation.runtime_id, h.observation.observed_at
+    )
+
+
+def test_measurement_binds_ack_and_fresh_observation_to_separate_pinned_key():
+    h = Harness()
+    measurement = _measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: measurement)
+    assert result is not None
+    envelope = json.loads(result.content)
+    payload = envelope['payload']
+    assert payload['schema'] == 'kaori.automation.remote_runtime_measurement.v1'
+    assert payload['selector']['request_fingerprint'] == 'd' * 64
+    assert payload['selector']['acknowledgement_fingerprint'] == 'e' * 64
+    assert payload['selector']['runtime_identity'] == '9' * 64
+    assert payload['selector']['checker_id'] == 14
+    assert payload['measurer_id'] == 11
+    assert payload['measured_image_digest'] == EE
+    assert payload['measurement_evidence_ref'] == 'f' * 64
+    assert payload['measured_at'] == (NOW - timedelta(seconds=10)).isoformat()
+    assert result.expires_at == NOW + timedelta(seconds=50)
+    assert result.name == 'measurement-' + sha256(canonical_statement(payload['selector'])).hexdigest() + '.json'
+    assert h.requests == [('measurement', canonical_statement(payload))]
+    h.measurement_key.public_key().verify(bytes.fromhex(envelope['signature']), h.requests[0][1])
+    assert not result.execution_authorized
+    assert not result.runtime_activation_authorized
+
+
+@pytest.mark.parametrize(
+    'case',
+    [
+        'checker-is-custodian',
+        'checker-is-maker',
+        'wrong-ee',
+        'wrong-measurer',
+        'wrong-runtime',
+        'measurement-time-drift',
+        'wrong-target',
+        'old-observation',
+        'pre-ack-observation',
+        'expired-ack',
+        'changed-ack',
+        'expired-during-sign',
+        'wrong-key',
+    ],
+)
+def test_measurement_refuses_invalid_or_changed_request_ack_and_evidence(case):
+    h = Harness()
+    m = _measurement(h)
+    if case == 'checker-is-custodian':
+        m = replace(m, checker_id=13, acknowledgement=m.acknowledgement | {'acknowledged_by': 13})
+    elif case == 'checker-is-maker':
+        m = replace(m, checker_id=8, acknowledgement=m.acknowledgement | {'acknowledged_by': 8})
+    elif case == 'wrong-ee':
+        m = replace(m, measured_ee_digest='sha256:' + '0' * 64)
+    elif case == 'wrong-measurer':
+        m = replace(m, observer_id=12)
+    elif case == 'wrong-runtime':
+        m = replace(m, runtime_id='0' * 64)
+    elif case == 'measurement-time-drift':
+        m = replace(m, measured_at=NOW - timedelta(seconds=9))
+    elif case == 'wrong-target':
+        m.request['inventory_fingerprint'] = '0' * 64
+    elif case == 'old-observation':
+        h.observation = replace(h.observation, observed_at=NOW - timedelta(seconds=60))
+        m = replace(m, measured_at=h.observation.observed_at)
+        m.acknowledgement['acknowledged_at'] = (NOW - timedelta(seconds=70)).isoformat()
+    elif case == 'pre-ack-observation':
+        m.acknowledgement['acknowledged_at'] = (NOW - timedelta(seconds=5)).isoformat()
+    elif case == 'expired-ack':
+        m.request['expires_at'] = m.acknowledgement['expires_at'] = NOW.isoformat()
+    elif case == 'changed-ack':
+        h.after_sign = lambda: m.acknowledgement.update(acknowledgement_fingerprint='0' * 64)
+    elif case == 'expired-during-sign':
+        h.after_sign = lambda: setattr(h, 'now', NOW + timedelta(seconds=50))
+    elif case == 'wrong-key':
+        h.measurement_key = h.review_key
+    assert h.controller().prepare_runtime_measurement(lambda: m) is None
+    assert len(h.requests) == (1 if case in ('changed-ack', 'expired-during-sign', 'wrong-key') else 0)
+
+
+def test_worker_candidate_is_accepted_by_existing_reader_and_tamper_refused(monkeypatch):
+    from app.infrastructure_automation import remote_worker_review
+
+    h = Harness()
+    result = h.controller().prepare_worker_review()
+    assert result is not None
+    files = {'root.pub': h.policy.review_root.hex().encode('ascii'), result.name: result.content}
+    monkeypatch.setattr(remote_worker_review, '_read_worker_file', files.get)
+    current = h.deployment.current
+    verified = remote_worker_review.resolve_remote_worker_review(
+        current.source,
+        current.target,
+        worker_identity=current.worker_identity,
+        now=NOW,
+    )
+    assert verified is not None
+    assert verified.fingerprint == sha256(result.content).hexdigest()
+    assert not verified.execution_authorized
+    envelope = json.loads(result.content)
+    envelope['payload']['target_authority_ref'] = '0' * 64
+    files[result.name] = canonical_statement(envelope)
+    assert (
+        remote_worker_review.resolve_remote_worker_review(
+            current.source,
+            current.target,
+            worker_identity=current.worker_identity,
+            now=NOW,
+        )
+        is None
+    )
+
+
+def test_measurement_candidate_matches_existing_reader_and_expires_at_freshness_boundary(monkeypatch):
+    from app.infrastructure_automation import remote_runtime_measurement
+
+    h = Harness()
+    m = _measurement(h)
+    result = h.controller().prepare_runtime_measurement(lambda: m)
+    assert result is not None
+    selector = json.loads(result.content)['payload']['selector']
+    files = {'runtime-root.pub': h.policy.runtime_root.hex().encode('ascii'), result.name: result.content}
+    monkeypatch.setattr(remote_runtime_measurement, '_read_measurement_file', files.get)
+    verified = remote_runtime_measurement._verify_receipt(
+        selector,
+        acknowledged_at=NOW - timedelta(seconds=20),
+        deadline=NOW + timedelta(minutes=2),
+        now=NOW,
+    )
+    assert verified is not None
+    assert verified.fingerprint == sha256(result.content).hexdigest()
+    assert verified.expires_at == result.expires_at
+    assert not verified.execution_authorized
+    assert (
+        remote_runtime_measurement._verify_receipt(
+            selector,
+            acknowledged_at=NOW - timedelta(seconds=20),
+            deadline=NOW + timedelta(minutes=2),
+            now=result.expires_at,
+        )
+        is None
+    )
+
+
+def test_external_observer_failure_never_requests_custody():
+    h = Harness()
+    controller = h.controller()
+
+    def unavailable():
+        raise RuntimeError('synthetic unavailable observer')
+
+    controller._read_observations = unavailable
+    assert controller.prepare_worker_review() is None
+    assert h.requests == []

@@ -550,3 +550,58 @@ console evidence and a qualifying current grant. The UI lists metadata-only
 expired history with a bounded fallback, never provider or key details. No
 credential reimport, automatic revocation, proof reuse, host access or worker
 admission is performed.
+
+### Independent worker authority delivery comparison (#6460)
+
+The deployment-side candidate `scripts/devcontainer/worker_authority_delivery.py`
+compares caller-supplied volume and container inspection metadata only. The
+dedicated external volume is project-bound and distinct from SSH console and
+Secrets issuer authority; its fixed destination is
+`/run/kaori/automation-worker-authority` for the workspace and isolated
+automation worker. Both observed mounts must be the exact read-only/no-copy
+local volume, with no competing or overlapping mount. Missing authority is a
+normal non-authorizing result; inconsistent or malformed observations refuse.
+
+This pure comparison has no runtime caller, volume creation, Compose rendering,
+pin installation, signing or delivery permission. Labels and mount metadata
+are not verified independent custody. The existing hardened
+`app.security.authority_files.read_authority_file` remains the first actual
+consumer filesystem check. Verified external observer/provenance identities,
+independent signer custody, exact authority schema and live delivery review are
+separate gates. No SSH, credential use, worker activation, dispatch or Apply is
+implied by a passing comparison.
+
+### Internal deployment evidence controller (#6460)
+
+`scripts/devcontainer/worker_authority_controller.py` coordinates the two
+existing external-evidence schemas. It is a deployment-side candidate, not an
+application or worker entrypoint. The independent deployment owner must supply
+authenticated policy, deployment observation, registry provenance, current
+maker/checker ledger and custody ports. IDs and volume labels alone are not
+authentication. The controller pins distinct review and measurement public
+keys and distinct reviewer, observer, provenance verifier and custodian
+principals (also separate from maker/checker). It compares the actual named
+volume read-only/no-copy metadata, exact container ID and worker image config
+digest to the independently observed artifact; the worker config digest is not
+the EE digest. No automatic fallback to other mounts or shared issuer keys.
+
+For review, it submits only the canonical bounded
+`kaori.automation.remote_worker_review.v1` statement to its specific custody
+port. For measurement, it binds the existing current request/acknowledgement
+selector, independent EE observation and evidence reference to
+`kaori.automation.remote_runtime_measurement.v1`; measurement must be after
+acknowledgement and expire no later than 60 seconds after observation. The
+deadline never extends target, provenance or request expiry. It verifies the
+returned detached signature with the preconfigured purpose pin, not a returned
+key, and repeats role/pin and evidence readback before producing the fixed-name
+canonical in-memory artifact candidate. Missing, revoked, mismatched, expired
+or changed input, custodian error and wrong signature refuse without automatic
+retry or partial delivery. Existing consumer readers independently verify the
+result, and absent authority continues to block activation.
+
+Source-only tests use ephemeral fixture keys and simulated deployment ports;
+no deployment policy installation, actual root, key custody, Compose wiring,
+provider access, artifact publication, stack transition, worker admission or
+dispatch is performed. An independent deployment-approved authenticated port
+implementation, hardening of actual fixed authority delivery and separate
+runtime admission/transition and transaction-owner contracts remain required.
