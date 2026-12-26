@@ -284,6 +284,7 @@ def test_deployment_ledger_real_postgresql_current_and_revoked(monkeypatch):
             assert result is not None
             assert (result.request, result.acknowledgement) == (request, ack)
             assert not result.execution_authorized
+            assert service.discover_current_runtime_ledger(connection_id=conn) == result
         with db.session.begin():
             revoked = activation._revocation_record(ack, actor_id=checker_id, now=datetime.now(UTC))
             db.session.add(
@@ -298,3 +299,4 @@ def test_deployment_ledger_real_postgresql_current_and_revoked(monkeypatch):
             )
         with db.session.begin():
             assert service.resolve_current_runtime_ledger(**args) is None
+            assert service.discover_current_runtime_ledger(connection_id=conn) is None

@@ -1660,3 +1660,13 @@ def test_worker_attachment_compose_projection_is_optional_and_inactive(monkeypat
     monkeypatch.setattr(subprocess, 'call', fake_call)
     assert compose([*TRANSPORT['compose_prefix'](PROJECT), 'config', '--quiet'], PROJECT, SOURCE) == 0
     assert len(calls) == 1
+
+
+def test_worker_principal_appointment_requires_exact_connection_and_private_networkless_operator():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-principal-prepare', '2')
+    assert args[args.index('--network') + 1] == 'none'
+    assert '--interactive' in args and '--tty' in args
+    assert args[-2:] == ['worker-principal-prepare','2']
+    for invalid in (None, '0', '2;echo BAD'):
+        with pytest.raises(RuntimeError):
+            HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-principal-prepare', invalid)
