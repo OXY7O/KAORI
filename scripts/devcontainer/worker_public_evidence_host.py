@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -17,8 +18,18 @@ _COSIGN_HASH = 'a57926e24b07f02b5baf3be81f9a5988e9e45d8a1ca8ca500cdf56d10e69f887
 
 
 def qualify_producers(
-    host: dict, connection: str, *, measurement: bool = False, delivery: bool = False, decisions: bool = False
+    host: dict,
+    connection: str,
+    *,
+    measurement: bool = False,
+    delivery: bool = False,
+    decisions: bool = False,
+    live_result: bool = False,
 ) -> int:
+    if live_result and not (
+        measurement and delivery and decisions and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))
+    ):
+        raise ValueError('Explicit private Development result deployment confirmation required.')
     if decisions and not delivery:
         raise ValueError('Runtime decision delivery requires measurement delivery.')
     if delivery and not measurement:
@@ -104,11 +115,66 @@ def qualify_producers(
         # Only public binaries, never a home/config/credential location.
         folder.chmod(0o755)
         operator = host['prepare_operator'](context, head)
+        deployment = None
+        if live_result:
+            from scripts.devcontainer.result_controller_tooling import ControllerToolingPlan, prepare_exact_tooling
+            from scripts.devcontainer.result_gate_artifact import GateArtifactPlan, prepare_exact_gate_candidate
+            from scripts.devcontainer.result_live_launcher import LiveResultDeployment
+
+            if subprocess.check_output(['docker', 'context', 'show'], text=True).strip() != context:
+                raise ValueError('Exact active Docker context required.')
+            project = 'kaori-dev-fresh-vscode-' + identity[:16]
+            workspace_ref = project + '-workspace:latest'
+            portable_ref = 'kaori-dev-portable-operator:' + head
+
+            def candidate_image_id(ref):
+                return subprocess.check_output(
+                    [*dkr, 'image', 'inspect', '--format', '{{.Id}}', ref], text=True
+                ).strip()
+
+            gate = prepare_exact_gate_candidate(GateArtifactPlan(head), root)
+            operator = prepare_exact_tooling(
+                ControllerToolingPlan(
+                    head,
+                    workspace_ref,
+                    candidate_image_id(workspace_ref),
+                    portable_ref,
+                    candidate_image_id(portable_ref),
+                ),
+                root,
+            )
+            deployment = LiveResultDeployment(
+                project, int(connection), head, gate.image, gate.package_inventory_sha256, operator
+            )
+            print('Development read-only Remote Preflight only; no Kubespray Apply or official admission.', flush=True)
+            print(
+                'Exact source:',
+                head,
+                'Gate:',
+                gate.image,
+                'Controller:',
+                operator,
+                'Plan:',
+                deployment.fingerprint,
+                flush=True,
+            )
+            if (
+                input('Type RUN REMOTE PREFLIGHT ' + deployment.fingerprint + ' to continue: ')
+                != 'RUN REMOTE PREFLIGHT ' + deployment.fingerprint
+            ):
+                raise ValueError('Exact deployment was not confirmed.')
+            folder.chmod(0o700)
+            (folder / 'deployment.json').write_bytes(deployment.encode())
+            (folder / 'deployment.json').chmod(0o444)
+            folder.chmod(0o755)
+
         args = host['operator_args'](
             socket_source,
             identity,
             operator,
-            'worker-runtime-evidence-deliver'
+            'worker-remote-preflight'
+            if live_result
+            else 'worker-runtime-evidence-deliver'
             if decisions
             else 'worker-measurement-deliver'
             if delivery
@@ -118,6 +184,16 @@ def qualify_producers(
             connection,
         )
         index = args.index(operator)
+        if deployment is not None:
+            args[index:index] = [
+                '--user',
+                '0:0',
+                '--entrypoint',
+                '/usr/local/bin/kaori-portable-operator',
+                '-e',
+                'KAORI_RESULT_DEPLOYMENT_CONFIRMATION=' + deployment.fingerprint,
+            ]
+            index = args.index(operator)
         args[index:index] = ['--mount', f'type=bind,source={folder},target=/run/kaori/evidence-tools,readonly']
         reply = subprocess.run(
             [*dkr, *args], input=json.dumps(bundles, sort_keys=True, separators=(',', ':')).encode('ascii'), check=False

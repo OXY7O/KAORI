@@ -92,8 +92,8 @@ def qualify_image(plan: ControllerToolingPlan, base: dict, result: dict) -> bool
             and base['Architecture'] == result['Architecture'] == 'amd64'
             and type(layers) is list
             and len(layers) > 0
-            and len(observed) == len(layers) + 1
-            and observed[:-1] == layers
+            and len(observed) == len(layers) + 2
+            and observed[:-2] == layers
             and config['User'] == 'vscode'
             and config['Entrypoint'] == ['python']
             and config['WorkingDir'] == '/workspace/kaori'
@@ -117,7 +117,7 @@ def _inspect(reference: str) -> dict:
     return rows[0]
 
 
-def _cli_digest(image: str) -> str:
+def _cli_digest(image: str, path: str = '/usr/local/bin/docker') -> str:
     args = [
         'docker',
         'run',
@@ -134,10 +134,10 @@ def _cli_digest(image: str) -> str:
         '--entrypoint',
         'sha256sum',
         image,
-        '/usr/local/bin/docker',
+        path,
     ]
     result = subprocess.run(args, capture_output=True, check=False, timeout=20, text=True)
-    match = re.fullmatch(r'([a-f0-9]{64})  /usr/local/bin/docker\n?', result.stdout)
+    match = re.fullmatch(r'([a-f0-9]{64})  ' + re.escape(path) + r'\n?', result.stdout)
     if result.returncode != 0 or match is None:
         raise _deny()
     return match.group(1)
@@ -161,7 +161,14 @@ def prepare_tooling(plan: ControllerToolingPlan, dockerfile: bytes, checkout: Pa
         not qualify_image(plan, base, observed)
         or _inspect(plan.workspace_ref)['Id'] != plan.workspace_id
         or _inspect(plan.portable_ref)['Id'] != plan.portable_id
-        or _cli_digest(plan.portable_id) != _cli_digest(observed['Id'])
+        or any(
+            _cli_digest(plan.portable_id, path) != _cli_digest(observed['Id'], path)
+            for path in (
+                '/usr/local/bin/docker',
+                '/usr/local/bin/kaori-portable-operator',
+                '/usr/local/libexec/docker/cli-plugins/docker-compose',
+            )
+        )
     ):
         raise _deny()
     image = observed['Id']

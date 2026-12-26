@@ -1679,3 +1679,11 @@ def test_broker_deployment_requires_private_exact_connection():
         with pytest.raises(RuntimeError):
             HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-material-broker-prepare', invalid)
     assert "operator, 'worker-principal-prepare', sys.argv[2]" in (ROOT / '.devcontainer/initialize-portable.py').read_text()
+
+def test_live_preflight_host_action_exact_noninteractive_bundle():
+    args = HOST['operator_args']('/var/run/docker.sock','a'*64,'controller:sha','worker-remote-preflight','2')
+    assert args[args.index('--network') + 1]=='none'
+    assert '--interactive' in args and '--tty' not in args
+    assert args[-2:]==['worker-remote-preflight','2']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock','a'*64,'controller:sha','worker-remote-preflight',None)
