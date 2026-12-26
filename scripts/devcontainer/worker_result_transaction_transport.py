@@ -9,6 +9,8 @@ No provider or custody key is mounted here.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -16,10 +18,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from app.bootstrap.result_failure_operator import closure_ref
 from app.bootstrap.result_transaction_operator import (
     OwnerOutcome,
+    OwnerRequest,
     authorize_request,
     commit_failure,
     decode_failure_wire,
     decode_request,
+    request_ref,
+    request_wire,
     run_owner_request,
 )
 from app.common.credential_version_proof import canonical_statement
@@ -182,3 +187,165 @@ def outcome_wire(outcome: OwnerOutcome, nonce: str) -> bytes:
             'mutation_authorized': False,
         }
     )
+
+
+def decode_owner_outcome(raw: bytes, *, expected_nonce: str) -> OwnerOutcome | None:
+    """Strict private result frame; absence is not a retryable refusal."""
+    from app.infrastructure_automation.remote_runtime_measurement import _digest
+
+    try:
+        if type(raw) is not bytes or not 0 < len(raw) <= MAX_PACKET or not _digest(expected_nonce):
+            return None
+        obj = json.loads(raw)
+        status, fingerprint, private = obj['status'], obj['fingerprint'], obj['private_wire']
+        wire = bytes.fromhex(private) if private is not None else None
+        if status in ('committed', 'current'):
+            if not _digest(fingerprint) or wire is None:
+                return None
+        elif status == 'refused':
+            if fingerprint is not None or wire is not None:
+                return None
+        elif status in ('commit-unknown', 'committed-unverified'):
+            if (fingerprint is not None and not _digest(fingerprint)) or wire is not None:
+                return None
+        else:
+            return None
+        outcome = OwnerOutcome(status, fingerprint, wire)
+        return outcome if outcome_wire(outcome, expected_nonce) == raw else None
+    except Exception:
+        return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class OwnerTransportBinding:
+    project: str
+    cluster: str
+    source: str
+    native_source: str
+    image: str
+    checkout: str
+    connection_id: int
+    db_version: int
+    review_scope: dict[str, str]
+
+
+def call_owner_transport(
+    p: PrincipalAppointment,
+    binding: OwnerTransportBinding,
+    request: OwnerRequest,
+    *,
+    current: Callable[[], bool],
+    observer: RoleProof | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> OwnerOutcome:
+    """Fixed host-side reviewer -> DB-only transaction exchange.
+
+    The lifecycle owner must hold both locks and supply a protected binding
+    recheck. Time is bounded by the original decision/result deadline. Once
+    the DB-only process is invoked, loss of output is never retryable.
+    """
+    import secrets
+    import subprocess
+
+    from app.bootstrap.result_transaction_operator import _evidence
+    from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
+
+    attempted = False
+    outcome = None
+    try:
+        now = clock()
+        evidence = _evidence(request, p, now)
+        if (
+            evidence is None
+            or (binding.project, binding.cluster, binding.connection_id) != (p.project, p.cluster, p.connection_id)
+            or not current()
+        ):
+            return OwnerOutcome('refused')
+        deadline = evidence.expires_at
+        raw = request_wire(request)
+        nonce = secrets.token_hex(32)
+        ref = request_ref(p, request)
+        if request.operation == 'activate':
+            if (
+                observer is None
+                or observer.nonce == nonce
+                or not verify_role_proof(
+                    p,
+                    observer.statement,
+                    observer.signature,
+                    role='observer',
+                    operation='observe-result-launch',
+                    content_ref=ref,
+                    nonce=observer.nonce,
+                    now=now,
+                )
+            ):
+                return OwnerOutcome('refused')
+        elif observer is not None:
+            return OwnerOutcome('refused')
+
+        def remaining():
+            value = (deadline - clock()).total_seconds()
+            if not 0 < value <= 60:
+                raise ValueError('Protected owner deadline refused')
+            return value
+
+        def args(operation: str, *, database: bool) -> list[str]:
+            return ledger_job(
+                project=binding.project,
+                cluster=binding.cluster,
+                source=binding.source,
+                native_source=binding.native_source,
+                image=binding.image,
+                checkout=binding.checkout,
+                connection_id=binding.connection_id,
+                nonce=nonce,
+                operation=operation,
+                db_version=binding.db_version if database else None,
+                review_scope=binding.review_scope if database else None,
+            )
+
+        proof = subprocess.run(
+            ['docker', *args('owner-prove', database=False)],
+            input=raw,
+            capture_output=True,
+            check=False,
+            timeout=remaining(),
+        )
+        reviewer = decode_read_proof(proof.stdout, expected_nonce=nonce) if proof.returncode == 0 else None
+        if (
+            reviewer is None
+            or not verify_role_proof(
+                p,
+                reviewer.statement,
+                reviewer.signature,
+                role='reviewer',
+                operation='authorize-result-transaction',
+                content_ref=ref,
+                nonce=nonce,
+                now=clock(),
+            )
+            or not current()
+        ):
+            return OwnerOutcome('refused')
+        command = ['docker', *args('owner-run', database=True)]
+        packet = owner_packet(raw, reviewer, observer)
+        timeout = remaining()
+        attempted = request.operation != 'read-material'
+        response = subprocess.run(command, input=packet, capture_output=True, check=False, timeout=timeout)
+        outcome = decode_owner_outcome(response.stdout, expected_nonce=nonce) if response.returncode == 0 else None
+        if outcome is None:
+            return OwnerOutcome('commit-unknown' if attempted else 'refused')
+        if not current():
+            if outcome.status == 'committed':
+                return OwnerOutcome('committed-unverified', outcome.fingerprint)
+            if outcome.status in ('commit-unknown', 'committed-unverified'):
+                return outcome
+            return OwnerOutcome('refused')
+        if outcome.status == 'current' and attempted or outcome.status == 'committed' and not attempted:
+            return OwnerOutcome('commit-unknown' if attempted else 'refused')
+        return outcome
+    except Exception:
+        if outcome is not None and outcome.status == 'committed':
+            return OwnerOutcome('committed-unverified', outcome.fingerprint)
+        return OwnerOutcome('commit-unknown' if attempted else 'refused')
