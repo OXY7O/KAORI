@@ -163,8 +163,19 @@ def _qualify(policy: AuthorityPolicy, snapshot: _Snapshot, *, now: datetime) -> 
     mount = review_worker_authority_delivery(policy.project, deployment.volume, deployment.consumers)
     if mount.status != 'mount_metadata_matched':
         return None
-    worker = deployment.consumers['automation-worker']
-    if worker['Id'] != current.runtime_id or worker.get('Image') != current.artifact.config_digest:
+    consumers = deployment.consumers
+    if type(consumers) is not dict:
+        return None
+    worker = consumers['automation-worker']
+    # Classic image stores expose the config digest; the X300 containerd store
+    # exposes the exact single-platform manifest. The independent comparison
+    # above must qualify both digests together. Never accept an index digest.
+    artifact = current.artifact
+    image = worker.get('Image')
+    identities = (artifact.config_digest,)
+    if artifact.index_digest is None:
+        identities += (artifact.manifest_digest,)
+    if worker['Id'] != current.runtime_id or type(image) is not str or image not in identities:
         return None
     return comparison
 

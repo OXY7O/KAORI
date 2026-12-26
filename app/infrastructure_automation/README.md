@@ -581,9 +581,12 @@ maker/checker ledger and custody ports. IDs and volume labels alone are not
 authentication. The controller pins distinct review and measurement public
 keys and distinct reviewer, observer, provenance verifier and custodian
 principals (also separate from maker/checker). It compares the actual named
-volume read-only/no-copy metadata, exact container ID and worker image config
-digest to the independently observed artifact; the worker config digest is not
-the EE digest. No automatic fallback to other mounts or shared issuer keys.
+volume read-only/no-copy metadata and exact container ID to the independently
+observed artifact. Classic image stores expose the verified config digest;
+containerd image stores may expose the verified single-platform manifest
+digest instead. Accept only those exact identities after independent artifact
+comparison, never an index digest or an unqualified indexed manifest. Neither
+worker digest is the EE digest. No fallback to other mounts or shared issuer keys.
 
 For review, it submits only the canonical bounded
 `kaori.automation.remote_worker_review.v1` statement to its specific custody

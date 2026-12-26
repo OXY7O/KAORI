@@ -179,6 +179,36 @@ def test_worker_review_orchestrates_independent_evidence_and_verifies_exact_cano
     assert not result.runtime_activation_authorized
 
 
+@pytest.mark.parametrize('identity', ['config_digest', 'manifest_digest'])
+def test_worker_review_binds_classic_and_containerd_engine_image_identity(identity):
+    h = Harness()
+    # Actual X300 engine records the single-platform registry manifest as Image.
+    artifact = replace(h.deployment.current.artifact, index_digest=None)
+    h.deployment = replace(h.deployment, current=replace(h.deployment.current, artifact=artifact))
+    h.observation = replace(h.observation, artifact=artifact)
+    h.provenance = replace(h.provenance, artifact=artifact)
+    h.deployment.consumers['automation-worker']['Image'] = getattr(artifact, identity)
+    assert h.controller().prepare_worker_review() is not None
+    assert len(h.requests) == 1
+
+
+def test_worker_review_rejects_manifest_from_unverified_provenance():
+    h = Harness()
+    artifact = h.deployment.current.artifact
+    h.deployment.consumers['automation-worker']['Image'] = artifact.manifest_digest
+    h.provenance = replace(h.provenance, artifact=replace(artifact, config_digest='sha256:' + 'f' * 64))
+    assert h.controller().prepare_worker_review() is None
+    assert h.requests == []
+
+
+@pytest.mark.parametrize('identity', ['index_digest', 'manifest_digest'])
+def test_worker_review_rejects_unqualified_indexed_image_identity(identity):
+    h = Harness()
+    h.deployment.consumers['automation-worker']['Image'] = getattr(h.deployment.current.artifact, identity)
+    assert h.controller().prepare_worker_review() is None
+    assert h.requests == []
+
+
 @pytest.mark.parametrize(
     'case',
     [
