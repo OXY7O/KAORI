@@ -1615,3 +1615,22 @@ readback through the supervisor and compares with the original statement.
 Currentness failure refuses the write or revokes only the exact new candidate.
 No root provisioning, grant, worker restart, remote SSH or execution is
 authorized by evidence delivery.
+
+
+### Independent Runtime Admission and Credential Transition custody (#5562)
+
+A separately authorized one-time Development deployment uses
+`python3 .devcontainer/initialize-portable.py --prepare-runtime-authority`
+from the exact clean holding source. It creates only the distinct admission
+and transition RSA JWT workload identities, nonexportable native Transit
+purpose keys and exact policy paths in a separate mount, using one existing
+private native recovery quorum. The historical review and measurement
+custody/intake, keys, policies and mounts remain unchanged. Recovery returns
+only public pins after temporary root retirement. The supervisor authenticates
+each new role independently, checks metadata and cross-purpose denial, and
+appends the two public roots to the already mounted authority volume; the
+root writer has no private keys or provider access. Both existing read-only
+consumers must read back exactly all four public pins. No signature,
+credential grant or replacement, source enablement, runtime transition,
+remote host access, worker refresh or execution is authorized here.
+Partial preparation or existing roots refuse; never rerun recovery blindly.

@@ -23,6 +23,7 @@ from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT, VOLUME, 
 
 BASE = '/run/kaori/worker-custody-provision'
 RELATIVE = 'worker-custody-provision'
+RUNTIME_RELATIVE = 'runtime-authority-provision'
 
 
 def require(condition: bool, message: str) -> None:
@@ -79,8 +80,11 @@ def _job(project: str, checkout: str, *, network: str) -> list[str]:
     return args
 
 
-def recovery_command(*, project: str, cluster: str, source: str, image: str, checkout: str) -> list[str]:
+def recovery_command(
+    *, project: str, cluster: str, source: str, image: str, checkout: str, runtime: bool = False
+) -> list[str]:
     _binding(project, cluster, source, image)
+    relative = RUNTIME_RELATIVE if runtime else RELATIVE
     args = _job(project, checkout, network=project + '_default')
     args += [
         '--interactive',
@@ -88,9 +92,9 @@ def recovery_command(*, project: str, cluster: str, source: str, image: str, che
         '--mount',
         _mount(project, 'public-ca.crt', '/run/kaori/operator-ca.crt'),
         '--mount',
-        _mount(project, RELATIVE + '/intake.json', BASE + '/intake.json'),
+        _mount(project, relative + '/intake.json', BASE + '/intake.json'),
         '--mount',
-        _mount(project, RELATIVE + '/output', BASE + '/output', read_only=False),
+        _mount(project, relative + '/output', BASE + '/output', read_only=False),
         '-e',
         'APP_ENV=development',
         '-e',
@@ -102,15 +106,40 @@ def recovery_command(*, project: str, cluster: str, source: str, image: str, che
         '-e',
         'INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt',
     ]
-    return [*args, image, '-B', '-m', 'scripts.worker_custody_recovery', project, cluster, source, image]
+    return [
+        *args,
+        image,
+        '-B',
+        '-m',
+        'scripts.worker_custody_recovery',
+        *(['--runtime-provision'] if runtime else []),
+        project,
+        cluster,
+        source,
+        image,
+    ]
 
 
-def plan_command(*, project: str, cluster: str, source: str, image: str, checkout: str) -> list[str]:
+def plan_command(
+    *, project: str, cluster: str, source: str, image: str, checkout: str, runtime: bool = False
+) -> list[str]:
     _binding(project, cluster, source, image)
     args = _job(project, checkout, network='none')
-    for purpose in ('review', 'measurement'):
-        args += ['--mount', _mount(project, RELATIVE + '/' + purpose + '.pub', BASE + '/' + purpose + '.pub')]
-    return [*args, image, '-B', '-m', 'scripts.worker_custody_recovery', '--plan', project, cluster, source, image]
+    relative = RUNTIME_RELATIVE if runtime else RELATIVE
+    for purpose in ('admission', 'transition') if runtime else ('review', 'measurement'):
+        args += ['--mount', _mount(project, relative + '/' + purpose + '.pub', BASE + '/' + purpose + '.pub')]
+    return [
+        *args,
+        image,
+        '-B',
+        '-m',
+        'scripts.worker_custody_recovery',
+        '--runtime-plan' if runtime else '--plan',
+        project,
+        cluster,
+        source,
+        image,
+    ]
 
 
 def _read_private(path: Path, limit: int) -> bytes:
@@ -146,7 +175,7 @@ def _git(*args: str) -> str:
     return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True, timeout=15).strip()
 
 
-def main(project: str) -> None:
+def main(project: str, *, runtime: bool = False) -> None:
     require(
         PROJECT.fullmatch(project) is not None and os.environ.get('KAORI_PORTABLE_PROJECT') == project,
         'Bound portable deployment operator required',
@@ -188,17 +217,26 @@ def main(project: str) -> None:
         'Existing provider network binding differs',
     )
     checkout = os.environ['KAORI_PORTABLE_SOURCE']
-    plan_args = plan_command(project=project, cluster=cluster, source=source, image=image, checkout=checkout)
-    recovery_args = recovery_command(project=project, cluster=cluster, source=source, image=image, checkout=checkout)
-    folder = state / RELATIVE
+    plan_args = plan_command(
+        project=project, cluster=cluster, source=source, image=image, checkout=checkout, runtime=runtime
+    )
+    recovery_args = recovery_command(
+        project=project, cluster=cluster, source=source, image=image, checkout=checkout, runtime=runtime
+    )
+    folder = state / (RUNTIME_RELATIVE if runtime else RELATIVE)
+    pair = ('admission', 'transition') if runtime else ('review', 'measurement')
     require(not os.path.lexists(folder), 'Existing or partial worker custody preparation; do not retry automatically')
     print(
         'One-time worker custody setup only. No review, grant, source attachment, worker restart or execution.',
         flush=True,
     )
     require(
-        input('Type PREPARE WORKER CUSTODY to create the two protected workload identities: ')
-        == 'PREPARE WORKER CUSTODY',
+        input(
+            'Type '
+            + ('PREPARE RUNTIME AUTHORITY' if runtime else 'PREPARE WORKER CUSTODY')
+            + ' to create the two protected workload identities: '
+        )
+        == ('PREPARE RUNTIME AUTHORITY' if runtime else 'PREPARE WORKER CUSTODY'),
         'Operator did not confirm preparation',
     )
     old_umask = os.umask(0o077)
@@ -207,7 +245,7 @@ def main(project: str) -> None:
         (folder / 'output').mkdir(mode=0o700)
         private = folder / 'identities'
         private.mkdir(mode=0o700)
-        for purpose in ('review', 'measurement'):
+        for purpose in pair:
             pem = private / (purpose + '.pem')
             public = folder / (purpose + '.pub')
             with pem.open('xb') as stream:
@@ -230,6 +268,21 @@ def main(project: str) -> None:
             public.chmod(0o600)
         raw = subprocess.check_output(['docker', *plan_args], timeout=30)
         require(0 < len(raw) <= 16384, 'Public plan output out of bounds')
+        if runtime:
+            old = json.loads(_read_private(state / RELATIVE / 'intake.json', 16384))
+            new = json.loads(raw)
+            require(
+                len(
+                    {
+                        old['review_public_key'],
+                        old['measurement_public_key'],
+                        new['admission_public_key'],
+                        new['transition_public_key'],
+                    }
+                )
+                == 4,
+                'Distinct native workload identities required',
+            )
         _exclusive_file(folder / 'intake.json', raw)
         require(
             _git('rev-parse', 'HEAD') == source and not _git('status', '--porcelain', '--untracked-files=all'),
@@ -243,26 +296,36 @@ def main(project: str) -> None:
         require(
             set(proof)
             == {'schema', 'project', 'cluster', 'source', 'image', 'plan_fingerprint', 'intake_sha256', 'pins'}
-            and proof['schema'] == 'kaori.worker_custody.local_provision.readback.v1'
+            and proof['schema']
+            == (
+                'kaori.runtime_authority.local_provision.readback.v1'
+                if runtime
+                else 'kaori.worker_custody.local_provision.readback.v1'
+            )
             and all(proof[key] == intake[key] for key in ('project', 'cluster', 'source', 'image', 'plan_fingerprint'))
             and proof['intake_sha256'] == hashlib.sha256(raw).hexdigest()
             and type(pins) is dict
-            and set(pins) == {'review', 'measurement'}
-            and pins['review'] != pins['measurement']
+            and set(pins) == set(pair)
+            and len(set(pins.values())) == 2
             and all(type(value) is str and re.fullmatch(r'[a-f0-9]{64}', value) for value in pins.values()),
             'Public handoff not qualified',
         )
         print(
-            'WORKER_CUSTODY_OPERATOR_PREPARATION=PASS; public pins verified; no attachment or runtime authority.',
+            ('RUNTIME_AUTHORITY_OPERATOR_PREPARATION' if runtime else 'WORKER_CUSTODY_OPERATOR_PREPARATION')
+            + '=PASS; public pins verified; no attachment or runtime authority.',
             flush=True,
         )
+        if runtime:
+            from scripts.devcontainer.portable_runtime_authority_install import attach_runtime_authority
+
+            attach_runtime_authority(project, cluster, source, image, checkout, state)
     finally:
         os.umask(old_umask)
 
 
 if __name__ == '__main__':
     try:
-        require(len(sys.argv) == 2, 'Exact project required')
-        main(sys.argv[1])
+        require(len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] == 'runtime'), 'Exact project required')
+        main(sys.argv[1], runtime=len(sys.argv) == 3)
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: worker custody setup incomplete. Preserve target; no automatic retry.') from None
