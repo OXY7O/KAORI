@@ -213,3 +213,4 @@ def deliver_runtime_decisions(*, project, cluster, head, image, connection_id, m
     )
     context()
     print('CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
+    return scope  # derived exclusively from the exact signed measurement, not a new selector

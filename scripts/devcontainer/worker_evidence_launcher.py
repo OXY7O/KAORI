@@ -9,8 +9,15 @@ import re
 import secrets
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from app.bootstrap.result_transaction_operator import OwnerOutcome
+    from app.bootstrap.runtime_decision_operator import DecisionProjection
+    from scripts.devcontainer.result_controller_attempt import PreparedResultAttempt
+    from scripts.devcontainer.result_controller_binding import ResultControllerBinding
 
 from scripts.devcontainer import worker_authority_observation as obs
 from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT, source_path
@@ -224,9 +231,54 @@ def guarded_writer(
                         process.wait(timeout=5)
 
 
+def execute_prepared_measurement(
+    prepare: Callable[[], PreparedResultAttempt],
+    produce: Callable[[ResultControllerBinding], DecisionProjection | None],
+    *,
+    project: str,
+    cluster: str,
+    source: str,
+    image: str,
+    checkout: str,
+    connection_id: int,
+) -> OwnerOutcome:
+    """Internal deployment-owned seam, after registry qualification and before measurement.
+
+    The existing CLI cannot supply the factory. A factory must already own
+    deployment admission, canonical locks, gate and exact broker identity.
+    Receipt-only delivery remains the default and never invokes this seam.
+    """
+    from app.bootstrap.result_transaction_operator import OwnerOutcome
+
+    prepared = prepare()
+    controller = prepared.controller
+    b = controller.transport
+    if (b.project, b.cluster, b.source, b.image, b.checkout, b.connection_id) != (
+        project,
+        cluster,
+        source,
+        image,
+        checkout,
+        connection_id,
+    ) or not controller.current():
+        return OwnerOutcome('refused' if prepared.abandon() else 'teardown-unverified')
+    return prepared.execute(lambda: produce(controller))
+
+
 def main(
-    project: str, connection_id: int, *, measurement: bool = False, deliver: bool = False, decisions: bool = False
-) -> None:
+    project: str,
+    connection_id: int,
+    *,
+    measurement: bool = False,
+    deliver: bool = False,
+    decisions: bool = False,
+    prepare_result: Callable[[], PreparedResultAttempt] | None = None,
+) -> OwnerOutcome | None:
+    require(
+        prepare_result is None or (measurement and deliver and decisions),
+        'Protected prepared attempt requires paired delivery',
+    )
+
     require(
         PROJECT.fullmatch(project) is not None
         and os.environ.get('KAORI_PORTABLE_PROJECT') == project
@@ -376,85 +428,111 @@ def main(
             'acknowledged_at': datetime.fromisoformat(ledger['acknowledgement']['acknowledged_at']),
             'expires_at': datetime.fromisoformat(ledger['expires_at']),
         }
-        capture = obs.capture_paired_observer(project, release, ee, scope=scope)
-        pair = run(
-            'measurement-observer', observer_nonce, encoded({**common, 'registry': registry, 'capture': capture})
-        )
-        # Fresh independent ledger read must have identical content, ignoring
-        # only the prior challenge nonce. Never substitute a newer request.
-        fresh = collect_current_ledger(project, connection_id)
-        require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
-        renewed = json.loads(bytes.fromhex(fresh['wire']))
-        require(
-            {k: v for k, v in renewed.items() if k != 'nonce'} == {k: v for k, v in ledger.items() if k != 'nonce'},
-            'Current request/ack changed',
-        )
-        source_volume = project + '-remote-review-source'
-        require(
-            _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
-            'Existing exact remote source volume required',
-        )
-        evidence = {**common, 'registry': registry, 'observer': pair.hex()}
-        if not deliver:
-            result = run('measurement-verify', observer_nonce, encoded(evidence))
-            require(
-                result.strip() == b'CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority',
-                'Current measurement comparison refused',
-            )
-            current()
-            print(result.decode('ascii').strip(), flush=True)
-            return
-        # Exact separate challenges for authorization, native purpose signature,
-        # and guarded writer. No role private key is available to this supervisor.
-        statement_nonce, delivery_nonce = secrets.token_hex(32), secrets.token_hex(32)
-        evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
-        approval = json.loads(run('measurement-reviewer', statement_nonce, encoded(evidence)))
-        evidence.update(approval)
-        current()
-        signed = json.loads(run('measurement-custody', statement_nonce, encoded(evidence)))
-        evidence.update(signed)
-        current()
-        args = producer_job(
-            project=project,
-            cluster=cluster,
-            source=head,
-            image=image,
-            checkout=os.environ['KAORI_PORTABLE_SOURCE'],
-            connection_id=connection_id,
-            nonce=delivery_nonce,
-            role='measurement-writer',
-            tools=None,
-        )
 
-        def refresh():
-            current()
+        def complete_measurement(result_controller: ResultControllerBinding | None = None) -> DecisionProjection | None:
+            capture = obs.capture_paired_observer(project, release, ee, scope=scope)
+            pair = run(
+                'measurement-observer', observer_nonce, encoded({**common, 'registry': registry, 'capture': capture})
+            )
+            # Fresh independent ledger read must have identical content, ignoring
+            # only the prior challenge nonce. Never substitute a newer request.
             fresh = collect_current_ledger(project, connection_id)
-            require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
-            newer = json.loads(bytes.fromhex(fresh['wire']))
+            require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
+            renewed = json.loads(bytes.fromhex(fresh['wire']))
             require(
-                {k: v for k, v in newer.items() if k != 'nonce'} == {k: v for k, v in ledger.items() if k != 'nonce'},
-                'Current ledger changed before guarded write',
+                {k: v for k, v in renewed.items() if k != 'nonce'} == {k: v for k, v in ledger.items() if k != 'nonce'},
+                'Current request/ack changed',
             )
-            snapshot = obs.capture_paired_observer(project, release, ee, scope=scope)
+            source_volume = project + '-remote-review-source'
+            require(
+                _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
+                'Existing exact remote source volume required',
+            )
+            evidence = {**common, 'registry': registry, 'observer': pair.hex()}
+            if not deliver:
+                result = run('measurement-verify', observer_nonce, encoded(evidence))
+                require(
+                    result.strip()
+                    == b'CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority',
+                    'Current measurement comparison refused',
+                )
+                current()
+                print(result.decode('ascii').strip(), flush=True)
+                return
+            # Exact separate challenges for authorization, native purpose signature,
+            # and guarded writer. No role private key is available to this supervisor.
+            statement_nonce, delivery_nonce = secrets.token_hex(32), secrets.token_hex(32)
+            evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
+            approval = json.loads(run('measurement-reviewer', statement_nonce, encoded(evidence)))
+            evidence.update(approval)
             current()
-            return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
-
-        guarded_writer(args, encoded(evidence), refresh)
-        current()
-        print('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
-        if decisions:
-            from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
-
-            deliver_runtime_decisions(
+            signed = json.loads(run('measurement-custody', statement_nonce, encoded(evidence)))
+            evidence.update(signed)
+            current()
+            args = producer_job(
                 project=project,
                 cluster=cluster,
-                head=head,
+                source=head,
                 image=image,
+                checkout=os.environ['KAORI_PORTABLE_SOURCE'],
                 connection_id=connection_id,
-                measurement=evidence,
-                current=current,
+                nonce=delivery_nonce,
+                role='measurement-writer',
+                tools=None,
             )
-        return
+
+            def refresh():
+                current()
+                fresh = collect_current_ledger(project, connection_id)
+                require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
+                newer = json.loads(bytes.fromhex(fresh['wire']))
+                require(
+                    {k: v for k, v in newer.items() if k != 'nonce'}
+                    == {k: v for k, v in ledger.items() if k != 'nonce'},
+                    'Current ledger changed before guarded write',
+                )
+                snapshot = obs.capture_paired_observer(project, release, ee, scope=scope)
+                current()
+                return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
+
+            guarded_writer(args, encoded(evidence), refresh)
+            current()
+            print(
+                'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True
+            )
+            if decisions:
+                from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
+
+                decision_scope = deliver_runtime_decisions(
+                    project=project,
+                    cluster=cluster,
+                    head=head,
+                    image=image,
+                    connection_id=connection_id,
+                    measurement=evidence,
+                    current=current,
+                )
+                if result_controller is not None:
+                    from scripts.devcontainer.result_controller_attempt import read_current_projection
+
+                    return read_current_projection(result_controller, decision_scope)
+            return
+
+        if prepare_result is not None:
+            # Expensive registry verification already completed. Only now
+            # prepare the admitted closed worker/roles, then capture fresh evidence.
+            return execute_prepared_measurement(
+                prepare_result,
+                complete_measurement,
+                project=project,
+                cluster=cluster,
+                source=head,
+                image=image,
+                checkout=os.environ['KAORI_PORTABLE_SOURCE'],
+                connection_id=connection_id,
+            )
+        complete_measurement()
+        return None
 
     # Independent remote verification can take time. Capture the live local
     # observation only afterwards so both challenge proofs remain fresh.
