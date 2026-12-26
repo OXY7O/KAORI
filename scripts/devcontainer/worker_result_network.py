@@ -213,6 +213,35 @@ class GateBinding:
             raise _deny()
 
 
+def matches_gate_container(binding: GateBinding, row: dict, identifier: str) -> bool:
+    """Pure independent replay of exact gate attachment and capabilities."""
+    try:
+        b = binding
+        b.validate()
+        host, config = row['HostConfig'], row['Config']
+        networks = row['NetworkSettings']['Networks']
+        return (
+            row['Id'] == identifier
+            and _ID.fullmatch(identifier) is not None
+            and row['State']['Running'] is True
+            and row['Image'] == b.image
+            and config['Labels'].get(_LABEL) == b.launch_nonce
+            and config['User'] == '0:0'
+            and host['Privileged'] is False
+            and host['ReadonlyRootfs'] is True
+            and host['CapDrop'] == ['ALL']
+            and host['CapAdd'] == ['CAP_NET_ADMIN']
+            and host['SecurityOpt'] == ['no-new-privileges:true']
+            and host['PidMode'] != 'host'
+            and host['NetworkMode'] in (b.network_id, b.project + '_default')
+            and not row['Mounts']
+            and len(networks) == 1
+            and next(iter(networks.values()))['NetworkID'] == b.network_id
+        )
+    except Exception:
+        return False
+
+
 class ResultNetworkGate:
     """Host-only lifecycle; the caller owns exact worker launch and removal."""
 
@@ -274,24 +303,7 @@ class ResultNetworkGate:
         b = self.binding
         b.verify_provider()
         row = _inspect(identifier)
-        host, config = row['HostConfig'], row['Config']
-        networks = row['NetworkSettings']['Networks']
-        if (
-            not row['State']['Running']
-            or row['Image'] != b.image
-            or config['Labels'].get(_LABEL) != b.launch_nonce
-            or config['User'] != '0:0'
-            or host['Privileged']
-            or not host['ReadonlyRootfs']
-            or host['CapDrop'] != ['ALL']
-            or host['CapAdd'] != ['CAP_NET_ADMIN']
-            or host['SecurityOpt'] != ['no-new-privileges:true']
-            or host['PidMode'] == 'host'
-            or host['NetworkMode'] not in (b.network_id, b.project + '_default')
-            or row['Mounts']
-            or len(networks) != 1
-            or next(iter(networks.values()))['NetworkID'] != b.network_id
-        ):
+        if not matches_gate_container(b, row, identifier):
             raise _deny()
         return identifier
 
@@ -306,6 +318,19 @@ class ResultNetworkGate:
             raise _deny()
         self._verify_rules(())
         return 'container:' + self._verify_container()
+
+    def capture_closed(self) -> tuple[dict, dict]:
+        """Capture actual kernel readback for separate observer role replay."""
+        identifier = self.closed_namespace().removeprefix('container:')
+        row = _inspect(identifier)
+        rules = json.loads(_docker('exec', identifier, 'nft', '-j', 'list', 'table', 'inet', _TABLE))
+        if (
+            not matches_gate_container(self.binding, row, identifier)
+            or not matches_readback(rules, ())
+            or self.closed_namespace() != 'container:' + identifier
+        ):
+            raise _deny()
+        return row, rules
 
     def activate(self, hosts: Sequence[EndpointHost]) -> Endpoints:
         """Only after committed material-use readback; no second activation."""
