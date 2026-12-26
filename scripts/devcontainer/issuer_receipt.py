@@ -8,6 +8,7 @@ bytes only, using the existing deployment pin and exact readback.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hmac
 import json
 import os
@@ -370,7 +371,7 @@ def install_openbao_credential_evidence(
     expires_at: datetime,
     now: datetime,
 ) -> str:
-    """Installer-only first publication; conflicting files are never replaced."""
+    """Installer-only first publication or qualified append; old files are never replaced."""
     from app.secrets_pki.credential_evidence_publication import finalize_openbao_credential_evidence
 
     if os.geteuid() != 0:
@@ -388,7 +389,14 @@ def install_openbao_credential_evidence(
             now=now,
         )
 
-    return _install_current_credential_artifact(directory, deployment=deployment, finalize=finalize, clock=lambda: now)
+    return _install_current_credential_artifact(
+        directory,
+        selector=selector,
+        deployment=deployment,
+        verification_key=verification_key,
+        finalize=finalize,
+        clock=lambda: now,
+    )
 
 
 def install_credential_evidence_with_validator(
@@ -436,13 +444,22 @@ def install_credential_evidence_with_validator(
         except (ValueError, KeyError, TypeError, RecursionError):
             return None
 
-    return _install_current_credential_artifact(directory, deployment=deployment, finalize=finalize, clock=clock)
+    return _install_current_credential_artifact(
+        directory,
+        selector=selector,
+        deployment=deployment,
+        verification_key=verification_key,
+        finalize=finalize,
+        clock=clock,
+    )
 
 
 def _install_current_credential_artifact(
     directory: Path,
     *,
+    selector: ProviderCredentialVersionSelector,
     deployment: issuer_authority.DeploymentAuthority,
+    verification_key: Ed25519PublicKey,
     finalize: Callable[[], tuple[str, bytes] | None],
     clock: Callable[[], datetime],
 ) -> str:
@@ -457,7 +474,11 @@ def _install_current_credential_artifact(
         info = os.fstat(directory_fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             raise ValueError('Issuer authority directory is not qualified.')
+        # Serialize the entire append/retry transaction across independent installer
+        # processes. The application continues to see only its read-only mount.
+        fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pin = _read_public_install_file(directory_fd, 'root.pub', 66)
+        prefix = issuer_authority.credential_evidence_name(selector).removesuffix('.json')
 
         def verify_context() -> None:
             deployment_name = f'deployment-{deployment.scope.deployment_ref}.json'
@@ -476,6 +497,35 @@ def _install_current_credential_artifact(
                 or finalize() != artifact
             ):
                 raise ValueError('Issuer authority changed during credential evidence installation.')
+            receipt = inspect_signed_authority(signed, pin, schema=issuer_authority._CREDENTIAL_SCHEMA, now=clock())
+            if receipt is None:
+                raise ValueError('Credential evidence expired during installation.')
+            payload, issued, _, ref = receipt
+            names = []
+            with os.scandir(directory_fd) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= 8192:
+                        raise ValueError('Credential history exceeds the qualified directory bound.')
+                    if entry.name.startswith(prefix):
+                        names.append(entry.name)
+                        if len(names) > issuer_authority._MAX_CREDENTIAL_GENERATIONS:
+                            raise ValueError('Credential history exceeds the qualified generation bound.')
+            history = issuer_authority.inspect_credential_evidence_history(
+                selector,
+                deployment=deployment,
+                issuer_evidence_ref=payload['issuer_evidence_ref'],
+                verification_key=verification_key,
+                now=clock(),
+                names=tuple(names),
+                read=lambda path: _read_public_install_file(directory_fd, path, _LIMIT),
+                pin=pin,
+            )
+            if (
+                history is None
+                or issuer_authority.credential_publication_name(selector, history, issued_at=issued, evidence_ref=ref)
+                != name
+            ):
+                raise ValueError('Credential evidence append history differs; preserve existing evidence.')
 
         verify_context()
         actual = _write_once_public_receipt(directory_fd, name, signed, verify_context)

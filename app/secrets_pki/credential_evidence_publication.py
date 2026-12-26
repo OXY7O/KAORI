@@ -95,19 +95,21 @@ def prepare_credential_evidence_payload(
         )
     ):
         return None
-    return canonical_statement({
-        'schema': _SCHEMA,
-        'state': 'active',
-        'deployment_evidence_ref': deployment.evidence_ref,
-        'issuer_evidence_ref': issuer_evidence_ref,
-        'key_sha256': deployment.transit.key_sha256,
-        'statement_sha256': sha256(statement).hexdigest(),
-        'issuer_signature': issuer_signature.hex(),
-        'source_owner_id': deployment.source_owner_id,
-        'checker_id': deployment.checker_id,
-        'issued_at': issued_at.astimezone(UTC).isoformat(),
-        'expires_at': expires_at.astimezone(UTC).isoformat(),
-    })
+    return canonical_statement(
+        {
+            'schema': _SCHEMA,
+            'state': 'active',
+            'deployment_evidence_ref': deployment.evidence_ref,
+            'issuer_evidence_ref': issuer_evidence_ref,
+            'key_sha256': deployment.transit.key_sha256,
+            'statement_sha256': sha256(statement).hexdigest(),
+            'issuer_signature': issuer_signature.hex(),
+            'source_owner_id': deployment.source_owner_id,
+            'checker_id': deployment.checker_id,
+            'issued_at': issued_at.astimezone(UTC).isoformat(),
+            'expires_at': expires_at.astimezone(UTC).isoformat(),
+        }
+    )
 
 
 def assemble_credential_evidence(
@@ -143,8 +145,22 @@ def assemble_credential_evidence(
     raw = canonical_statement({'payload': json.loads(payload), 'signature': independent_signature.hex()})
     if issuer_authority.inspect_signed_authority(raw, pin, schema=_SCHEMA, now=now) is None:
         return None
-    return issuer_authority.credential_evidence_name(selector), raw
-
+    history = issuer_authority.credential_evidence_history(
+        selector,
+        deployment=deployment,
+        issuer_evidence_ref=issuer_evidence_ref,
+        verification_key=verification_key,
+        now=now,
+    )
+    if history is None:
+        return None
+    name = issuer_authority.credential_publication_name(
+        selector,
+        history,
+        issued_at=issued_at,
+        evidence_ref=sha256(raw).hexdigest(),
+    )
+    return (name, raw) if name is not None else None
 
 
 def _publication_policy(deployment: issuer_authority.DeploymentAuthority) -> str:
@@ -162,8 +178,12 @@ def _current_publication_issuer(
     """Return the latest scoped enrollment reference, never a caller-supplied digest."""
     credential = selector.credential
     target = IssuerResolutionTarget(
-        credential.integration_instance_id, selector.provider_key, credential.provider_namespace,
-        credential.mount, selector.deployment_ref, selector.issuer_revision,
+        credential.integration_instance_id,
+        selector.provider_key,
+        credential.provider_namespace,
+        credential.mount,
+        selector.deployment_ref,
+        selector.issuer_revision,
     )
     with Session(db.engine, autoflush=False) as session:
         row = _latest_issuer(session, target)
@@ -216,9 +236,7 @@ def _prepare_with_openbao_transit(
                 or issuer_authority.resolve_deployment_authority(scope, now=now) != deployment
             ):
                 raise error
-            ref = _current_publication_issuer(
-                selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now
-            )
+            ref = _current_publication_issuer(selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now)
             if ref is None or (issuer_evidence_ref is not None and ref != issuer_evidence_ref):
                 raise error
             issuer_evidence_ref = ref
@@ -297,12 +315,17 @@ def _prepare_with_openbao_transit(
         before = read_metadata()
         checked_version = qualify_native_ssh_metadata(selector, before)
         current()
-        code, native_data = transport._request('/v1/' + data_path, token=inspection_token, kv2_version=credential.version)
+        code, native_data = transport._request(
+            '/v1/' + data_path, token=inspection_token, kv2_version=credential.version
+        )
         if code != 200:
             raise error
         qualify_exact_ssh_version(
-            selector, metadata_before=before, data_response=native_data,
-            metadata_after=read_metadata(), now=current(),
+            selector,
+            metadata_before=before,
+            data_response=native_data,
+            metadata_after=read_metadata(),
+            now=current(),
         )
         del native_data
         status, response = transport._request(
@@ -366,9 +389,7 @@ def finalize_openbao_credential_evidence(
         reviewed = json.loads(payload)
         if not isinstance(reviewed, dict) or canonical_statement(reviewed) != payload:
             return None
-        ref = _current_publication_issuer(
-            selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now
-        )
+        ref = _current_publication_issuer(selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now)
         sig = reviewed.get('issuer_signature')
         if (
             ref is None

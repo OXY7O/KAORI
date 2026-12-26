@@ -149,6 +149,11 @@ def authority_files(monkeypatch):
     custody_file = f'custody-{_CHALLENGE}.json'
     files[custody_file] = _envelope(custody)
     monkeypatch.setattr(issuer_authority, '_read_authority_file', files.get)
+    monkeypatch.setattr(
+        issuer_authority,
+        'list_authority_files',
+        lambda directory, prefix, **kwargs: tuple(sorted(name for name in files if name.startswith(prefix))),
+    )
     expected = IssuerPossessionChallenge(
         IssuerResolutionTarget(1, 'openbao', '', 'kv', scope.deployment_ref, 2),
         _KEY_DIGEST,
@@ -718,3 +723,193 @@ def test_split_credential_evidence_installer_requires_live_validator_before_writ
     assert digest == sha256(files[name]).hexdigest()
     assert len(calls) >= 4
     assert (tmp_path / name).read_bytes() == files[name]
+
+
+def _renewal_fixture(typed_evidence, *, issued=None, expires=None):
+    from app.secrets_pki.credential_evidence_publication import prepare_credential_evidence_payload
+
+    _, selector, deployment, _, prior = typed_evidence
+    issued = issued or _NOW + timedelta(minutes=3)
+    expires = expires or issued + timedelta(seconds=30)
+    statement = provider_credential_version_statement(selector, issued_at=issued, expires_at=expires)
+    args = dict(
+        deployment=deployment,
+        issuer_evidence_ref=prior['issuer_evidence_ref'],
+        verification_key=_ISSUER.public_key(),
+        issuer_signature=_ISSUER.sign(statement),
+        issued_at=issued,
+        expires_at=expires,
+        now=issued,
+    )
+    payload = prepare_credential_evidence_payload(selector, **args)
+    assert payload is not None
+    return args, payload, _ROOT.sign(payload)
+
+
+def test_expired_credential_can_be_renewed_without_rewriting_previous_receipt(typed_evidence):
+    from app.secrets_pki.credential_evidence_publication import assemble_credential_evidence
+
+    files, selector, _, name, _ = typed_evidence
+    old = files[name]
+    args, _, signature = _renewal_fixture(typed_evidence)
+    expected = assemble_credential_evidence(selector, independent_signature=signature, **args)
+    assert expected is not None and expected[0] != name
+    files[expected[0]] = expected[1]
+    assert files[name] == old
+    current = _resolve_typed(typed_evidence, now=args['now'])
+    assert current is not None
+    assert current.evidence_ref == sha256(expected[1]).hexdigest()
+    assert current.expires_at == args['expires_at']
+    assert _resolve_typed(typed_evidence, now=args['expires_at']) is None
+
+
+@pytest.mark.parametrize(
+    'scenario', ['overlap', 'malformed', 'gap', 'wrong_issuer', 'wrong_signer', 'wrong_version', 'replay']
+)
+def test_credential_renewal_refuses_conflicting_or_damaged_history(typed_evidence, scenario):
+    from app.secrets_pki.credential_evidence_publication import assemble_credential_evidence
+
+    files, selector, _, name, payload = typed_evidence
+    issued = _NOW + timedelta(minutes=2) if scenario == 'overlap' else _NOW + timedelta(minutes=3)
+    args, raw, signature = _renewal_fixture(typed_evidence, issued=issued)
+    result = assemble_credential_evidence(selector, independent_signature=signature, **args)
+    if scenario == 'overlap':
+        assert result is None
+        return
+    assert result is not None
+    latest, artifact = result
+    if scenario == 'malformed':
+        files[latest] = b'broken'
+    elif scenario == 'gap':
+        del files[name]
+        files[latest] = artifact
+    elif scenario == 'wrong_issuer':
+        import json
+
+        files[latest] = _envelope(json.loads(raw) | {'issuer_evidence_ref': 'f' * 64})
+    elif scenario == 'wrong_signer':
+        import json
+
+        files[latest] = _envelope(json.loads(raw), _ISSUER)
+    elif scenario == 'wrong_version':
+        changed = replace(selector, credential=replace(selector.credential, version=3))
+        statement = provider_credential_version_statement(changed, issued_at=issued, expires_at=args['expires_at'])
+        import json
+
+        files[latest] = _envelope(
+            json.loads(raw)
+            | {'issuer_signature': _ISSUER.sign(statement).hex(), 'statement_sha256': sha256(statement).hexdigest()}
+        )
+    elif scenario == 'replay':
+        files[latest] = files[name]
+    assert _resolve_typed(typed_evidence, now=issued) is None
+    # A corrupt later slot must not yield an otherwise still-live earlier proof.
+    if scenario != 'gap':
+        assert _resolve_typed(typed_evidence, now=_NOW) is None
+
+
+def test_append_installer_preserves_previous_bytes_and_idempotence(typed_evidence, tmp_path, monkeypatch):
+    from app.secrets_pki import credential_evidence_publication as publication
+    from scripts.devcontainer.issuer_receipt import install_openbao_credential_evidence
+
+    files, selector, deployment, name, prior = typed_evidence
+    monkeypatch.setattr(
+        publication, '_current_publication_issuer', lambda *args, **kwargs: prior['issuer_evidence_ref']
+    )
+    for filename in ('root.pub', 'deployment-' + deployment.scope.deployment_ref + '.json', name):
+        (tmp_path / filename).write_bytes(files[filename])
+    old = files[name]
+    args, payload, signature = _renewal_fixture(typed_evidence)
+    new_name = issuer_authority.credential_evidence_name(selector, 1)
+    install_args = {key: args[key] for key in ('deployment', 'verification_key', 'issued_at', 'expires_at', 'now')}
+    install_args.update(selector=selector, payload=payload, independent_signature=signature)
+    digest = install_openbao_credential_evidence(tmp_path, **install_args)
+    new = (tmp_path / new_name).read_bytes()
+    files[new_name] = new
+    assert digest == sha256(new).hexdigest()
+    assert (tmp_path / name).read_bytes() == old
+    assert install_openbao_credential_evidence(tmp_path, **install_args) == digest
+    assert (tmp_path / new_name).stat().st_mode & 0o777 == 0o444
+    (tmp_path / name).write_bytes(b'damaged predecessor')
+    with pytest.raises(ValueError):
+        install_openbao_credential_evidence(tmp_path, **install_args)
+    assert (tmp_path / name).read_bytes() == b'damaged predecessor'
+
+
+def test_renewal_generation_bound_denies_append_but_allows_latest_retry(typed_evidence):
+    _, selector, _, _, _ = typed_evidence
+    issued = _NOW
+    history = tuple(
+        issuer_authority.TypedCredentialEvidence(f'{index:064x}', issued, issued + timedelta(seconds=1))
+        for index in range(64)
+    )
+    assert (
+        issuer_authority.credential_publication_name(
+            selector, history, issued_at=issued + timedelta(seconds=1), evidence_ref='f' * 64
+        )
+        is None
+    )
+    assert issuer_authority.credential_publication_name(
+        selector, history, issued_at=issued, evidence_ref=history[-1].evidence_ref
+    ) == issuer_authority.credential_evidence_name(selector, 63)
+
+
+def test_renewal_workspace_requires_expired_predecessor_and_readback_all_six(typed_evidence, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import credential_evidence
+    from app.secrets_pki.credential_evidence_publication import assemble_credential_evidence
+    from scripts import ssh_evidence_workspace as workspace
+    from scripts.devcontainer import credential_evidence_intake
+
+    files, selector, deployment, name, prior = typed_evidence
+    args, _, signature = _renewal_fixture(typed_evidence)
+    selection = SimpleNamespace(
+        native=SimpleNamespace(selector=selector, deployment=deployment),
+        issuer_evidence_ref=prior['issuer_evidence_ref'],
+        verification_key_hex=_PUBLIC.hex(),
+        issued_at=args['issued_at'],
+        expires_at=args['expires_at'],
+    )
+    early = replace(issuer_authority.TypedCredentialEvidence('e' * 64, _NOW, args['expires_at']), issued_at=_NOW)
+    monkeypatch.setattr(
+        workspace, 'current_selection', lambda _: SimpleNamespace(**(vars(selection) | {'issued_at': early.issued_at}))
+    )
+    monkeypatch.setattr(workspace, 'serialize_intake', lambda connection, selected: b'fresh-fixture')
+    with pytest.raises(ValueError):
+        workspace.operation('prepare', 2, {})
+    monkeypatch.setattr(workspace, 'current_selection', lambda _: selection)
+    assert workspace.operation('prepare', 2, {}) == b'fresh-fixture'
+    artifact = assemble_credential_evidence(selector, independent_signature=signature, **args)
+    assert artifact is not None and artifact[0] != name
+    files[artifact[0]] = artifact[1]
+    monkeypatch.setattr(
+        workspace, 'datetime', SimpleNamespace(now=lambda tz: args['now'], fromisoformat=datetime.fromisoformat)
+    )
+    monkeypatch.setattr(workspace, 'requalify_intake', lambda *a, **kw: selection)
+    monkeypatch.setattr(workspace.db.session, 'rollback', lambda: None)
+    monkeypatch.setattr(
+        credential_evidence_intake,
+        '_current_draft_rows',
+        lambda **kw: (None, [(object(), SimpleNamespace(operation_key='fixture'), None) for _ in range(6)]),
+    )
+    observed = []
+
+    def resolve(*a, **kw):
+        evidence = _resolve_typed(typed_evidence, now=args['now'])
+        observed.append(evidence)
+        return evidence
+
+    monkeypatch.setattr(credential_evidence, 'resolve_source_only_credential_evidence', resolve)
+    packet = {
+        'bundle': base64.b64encode(b'{"connection_id":2}').decode(),
+        'cluster': 'fixture-cluster',
+        'record': '11111111-2222-4333-8444-555555555555',
+        'created': _NOW.isoformat(),
+        'digest': sha256(artifact[1]).hexdigest(),
+    }
+    assert workspace.operation('readback', 2, packet) == b'VERIFIED=6/6'
+    assert len(observed) == 6
+    with pytest.raises(ValueError):
+        workspace.operation('readback', 2, packet | {'digest': sha256(files[name]).hexdigest()})
