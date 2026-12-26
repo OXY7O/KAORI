@@ -181,3 +181,21 @@ def test_rebind_preserves_signed_proof_and_changes_only_cohort():
     ):
         with pytest.raises(ValueError):
             publisher.validate_rebound_packet(old, altered, connection=2, now=now)
+
+@pytest.mark.parametrize('mode', ['qualify', 'qualify-attested', 'install'])
+def test_offline_job_cannot_inherit_compose_workspace_identity(tmp_path, monkeypatch, mode):
+    import portable_ssh_evidence as publisher
+
+    target = publisher.job.Target(PROJECT, 'sha256:' + '1' * 64, SOURCE,
+                                  '11111111-2222-4333-8444-555555555555')
+    monkeypatch.setattr(publisher, 'authority_volume', lambda _: PROJECT + '-issuer-authority')
+    args = publisher.offline_args(target, tmp_path, mode)
+    # Docker run inherits image labels unless explicitly overridden. The
+    # actual Development image carries compose project + workspace labels.
+    labels = {'com.docker.compose.project': PROJECT, 'com.docker.compose.service': 'workspace'}
+    for index, argument in enumerate(args):
+        if argument == '--label':
+            name, value = args[index + 1].split('=', 1)
+            labels[name] = value
+    assert labels['com.docker.compose.service'] != 'workspace'
+    assert args[args.index('--network') + 1] == 'none'

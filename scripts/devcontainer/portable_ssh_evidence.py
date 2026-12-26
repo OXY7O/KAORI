@@ -157,6 +157,10 @@ def offline_args(target: job.Target, source_dir: Path, mode: str) -> list[str]:
         'never',
         '--network',
         'none',
+        # Docker run inherits the Development image's Compose workspace label.
+        # The disconnected verifier/installer must not impersonate that service.
+        '--label',
+        'com.docker.compose.service=ssh-evidence-isolated',
         '--read-only',
         '--user',
         '0:0',
