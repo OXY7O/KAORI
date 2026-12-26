@@ -9,6 +9,7 @@ import re
 import secrets
 import subprocess
 import sys
+from datetime import datetime
 from typing import TypedDict
 
 from scripts.devcontainer import worker_authority_observation as obs
@@ -57,11 +58,13 @@ def producer_job(
         type(connection_id) is int
         and 0 < connection_id <= 999999999
         and re.fullmatch(r'[a-f0-9]{64}', nonce) is not None
-        and role in ('observer', 'provenance', 'verify'),
+        and role
+        in ('observer', 'provenance', 'verify', 'measurement-observer', 'measurement-provenance', 'measurement-verify'),
         'Exact qualification job scope required',
     )
-    require((role == 'provenance') == (tools is not None), 'Only provenance verifier receives public tools')
-    args = _job(project, checkout, network='bridge' if role == 'provenance' else 'none')
+    identity = role.removeprefix('measurement-')
+    require((identity == 'provenance') == (tools is not None), 'Only provenance verifier receives public tools')
+    args = _job(project, checkout, network='bridge' if identity == 'provenance' else 'none')
     args += ['--interactive', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m']
     for n in ('intake.json', 'output/public-pins.json'):
         args += [
@@ -74,10 +77,15 @@ def producer_job(
             '--mount',
             f'type=bind,source={source_path(checkout, ".devcontainer/" + file)},target=/workspace/kaori/.devcontainer/{file},readonly',
         ]
-    if role != 'verify':
+    if identity != 'verify':
         args += [
             '--mount',
-            _mount(project, _REG + '/' + role + '/identity.pem', '/run/kaori/principal-role/identity.pem'),
+            _mount(project, _REG + '/' + identity + '/identity.pem', '/run/kaori/principal-role/identity.pem'),
+        ]
+    if role == 'measurement-verify':
+        args += [
+            '--mount',
+            f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',
         ]
     if tools is not None:
         require(tools.startswith('/') and ',' not in tools and '\n' not in tools, 'Exact public tools mount required')
@@ -95,7 +103,7 @@ def producer_job(
     ]
 
 
-def main(project: str, connection_id: int) -> None:
+def main(project: str, connection_id: int, *, measurement: bool = False) -> None:
     require(
         PROJECT.fullmatch(project) is not None
         and os.environ.get('KAORI_PORTABLE_PROJECT') == project
@@ -157,8 +165,9 @@ def main(project: str, connection_id: int) -> None:
         'Exact public tools mount required',
     )
     tools = selected[0]['Source']
-    public = sys.stdin.buffer.read(_MAX_PUBLIC_INPUT + 1)
-    require(0 < len(public) <= _MAX_PUBLIC_INPUT, 'Bounded public bundles required')
+    limit = 2 * _MAX_PUBLIC_INPUT if measurement else _MAX_PUBLIC_INPUT
+    public = sys.stdin.buffer.read(limit + 1)
+    require(0 < len(public) <= limit, 'Bounded public bundles required')
     release = obs.read_worker_release(ROOT)
 
     def current():
@@ -184,15 +193,87 @@ def main(project: str, connection_id: int) -> None:
             connection_id=connection_id,
             nonce=nonce,
             role=role,
-            tools=tools if role == 'provenance' else None,
+            tools=tools if role.endswith('provenance') else None,
         )
         result = subprocess.run(
-            ['docker', *args], input=body, capture_output=True, timeout=240 if role == 'provenance' else 25, check=False
+            ['docker', *args],
+            input=body,
+            capture_output=True,
+            timeout=240 if role.endswith('provenance') else 25,
+            check=False,
         )
         require(
             result.returncode == 0 and 0 < len(result.stdout) <= _MAX, 'Isolated ' + role + ' qualification refused'
         )
         return result.stdout
+
+    if measurement:
+        from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
+
+        # Fail closed before any producer operation, no role or native custody signature.
+        sealed = collect_current_ledger(project, connection_id)
+        if sealed['state'] != 'current':
+            print('CURRENT_MEASUREMENT_INPUTS=NOT_QUALIFIED; current request/ack required', flush=True)
+            return
+        wire = sealed['wire']
+        ledger_nonce = sealed['nonce']
+        ledger = json.loads(bytes.fromhex(wire))
+        ee_release = obs.selected_ee_release()
+        require(
+            ledger['intent']['ee_digest'] == ee_release.manifest_digest and ee_release != release,
+            'Exact accepted selected EE required',
+        )
+        bundles = json.loads(public)
+        worker_nonce, ee_nonce, observer_nonce = (secrets.token_hex(32) for _ in range(3))
+        common = {'wire': wire, 'ledger_nonce': ledger_nonce, 'worker_nonce': worker_nonce, 'ee_nonce': ee_nonce}
+
+        def encoded(value):
+            return json.dumps(value, sort_keys=True, separators=(',', ':')).encode('ascii')
+
+        registry = json.loads(run('measurement-provenance', worker_nonce, encoded({**common, **bundles})))
+        current()
+        remote = json.loads(bytes.fromhex(registry['ee']))['value']
+        ee = obs.VerifiedRegistryWorker(
+            ee_release,
+            remote['evidence_ref'],
+            datetime.fromisoformat(remote['verified_at']),
+            datetime.fromisoformat(remote['expires_at']),
+        )
+        scope = {
+            'selected_digest': ledger['intent']['ee_digest'],
+            'request_fingerprint': ledger['request']['request_fingerprint'],
+            'acknowledgement_fingerprint': ledger['acknowledgement']['acknowledgement_fingerprint'],
+            'acknowledged_at': datetime.fromisoformat(ledger['acknowledgement']['acknowledged_at']),
+            'expires_at': datetime.fromisoformat(ledger['expires_at']),
+        }
+        capture = obs.capture_paired_observer(project, release, ee, scope=scope)
+        pair = run(
+            'measurement-observer', observer_nonce, encoded({**common, 'registry': registry, 'capture': capture})
+        )
+        # Fresh independent ledger read must have identical content, ignoring
+        # only the prior challenge nonce. Never substitute a newer request.
+        fresh = collect_current_ledger(project, connection_id)
+        require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
+        renewed = json.loads(bytes.fromhex(fresh['wire']))
+        require(
+            {k: v for k, v in renewed.items() if k != 'nonce'} == {k: v for k, v in ledger.items() if k != 'nonce'},
+            'Current request/ack changed',
+        )
+        source_volume = project + '-remote-review-source'
+        require(
+            _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
+            'Existing exact remote source volume required',
+        )
+        result = run(
+            'measurement-verify', observer_nonce, encoded({**common, 'registry': registry, 'observer': pair.hex()})
+        )
+        require(
+            result.strip() == b'CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority',
+            'Current measurement comparison refused',
+        )
+        current()
+        print(result.decode('ascii').strip(), flush=True)
+        return
 
     # Independent remote verification can take time. Capture the live local
     # observation only afterwards so both challenge proofs remain fresh.
@@ -218,8 +299,12 @@ def main(project: str, connection_id: int) -> None:
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 3 or re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is None:
+        if (
+            len(sys.argv) not in (3, 4)
+            or (len(sys.argv) == 4 and sys.argv[3] != 'measurement')
+            or re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is None
+        ):
             raise ValueError()
-        main(sys.argv[1], int(sys.argv[2]))
+        main(sys.argv[1], int(sys.argv[2]), measurement=len(sys.argv) == 4)
     except Exception:
         raise SystemExit('Independent producer qualification refused; preserve target.') from None

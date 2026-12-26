@@ -372,3 +372,50 @@ def test_paired_ee_observation_is_independent_and_fresh(monkeypatch, defect):
         assert len(result.measurement_evidence_ref) == 64
         assert not result.execution_authorized and not result.delivery_authorized
         assert count == 2
+
+
+def test_paired_observer_replay_requalifies_exact_ee_and_complete_transcript(monkeypatch):
+    from datetime import timedelta
+
+    worker = release()
+    ee = service.WorkerRelease(
+        'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + '1' * 64, '2' * 40, 'sha256:' + '3' * 64, 'linux/amd64'
+    )
+    verified = service.VerifiedRegistryWorker(ee, '4' * 64, NOW - timedelta(minutes=1), NOW + timedelta(minutes=1))
+    install_observer(monkeypatch)
+    original = service._run
+
+    def execute(args, *, timeout):
+        if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == ee.reference:
+            return json.dumps(
+                {
+                    'Id': ee.config_digest,
+                    'Os': 'linux',
+                    'Architecture': 'amd64',
+                    'Revision': ee.source_revision,
+                    'RepoDigests': [ee.reference],
+                }
+            ).encode()
+        return original(args, timeout=timeout)
+
+    monkeypatch.setattr(service, '_run', execute)
+    scope = {
+        'selected_digest': ee.manifest_digest,
+        'request_fingerprint': '5' * 64,
+        'acknowledgement_fingerprint': '6' * 64,
+        'acknowledged_at': NOW - timedelta(seconds=1),
+        'expires_at': NOW + timedelta(minutes=1),
+    }
+    packet = service.capture_paired_observer(PROJECT, worker, verified, scope=scope, clock=lambda: NOW)
+    result = service.replay_paired_observer(PROJECT, worker, verified, packet, scope=scope, now=NOW)
+    assert result is not None and result.ee_release == ee
+    assert (
+        service.replay_paired_observer(
+            PROJECT, worker, verified, {**packet, 'commands': packet['commands'][1:]}, scope=scope, now=NOW
+        )
+        is None
+    )
+    assert (
+        service.replay_paired_observer(PROJECT, worker, verified, packet, scope=scope, now=NOW + timedelta(seconds=31))
+        is None
+    )

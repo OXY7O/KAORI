@@ -1575,3 +1575,22 @@ still expire and must be requalified when scope or evidence changes.
 
 Plans uses the existing CSRF-protected review-only dispatcher and returns
 to the same selected lifecycle connection. No new Apply route is provided.
+
+
+### Current worker/EE measurement input qualification (#6460)
+
+The protected Development operator command
+`python3 .devcontainer/initialize-portable.py --qualify-worker-measurement 2`
+connects the existing registered reviewer ledger read, independent registry
+provenance for the installed worker and the separately accepted selected EE,
+and the paired read-only Docker observer. It accepts only the exact current
+source-only activation request and acknowledgement, rechecks both before
+controller input preparation, and verifies the remote source from its
+existing read-only/no-copy mount. A missing or expired current ledger returns
+`CURRENT_MEASUREMENT_INPUTS=NOT_QUALIFIED` without invoking the role producers.
+A successful qualification yields an unsigned transient controller candidate;
+it is not a native signature, published receipt, runtime activation, host
+access, Remote Preflight execution, or Apply authorization. No recovery,
+provider credential material, image pull, worker restart, or source transition
+is needed for this qualification. A changed source, ledger, digest, proof,
+observation, or deadline fails closed.
