@@ -35,8 +35,23 @@
             {% endif %}
         </div>
     </div>
+    {% if setup.state == 'approved' %}
+        {% set approved_instruction = 'Signed evidence is available. Verify the receipt and notify the requester.' if setup.receipt_verified else 'Install the signed receipt before verification.' %}
+        <div data-kaori-issuer-review-callout
+             class="mt-3"
+             role="{{ 'alert' if setup.message else 'status' }}">
+            {{ operational_callout.render(
+                'Review Update Required' if setup.message else ('Signed Receipt Ready' if setup.receipt_verified else 'Next Step: Signed Receipt'),
+                (setup.message ~ ' ' if setup.message else '') ~ approved_instruction,
+                icon='alert-circle' if setup.message else ('file-check' if setup.receipt_verified else 'info'),
+                tone='warning' if setup.message else 'info',
+                variant='semantic',
+                compact_message=true
+            ) }}
+        </div>
+    {% endif %}
     {% set review_copy %}
-        {% if setup.message %}
+        {% if setup.message and setup.state != 'approved' %}
             <p role="alert" class="text-sm leading-5 text-status-warning-text">{{ setup.message }}</p>
         {% endif %}
         {% if setup.state == 'expired' %}
@@ -50,14 +65,9 @@
             {% if setup.receipt_verified and not setup.enrollment_entry_available %}
                 <p class="mt-1 text-sm text-content-secondary">Enrollment requires the configured Development issuer scope and applicable Access permissions. The verified setup request does not need to be submitted again.</p>
             {% endif %}
-        {% elif setup.state == 'approved' %}
-            {% if setup.receipt_verified %}
-                <p role="status" class="text-sm leading-5 text-content-primary">Signed evidence is available. Verify the receipt and notify the requester.</p>
-            {% else %}
-                <p role="status" class="text-sm leading-5 text-content-secondary">Install the signed receipt before verification.</p>
-            {% endif %}
         {% elif setup.state == 'pending' %}
             <p role="status" class="text-sm leading-5 text-content-secondary">Request sent to the Super Admin Inbox.</p>
+        {% elif setup.state == "approved" %}{# Approved status is rendered in its callout above. #}
         {% elif setup.reviewer_missing %}
             <p role="status" class="text-sm leading-5 text-content-secondary">Assign a single active Local Database Super Admin before requesting review.</p>
         {% elif not setup.can_request %}
@@ -67,11 +77,13 @@
     {% set has_action = can_continue or (not (setup.recent_sign_in_required and (setup.can_approve or setup.can_verify)) and (setup.can_request or setup.can_approve or setup.can_verify)) %}
     {% if review_copy|trim or has_action %}
         <div data-kaori-issuer-review-action-row
-             class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div class="flex min-w-0 flex-1 items-start gap-3">
-                <span class="w-9 shrink-0" aria-hidden="true"></span>
-                <div class="min-w-0 flex-1 space-y-1">{{ review_copy }}</div>
-            </div>
+             class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center {{ 'sm:justify-end' if setup.state == 'approved' else 'sm:justify-between' }}">
+            {% if review_copy|trim %}
+                <div class="flex min-w-0 flex-1 items-start gap-3">
+                    <span class="w-9 shrink-0" aria-hidden="true"></span>
+                    <div class="min-w-0 flex-1 space-y-1">{{ review_copy }}</div>
+                </div>
+            {% endif %}
             {% if can_continue %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"
                    data-kaori-issuer-enrollment-action
