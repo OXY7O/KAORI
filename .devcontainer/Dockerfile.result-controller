@@ -1,0 +1,9 @@
+# Temporary dependency-qualified deployment controller tool, never a workspace/service.
+ARG WORKSPACE_IMAGE
+ARG PORTABLE_IMAGE
+FROM ${PORTABLE_IMAGE} AS portable
+FROM ${WORKSPACE_IMAGE}
+USER root
+COPY --from=portable /usr/local/bin/docker /usr/local/bin/docker
+USER vscode
+ENTRYPOINT ["python"]

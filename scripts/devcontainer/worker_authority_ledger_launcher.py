@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TypedDict
 
 from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
@@ -182,14 +184,28 @@ print(json.dumps(scope,sort_keys=True,separators=(',',':')))
 """
 
 
-def collect_current_ledger(
-    project: str, connection_id: int, *, decision: dict | None = None, result_scope: dict | None = None
-) -> dict:
-    """Use the real appointed reviewer and exact private ledger process, no write."""
+@dataclass(frozen=True, slots=True, repr=False)
+class BoundLedger:
+    project: str
+    cluster: str
+    source: str
+    native_source: str
+    image: str
+    checkout: str
+    connection_id: int
+    db_version: int
+    review_scope: dict[str, str]
+    appointment: bytes
+    intake: bytes
+    handoff: bytes
+    require_current: Callable[[], None]
+
+
+def prepare_ledger_binding(project: str, connection_id: int) -> BoundLedger:
+    """Read only the installed deployment binding under both existing lifecycle locks."""
     import hashlib
     import json
     import os
-    import secrets
     import subprocess
     import sys
 
@@ -205,15 +221,20 @@ def collect_current_ledger(
     )
     require(type(connection_id) is int and 0 < connection_id <= 999999999, 'Exact connection required')
     state = PARENT / project
-    for fd, lock in ((8, PARENT / 'lifecycle.lock'), (9, state / 'lifecycle.lock')):
-        require(os.readlink(f'/proc/self/fd/{fd}') == str(lock), 'Existing lifecycle locks required')
+
+    def locks_current() -> None:
+        for fd, lock in ((8, PARENT / 'lifecycle.lock'), (9, state / 'lifecycle.lock')):
+            require(os.readlink(f'/proc/self/fd/{fd}') == str(lock), 'Existing lifecycle locks required')
+
+    locks_current()
     require(state.resolve(strict=True) == state, 'Canonical portable state required')
     head = _git('rev-parse', 'HEAD')
     require(not _git('status', '--porcelain', '--untracked-files=all'), 'Clean exact source required')
     installed = _read_private(state / 'installed-source', 128).decode('ascii').strip()
     cluster = _read_private(state / 'cluster-id', 128).decode('ascii').strip()
+    receipt = f'{installed} {cluster}\n'.encode('ascii')
     require(
-        _read_private(state / 'native-local-recovery-verified', 128) == f'{installed} {cluster}\n'.encode('ascii'),
+        _read_private(state / 'native-local-recovery-verified', 128) == receipt,
         'Existing verified installed native receipt required',
     )
     raw = _read_private(state / RELATIVE / 'intake.json', 16384)
@@ -250,14 +271,21 @@ def collect_current_ledger(
         and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image,
         'Existing exact workspace required',
     )
-    require(
-        _docker(
-            'network', 'inspect', '--format', '{{index .Labels "com.docker.compose.project"}}', project + '_default'
+
+    def network_current():
+        return (
+            _docker(
+                'network', 'inspect', '--format', '{{index .Labels "com.docker.compose.project"}}', project + '_default'
+            )
+            == project
         )
-        == project,
-        'Exact native network required',
-    )
-    db_version = json.loads(_read_private(state / 'startup/postgresql-runtime.json', 32768))['version']
+
+    require(network_current(), 'Exact native network required')
+
+    def version():
+        return json.loads(_read_private(state / 'startup/postgresql-runtime.json', 32768))['version']
+
+    db_version = version()
     require(type(db_version) is int and 0 < db_version <= 999999999, 'Protected native database version required')
 
     def scope():
@@ -274,26 +302,65 @@ def collect_current_ledger(
         return json.loads(result.stdout)
 
     review_scope = scope()
+    require(type(review_scope) is dict and set(review_scope) == _SCOPE_KEYS, 'Exact canonical Debug scope required')
+    checkout = os.environ['KAORI_PORTABLE_SOURCE']
 
     def current():
+        locks_current()
         require(
             _git('rev-parse', 'HEAD') == head
             and not _git('status', '--porcelain', '--untracked-files=all')
             and workspace_id() == workspace
+            and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image
+            and network_current()
+            and os.environ.get('KAORI_PORTABLE_SOURCE') == checkout
+            and _read_private(state / 'native-local-recovery-verified', 128) == receipt
+            and _read_private(state / 'installed-source', 128).decode('ascii').strip() == installed
+            and _read_private(state / 'cluster-id', 128).decode('ascii').strip() == cluster
+            and version() == db_version
+            and scope() == review_scope
             and _read_private(state / RELATIVE / 'intake.json', 16384) == raw
             and _read_private(state / RELATIVE / 'output/public-pins.json', 16384) == handoff
             and _read_private(state / _REGISTRATION / 'registration/appointment.json', 4096) == registered,
             'Current source, workspace or appointment changed',
         )
 
+    return BoundLedger(
+        project,
+        cluster,
+        head,
+        native_source,
+        image,
+        checkout,
+        connection_id,
+        db_version,
+        review_scope,
+        registered,
+        raw,
+        handoff,
+        current,
+    )
+
+
+def collect_current_ledger(
+    project: str, connection_id: int, *, decision: dict | None = None, result_scope: dict | None = None
+) -> dict:
+    """Use the real appointed reviewer and exact private ledger process, no write."""
+    import json
+    import secrets
+    import subprocess
+
+    bound = prepare_ledger_binding(project, connection_id)
+    current = bound.require_current
+    db_version, review_scope = bound.db_version, bound.review_scope
     nonce = secrets.token_hex(32)
     common = LedgerJobScope(
         project=project,
-        cluster=cluster,
-        source=head,
-        native_source=native_source,
-        image=image,
-        checkout=os.environ['KAORI_PORTABLE_SOURCE'],
+        cluster=bound.cluster,
+        source=bound.source,
+        native_source=bound.native_source,
+        image=bound.image,
+        checkout=bound.checkout,
         connection_id=connection_id,
         nonce=nonce,
     )
@@ -345,7 +412,6 @@ def collect_current_ledger(
     )
     require(proof.returncode == 0 and 0 < len(proof.stdout) <= 16384, 'Registered reviewer challenge refused')
     current()
-    require(scope() == review_scope, 'Current official Debug review scope changed')
     output = subprocess.run(
         [
             'docker',
