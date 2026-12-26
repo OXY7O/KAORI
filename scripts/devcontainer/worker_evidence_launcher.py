@@ -150,6 +150,84 @@ def producer_job(
     ]
 
 
+def guarded_writer_process(
+    process: subprocess.Popen[bytes], body: bytes, refresh, *, success: bytes, seconds: float
+) -> None:
+    """One exact protected writer process with bounded original deadline."""
+    import select
+    import time
+
+    require(0 < seconds <= 60, 'Guarded writer deadline refused')
+    deadline = time.monotonic() + seconds
+    seen = set()
+    stdin, stdout = process.stdin, process.stdout
+    assert stdin is not None and stdout is not None
+    try:
+
+        def send_line(data: bytes):
+            os.set_blocking(stdin.fileno(), False)
+            pending = memoryview(data + b'\n')
+            while pending:
+                remaining = deadline - time.monotonic()
+                require(
+                    remaining > 0 and bool(select.select([], [stdin], [], max(0, remaining))[1]),
+                    'Guarded writer input deadline elapsed',
+                )
+                try:
+                    written = os.write(stdin.fileno(), pending)
+                except BlockingIOError:
+                    continue
+                require(written > 0, 'Guarded writer input refused')
+                pending = pending[written:]
+
+        send_line(body)
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            ready, _, _ = select.select([stdout], [], [], max(0, remaining))
+            require(bool(ready), 'Guarded writer deadline elapsed')
+            line = stdout.readline(8193)
+            if line.strip() == success:
+                stdin.close()
+                require(
+                    process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0 and bool(seen),
+                    'Guarded writer refused',
+                )
+                return
+            require(0 < len(line) <= 8192, 'Guarded writer protocol refused')
+            message = json.loads(line)
+            challenge = message.get('challenge')
+            require(
+                set(message) == {'kind', 'challenge'}
+                and message['kind'] == 'verify-current'
+                and type(challenge) is str
+                and re.fullmatch(r'[a-f0-9]{64}', challenge) is not None
+                and challenge not in seen
+                and len(seen) < 8,
+                'Guarded writer challenge refused',
+            )
+            seen.add(challenge)
+            answer = refresh()
+            send_line(
+                json.dumps({**answer, 'challenge': challenge}, sort_keys=True, separators=(',', ':')).encode('ascii')
+            )
+        raise ValueError('Guarded writer deadline elapsed')
+    finally:
+        if process.poll() is None:
+            # EOF lets the existing writer fail and revoke its exact new
+            # candidate before disturbing the disposable job.
+            if not stdin.closed:
+                stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
 def guarded_writer(
     args: list[str],
     body: bytes,
@@ -157,77 +235,10 @@ def guarded_writer(
     *,
     success: bytes = b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
 ) -> None:
-    """Writer asks for a fresh protected read before each filesystem decision."""
-    import select
-    import time
-
-    deadline = time.monotonic() + 60
-    seen = set()
     with subprocess.Popen(
         ['docker', *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0
     ) as process:
-        stdin, stdout = process.stdin, process.stdout
-        assert stdin is not None and stdout is not None
-        try:
-
-            def send_line(data: bytes):
-                # Unbuffered pipes may report a short write.
-                pending = memoryview(data + b'\n')
-                while pending:
-                    written = stdin.write(pending)
-                    require(type(written) is int and written > 0, 'Guarded writer input refused')
-                    assert written is not None
-                    pending = pending[written:]
-                stdin.flush()
-
-            send_line(body)
-            while time.monotonic() < deadline:
-                remaining = deadline - time.monotonic()
-                ready, _, _ = select.select([stdout], [], [], max(0, remaining))
-                require(bool(ready), 'Guarded writer deadline elapsed')
-                line = stdout.readline(8193)
-                if line.strip() == success:
-                    stdin.close()
-                    require(
-                        process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0 and bool(seen),
-                        'Guarded writer refused',
-                    )
-                    return
-                require(0 < len(line) <= 8192, 'Guarded writer protocol refused')
-                message = json.loads(line)
-                challenge = message.get('challenge')
-                require(
-                    set(message) == {'kind', 'challenge'}
-                    and message['kind'] == 'verify-current'
-                    and type(challenge) is str
-                    and re.fullmatch(r'[a-f0-9]{64}', challenge) is not None
-                    and challenge not in seen
-                    and len(seen) < 8,
-                    'Guarded writer challenge refused',
-                )
-                seen.add(challenge)
-                answer = refresh()
-                send_line(
-                    json.dumps({**answer, 'challenge': challenge}, sort_keys=True, separators=(',', ':')).encode(
-                        'ascii'
-                    )
-                )
-            raise ValueError('Guarded writer deadline elapsed')
-        finally:
-            if process.poll() is None:
-                # EOF lets the existing writer fail and revoke its exact new
-                # candidate before disturbing the disposable job.
-                if not stdin.closed:
-                    stdin.close()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+        guarded_writer_process(process, body, refresh, success=success, seconds=60)
 
 
 def execute_prepared_measurement(
@@ -433,106 +444,148 @@ def main(
             if result_attempt is not None:
                 assert result_controller is not None
                 result_attempt.ledger.bind_predecessor(result_controller.appointment, bytes.fromhex(wire), ledger_nonce)
-            capture = obs.capture_paired_observer(project, release, ee, scope=scope)
-            measurement_deadline = min(
-                scope['expires_at'], ee.expires_at, datetime.fromisoformat(capture['finished']) + timedelta(seconds=60)
-            )
-
-            def read_ledger(decision: dict | None = None):
-                if result_attempt is not None:
-                    return result_attempt.ledger.collect_predecessor(deadline=measurement_deadline, decision=decision)
-                return collect_current_ledger(project, connection_id, decision=decision)
-
-            pair = run(
-                'measurement-observer', observer_nonce, encoded({**common, 'registry': registry, 'capture': capture})
-            )
-            # Fresh independent ledger read must have identical content, ignoring
-            # only the prior challenge nonce. Never substitute a newer request.
-            fresh = read_ledger()
-            require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
-            renewed = json.loads(bytes.fromhex(fresh['wire']))
-            require(
-                {k: v for k, v in renewed.items() if k != 'nonce'} == {k: v for k, v in ledger.items() if k != 'nonce'},
-                'Current request/ack changed',
-            )
-            source_volume = project + '-remote-review-source'
-            require(
-                _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
-                'Existing exact remote source volume required',
-            )
-            evidence = {**common, 'registry': registry, 'observer': pair.hex()}
-            if not deliver:
-                result = run('measurement-verify', observer_nonce, encoded(evidence))
-                require(
-                    result.strip()
-                    == b'CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority',
-                    'Current measurement comparison refused',
-                )
-                current()
-                print(result.decode('ascii').strip(), flush=True)
-                return
-            # Exact separate challenges for authorization, native purpose signature,
-            # and guarded writer. No role private key is available to this supervisor.
             statement_nonce, delivery_nonce = secrets.token_hex(32), secrets.token_hex(32)
-            evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
-            approval = json.loads(run('measurement-reviewer', statement_nonce, encoded(evidence)))
-            evidence.update(approval)
-            current()
-            signed = json.loads(run('measurement-custody', statement_nonce, encoded(evidence)))
-            evidence.update(signed)
-            # The original signed expiry may be shorter than observation +60.
-            measured = json.loads(bytes.fromhex(evidence['statement']))
-            measurement_deadline = min(measurement_deadline, datetime.fromisoformat(measured['expires_at']))
-            current()
-            args = producer_job(
-                project=project,
-                cluster=cluster,
-                source=head,
-                image=image,
-                checkout=os.environ['KAORI_PORTABLE_SOURCE'],
-                connection_id=connection_id,
-                nonce=delivery_nonce,
-                role='measurement-writer',
-                tools=None,
-            )
+            pool = None
+            if result_attempt is not None:
+                from scripts.devcontainer.worker_producer_prewarm import FixedProducerPool
 
-            def refresh():
-                current()
-                fresh = read_ledger()
-                require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
-                newer = json.loads(bytes.fromhex(fresh['wire']))
-                require(
-                    {k: v for k, v in newer.items() if k != 'nonce'}
-                    == {k: v for k, v in ledger.items() if k != 'nonce'},
-                    'Current ledger changed before guarded write',
+                assert result_controller is not None
+                pool = FixedProducerPool(
+                    result_controller.transport,
+                    result_attempt.launch,
+                    observer_nonce,
+                    statement_nonce,
+                    delivery_nonce,
+                    current=result_controller.current,
                 )
-                snapshot = obs.capture_paired_observer(project, release, ee, scope=scope)
+                pool.prepare()
+            try:
+                capture = obs.capture_paired_observer(project, release, ee, scope=scope)
+                measurement_deadline = min(
+                    scope['expires_at'],
+                    ee.expires_at,
+                    datetime.fromisoformat(capture['finished']) + timedelta(seconds=60),
+                )
+
+                def read_ledger(decision: dict | None = None):
+                    if result_attempt is not None:
+                        return result_attempt.ledger.collect_predecessor(
+                            deadline=measurement_deadline, decision=decision
+                        )
+                    return collect_current_ledger(project, connection_id, decision=decision)
+
+                def run_measured(role, nonce, body):
+                    if pool is not None:
+                        return pool.run(role, body, measurement_deadline)
+                    return run(role, nonce, body)
+
+                pair = run_measured(
+                    'measurement-observer',
+                    observer_nonce,
+                    encoded({**common, 'registry': registry, 'capture': capture}),
+                )
+                # Fresh independent ledger read must have identical content, ignoring
+                # only the prior challenge nonce. Never substitute a newer request.
+                fresh = read_ledger()
+                require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
+                renewed = json.loads(bytes.fromhex(fresh['wire']))
+                require(
+                    {k: v for k, v in renewed.items() if k != 'nonce'}
+                    == {k: v for k, v in ledger.items() if k != 'nonce'},
+                    'Current request/ack changed',
+                )
+                source_volume = project + '-remote-review-source'
+                require(
+                    _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
+                    'Existing exact remote source volume required',
+                )
+                evidence = {**common, 'registry': registry, 'observer': pair.hex()}
+                if not deliver:
+                    result = run('measurement-verify', observer_nonce, encoded(evidence))
+                    require(
+                        result.strip()
+                        == b'CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority',
+                        'Current measurement comparison refused',
+                    )
+                    current()
+                    print(result.decode('ascii').strip(), flush=True)
+                    return
+                # Exact separate challenges for authorization, native purpose signature,
+                # and guarded writer. No role private key is available to this supervisor.
+                evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
+                approval = json.loads(run_measured('measurement-reviewer', statement_nonce, encoded(evidence)))
+                evidence.update(approval)
                 current()
-                return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
-
-            guarded_writer(args, encoded(evidence), refresh)
-            current()
-            print(
-                'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True
-            )
-            if decisions:
-                from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
-
-                decision_scope = deliver_runtime_decisions(
+                signed = json.loads(run_measured('measurement-custody', statement_nonce, encoded(evidence)))
+                evidence.update(signed)
+                # The original signed expiry may be shorter than observation +60.
+                measured = json.loads(bytes.fromhex(evidence['statement']))
+                measurement_deadline = min(measurement_deadline, datetime.fromisoformat(measured['expires_at']))
+                current()
+                args = producer_job(
                     project=project,
                     cluster=cluster,
-                    head=head,
+                    source=head,
                     image=image,
+                    checkout=os.environ['KAORI_PORTABLE_SOURCE'],
                     connection_id=connection_id,
-                    measurement=evidence,
-                    current=current,
-                    ledger_reader=read_ledger if result_attempt is not None else None,
+                    nonce=delivery_nonce,
+                    role='measurement-writer',
+                    tools=None,
                 )
-                if result_controller is not None:
-                    from scripts.devcontainer.result_controller_attempt import read_current_projection
 
-                    return read_current_projection(result_controller, decision_scope, reader=read_ledger)
-            return
+                def refresh():
+                    current()
+                    fresh = read_ledger()
+                    require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
+                    newer = json.loads(bytes.fromhex(fresh['wire']))
+                    require(
+                        {k: v for k, v in newer.items() if k != 'nonce'}
+                        == {k: v for k, v in ledger.items() if k != 'nonce'},
+                        'Current ledger changed before guarded write',
+                    )
+                    snapshot = obs.capture_paired_observer(project, release, ee, scope=scope)
+                    current()
+                    return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
+
+                if pool is not None:
+                    pool.writer(
+                        'measurement-writer',
+                        encoded(evidence),
+                        refresh,
+                        measurement_deadline,
+                        success=b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
+                    )
+                else:
+                    guarded_writer(args, encoded(evidence), refresh)
+                current()
+                print(
+                    'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
+                    flush=True,
+                )
+                if decisions:
+                    from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
+
+                    decision_scope = deliver_runtime_decisions(
+                        project=project,
+                        cluster=cluster,
+                        head=head,
+                        image=image,
+                        connection_id=connection_id,
+                        measurement=evidence,
+                        current=current,
+                        ledger_reader=read_ledger if result_attempt is not None else None,
+                        producer_pool=pool,
+                        deadline=measurement_deadline,
+                    )
+                    if result_controller is not None:
+                        from scripts.devcontainer.result_controller_attempt import read_current_projection
+
+                        return read_current_projection(result_controller, decision_scope, reader=read_ledger)
+                return
+            finally:
+                if pool is not None and not pool.close():
+                    raise ValueError('Protected producer teardown unverified')
 
         if prepare_result is not None:
             # Expensive registry verification already completed. Only now

@@ -24,6 +24,18 @@ from scripts.devcontainer.worker_result_role_client import _docker
 from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
 
 _ROLES = ('custody', 'writer')
+_PRODUCER_ROLES = frozenset(
+    (
+        'measurement-observer',
+        'measurement-reviewer',
+        'measurement-custody',
+        'measurement-writer',
+        'decision-reviewer',
+        'decision-admission',
+        'decision-transition',
+        'decision-writer',
+    )
+)
 
 
 def _deny() -> ValueError:
@@ -69,8 +81,13 @@ def qualify_guarded_role(
     image: str,
     image_env: tuple[str, ...],
     row: dict,
+    *,
+    producer: bool = False,
 ) -> bool:
     try:
+        roles = _PRODUCER_ROLES if producer else _ROLES
+        is_writer = role in ('writer', 'measurement-writer', 'decision-writer')
+        role_label = 'kaori.result.producer-role' if producer else 'kaori.result.key-role'
         config, host, state = row['Config'], row['HostConfig'], row['State']
         mounts = []
         env = dict(x.split('=', 1) for x in image_env)
@@ -84,7 +101,7 @@ def qualify_guarded_role(
             fields = dict(x.split('=', 1) for x in flags if '=' in x)
             mount = WorkerMount(fields['type'], fields['source'], fields['target'], fields.get('volume-subpath'))
             readonly = 'readonly' in flags
-            if not readonly and (role != 'writer' or mount.target != '/run/kaori/automation-worker-authority'):
+            if not readonly and (not is_writer or mount.target != '/run/kaori/automation-worker-authority'):
                 return False
             mounts.append((mount, readonly))
         if len(host['Mounts']) != len(mounts) or len(row['Mounts']) != len(mounts):
@@ -114,19 +131,19 @@ def qualify_guarded_role(
                 return False
         labels = config['Labels']
         return (
-            role in _ROLES
+            role in roles
             and row['Id'] == identifier
             and row['Image'] == image
             and state['Status'] == 'created'
             and state['Running'] is False
             and state['Pid'] == 0
-            and labels['kaori.result.key-role'] == role
+            and labels[role_label] == role
             and labels['kaori.result.launch-nonce'] == launch.launch_nonce
             and not any(
                 labels.get(k)
                 for k in ('com.docker.compose.project', 'com.docker.compose.service', 'com.docker.compose.version')
             )
-            and config['User'] == ('0:0' if role == 'writer' else '1000:1000')
+            and config['User'] == ('0:0' if is_writer else '1000:1000')
             and config['Entrypoint'] == ['python']
             and config['WorkingDir'] == '/workspace/kaori'
             and config['Cmd'] == args[args.index(image) + 1 :]
@@ -141,7 +158,7 @@ def qualify_guarded_role(
             and host['Privileged'] is False
             and host['ReadonlyRootfs'] is True
             and host['CapDrop'] == ['ALL']
-            and (host['CapAdd'] == ['CAP_DAC_OVERRIDE'] if role == 'writer' else not host['CapAdd'])
+            and (host['CapAdd'] == ['CAP_DAC_OVERRIDE'] if is_writer else not host['CapAdd'])
             and host['SecurityOpt'] == ['no-new-privileges:true']
             and host['RestartPolicy'] == {'Name': 'no', 'MaximumRetryCount': 0}
             and host['AutoRemove'] is False

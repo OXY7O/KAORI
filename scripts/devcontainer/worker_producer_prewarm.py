@@ -1,0 +1,300 @@
+"""Prewarm exactly the existing fixed measurement and paired receipt producers.
+
+One launch, eight fixed isolated processes, no general dispatch. Public
+registry verification remains separate and finishes before prewarm. No role
+gets a new mount/capability or a signing/publishing input before readiness.
+The original signed observation/measurement deadline remains authoritative.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TypedDict
+
+from app.bootstrap.result_transaction_operator import LaunchIdentity, _valid_launch
+from scripts.devcontainer.worker_result_identity import (
+    RELEASE_FILES,
+    identity_volume_name,
+    public_release_hashes,
+    read_identity_volume,
+)
+from scripts.devcontainer.worker_result_key_client import _PRODUCER_ROLES, qualify_guarded_role
+from scripts.devcontainer.worker_result_process import ResultPipe
+from scripts.devcontainer.worker_result_role_client import _docker
+from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
+
+_MEASURE = ('measurement-observer', 'measurement-reviewer', 'measurement-custody', 'measurement-writer')
+_DECISION = ('decision-reviewer', 'decision-admission', 'decision-transition', 'decision-writer')
+_MAX_INPUT = 8 * 1024 * 1024
+_MAX_OUTPUT = 2 * 1024 * 1024
+
+
+def _deny() -> ValueError:
+    return ValueError('Protected one-shot evidence producer refused')
+
+
+class ProducerScope(TypedDict):
+    project: str
+    cluster: str
+    source: str
+    image: str
+    checkout: str
+    connection_id: int
+
+
+def producer_commands(
+    binding: OwnerTransportBinding,
+    launch: LaunchIdentity,
+    observer_nonce: str,
+    statement_nonce: str,
+    delivery_nonce: str,
+) -> dict[str, list[str]]:
+    from scripts.devcontainer.runtime_decision_launcher import decision_job
+    from scripts.devcontainer.worker_evidence_launcher import producer_job
+
+    if (
+        not _valid_launch(launch)
+        or len({observer_nonce, statement_nonce, delivery_nonce, launch.launch_nonce}) != 4
+        or any(re.fullmatch(r'[a-f0-9]{64}', n) is None for n in (observer_nonce, statement_nonce, delivery_nonce))
+    ):
+        raise _deny()
+    base = ProducerScope(
+        project=binding.project,
+        cluster=binding.cluster,
+        source=binding.source,
+        image=binding.image,
+        checkout=binding.checkout,
+        connection_id=binding.connection_id,
+    )
+    commands = {}
+    for role in (*_MEASURE, *_DECISION):
+        if role in _MEASURE:
+            nonce = (
+                observer_nonce
+                if role == 'measurement-observer'
+                else delivery_nonce
+                if role == 'measurement-writer'
+                else statement_nonce
+            )
+            args = producer_job(**base, role=role, nonce=nonce, tools=None)
+            # The two public pin files were independently staged and hashed in
+            # the attempt-owned public volume before worker creation. Never
+            # accept a Desktop-generated opaque file-bind alias.
+            replace_volume = identity_volume_name(binding.project, launch.launch_nonce)
+            for file in RELEASE_FILES:
+                target = '/workspace/kaori/.devcontainer/' + file
+                indices = [
+                    i
+                    for i, value in enumerate(args)
+                    if value.startswith('type=bind,') and 'target=' + target + ',' in value
+                ]
+                if len(indices) != 1:
+                    raise _deny()
+                args[indices[0]] = (
+                    f'type=volume,source={replace_volume},target={target},volume-subpath={file},volume-nocopy,readonly'
+                )
+
+        else:
+            args = decision_job(**base, role=role.removeprefix('decision-'))
+        index = args.index(binding.image)
+        tail = args[index:]
+        args = args[:index]
+        args[0] = 'create'
+        args.remove('--rm')
+        args += [
+            '--no-healthcheck',
+            '--pids-limit',
+            '64',
+            '--ipc',
+            'none',
+            '--label',
+            'kaori.result.producer-role=' + role,
+            '--label',
+            'kaori.result.launch-nonce=' + launch.launch_nonce,
+        ]
+        commands[role] = [*args, *tail, '--prewarm', launch.launch_nonce]
+    return commands
+
+
+class FixedProducerPool:
+    """No new authority, no second input, no cold fallback after readiness."""
+
+    def __init__(
+        self,
+        binding: OwnerTransportBinding,
+        launch: LaunchIdentity,
+        observer_nonce: str,
+        statement_nonce: str,
+        delivery_nonce: str,
+        *,
+        current: Callable[[], bool],
+    ):
+        self.binding, self.launch, self.current = binding, launch, current
+        self.nonces = {
+            'measurement-observer': observer_nonce,
+            'measurement-reviewer': statement_nonce,
+            'measurement-custody': statement_nonce,
+            'measurement-writer': delivery_nonce,
+        }
+        self.commands = producer_commands(binding, launch, observer_nonce, statement_nonce, delivery_nonce)
+        self.ids: dict[str, str] = {}
+        self.processes: dict[str, subprocess.Popen[bytes]] = {}
+        self.ready: set[str] = set()
+        self.used: set[str] = set()
+        self.closed = False
+
+    def prepare(self) -> None:
+        if (
+            self.closed
+            or self.ids
+            or not self.current()
+            or _docker(
+                'ps',
+                '-aq',
+                '--no-trunc',
+                '--filter',
+                'label=kaori.result.launch-nonce=' + self.launch.launch_nonce,
+                '--filter',
+                'label=kaori.result.producer-role',
+            )
+        ):
+            raise _deny()
+        rows = json.loads(_docker('image', 'inspect', self.binding.image))
+        if len(rows) != 1 or rows[0]['Id'] != self.binding.image:
+            raise _deny()
+        env = tuple(rows[0]['Config']['Env'])
+        read_identity_volume(self.binding.project, self.launch.launch_nonce)
+        release_hashes = public_release_hashes(Path('/workspace/kaori'))
+        try:
+            for role, args in self.commands.items():
+                cid = _docker(*args)
+                if re.fullmatch(r'[a-f0-9]{64}', cid) is None:
+                    raise _deny()
+                self.ids[role] = cid
+                rows = json.loads(_docker('inspect', '--type', 'container', cid))
+                if len(rows) != 1 or not qualify_guarded_role(
+                    cid, args, self.launch, role, self.binding.image, env, rows[0], producer=True
+                ):
+                    raise _deny()
+            deadline = datetime.now(UTC) + timedelta(seconds=45)
+            for role, cid in self.ids.items():
+                self.processes[role] = subprocess.Popen(
+                    ['docker', 'start', '-ai', cid],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0,
+                )
+            for role, process in self.processes.items():
+                pipe = ResultPipe(process)
+                expected = {
+                    'schema': 'kaori.automation.producer_ready.v1',
+                    'role': role,
+                    'project': self.binding.project,
+                    'connection': self.binding.connection_id,
+                    'nonce': self.nonces.get(role),
+                    'launch': self.launch.launch_nonce,
+                }
+                if role in _MEASURE:
+                    expected['release_hashes'] = release_hashes
+                if pipe.receive(deadline) != expected:
+                    raise _deny()
+                # The one readiness frame precedes every input. Subsequent
+                # raw receipt payload/guarded pipe remains the existing protocol.
+                assert process.stdin is not None and process.stdout is not None
+                os.set_blocking(process.stdin.fileno(), True)
+                os.set_blocking(process.stdout.fileno(), True)
+                self.ready.add(role)
+            if not self.current():
+                raise _deny()
+        except Exception:
+            self.close()
+            raise
+
+    def _once(self, role: str, body: bytes, deadline: datetime) -> tuple[subprocess.Popen[bytes], float]:
+        if (
+            self.closed
+            or set(self.ready) != _PRODUCER_ROLES
+            or role not in self.ready
+            or role in self.used
+            or not self.current()
+            or not 0 < len(body) <= _MAX_INPUT
+        ):
+            raise _deny()
+        remaining = (deadline - datetime.now(UTC)).total_seconds()
+        if not 0 < remaining <= 60:
+            raise _deny()
+        self.used.add(role)
+        return self.processes[role], remaining
+
+    def run(self, role: str, body: bytes, deadline: datetime) -> bytes:
+        if role.endswith('-writer'):
+            raise _deny()
+        proc, remaining = self._once(role, body, deadline)
+        out, _ = proc.communicate(body, timeout=remaining)
+        if (
+            proc.returncode != 0
+            or not 0 < len(out) <= _MAX_OUTPUT
+            or datetime.now(UTC) >= deadline
+            or not self.current()
+        ):
+            raise _deny()
+        return out
+
+    def writer(self, role: str, body: bytes, refresh, deadline: datetime, *, success: bytes) -> None:
+        from scripts.devcontainer.worker_evidence_launcher import guarded_writer_process
+
+        if role not in ('measurement-writer', 'decision-writer'):
+            raise _deny()
+        proc, remaining = self._once(role, body, deadline)
+        guarded_writer_process(proc, body, refresh, success=success, seconds=remaining)
+        if datetime.now(UTC) >= deadline or not self.current():
+            raise _deny()
+
+    def close(self) -> bool:
+        if self.closed:
+            return False
+        self.closed = True
+        valid = True
+        # EOF to all unused or failed roles before removal; exact writer owns
+        # any withdrawal. Do not send another input to a failed producer.
+        for process in self.processes.values():
+            if process.poll() is None and process.stdin is not None and not process.stdin.closed:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    valid = False
+        for process in self.processes.values():
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                except OSError:
+                    valid = False
+        for role, cid in self.ids.items():
+            try:
+                rows = json.loads(_docker('inspect', '--type', 'container', cid))
+                labels = rows[0]['Config']['Labels']
+                if (
+                    len(rows) != 1
+                    or rows[0]['Id'] != cid
+                    or (labels.get('kaori.result.launch-nonce'), labels.get('kaori.result.producer-role'))
+                    != (self.launch.launch_nonce, role)
+                ):
+                    raise _deny()
+                if _docker('rm', '-f', cid) != cid or _docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + cid):
+                    raise _deny()
+            except Exception:
+                valid = False
+        for process in self.processes.values():
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        return valid
