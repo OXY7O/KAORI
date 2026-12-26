@@ -23,6 +23,7 @@ on:
       - kaori/issue-5562-replacement-rehearsal
       - kaori/issue-5569-internal-openbao-devcontainer
       - kaori/issue-6394-worker-artifact-qualification
+      - kaori/worker-image-build
   pull_request:
     branches:
       - kaori/staging
@@ -411,7 +412,7 @@ jobs:
           python -m pip install --disable-pip-version-check pip-audit==2.10.1
           python -m pip_audit -r requirements/automation-worker.txt
       - name: Checkout reviewed Kubernetes profile for artifact qualification
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' || github.ref == 'refs/heads/kaori/worker-image-build')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OXY7O/kaori-operations
@@ -419,7 +420,7 @@ jobs:
           path: kaori-operations
           persist-credentials: false
       - name: Verify exact reviewed profile dependency parity
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' || github.ref == 'refs/heads/kaori/worker-image-build')
         run: |
           set -Eeuo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -512,7 +513,7 @@ jobs:
           test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
 
       - name: Resolve canonical CI toolchain for worker artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' || github.ref == 'refs/heads/kaori/worker-image-build')
         run: |
           set -Eeuo pipefail
           key="$(cat .github/ci/Dockerfile .github/ci/requirements-security.txt requirements/base.txt requirements/dev.txt | sha256sum | cut -c1-20)"
@@ -521,7 +522,7 @@ jobs:
             docker build --file .github/ci/Dockerfile --tag "$image" .
           printf 'CI_TOOLCHAIN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
       - name: Scan qualified worker image and generate SPDX SBOM
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' || github.ref == 'refs/heads/kaori/worker-image-build')
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/worker-artifact"
@@ -561,6 +562,319 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  publish-worker-image:
+    name: Publish verified worker image to GHCR
+    if: >-
+      github.repository == 'OXY7O/KAORI' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/kaori/worker-image-build' &&
+      contains(github.event.head_commit.message, '[request-worker-publish]')
+    needs: [automation-worker-image, native-linux-facts, localhost-celery-integration]
+    environment: worker-public-publish
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    concurrency:
+      group: kaori-official-worker-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WORKER_PACKAGE: ghcr.io/oxy7o/kaori-automation-worker
+      APPROVED_PACKAGE_VISIBILITY: public
+      REVIEWED_SOURCE_SHA: 1678726e07be11ebf2a630469af29a7c1ea424cf
+      COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v3.1.3
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact reviewed source tree
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$REVIEWED_SOURCE_SHA" "$GITHUB_SHA"
+          git diff --quiet "$REVIEWED_SOURCE_SHA" "$GITHUB_SHA" -- . ':!.github/workflows/ansible-worker-preflight.yml'
+      - name: Verify owner-approved existing package visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$APPROVED_PACKAGE_VISIBILITY" = public
+          gh api /orgs/OXY7O/packages/container/kaori-automation-worker |
+            jq -e --arg expected "$APPROVED_PACKAGE_VISIBILITY" '
+              .visibility == $expected and
+              .package_type == "container" and .name == "kaori-automation-worker" and
+              (.owner.login | ascii_downcase) == "oxy7o"
+            ' >/dev/null
+      - name: Set up Python for isolated dependency audit
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Audit isolated automation-worker requirements
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit==2.10.1
+          python -m pip_audit -r requirements/automation-worker.txt
+      - name: Checkout reviewed Kubernetes profile for artifact qualification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OXY7O/kaori-operations
+          ref: 63db48309cbb6d261c27cf54f60bfe885a21f770
+          path: kaori-operations
+          persist-credentials: false
+      - name: Verify exact reviewed profile dependency parity
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C kaori-operations rev-parse HEAD)" = 63db48309cbb6d261c27cf54f60bfe885a21f770
+          python - <<'PY'
+          from pathlib import Path
+
+          def pins(path):
+              return sorted(
+                  line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                  if line.strip() and not line.strip().startswith("#")
+              )
+
+          expected = ["ansible-core==2.19.15", "ansible-runner==2.4.3"]
+          assert pins(Path("requirements/automation-worker.txt")) == expected
+          assert pins(Path("kaori-operations/execution-environments/requirements.txt")) == expected
+          print("Reviewed Kubernetes profile dependency parity PASS")
+          PY
+      - name: Build pinned automation worker Docker target
+        run: |
+          set -Eeuo pipefail
+          context=$(mktemp -d "$RUNNER_TEMP/worker-source.XXXXXXXX")
+          trap 'rm -rf -- "$context"' EXIT
+          git archive "$GITHUB_SHA" | tar -x -C "$context"
+          docker build --provenance=false --target automation-worker --tag kaori-automation-worker:preflight \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "$context"
+      - name: Verify worker LICENSE and NOTICE
+        run: |
+          set -Eeuo pipefail
+          image=kaori-automation-worker:preflight
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$image")" = Apache-2.0
+          for file in LICENSE NOTICE; do
+            docker run --rm --network none --read-only --entrypoint cat "$image" "/app/$file" | cmp - "$file"
+          done
+      - name: Check Ansible, Celery and non-root image identity
+        run: |
+          docker run --rm --network none --entrypoint python kaori-automation-worker:preflight -c "
+          import os
+          from importlib.metadata import version
+          import ansible_runner
+          import ansible
+          import bcrypt
+          import cryptography
+          import jmespath
+          import netaddr
+          import passlib
+          from app import create_app
+          assert version('ansible') == '12.3.0'
+          assert os.geteuid() != 0, 'Automation worker must not run as root'
+          assert version('ansible-core') == '2.19.15'
+          assert version('ansible-runner') == '2.4.3'
+          from app.infrastructure_automation.tasks import verify_committed_kubespray_inventory_parser as parser_task
+          from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
+          from app.infrastructure_automation.kubernetes.inventory_parser_job import PARSER_OPERATION
+          assert parser_task.name.endswith('.verify_committed_kubespray_inventory_parser')
+          assert PARSER_OPERATION == 'kubespray_inventory_parser_review'
+          verify_ansible_inventory(dict(
+              schema='kaori.kubespray.inventory_config.v1', execution_authorized=False,
+              hosts=[dict(name=name, role=role, address='192.0.2.' + str(i), ssh_port=22)
+                     for i, (name, role) in enumerate(
+                         [('cp', 'control_plane'), ('worker-a', 'worker'), ('worker-b', 'worker')], 1)],
+              config=dict(pod_cidr='10.244.0.0/16', service_cidr='10.96.0.0/16'),
+          ))
+          print('Pinned dependencies, offline Kubespray parser and non-root identity PASS')
+          "
+      - name: Qualify native local-only Runner callbacks in isolated image
+        run: |
+          docker run --rm --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/test_native_runner_callback_5515.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import sys, unittest; suite = unittest.defaultTestLoader.discover('/qa', pattern='test_native_runner_callback_5515.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 4 and not result.skipped else 1)"
+
+      - name: Qualify disposable PID namespace watchdog
+        run: |
+          set -eu
+          cid=''
+          trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi' EXIT
+          for mode in success residual hang; do
+            case "$mode" in
+              success) expected=0 ;;
+              residual) expected=125 ;;
+              hang) expected=124 ;;
+            esac
+            cid=$(docker create --network none --read-only --shm-size=128m \
+              --cap-drop ALL --security-opt no-new-privileges --pids-limit=32 \
+              --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_remote_execution_watchdog_5550.py,dst=/qa/watchdog.py,readonly" \
+              --entrypoint python kaori-automation-worker:preflight \
+              -c "import runpy, sys; runpy.run_path('/qa/watchdog.py')['_native_probe'](sys.argv[1])" "$mode")
+            output=$(timeout --kill-after=2s 15s docker start -a "$cid") || true
+            test "$output" = 'fixture-started'
+            test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = "exited 0 $expected"
+            docker rm "$cid" >/dev/null
+            cid=''
+            echo "Disposable namespace watchdog $mode PASS"
+          done
+
+      - name: Qualify actual missing-root denial under watchdog in worker image
+        run: |
+          set -eu
+          cid=$(docker create --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit=64 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/native.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import runpy; runpy.run_path('/qa/native.py')['_watchdog_facts_probe'](expect_missing_root=True)")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          output=$(timeout --kill-after=2s 85s docker start -a "$cid") || true
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-missing-root-denied'
+          test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
+
+      - name: Resolve canonical CI toolchain for worker artifact
+        run: |
+          set -Eeuo pipefail
+          key="$(cat .github/ci/Dockerfile .github/ci/requirements-security.txt requirements/base.txt requirements/dev.txt | sha256sum | cut -c1-20)"
+          image="kaori-ci-toolchain:$key"
+          docker image inspect "$image" >/dev/null 2>&1 || \
+            docker build --file .github/ci/Dockerfile --tag "$image" .
+          printf 'CI_TOOLCHAIN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Scan qualified worker image and generate SPDX SBOM
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/worker-artifact"
+          docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume kaori-trivy-cache:/root/.cache/trivy "$CI_TOOLCHAIN_IMAGE" \
+            trivy image --cache-dir /root/.cache/trivy --exit-code 10 --ignore-unfixed \
+              --severity HIGH,CRITICAL --scanners vuln kaori-automation-worker:preflight \
+              > "$RUNNER_TEMP/worker-image-scan.log" 2>&1 || {
+                scan_status=$?
+                if [ "$scan_status" -eq 10 ]; then
+                  echo "::error::Worker vulnerability scan found fixable HIGH/CRITICAL findings."
+                else
+                  echo "::error::Worker vulnerability scan did not complete (exit $scan_status)."
+                fi
+                exit 1
+              }
+          docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume kaori-trivy-cache:/root/.cache/trivy \
+            --volume "$RUNNER_TEMP/worker-artifact:/workspace" "$CI_TOOLCHAIN_IMAGE" \
+            trivy image --cache-dir /root/.cache/trivy --format spdx-json \
+              --output /workspace/worker-sbom.spdx.json kaori-automation-worker:preflight
+          test -s "$RUNNER_TEMP/worker-artifact/worker-sbom.spdx.json"
+      - name: Verify owner-approved existing package visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$APPROVED_PACKAGE_VISIBILITY" = public
+          gh api /orgs/OXY7O/packages/container/kaori-automation-worker |
+            jq -e --arg expected "$APPROVED_PACKAGE_VISIBILITY" '
+              .visibility == $expected and
+              .package_type == "container" and .name == "kaori-automation-worker" and
+              (.owner.login | ascii_downcase) == "oxy7o"
+            ' >/dev/null
+      - name: Push scanned image under a unique candidate tag and read back digest
+        id: worker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          # The attestation action and Go registry clients use the runner's standard Docker config.
+          unset DOCKER_CONFIG
+          install -m 700 -d "$HOME/.docker"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          test -s "$HOME/.docker/config.json"
+          image=kaori-automation-worker:preflight
+          [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
+          tag="candidate-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          destination="$WORKER_PACKAGE:$tag"
+          docker tag "$image" "$destination"
+          docker push "$destination" | tee "$RUNNER_TEMP/kaori-worker-push.log"
+          digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/kaori-worker-push.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_ref="$WORKER_PACKAGE@$digest"
+          docker buildx imagetools inspect --raw "$image_ref" > "$RUNNER_TEMP/kaori-worker-manifest.json"
+          expected="$(docker image inspect --format '{{.Id}}' "$image")"
+          jq -e --arg config "$expected" '.config.digest == $config' "$RUNNER_TEMP/kaori-worker-manifest.json" >/dev/null
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'WORKER_IMAGE_REF=%s\n' "$image_ref" >> "$GITHUB_ENV"
+      - name: Sign exact registry digest
+        run: |
+          set -Eeuo pipefail
+          docker run --rm --user 0:0 \
+            --env ACTIONS_ID_TOKEN_REQUEST_TOKEN --env ACTIONS_ID_TOKEN_REQUEST_URL \
+            --env DOCKER_CONFIG=/root/.docker \
+            --volume "$HOME/.docker:/root/.docker:ro" \
+            "$COSIGN_IMAGE" sign --yes "$WORKER_IMAGE_REF"
+      - name: Attest original build provenance for exact digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.WORKER_PACKAGE }}
+          subject-digest: ${{ steps.worker.outputs.digest }}
+          push-to-registry: true
+      - name: Attest SPDX SBOM for exact digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.WORKER_PACKAGE }}
+          subject-digest: ${{ steps.worker.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/worker-artifact/worker-sbom.spdx.json
+          push-to-registry: true
+      - name: Verify signature and both attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ansible-worker-preflight.yml@${GITHUB_REF}"
+          docker run --rm --user 0:0 --env DOCKER_CONFIG=/root/.docker \
+            --volume "$HOME/.docker:/root/.docker:ro" "$COSIGN_IMAGE" \
+            verify --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$WORKER_IMAGE_REF" >/dev/null
+          gh attestation verify "oci://$WORKER_IMAGE_REF" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ansible-worker-preflight.yml" \
+            --source-digest "$GITHUB_SHA" >/dev/null
+          sbom="$RUNNER_TEMP/worker-artifact/worker-sbom.spdx.json"
+          version="$(jq -er '.spdxVersion | sub("^SPDX-"; "")' "$sbom")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]
+          gh attestation verify "oci://$WORKER_IMAGE_REF" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ansible-worker-preflight.yml" \
+            --source-digest "$GITHUB_SHA" --predicate-type "https://spdx.dev/Document/v$version" >/dev/null
+      - name: Verify owner-approved existing package visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$APPROVED_PACKAGE_VISIBILITY" = public
+          gh api /orgs/OXY7O/packages/container/kaori-automation-worker |
+            jq -e --arg expected "$APPROVED_PACKAGE_VISIBILITY" '
+              .visibility == $expected and
+              .package_type == "container" and .name == "kaori-automation-worker" and
+              (.owner.login | ascii_downcase) == "oxy7o"
+            ' >/dev/null
+      - name: Report verified artifact only
+        run: |
+          set -Eeuo pipefail
+          printf 'Verified registry reference: %s\n\n' "$WORKER_IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Verified build run, signature, provenance, and SPDX. Visibility and deployment were not changed.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Log out from registry
+        if: always()
+        run: |
+          unset DOCKER_CONFIG
+          if [ -s "$HOME/.docker/config.json" ]; then
+            docker logout ghcr.io
+          fi
 
   native-linux-facts:
     name: Actual supervised facts on disposable Linux VM
