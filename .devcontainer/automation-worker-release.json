@@ -1,0 +1,7 @@
+{
+  "schema": "kaori.automation.worker_release.v1",
+  "reference": "ghcr.io/oxy7o/kaori-automation-worker@sha256:7d5c08b96a1eb8b2da79a001988ca0d5b6e8662dd14426e232f91eb8b8b504f2",
+  "source_revision": "a2a9f0570914d6a82ad54aebde748534b20b75af",
+  "config_digest": "sha256:8565a137664714bf3f5532ec1c32a6bd42ba5d946081194c396eedc3248ab87e",
+  "platform": "linux/amd64"
+}
