@@ -38,3 +38,34 @@ Ansible still contacts each actual fixture host and obtains its actual
 statvfs and system facts. This does not establish Linux VM disk capacity,
 OS support, remote cessation or X300 preflight acceptance. Production
 normalization retains its exact fail-closed root requirement.
+
+
+## Timed composed parent fixture
+
+Supply the explicitly isolated test workspace container and candidate test
+checkout with `--parent-workspace <exact container ID> --parent-checkout
+/tmp/kaori-qa-...`. The fixture creates a new PostgreSQL database on
+dedicated loopback port 55447, verifies the database name and schema, and
+starts the protected-parent test. The gate remains closed until the actual
+disposable PostgreSQL start and material-use marker are committed and the
+synthetic worker has verified its independently signed material proof.
+Then the actual native broker reads its exact synthetic provider version
+using a root-owned, independently signed, read-only issuer receipt (no
+deployment resolver patch), contacts all three disposable SSH servers,
+and collects actual normalized facts via the pinned playbook. Only the
+sanitized fixture facts are bridged back to the source worker's ephemeral
+result key; actual DB result intake commits under the same result deadline.
+The source parent rechecks the exact DB current context before and after
+the bridge. The test asserts partial result, disabled integration, no
+execution authority, and exact cleanup.
+
+Measured evidence: the composed result attempt took 15.347 seconds from
+queued worker protocol to committed result; actual three-host facts portion
+took 8.895 seconds. This is **not** a live deployment or a positive coupled
+measurement-producer-to-result timing claim. The authorization, initial
+measurement, DB credential selector/receipt authority and worker process
+transport are test fixtures; the native broker uses its own generated exact
+provider version and verified synthetic issuer. Real PostgreSQL transaction,
+TLS native broker, SSH, pinned facts collection and source result signature
+are exercised within the same result attempt deadline, but the bridge is
+not an application endpoint or a production material-selection transport.

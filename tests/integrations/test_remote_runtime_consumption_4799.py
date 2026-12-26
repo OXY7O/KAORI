@@ -787,6 +787,7 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'owner_failure',
         'owner_unverified',
         'owner_prewarm',
+        'owner_connected_parent',
     ],
 )
 def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
@@ -1208,6 +1209,9 @@ def _exercise_transaction_owner(
 
     p, keys = fixture()
     p = replace(p, connection_id=scope['connection_id'])
+    if scenario == 'owner_connected_parent':
+        keys['runtime'] = Ed25519PrivateKey.generate()
+        p = replace(p, runtime_root=keys['runtime'].public_key().public_bytes_raw())
     native = (p.review_identity_ref, p.measurement_identity_ref, p.review_root, p.runtime_root)
     ledger = RemoteRuntimeLedger(intent, request, ack, evidence.expires_at)
     decision_scope = {k: scope[k] for k in ('request_fingerprint', 'worker_identity', 'runtime_identity')}
@@ -1255,7 +1259,7 @@ def _exercise_transaction_owner(
         )
 
     initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projection))
-    if scenario == 'owner_prewarm':
+    if scenario in ('owner_prewarm', 'owner_connected_parent'):
         from app.bootstrap import result_key_operator, runtime_decision_operator, worker_authority_ledger_operator
         from app.bootstrap.runtime_decision_operator import decode_projection
         from app.bootstrap.worker_authority_ledger_operator import _wire as ledger_wire
@@ -1341,7 +1345,7 @@ def _exercise_transaction_owner(
             pass
 
     with app.app_context():
-        if scenario == 'owner_prewarm':
+        if scenario in ('owner_prewarm', 'owner_connected_parent'):
             preactivate()
         assert invoke(initial).status == 'refused'
         assert not db.session().in_transaction()
@@ -1381,6 +1385,24 @@ def _exercise_transaction_owner(
         ctx = decode_result_context(out.private_wire, p, scoped, now=datetime.now(UTC))
         assert ctx is not None and ctx.started_at is None and ctx.checkpoint_fingerprint == out.fingerprint
         fresh_context(ctx)
+        if scenario == 'owner_connected_parent':
+            from tests.integrations.result_parent_postgres_fixture_5562 import exercise_parent
+
+            def reviewer_call(operation, nonce, raw):
+                op, challenge, body = sign_role.accept(session_request(operation, nonce, raw))
+                return reviewer_response(sign_role, keys['reviewer'], op, challenge, body, now=datetime.now(UTC))
+
+            result = exercise_parent(p, keys, ctx, launch, positive, fresh_context, reviewer_call, monkeypatch)
+            assert result.status == 'committed' and result.fingerprint
+            with db.session.begin():
+                (job,) = _jobs(scope)
+                assert (
+                    job.status == 'partially_succeeded'
+                    and job.result_summary_json['full_preflight_verified'] is False
+                    and job.result_summary_json['execution_authorized'] is False
+                )
+                assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+            return
         assert invoke(initial, sign(initial, 'observer')).status == 'refused'
         stored = type('Stored', (), {'binding': ctx.binding})()
         worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
