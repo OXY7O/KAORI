@@ -454,6 +454,45 @@ def issuer_authority_available(project: str) -> bool:
     return True
 
 
+_CONSOLE_VOLUME = 'kaori_ssh_trust_authority'
+_CONSOLE_MOUNT = {
+    'type': 'volume',
+    'source': _CONSOLE_VOLUME,
+    'target': '/run/kaori/ssh-trust-authority',
+    'read_only': True,
+    'volume': {'nocopy': True},
+}
+
+
+def console_authority_fragment(project: str) -> dict:
+    require(PROJECT.fullmatch(project) is not None, 'invalid console authority project')
+    return {
+        'services': {service: {'volumes': [_CONSOLE_MOUNT]} for service in ('workspace', 'automation-worker')},
+        'volumes': {_CONSOLE_VOLUME: {'external': True, 'name': project + '-ssh-trust-authority'}},
+    }
+
+
+def console_authority_available(project: str) -> bool:
+    name = console_authority_fragment(project)['volumes'][_CONSOLE_VOLUME]['name']
+    listed = subprocess.run(
+        ['docker', 'volume', 'ls', '--filter', 'name=' + name, '--format', '{{.Name}}'],
+        capture_output=True, text=True, check=False,
+    )
+    require(listed.returncode == 0, 'console authority volume discovery failed')
+    if name not in listed.stdout.splitlines():
+        return False
+    inspected = subprocess.run(['docker', 'volume', 'inspect', name], capture_output=True, text=True, check=False)
+    require(inspected.returncode == 0, 'console authority volume inspection failed')
+    items = json.loads(inspected.stdout)
+    require(
+        len(items) == 1 and items[0].get('Name') == name and items[0].get('Driver') == 'local'
+        and not items[0].get('Options')
+        and (items[0].get('Labels') or {}).get('org.kaori.ssh-trust-authority.project') == project,
+        'console authority volume is not operator-qualified for this project',
+    )
+    return True
+
+
 WEB_BUDGET_OVERLAP_TARGET = '/run/kaori/startup/login-budget-overlap.json'
 WEB_BUDGET_OVERLAP_SUBPATH = 'startup/login-budget-overlap.json'
 
@@ -589,6 +628,15 @@ def workspace_model(
         else:
             require(mount['type'] == 'volume', 'unreviewed editor mount type')
             key = mount['source']
+            if key == _CONSOLE_VOLUME:
+                expected = console_authority_fragment(project)['volumes'][key]['name']
+                require(
+                    key not in volume_names and mount == _CONSOLE_MOUNT
+                    and model['volumes'][key]['name'] == expected and console_authority_available(project),
+                    'unreviewed console authority mount',
+                )
+                volume_names[key] = {'name': expected, 'external': True}
+                continue
             if key == _ISSUER_VOLUME:
                 expected = issuer_authority_fragment(project)['volumes'][key]['name']
                 require(
@@ -709,7 +757,7 @@ def render_publisher_workspace_base(
             }
             if mount != allowed:
                 raise ValueError('Unexpected workspace private volume.')
-        elif mount != issuer:
+        elif mount not in (issuer, _CONSOLE_MOUNT):
             raise ValueError('Unexpected workspace mount.')
         preserved.append(mount)
     if not required <= seen:
@@ -3668,6 +3716,10 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
+        if profile != RECOVERY_BOOTSTRAP_PROFILE and console_authority_available(project):
+            console = tmp / 'console-authority.json'
+            console.write_text(json.dumps(console_authority_fragment(project)), encoding='utf-8')
+            command.extend(['-f', str(console)])
         if pending := os.environ.get('KAORI_PORTABLE_PENDING_PUBLICATION'):
             require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'

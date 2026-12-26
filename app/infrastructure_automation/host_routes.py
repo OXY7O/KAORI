@@ -96,6 +96,7 @@ from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
     latest_host_trust_revision,
     record_source_only_console_trust,
+    source_only_console_trust_ready,
 )
 from app.models.automation import AutomationHostAccessBinding
 from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
@@ -974,17 +975,22 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         # Never perform an approval during rendering, or retain the read locks.
         for row in rows:
             row['approval_ready'] = False
-            if row['state'] != 'draft':
-                continue
+            row['trust_ready'] = False
             try:
-                row['approval_ready'] = source_only_credential_approval_ready(
-                    policy_id=row['policy_id'],
-                    approver_user_id=checker_id,
-                    expected_revision=row['revision'],
-                    now=datetime.now(UTC),
-                )
-            except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+                if row['state'] == 'draft':
+                    row['approval_ready'] = source_only_credential_approval_ready(
+                        policy_id=row['policy_id'], approver_user_id=checker_id,
+                        expected_revision=row['revision'], now=datetime.now(UTC),
+                    )
+                elif row['state'] == 'active' and row['trust_available']:
+                    row['trust_ready'] = source_only_console_trust_ready(
+                        policy_id=row['policy_id'], requester_id=row['requester_id'], verifier_id=checker_id,
+                        expected_revision=row['trust_revision'], expected_policy_revision=row['revision'],
+                        now=datetime.now(UTC),
+                    )
+            except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
                 row['approval_ready'] = False
+                row['trust_ready'] = False
             finally:
                 db.session.rollback()
         instance_id = (
