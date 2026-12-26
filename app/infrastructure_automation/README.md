@@ -647,6 +647,23 @@ runtime admission/transition and transaction-owner contracts remain distinct.
 No real provider access, key creation, deployment, worker admission or
 dispatch is performed by these tests.
 
+#### Canonical current ledger input for measurement
+
+The deployment controller's measurement port needs the current source-only
+request and independent acknowledgement before the runtime measurement can
+exist. The existing `remote_runtime_preparation.resolve_current_runtime_ledger`
+reader exposes only the redacted intent and requalified canonical request and
+acknowledgement to an independently authenticated deployment-side caller
+inside the caller-owned PostgreSQL read-committed transaction. It checks
+the exact three-host scope internally, never returns host addresses or targets,
+re-reads the locked request/ack and scope, and bounds validity by all current
+deadlines. The normal runtime preparation consumer uses the same underlying
+ledger evaluation before and after the independent measurement. It does not
+create an acknowledgement, infer deployment actor appointment, activate a
+runtime, or authorize execution. This is an internal source contract, not an
+application API or manual JSON export; a separately authenticated deployment
+transport and independent observation/provenance/custody remain required.
+
 #### Optional portable deployment attachment and setup
 
 The portable operator projects an existing protected, project-scoped
