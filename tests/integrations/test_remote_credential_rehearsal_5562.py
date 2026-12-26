@@ -426,3 +426,128 @@ def test_postgres_committed_consumption_marker_rejects_replay(postgres_rehearsal
         assert row.metadata_json['consumption_fingerprint'] == fingerprint
         assert row.metadata_json['execution_authorized'] is False
         assert row.metadata_json['mutation_authorized'] is False
+
+
+@pytest.mark.parametrize('failure', ['none', 'late_receipt'])
+def test_paired_owner_stages_all_six_real_revisions_with_inert_job(
+    postgres_rehearsal, signed_admission, monkeypatch, failure
+):
+    from dataclasses import replace
+
+    from app.infrastructure_automation import remote_facts_attempt_binding as binding
+    from app.infrastructure_automation import remote_facts_attempt_state as state
+    from app.infrastructure_automation import remote_facts_job_admission as jobs
+    from app.infrastructure_automation import remote_facts_worker_claim as claim
+    from app.infrastructure_automation import remote_paired_activation as paired
+    from app.infrastructure_automation import remote_runtime_consumption as consumption
+    from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+    from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
+    from app.infrastructure_automation.remote_runtime_admission import RemoteRuntimeAdmissionEvidence
+    from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimePreparation
+    from app.models.integration import IntegrationInstance
+    from app.models.job import JobExecution
+
+    session, review, scope = postgres_rehearsal
+    with session.begin():
+        before = _snapshot(session, review, scope['checker_id'])
+        connection = IntegrationInstance(
+            integration_type='configuration_automation',
+            provider_key='ansible',
+            adapter_key='ansible',
+            name='qa-paired-' + uuid4().hex,
+            enabled=False,
+        )
+        session.add(connection)
+        session.flush()
+        scope['connection_id'] = connection.id
+        request = {'request_fingerprint': scope['request_fingerprint']}
+        session.add(
+            AuditEvent(
+                actor_user_id=scope['maker_id'],
+                target_type='automation_remote_activation_request',
+                target_id=str(connection.id),
+                action=admission._ACTION,
+                summary='Synthetic paired request',
+                metadata_json=request,
+            )
+        )
+    now = datetime.now(UTC)
+    deadline = now + timedelta(seconds=30)
+    review = replace(review, expires_at=deadline)
+    targets = tuple(
+        RemoteFactsTarget(f'kaori-{member.assignment_id}', member.asset_id, 'control_plane' if i == 0 else 'worker')
+        for i, member in enumerate(review.members)
+    )
+    measurement = RuntimeMeasurementEvidence('1' * 64, now - timedelta(seconds=1), deadline)
+    prep = RemoteRuntimePreparation(review.preparation_fingerprint, targets, measurement, deadline)
+    signed = signed_admission(review, scope, now)
+    evidence = RemoteRuntimeAdmissionEvidence(
+        '2' * 64,
+        prep.fingerprint,
+        deadline,
+        issuer_id=signed.payload['issuer_id'] + 1,
+        source_acceptance_ref=signed.payload['source_acceptance_ref'],
+        target_authority_ref=signed.payload['target_authority_ref'],
+    )
+    snapshot = admission._TransitionMeasurementSnapshot(
+        canonical_statement(request),
+        b'{}',
+        b'{}',
+        measurement,
+        scope['connection_id'],
+        scope['maker_id'],
+        scope['checker_id'],
+        now,
+        deadline,
+    )
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '3' * 64)
+    for module in (paired, state, binding, jobs, claim, consumption):
+        monkeypatch.setattr(module, 'read_current_remote_runtime_admission', lambda **_: evidence)
+    for module in (paired, state, binding):
+        monkeypatch.setattr(module, 'resolve_current_runtime_preparation', lambda **_: prep)
+        monkeypatch.setattr(module, 'review_remote_source_candidate', lambda _: source)
+    monkeypatch.setattr(paired, 'review_remote_credential_transition', lambda **_: review)
+    monkeypatch.setattr(paired, '_capture_transition_measurement', lambda *_, **__: snapshot)
+    monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
+    readback = SimpleNamespace(
+        fingerprint='f' * 64, expires_at=deadline, execution_authorized=False, mutation_authorized=False
+    )
+
+    def readback_revisions(**_):
+        observed = _snapshot(session, review, scope['checker_id'])
+        assert len(observed[1]) == len(before[1]) + 6 and observed[2] == before[2] + 6
+        assert all(
+            (m.local_policy_id, 3, 'revoked') in observed[1] and (m.remote_policy_id, 2, 'active') in observed[1]
+            for m in review.members
+        )
+        return readback
+
+    monkeypatch.setattr(paired, '_review_replacement_readback', readback_revisions)
+    monkeypatch.setattr(paired, '_review_replaced_target', lambda **_: '7' * 64)
+    monkeypatch.setattr(
+        paired, '_read_bound_runtime_admission', lambda *_, **__: None if failure == 'late_receipt' else evidence
+    )
+    tx = session.begin()
+    checkpoint = paired._stage_paired_runtime_activation(source_path='/synthetic', **scope)
+    observed = (
+        session.execute(select(JobExecution).where(JobExecution.integration_instance_id == scope['connection_id']))
+        .scalars()
+        .all()
+    )
+    if failure == 'none':
+        assert checkpoint is not None and len(observed) == 1
+        assert observed[0].public_id == checkpoint.job_public_id and observed[0].celery_task_id is None
+        assert observed[0].status == 'queued'
+        assert len(_snapshot(session, review, scope['checker_id'])[1]) == len(before[1]) + 6
+    else:
+        assert checkpoint is None and observed == []
+        assert _snapshot(session, review, scope['checker_id']) == before
+    tx.rollback()
+    with session.begin():
+        assert _snapshot(session, review, scope['checker_id']) == before
+        assert (
+            session.execute(select(JobExecution).where(JobExecution.integration_instance_id == scope['connection_id']))
+            .scalars()
+            .all()
+            == []
+        )

@@ -764,3 +764,393 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
                 is None
             )
             assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'none',
+        'missing_transition',
+        'target_changed',
+        'late_admission',
+        'different_authority',
+        'same_issuer',
+        'shorter_transition',
+        'source_changed',
+        'post_target_drift',
+        'post_checkpoint_drift',
+        'post_receipt_drift',
+    ],
+)
+def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_preparation_context, monkeypatch, failure):
+    from app.infrastructure_automation import remote_activation_request as activation
+    from app.infrastructure_automation import remote_paired_activation as paired
+    from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+    from app.infrastructure_automation.remote_credential_admission import (
+        _CONSUMPTION_TARGET,
+        TransitionAdmissionReceipt,
+        _TransitionMeasurementSnapshot,
+    )
+    from app.infrastructure_automation.remote_credential_readback import _ReplacementReadback
+    from app.infrastructure_automation.remote_credential_transition import (
+        RemoteCredentialTransitionReview,
+        _ReplacementMember,
+    )
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+    from app.infrastructure_automation.remote_runtime_measurement import _selector as measurement_selector
+
+    app, scope, evidence = atomic_preparation_context
+    now = datetime.now(UTC)
+    prep = state_service.resolve_current_runtime_preparation(**scope)
+    expiry = evidence.expires_at
+    intent = SourceOnlyActivationIntent(
+        scope['connection_id'],
+        scope['maker_id'],
+        SOURCE_CANDIDATE_SHA,
+        'sha256:' + '3' * 64,
+        '4' * 64,
+        '5' * 64,
+        '6' * 64,
+        expiry,
+    )
+    request = activation._record(intent, issued_at=now - timedelta(seconds=2), expires_at=expiry)
+    ack = activation._ack_record(request, checker_id=scope['checker_id'], acknowledged_at=now - timedelta(seconds=1))
+    with app.app_context(), db.session.begin():
+        row = activation._latest_request(scope['connection_id'])
+        row.metadata_json = request
+        db.session.add(
+            AuditEvent(
+                actor_user_id=scope['checker_id'],
+                target_type=activation._ACK_TARGET,
+                target_id=str(scope['connection_id']),
+                action=activation._ACK_ACTION,
+                summary='Synthetic acknowledgement',
+                metadata_json=ack,
+            )
+        )
+    scope['request_fingerprint'] = request['request_fingerprint']
+    prep = replace(
+        prep,
+        fingerprint=sha256(
+            canonical_statement(
+                {
+                    'schema': 'kaori.automation.remote_runtime_preparation.v1',
+                    'request_fingerprint': scope['request_fingerprint'],
+                    'acknowledgement_fingerprint': ack['acknowledgement_fingerprint'],
+                    'source_only_access_fingerprint': request['access_fingerprint'],
+                    'measurement_fingerprint': prep.measurement.fingerprint,
+                    'targets': [asdict(target) for target in prep.targets],
+                }
+            )
+        ).hexdigest(),
+    )
+    for module in (binding_service, state_service):
+        monkeypatch.setattr(module, 'resolve_current_runtime_preparation', lambda **_: prep)
+    evidence = replace(evidence, preparation_fingerprint=prep.fingerprint)
+    review = RemoteCredentialTransitionReview(
+        'a' * 64,
+        prep.fingerprint,
+        tuple(
+            _ReplacementMember(
+                target.asset_id, int(target.alias[6:]), f'local-{i}', 2, f'remote-{i}', 1, str(i + 1) * 64, expiry
+            )
+            for i, target in enumerate(prep.targets)
+        ),
+        expiry,
+    )
+    review = replace(
+        review,
+        fingerprint=sha256(
+            canonical_statement(
+                {
+                    'schema': 'kaori.automation.remote_credential_transition_review.v1',
+                    'preparation_fingerprint': prep.fingerprint,
+                    'members': [member.fingerprint for member in review.members],
+                    'expires_at': review.expires_at.isoformat(),
+                }
+            )
+        ).hexdigest(),
+    )
+    snapshot = _TransitionMeasurementSnapshot(
+        canonical_statement(request),
+        canonical_statement(ack),
+        canonical_statement(measurement_selector(request, ack, **scope)),
+        prep.measurement,
+        scope['connection_id'],
+        scope['maker_id'],
+        scope['checker_id'],
+        now,
+        expiry,
+    )
+    evidence = replace(
+        evidence, issuer_id=scope['checker_id'] + 10000, source_acceptance_ref='8' * 64, target_authority_ref='7' * 64
+    )
+    for module in (service, job_service, claim_service, binding_service, state_service):
+        monkeypatch.setattr(module, 'read_current_remote_runtime_admission', lambda **_: evidence)
+    transition = TransitionAdmissionReceipt(
+        'b' * 64,
+        now - timedelta(seconds=1),
+        expiry if failure != 'shorter_transition' else expiry - timedelta(seconds=1),
+        issuer_id=evidence.issuer_id if failure == 'same_issuer' else evidence.issuer_id + 1,
+        source_acceptance_ref='6' * 64 if failure == 'different_authority' else evidence.source_acceptance_ref,
+        target_authority_ref=evidence.target_authority_ref,
+    )
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '2' * 64)
+    source_reads = []
+
+    def source_reader(_):
+        source_reads.append(1)
+        return (
+            RemoteSourceReview(REMOTE_CANDIDATE_SHA, '3' * 64)
+            if failure == 'source_changed' and len(source_reads) > 1
+            else source
+        )
+
+    monkeypatch.setattr(paired, 'review_remote_source_candidate', source_reader)
+    readback = _ReplacementReadback('f' * 64, expiry)
+    monkeypatch.setattr(paired, 'resolve_current_runtime_preparation', lambda **_: prep)
+    monkeypatch.setattr(paired, 'read_current_remote_runtime_admission', lambda **_: evidence)
+    monkeypatch.setattr(paired, 'review_remote_credential_transition', lambda **_: review)
+    monkeypatch.setattr(paired, '_capture_transition_measurement', lambda *_, **__: snapshot)
+    monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
+    monkeypatch.setattr(paired, 'lock_explicit_permissions', lambda *_: True)
+    monkeypatch.setattr(activation, '_runtime_super_checker', lambda _: True)
+    monkeypatch.setattr(
+        paired, 'read_transition_admission', lambda *_, **__: None if failure == 'missing_transition' else transition
+    )
+    monkeypatch.setattr(paired, '_review_replacement_readback', lambda **_: readback)
+    monkeypatch.setattr(
+        paired, '_review_replaced_target', lambda **_: None if failure == 'target_changed' else '9' * 64
+    )
+    monkeypatch.setattr(
+        paired, '_read_bound_runtime_admission', lambda *_, **__: None if failure == 'late_admission' else evidence
+    )
+
+    # Simulate replacement writes with a real transactional audit row; the
+    # six-revision writer is separately covered by PostgreSQL rehearsal.
+    def replacement_write(_session, _review, maker_id, checker_id, now):
+        db.session.add(
+            AuditEvent(
+                actor_user_id=checker_id,
+                target_type='qa_replacement',
+                target_id=scope['request_fingerprint'],
+                action='qa.replacement',
+                summary='Synthetic replacement write',
+            )
+        )
+        db.session.flush()
+
+    monkeypatch.setattr(paired, '_stage_replacement_revisions_and_audit', replacement_write)
+    with app.app_context(), db.session.begin():
+        checkpoint = paired._stage_paired_runtime_activation(source_path='/synthetic', **scope)
+        rows = (
+            db.session.execute(
+                select(AuditEvent).where(
+                    AuditEvent.target_id == scope['request_fingerprint'],
+                    AuditEvent.target_type.in_((paired._TARGET, _CONSUMPTION_TARGET, 'qa_replacement')),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift'):
+            assert checkpoint is not None
+            assert len(rows) == 3
+            assert checkpoint.target_fingerprint == '9' * 64
+            assert checkpoint.execution_authorized is False
+            assert checkpoint.mutation_authorized is False
+            (job,) = _jobs(scope)
+            assert job.public_id == checkpoint.job_public_id and job.celery_task_id is None
+            assert job.status == 'queued'
+            assert paired._stage_paired_runtime_activation(source_path='/synthetic', **scope) is None
+        else:
+            assert checkpoint is None
+            assert rows == [] and _jobs(scope) == [] and _audit(scope) == []
+        assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+
+    if failure in ('none', 'post_target_drift', 'post_checkpoint_drift', 'post_receipt_drift'):
+        with app.app_context(), db.session.begin():
+            if failure == 'post_target_drift':
+                monkeypatch.setattr(paired, '_review_replaced_target', lambda **_: '0' * 64)
+            if failure == 'post_receipt_drift':
+                monkeypatch.setattr(paired, 'read_transition_admission', lambda *_, **__: None)
+            if failure == 'post_checkpoint_drift':
+                event = db.session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.target_type == paired._TARGET, AuditEvent.target_id == scope['request_fingerprint']
+                    )
+                ).scalar_one()
+                event.metadata_json = {**event.metadata_json, 'target_fingerprint': '0' * 64}
+                db.session.flush()
+            observed = paired._current_paired_remote_activation(
+                job_public_id=checkpoint.job_public_id, source_path='/synthetic', **scope
+            )
+            if failure == 'none':
+                assert observed is not None and observed.checkpoint == checkpoint
+                assert observed.authority.preparation == prep
+                # A post-replacement worker must consume the new checkpoint;
+                # the old source-only authority is no longer current.
+                monkeypatch.setattr(state_service, '_authority', lambda *_: None)
+                job = state_service._lock_job(checkpoint.job_public_id)
+                attempt = state_service._attempt_from_ledger(job, scope, observed.authority, started=False)
+                stored = type('Stored', (), {'binding': attempt.binding(job.public_id)})()
+                worker, selector, receipt, _ = _make_start_key(monkeypatch, stored)
+                task_id = str(uuid4())
+                proof = worker.sign(
+                    canonical_statement(
+                        {
+                            'schema': 'kaori.automation.remote_facts_start.v1',
+                            'binding': selector,
+                            'task_id': task_id,
+                            'result_key_receipt_fingerprint': receipt,
+                        }
+                    )
+                )
+                assert state_service._stage_remote_facts_started(
+                    job_public_id=job.public_id,
+                    task_id=task_id,
+                    source_path='/synthetic',
+                    proof=proof,
+                    require_paired=True,
+                    **scope,
+                )
+                assert (
+                    state_service._stage_remote_facts_started(
+                        job_public_id=job.public_id,
+                        task_id=task_id,
+                        source_path='/synthetic',
+                        proof=proof,
+                        require_paired=True,
+                        **scope,
+                    )
+                    is None
+                )
+                result_now = datetime.now(UTC)
+                wire = _wire(
+                    worker,
+                    {
+                        **_payload(),
+                        'binding': selector,
+                        'issued_at': result_now.isoformat(),
+                        'expires_at': (result_now + timedelta(seconds=10)).isoformat(),
+                    },
+                )
+                assert state_service._stage_claimed_remote_facts_result(
+                    job_public_id=job.public_id,
+                    task_id=task_id,
+                    source_path='/synthetic',
+                    wire=wire,
+                    require_paired=True,
+                    **scope,
+                )
+                assert (
+                    state_service._stage_claimed_remote_facts_result(
+                        job_public_id=job.public_id,
+                        task_id=task_id,
+                        source_path='/synthetic',
+                        wire=wire,
+                        require_paired=True,
+                        **scope,
+                    )
+                    is None
+                )
+                assert job.status == 'partially_succeeded'
+                assert job.result_summary_json['full_preflight_verified'] is False
+                assert job.result_summary_json['execution_authorized'] is False
+            else:
+                assert observed is None
+
+
+@pytest.mark.parametrize('drift', ['none', 'inventory', 'registry', 'membership', 'source', 'enabled'])
+def test_replaced_target_keeps_exact_inventory_and_membership(atomic_preparation_context, monkeypatch, drift):
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import remote_paired_activation as paired
+    from app.infrastructure_automation.remote_credential_admission import _TransitionMeasurementSnapshot
+    from app.infrastructure_automation.remote_credential_readback import _ReplacementReadback
+    from app.infrastructure_automation.remote_credential_transition import (
+        RemoteCredentialTransitionReview,
+        _ReplacementMember,
+    )
+
+    app, scope, evidence = atomic_preparation_context
+    prep = state_service.resolve_current_runtime_preparation(**scope)
+    expiry = evidence.expires_at
+    now = datetime.now(UTC)
+    review = RemoteCredentialTransitionReview(
+        'a' * 64,
+        prep.fingerprint,
+        tuple(
+            _ReplacementMember(
+                target.asset_id,
+                int(target.alias.removeprefix('kaori-')),
+                f'local-{i}',
+                2,
+                f'remote-{i}',
+                1,
+                'a' * 64,
+                expiry,
+            )
+            for i, target in enumerate(prep.targets)
+        ),
+        expiry,
+    )
+    request = {
+        'profile_sha': '1' * 40,
+        'execution_environment_digest': 'sha256:' + '2' * 64,
+        'inventory_fingerprint': '3' * 64,
+        'host_registry_fingerprint': '4' * 64,
+    }
+    snapshot = _TransitionMeasurementSnapshot(
+        canonical_statement(request),
+        b'{}',
+        b'{}',
+        prep.measurement,
+        scope['connection_id'],
+        scope['maker_id'],
+        scope['checker_id'],
+        now,
+        expiry,
+    )
+    replacement = _ReplacementReadback('5' * 64, expiry)
+    monkeypatch.setattr(paired, 'is_source_only_inventory_preparation', lambda connection: not connection.enabled)
+    monkeypatch.setattr(paired, 'committed_source_state', lambda _: 'checked')
+    assignments = [
+        SimpleNamespace(id=int(t.alias.removeprefix('kaori-')), host_id=t.asset_id, role=t.role) for t in prep.targets
+    ]
+    if drift == 'membership':
+        assignments[0].host_id = str(uuid4())
+    monkeypatch.setattr(paired, '_lock_remote_target_assignments', lambda _: assignments)
+    monkeypatch.setattr(
+        paired,
+        'preview_inventory_intent',
+        lambda *_: SimpleNamespace(
+            host_count=3,
+            inventory_fingerprint='9' * 64 if drift == 'registry' else request['host_registry_fingerprint'],
+        ),
+    )
+    monkeypatch.setattr(
+        paired,
+        'committed_inventory_receipt_review',
+        lambda _: SimpleNamespace(
+            state='historical_aligned',
+            parser_verified=True,
+            fingerprint='9' * 64 if drift == 'inventory' else request['inventory_fingerprint'],
+        ),
+    )
+    with app.app_context(), db.session.begin():
+        connection = db.session.get(IntegrationInstance, scope['connection_id'])
+        connection.lifecycle_status = 'active'
+        connection.enabled = drift == 'enabled'
+        connection.metadata_json = {
+            'source_sha': '7' * 40 if drift == 'source' else request['profile_sha'],
+            'execution_environment_digest': request['execution_environment_digest'],
+        }
+        db.session.flush()
+        observed = paired._review_replaced_target(
+            scope=scope, preparation=prep, review=review, snapshot=snapshot, replacement=replacement
+        )
+        if drift == 'none':
+            assert observed is not None and len(observed) == 64 and observed != prep.fingerprint
+        else:
+            assert observed is None
