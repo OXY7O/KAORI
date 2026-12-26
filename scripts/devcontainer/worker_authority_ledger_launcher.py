@@ -152,7 +152,7 @@ print(json.dumps(scope,sort_keys=True,separators=(',',':')))
 """
 
 
-def observe_current_ledger(project: str, connection_id: int) -> None:
+def collect_current_ledger(project: str, connection_id: int) -> dict:
     """Use the real appointed reviewer and exact private ledger process, no write."""
     import hashlib
     import json
@@ -294,12 +294,19 @@ def observe_current_ledger(project: str, connection_id: int) -> None:
             or (
                 result['state'] == 'current'
                 and type(result['wire']) is str
+                and 0 < len(result['wire']) <= 32768
+                and len(result['wire']) % 2 == 0
                 and re.fullmatch(r'[a-f0-9]+', result['wire']) is not None
             )
         ),
         'Challenge-correlated ledger result not qualified',
     )
     current()
+    return result
+
+
+def observe_current_ledger(project: str, connection_id: int) -> None:
+    result = collect_current_ledger(project, connection_id)
     # No ledger payload, role proof, database material or actor IDs in logs.
     print(
         f'AUTHENTICATED_LEDGER_TRANSPORT=PASS; state={result["state"]}; no runtime or execution authority',

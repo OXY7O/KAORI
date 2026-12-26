@@ -23,8 +23,22 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.bootstrap.worker_authority_ledger_operator import decode_bound_ledger
+from app.infrastructure_automation.remote_preflight_source import RemoteSourceReview, review_remote_source_candidate
+from app.infrastructure_automation.remote_runtime_measurement import _selector as measurement_selector
+from app.infrastructure_automation.remote_runtime_measurement import _time
+from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
 from scripts.devcontainer import worker_authority_observation as obs
 from scripts.devcontainer.worker_attachment_install import _read_public
+from scripts.devcontainer.worker_authority_controller import (
+    DeploymentReview,
+    _prepare_measurement,
+    _Prepared,
+    _qualify,
+    _Snapshot,
+    bind_verified_ee_measurement,
+)
+from scripts.devcontainer.worker_authority_inputs import WorkerArtifact, WorkerReviewInputs
 from scripts.devcontainer.worker_authority_principals import (
     PrincipalAppointment,
     RoleProof,
@@ -33,6 +47,7 @@ from scripts.devcontainer.worker_authority_principals import (
     observer_content_ref,
     registry_content_ref,
     role_statement,
+    verify_role_proof,
 )
 from scripts.devcontainer.worker_ledger_transport import _context, _role_key
 
@@ -110,6 +125,148 @@ def prove_qualification(
     return RoleProof(statement, key.sign(statement), nonce)
 
 
+def _current_selector(
+    p: PrincipalAppointment, ledger: RemoteRuntimeLedger, value: obs.ObservedWorkerAndEE, now: datetime
+) -> dict[str, object]:
+    if (
+        type(value) is not obs.ObservedWorkerAndEE
+        or type(ledger) is not RemoteRuntimeLedger
+        or ledger.intent.connection_id != p.connection_id
+        or value.worker.project != p.project
+        or value.ee_release.manifest_digest != ledger.intent.ee_digest
+        or value.request_fingerprint != ledger.request['request_fingerprint']
+        or value.acknowledgement_fingerprint != ledger.acknowledgement['acknowledgement_fingerprint']
+        or value.measured_at != value.worker.observed_at
+        or not value.measured_at <= now < min(value.measured_at + timedelta(seconds=30), ledger.expires_at)
+    ):
+        raise _deny()
+    ack = ledger.acknowledgement
+    acknowledged = _time(ack['acknowledged_at'])
+    if acknowledged is None or not acknowledged <= value.measured_at:
+        raise _deny()
+    selector = measurement_selector(
+        ledger.request,
+        ack,
+        connection_id=p.connection_id,
+        maker_id=ledger.intent.actor_id,
+        checker_id=ack['acknowledged_by'],
+        worker_identity=value.worker.worker_identity,
+        runtime_identity=value.worker.runtime_id,
+        request_fingerprint=value.request_fingerprint,
+    )
+    if selector is None:
+        raise _deny()
+    return selector
+
+
+def prove_current_measurement(
+    p: PrincipalAppointment,
+    key: Ed25519PrivateKey,
+    *,
+    ledger: RemoteRuntimeLedger,
+    value: obs.ObservedWorkerAndEE,
+    nonce: str,
+    now: datetime,
+) -> RoleProof:
+    """Authenticate a current paired observation, not a generic caller digest."""
+    if key.public_key().public_bytes_raw() != p.observer_key or not _utc(now) or _HEX.fullmatch(nonce) is None:
+        raise _deny()
+    selector = _current_selector(p, ledger, value, now)
+    statement = role_statement(
+        p,
+        role='observer',
+        operation='observe-worker-ee',
+        content_ref=observer_content_ref(selector, value),
+        nonce=nonce,
+        issued_at=now,
+        expires_at=now + timedelta(seconds=60),
+    )
+    return RoleProof(statement, key.sign(statement), nonce)
+
+
+def qualify_current_measurement(
+    p: PrincipalAppointment,
+    *,
+    wire: bytes,
+    ledger_nonce: str,
+    source: RemoteSourceReview,
+    pair: obs.ObservedWorkerAndEE,
+    worker: obs.VerifiedRegistryWorker,
+    ee: obs.VerifiedRegistryWorker,
+    observer_proof: RoleProof,
+    observer_nonce: str,
+    worker_proof: RoleProof,
+    worker_nonce: str,
+    ee_proof: RoleProof,
+    ee_nonce: str,
+    now: datetime,
+) -> _Prepared | None:
+    """Connect independently authenticated producers to the existing controller.
+
+    Only a transient unsigned candidate is returned. No native custody, delivery,
+    runtime admission, or host operation occurs in this input-only path.
+    """
+    try:
+        ledger = decode_bound_ledger(wire, appointment=p, nonce=ledger_nonce, now=now)
+        if ledger is None or len({ledger_nonce, observer_nonce, worker_nonce, ee_nonce}) != 4:
+            return None
+        _current_selector(p, ledger, pair, now)
+        policy = authority_policy(p)
+        ports = authenticated_evidence_ports(
+            p,
+            observer_proof=observer_proof,
+            observer_nonce=observer_nonce,
+            registry_proofs=(worker_proof, ee_proof),
+            registry_nonces=(worker_nonce, ee_nonce),
+            clock=lambda: now,
+        )
+        reviewed = _time(ledger.acknowledgement['acknowledged_at'])
+        if reviewed is None:
+            return None
+        observed = pair.worker
+        artifact = WorkerArtifact(
+            observed.release.platform, None, observed.release.manifest_digest, observed.release.config_digest
+        )
+        current = WorkerReviewInputs(
+            source,
+            ledger.intent,
+            observed.worker_identity,
+            observed.runtime_id,
+            observed.runtime_revision,
+            artifact,
+            policy.reviewer_id,
+            policy.observer_id,
+            policy.provenance_verifier_id,
+            reviewed,
+        )
+        deployment = DeploymentReview(current, observed.volume, observed.consumers, hashlib.sha256(wire).hexdigest())
+
+        def auth_observer(current_policy, selector, paired):
+            return ports.observer(current_policy, selector, paired)
+
+        bound = bind_verified_ee_measurement(
+            policy,
+            deployment,
+            pair,
+            worker,
+            ee,
+            ledger=ledger,
+            authenticate_observer=auth_observer,
+            authenticate_provenance=ports.provenance,
+            now=now,
+        )
+        if bound is None:
+            return None
+        observation, provenance, measurement = bound
+        snapshot = _Snapshot(deployment, (observation,), (provenance,), measurement)
+        comparison = _qualify(policy, snapshot, purpose='measurement', now=now)
+        if comparison is None:
+            return None
+        return _prepare_measurement(policy, snapshot, comparison, issued=now, now=now)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+
+
 def _json(value) -> bytes:
     return json.dumps(
         value,
@@ -121,7 +278,9 @@ def _json(value) -> bytes:
     ).encode('ascii')
 
 
-def encode_result(proof: RoleProof, value: obs.ObservedDeploymentWorker | obs.VerifiedRegistryWorker) -> bytes:
+def encode_result(
+    proof: RoleProof, value: obs.ObservedDeploymentWorker | obs.VerifiedRegistryWorker | obs.ObservedWorkerAndEE
+) -> bytes:
     return _json(
         {
             'schema': 'kaori.automation.producer_qualification_result.v1',
@@ -139,11 +298,22 @@ def _decode(raw: bytes, role: str):
     v = obj['value'].copy()
     if v.pop('delivery_authorized', None) is not False or v.pop('execution_authorized', None) is not False:
         raise _deny()
-    v['release'] = obs.WorkerRelease(**v['release'])
-    if role == 'observer':
+    if role == 'paired':
+        w = v['worker'].copy()
+        if w.pop('delivery_authorized', None) is not False or w.pop('execution_authorized', None) is not False:
+            raise _deny()
+        w['release'] = obs.WorkerRelease(**w['release'])
+        w['observed_at'] = datetime.fromisoformat(w['observed_at'])
+        v['worker'] = obs.ObservedDeploymentWorker(**w)
+        v['ee_release'] = obs.WorkerRelease(**v['ee_release'])
+        v['measured_at'] = datetime.fromisoformat(v['measured_at'])
+        value = obs.ObservedWorkerAndEE(**v)
+    elif role == 'observer':
+        v['release'] = obs.WorkerRelease(**v['release'])
         v['observed_at'] = datetime.fromisoformat(v['observed_at'])
         value = obs.ObservedDeploymentWorker(**v)
     else:
+        v['release'] = obs.WorkerRelease(**v['release'])
         v['verified_at'] = datetime.fromisoformat(v['verified_at'])
         v['expires_at'] = datetime.fromisoformat(v['expires_at'])
         value = obs.VerifiedRegistryWorker(**v)
@@ -305,6 +475,104 @@ def _public_verification(release: obs.WorkerRelease, bundles: dict) -> obs.Verif
         return obs._verify_registry_worker(release, execute=execute, clock=lambda: datetime.now(UTC))
 
 
+def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRelease, nonce: str) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    data = sys.stdin.buffer.read(4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX + 1)
+    if not 0 < len(data) <= 4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX:
+        raise _deny()
+    body = json.loads(data)
+    wire = bytes.fromhex(body['wire'])
+    ledger_nonce = body['ledger_nonce']
+    ledger = decode_bound_ledger(wire, appointment=p, nonce=ledger_nonce, now=datetime.now(UTC))
+    if ledger is None:
+        raise _deny()
+    ee = obs.selected_ee_release()
+    if ledger.intent.ee_digest != ee.manifest_digest or ee == release:
+        raise _deny()
+    if role == 'measurement-provenance':
+        # Verify both exact public artifacts independently before issuing the
+        # short-lived role challenges. No caller can choose an arbitrary image.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(_public_verification, release, body['worker_bundles'])
+            b = pool.submit(_public_verification, ee, body['ee_bundles'])
+            worker, selected = a.result(), b.result()
+        if worker is None or selected is None:
+            raise _deny()
+        now = datetime.now(UTC)
+        if not now < ledger.expires_at or len({nonce, ledger_nonce, body['ee_nonce']}) != 3:
+            raise _deny()
+        key = _role_key()
+        wp = prove_qualification(p, key, role='provenance', value=worker, nonce=nonce, now=now)
+        ep = prove_qualification(p, key, role='provenance', value=selected, nonce=body['ee_nonce'], now=now)
+        sys.stdout.buffer.write(
+            _json({'worker': encode_result(wp, worker).hex(), 'ee': encode_result(ep, selected).hex()})
+        )
+        return
+    wp, worker = _decode(bytes.fromhex(body['registry']['worker']), 'provenance')
+    ep, selected = _decode(bytes.fromhex(body['registry']['ee']), 'provenance')
+    if type(worker) is not obs.VerifiedRegistryWorker or type(selected) is not obs.VerifiedRegistryWorker:
+        raise _deny()
+    if worker.release != release or selected.release != ee:
+        raise _deny()
+    now = datetime.now(UTC)
+    for proof, value, n in ((wp, worker, body['worker_nonce']), (ep, selected, body['ee_nonce'])):
+        if not verify_role_proof(
+            p,
+            proof.statement,
+            proof.signature,
+            role='provenance',
+            operation='verify-registry',
+            content_ref=registry_content_ref(value),
+            nonce=n,
+            now=now,
+        ):
+            raise _deny()
+    if role == 'measurement-observer':
+        scope = {
+            'selected_digest': ledger.intent.ee_digest,
+            'request_fingerprint': ledger.request['request_fingerprint'],
+            'acknowledgement_fingerprint': ledger.acknowledgement['acknowledgement_fingerprint'],
+            'acknowledged_at': _time(ledger.acknowledgement['acknowledged_at']),
+            'expires_at': ledger.expires_at,
+        }
+        pair = obs.replay_paired_observer(p.project, release, selected, body['capture'], scope=scope, now=now)
+        if pair is None:
+            raise _deny()
+        proof = prove_current_measurement(p, _role_key(), ledger=ledger, value=pair, nonce=nonce, now=datetime.now(UTC))
+        sys.stdout.buffer.write(encode_result(proof, pair))
+        return
+    if role == 'measurement-verify':
+        proof, pair = _decode(bytes.fromhex(body['observer']), 'paired')
+        if type(pair) is not obs.ObservedWorkerAndEE:
+            raise _deny()
+        source_path = '/run/kaori/remote-preflight-source'
+        if not os.statvfs(source_path).f_flag & os.ST_RDONLY:
+            raise _deny()
+        source = review_remote_source_candidate(source_path)
+        prepared = qualify_current_measurement(
+            p,
+            wire=wire,
+            ledger_nonce=ledger_nonce,
+            source=source,
+            pair=pair,
+            worker=worker,
+            ee=selected,
+            observer_proof=proof,
+            observer_nonce=nonce,
+            worker_proof=wp,
+            worker_nonce=body['worker_nonce'],
+            ee_proof=ep,
+            ee_nonce=body['ee_nonce'],
+            now=datetime.now(UTC),
+        )
+        if prepared is None:
+            raise _deny()
+        print('CURRENT_MEASUREMENT_INPUTS=PASS; unsigned only; no runtime or execution authority')
+        return
+    raise _deny()
+
+
 def main() -> None:
     if len(sys.argv) != 5 or os.geteuid() != 1000:
         raise _deny()
@@ -314,7 +582,9 @@ def main() -> None:
     i = json.loads(_read_public('intake.json'))
     p, _ = _context(project, i['cluster'], i['source'], i['image'], int(connection))
     release = obs.read_worker_release(_ROOT)
-    if role == 'observer':
+    if role.startswith('measurement-'):
+        _measurement_job(role, p, release, nonce)
+    elif role == 'observer':
         data = sys.stdin.buffer.read(2 * _MAX + 1)
         if not 0 < len(data) <= 2 * _MAX:
             raise _deny()

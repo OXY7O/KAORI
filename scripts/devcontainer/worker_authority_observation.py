@@ -93,6 +93,16 @@ def _utc(value: datetime) -> bool:
     return type(value) is datetime and value.utcoffset() == timedelta(0)
 
 
+def selected_ee_release() -> WorkerRelease:
+    """Exact accepted X300 EE reference; not the refreshed automation worker."""
+    return WorkerRelease(
+        _PACKAGE + '@sha256:b79850ba3ca9516a14812f90178a13800321b96655a40e52a9a9834b255fea67',
+        '060a461cd4c090b7166b43b016cdef51f984f022',
+        'sha256:d40d32f18ea2ec5f4347873702f5ae8e904e068aea1eb99b46a921b47ee779d9',
+        'linux/amd64',
+    )
+
+
 def read_worker_release(root: Path) -> WorkerRelease:
     """Read the exact checked-out release contract, never an ambient runtime label."""
     directory = root / '.devcontainer'
@@ -508,8 +518,9 @@ class ObservedWorkerAndEE:
     execution_authorized: bool = field(default=False, init=False)
 
 
-def _inspect_selected_ee(release: WorkerRelease) -> dict:
-    image = _json(_run(['docker', 'image', 'inspect', '--format', _IMAGE_TEMPLATE, release.reference], timeout=10))
+def _inspect_selected_ee(release: WorkerRelease, *, execute: Callable[..., bytes] | None = None) -> dict:
+    execute = execute or _run
+    image = _json(execute(['docker', 'image', 'inspect', '--format', _IMAGE_TEMPLATE, release.reference], timeout=10))
     if (
         type(image) is not dict
         or image.get('Id') not in (release.config_digest, release.manifest_digest)
@@ -534,6 +545,7 @@ def observe_local_worker_and_ee(
     acknowledged_at: datetime,
     expires_at: datetime,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    execute: Callable[..., bytes] | None = None,
 ) -> ObservedWorkerAndEE | None:
     """Observe selected cached EE and running worker as one bounded snapshot.
 
@@ -562,10 +574,10 @@ def observe_local_worker_and_ee(
             or not timedelta(0) < verified_ee.expires_at - verified_ee.verified_at <= timedelta(minutes=15)
         ):
             return None
-        first_worker = _observe_consumers(project, worker_release)
-        first_ee = _inspect_selected_ee(verified_ee.release)
-        second_ee = _inspect_selected_ee(verified_ee.release)
-        second_worker = _observe_consumers(project, worker_release)
+        first_worker = _observe_consumers(project, worker_release, execute=execute)
+        first_ee = _inspect_selected_ee(verified_ee.release, execute=execute)
+        second_ee = _inspect_selected_ee(verified_ee.release, execute=execute)
+        second_worker = _observe_consumers(project, worker_release, execute=execute)
         final = clock()
         if (
             first_worker != second_worker
@@ -687,4 +699,84 @@ def replay_observer(
             return None
         return result
     except (TypeError, ValueError, AttributeError, KeyError, StopIteration):
+        return None
+
+
+def capture_paired_observer(
+    project: str,
+    release: WorkerRelease,
+    ee: VerifiedRegistryWorker,
+    *,
+    scope: dict,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> dict:
+    """Collect only ordered projected worker and EE metadata, no container execution."""
+    rows = []
+    times = []
+
+    def capture_clock():
+        value = clock()
+        times.append(value)
+        return value
+
+    def execute(args, *, timeout):
+        raw = _run(args, timeout=timeout)
+        if len(raw) > 65536 or len(rows) >= 24:
+            raise _deny()
+        rows.append({'args': args, 'output': raw.hex()})
+        return raw
+
+    result = observe_local_worker_and_ee(project, release, ee, **scope, clock=capture_clock, execute=execute)
+    if result is None or len(times) != 2:
+        raise _deny()
+    return {
+        'schema': 'kaori.automation.paired_observer_capture.v1',
+        'project': project,
+        'manifest': release.manifest_digest,
+        'ee': ee.release.manifest_digest,
+        'started': times[0].isoformat(),
+        'finished': times[1].isoformat(),
+        'commands': rows,
+    }
+
+
+def replay_paired_observer(
+    project: str, release: WorkerRelease, ee: VerifiedRegistryWorker, packet: dict, *, scope: dict, now: datetime
+) -> ObservedWorkerAndEE | None:
+    """Independent replay of the complete bounded transcript for the current ledger."""
+    try:
+        if (
+            type(packet) is not dict
+            or set(packet) != {'schema', 'project', 'manifest', 'ee', 'started', 'finished', 'commands'}
+            or packet['schema'] != 'kaori.automation.paired_observer_capture.v1'
+            or packet['project'] != project
+            or packet['manifest'] != release.manifest_digest
+            or packet['ee'] != ee.release.manifest_digest
+            or type(packet['commands']) is not list
+            or not 0 < len(packet['commands']) <= 24
+        ):
+            return None
+        started, finished = datetime.fromisoformat(packet['started']), datetime.fromisoformat(packet['finished'])
+        if not all(_utc(t) for t in (started, finished, now)) or not started <= finished <= now < finished + timedelta(
+            seconds=30
+        ):
+            return None
+        rows = iter(packet['commands'])
+        times = iter((started, finished))
+
+        def execute(args, *, timeout):
+            row = next(rows)
+            if (
+                type(row) is not dict
+                or set(row) != {'args', 'output'}
+                or row['args'] != args
+                or type(row['output']) is not str
+                or len(row['output']) > 131072
+            ):
+                raise _deny()
+            return bytes.fromhex(row['output'])
+
+        result = observe_local_worker_and_ee(project, release, ee, **scope, clock=lambda: next(times), execute=execute)
+        return result if next(rows, None) is None else None
+    except (ValueError, TypeError, AttributeError, KeyError, StopIteration):
         return None
