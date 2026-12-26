@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from scripts.devcontainer.portable_docker import (
     AUTOMATION_WORKER_REFERENCE,
     PROJECT,
+    console_authority_available,
+    console_authority_fragment,
     pinned_worker_operation,
 )
 
@@ -23,6 +26,60 @@ class RunningService:
     image: str
     started: str
     parser_enabled: bool = False
+    console_mounted: bool = False
+
+
+def _console_mount_current(record: dict, host: dict, *, project: str, service: str) -> bool:
+    """Match Docker's realized mount and long-form mount configuration to the canonical fragment."""
+    fragment = console_authority_fragment(project)
+    expected = fragment['services'][service]['volumes'][0]
+    destination = expected['target']
+    volume = fragment['volumes'][expected['source']]['name']
+    mounted, configured = record.get('Mounts'), host.get('Mounts')
+    if configured is None:
+        configured = []
+
+    def select(items: object, *, target_key: str, source_key: str) -> list[dict]:
+        if not isinstance(items, list):
+            raise ValueError('Console authority mount inspection unavailable.')
+        candidates = []
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get(target_key), str):
+                raise ValueError('Console authority mount inspection unavailable.')
+            target = posixpath.normpath(item[target_key])
+            if (
+                item.get(source_key) == volume
+                or target == destination
+                or target.startswith(destination.rstrip('/') + '/')
+                or destination.startswith(target.rstrip('/') + '/')
+            ):
+                candidates.append(item)
+        return candidates
+
+    actual = select(mounted, target_key='Destination', source_key='Name')
+    planned = select(configured, target_key='Target', source_key='Source')
+    if not actual and not planned:
+        return False
+    if len(actual) != 1 or len(planned) != 1:
+        raise ValueError('Conflicting or incomplete console authority mounts.')
+    actual_mount, planned_mount = actual[0], planned[0]
+    options = planned_mount.get('VolumeOptions')
+    if (
+        actual_mount.get('Type') != 'volume'
+        or actual_mount.get('Name') != volume
+        or actual_mount.get('Destination') != destination
+        or actual_mount.get('Driver') != 'local'
+        or actual_mount.get('RW') is not False
+        or planned_mount.get('Type') != 'volume'
+        or planned_mount.get('Source') != volume
+        or planned_mount.get('Target') != destination
+        or planned_mount.get('ReadOnly') is not True
+        or not isinstance(options, dict)
+        or set(options) != {'NoCopy'}
+        or options.get('NoCopy') is not True
+    ):
+        raise ValueError('Console authority mount is not the exact qualified read-only nocopy volume.')
+    return True
 
 
 def inspect_running(meta: object, *, project: str, service: str) -> RunningService:
@@ -36,14 +93,20 @@ def inspect_running(meta: object, *, project: str, service: str) -> RunningServi
     labels = config.get('Labels')
     cid, image, started = record.get('Id'), record.get('Image'), state.get('StartedAt')
     if (
-        PROJECT.fullmatch(project) is None or service not in ('workspace', _SERVICE)
+        PROJECT.fullmatch(project) is None
+        or service not in ('workspace', _SERVICE)
         or type(labels) is not dict
         or labels.get('com.docker.compose.project') != project
         or labels.get('com.docker.compose.service') != service
-        or type(cid) is not str or _ID.fullmatch(cid) is None
-        or type(image) is not str or _IMAGE.fullmatch(image) is None
-        or type(started) is not str or not started or started.startswith('0001-')
-        or state.get('Running') is not True or state.get('Restarting') is not False
+        or type(cid) is not str
+        or _ID.fullmatch(cid) is None
+        or type(image) is not str
+        or _IMAGE.fullmatch(image) is None
+        or type(started) is not str
+        or not started
+        or started.startswith('0001-')
+        or state.get('Running') is not True
+        or state.get('Restarting') is not False
         or host.get('Privileged') is not False
     ):
         raise ValueError('Service qualification failed.')
@@ -51,18 +114,22 @@ def inspect_running(meta: object, *, project: str, service: str) -> RunningServi
         env = config.get('Env')
         mounts = record.get('Mounts')
         if (
-            config.get('User') != '1000:1000' or host.get('PortBindings')
-            or type(env) is not list or any(type(item) is not str for item in env)
+            config.get('User') != '1000:1000'
+            or host.get('PortBindings')
+            or type(env) is not list
+            or any(type(item) is not str for item in env)
             or [item for item in env if item.startswith('AUTOMATION_EXECUTION_ENABLED=')]
             != ['AUTOMATION_EXECUTION_ENABLED=false']
-            or type(mounts) is not list or not mounts
+            or type(mounts) is not list
+            or not mounts
             or any(type(m) is not dict or m.get('Type') != 'volume' or m.get('RW') is not False for m in mounts)
         ):
             raise ValueError('Automation worker is not in the protected review-only profile.')
     parser_enabled = service == _SERVICE and [
         item for item in env if item.startswith('KAORI_LOCAL_INVENTORY_PARSER_REVIEW=')
     ] == ['KAORI_LOCAL_INVENTORY_PARSER_REVIEW=1']
-    return RunningService(cid, image, started, parser_enabled)
+    console_mounted = _console_mount_current(record, host, project=project, service=service)
+    return RunningService(cid, image, started, parser_enabled, console_mounted)
 
 
 def refresh_worker_only(
@@ -81,19 +148,31 @@ def refresh_worker_only(
         raise ValueError('Exact portable target and committed worker digest required.')
     if _IMAGE.fullmatch(expected_image) is None:
         raise ValueError('Cached worker image identity is required.')
+    console_expected = console_authority_available(project)
     web = inspect_running(inspect('workspace'), project=project, service='workspace')
     before = inspect_running(inspect(_SERVICE), project=project, service=_SERVICE)
-    if before.image == expected_image and (not require_parser or before.parser_enabled):
+    if not console_expected and (web.console_mounted or before.console_mounted):
+        raise ValueError('Existing console authority mount has no qualified volume.')
+    if (
+        before.image == expected_image
+        and (not require_parser or before.parser_enabled)
+        and before.console_mounted == console_expected
+    ):
+        if console_authority_available(project) != console_expected:
+            raise ValueError('Console authority volume availability changed; inspect before retrying.')
         return False
     if confirmed_idle(before) is not True:
         raise ValueError('Drain the automation worker before its scoped refresh.')
     operation = pinned_worker_operation(
-        ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', _SERVICE], pin, check_cache,
+        ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', _SERVICE],
+        pin,
+        check_cache,
     )
     if (
         inspect_running(inspect(_SERVICE), project=project, service=_SERVICE) != before
         or inspect_running(inspect('workspace'), project=project, service='workspace') != web
         or confirmed_idle(before) is not True
+        or console_authority_available(project) != console_expected
     ):
         raise ValueError('Target changed or worker is no longer idle; preserve the running services.')
     if operation is None or compose_call(operation) != 0:
@@ -101,8 +180,14 @@ def refresh_worker_only(
     after = inspect_running(inspect(_SERVICE), project=project, service=_SERVICE)
     if inspect_running(inspect('workspace'), project=project, service='workspace') != web:
         raise ValueError('Workspace runtime changed during worker refresh; inspect before retrying.')
-    if after.container == before.container or after.image != expected_image or (require_parser and not after.parser_enabled):
+    if (
+        after.container == before.container
+        or after.image != expected_image
+        or (require_parser and not after.parser_enabled)
+    ):
         raise ValueError('Updated worker image was not confirmed.')
+    if console_authority_available(project) != console_expected or after.console_mounted != console_expected:
+        raise ValueError('Updated worker console authority mount was not confirmed; inspect before retrying.')
     return True
 
 
@@ -123,12 +208,16 @@ def main(project: str) -> int:
         if os.readlink(f'/proc/self/fd/{number}') != str(lock):
             raise ValueError('Use the worker-only entrypoint with the lifecycle locks.')
     pin = subprocess.check_output(
-        ['git', 'show', 'HEAD:.devcontainer/automation-worker-image'], text=True, timeout=5,
+        ['git', 'show', 'HEAD:.devcontainer/automation-worker-image'],
+        text=True,
+        timeout=5,
     ).strip()
     if AUTOMATION_WORKER_REFERENCE.fullmatch(pin) is None:
         raise ValueError('Committed automation worker pin not qualified.')
     new_image = subprocess.check_output(
-        ['docker', 'image', 'inspect', '--format', '{{.Id}}', pin], text=True, timeout=10,
+        ['docker', 'image', 'inspect', '--format', '{{.Id}}', pin],
+        text=True,
+        timeout=10,
     ).strip()
 
     def inspect(service: str) -> object:
@@ -136,7 +225,10 @@ def main(project: str) -> int:
         while True:
             observed = subprocess.run(
                 ['docker', 'inspect', '--type', 'container', f'{project}-{service}-1'],
-                capture_output=True, text=True, check=True, timeout=10,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
             )
             data = json.loads(observed.stdout)
             if service != _SERVICE or not data[0]['State']['Restarting'] or monotonic() >= deadline:
@@ -150,9 +242,24 @@ def main(project: str) -> int:
         address = f'automation@{host}'
         for query in ('active', 'reserved', 'scheduled'):
             observed = subprocess.run(
-                ['docker', 'exec', service.container, 'celery', '--app', 'celery_worker:celery_app',
-                 'inspect', '--timeout=3', '--json', '--destination', address, query],
-                capture_output=True, text=True, check=False, timeout=15,
+                [
+                    'docker',
+                    'exec',
+                    service.container,
+                    'celery',
+                    '--app',
+                    'celery_worker:celery_app',
+                    'inspect',
+                    '--timeout=3',
+                    '--json',
+                    '--destination',
+                    address,
+                    query,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
             )
             if observed.returncode or json.loads(observed.stdout) != {address: []}:
                 return False
@@ -162,8 +269,14 @@ def main(project: str) -> int:
         return subprocess.call(['bash', 'scripts/devcontainer/fresh-compose.sh', project, *operation])
 
     updated = refresh_worker_only(
-        project=project, pin=pin, expected_image=new_image, inspect=inspect,
-        check_cache=require_cached_automation_worker, compose_call=apply, confirmed_idle=idle, require_parser=True,
+        project=project,
+        pin=pin,
+        expected_image=new_image,
+        inspect=inspect,
+        check_cache=require_cached_automation_worker,
+        compose_call=apply,
+        confirmed_idle=idle,
+        require_parser=True,
     )
     print('AUTOMATION_WORKER_REFRESH=' + ('PASS' if updated else 'ALREADY_CURRENT'))
     return 0
