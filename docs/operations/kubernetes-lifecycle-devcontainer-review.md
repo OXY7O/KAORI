@@ -1698,3 +1698,36 @@ archive-only contract. A separately authorized deployment owner must connect
 protected result-key delivery, worker launch/cessation and safe recovery
 before committing live replacement or dispatching. No automatic renewal,
 credential access, SSH, full preflight, mutation or Kubespray Apply is implied.
+
+
+### Worker-owned result key and isolated result protocol
+
+The fixed authenticated reviewer/result-read transport resolves the queued or
+started attempt only from the exact paired checkpoint and immutable measurement.
+The disposable worker generates one ephemeral Ed25519 result key internally;
+its public offer proves possession against the exact checkpoint, job, task and
+isolated launch challenge. Independent reviewer proofs authorize the narrow
+result-key statement and delivery. Existing OpenBao measurement custody signs
+with the installed runtime root; the separate root writer installs only the
+exact create-only public receipt. Neither private key nor credential material
+crosses that pipe. A stale receipt, mismatched key, task, launch, or source
+denies the flow.
+
+The fixed worker handshake waits for the verified public receipt, emits an
+exact start proof, and waits for independently confirmed committed start
+before the fixed facts collector. The worker uses pinned source and strict
+ephemeral SSH input contexts, replaces its environment, signs at most one
+partial facts result and releases the key. The existing bounded non-root PID
+namespace watchdog enforces local teardown. An independently observed
+local removal with distinct observer/reviewer proofs can stage a one-way
+failed/expired job outcome; remote cessation is explicitly not verified,
+no automatic retry or credential-grant restoration is authorized.
+
+The source has no live remote entrypoint. The pinned worker image is qualified
+with a network-disabled synthetic handshake and namespace success, denied and
+timeout cases; native OpenBao receipt signing is separately qualified with a
+disposable provider. A protected deployment owner still must provide the
+actual scoped credential-material broker, exact production worker launch
+network boundary, current operator transaction transport and authorized
+live read-only dispatch before any remote host connection. No new root,
+recovery, live signing, grant activation, execution or Apply is implied.

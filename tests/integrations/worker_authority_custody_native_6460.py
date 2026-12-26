@@ -252,6 +252,55 @@ def sign(purpose):
         pass
     else:
         raise ValueError('UNAUTHORIZED_STATEMENT_ACCEPTED')
+    if purpose == 'measurement':
+        from scripts.devcontainer.worker_authority_principals import appointment_fingerprint
+        from scripts.devcontainer.worker_result_key_delivery import (
+            authorize_result_key,
+            result_key_candidate,
+            sign_result_key,
+            signed_result_key,
+        )
+        from scripts.devcontainer.worker_result_session import ResultWorkerSession
+        from tests.integrations.test_result_worker_delivery_5557 import context
+
+        p, keys, value, now = context.__wrapped__()
+        p = replace(
+            p,
+            project=m['project'],
+            cluster=m['cluster'],
+            runtime_root=bytes.fromhex(m['pins']['measurement']),
+            review_root=bytes.fromhex(m['pins']['review']),
+            measurement_identity_ref=m['workload_pins']['measurement'],
+            review_identity_ref=m['workload_pins']['review'],
+        )
+        value = replace(value, appointment=appointment_fingerprint(p), project=p.project)
+        worker = ResultWorkerSession(value)
+        offer = worker.offer()
+        candidate = result_key_candidate(p, value, offer, issued_at=now, now=now)
+        require(candidate is not None, 'NATIVE_RESULT_KEY_CANDIDATE')
+        auth = authorize_result_key(
+            p,
+            keys['reviewer'],
+            value,
+            offer,
+            candidate,
+            observed_launch_nonce=value.scope['launch_nonce'],
+            signing_nonce='c' * 64,
+            delivery_nonce='d' * 64,
+            now=now,
+        )
+        require(auth is not None, 'NATIVE_RESULT_KEY_AUTHORIZATION')
+        kwargs = dict(signing_nonce='c' * 64, delivery_nonce='d' * 64, clock=lambda: datetime.now(UTC))
+        try:
+            sign_result_key(p, value, offer, candidate, auth, current=lambda: None, **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise ValueError('NATIVE_RESULT_KEY_NONCURRENT_ACCEPTED')
+        sig = sign_result_key(p, value, offer, candidate, auth, current=lambda: value, **kwargs)
+        wire = signed_result_key(candidate, sig, p.runtime_root, now=datetime.now(UTC))
+        require(json.loads(wire)['payload']['public_key'] == offer.public_key.hex(), 'NATIVE_RESULT_KEY_READBACK')
+        print('NATIVE_RESULT_KEY_SIGNATURE=PASS; stale authorization refused', flush=True)
     print('NATIVE_' + purpose.upper() + '_CUSTODY=PASS')
 
 

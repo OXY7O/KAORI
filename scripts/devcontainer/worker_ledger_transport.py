@@ -205,17 +205,24 @@ def main() -> None:
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None or _ID.fullmatch(nonce) is None:
         raise _deny()
     p, native = _context(project, cluster, native_source, image, int(connection))
-    if operation in ('decision-prove', 'decision-read'):
+    if operation in ('decision-prove', 'decision-read', 'result-prove', 'result-read'):
+        from app.bootstrap.result_key_operator import read_bound_result_context, result_read_ref, valid_result_scope
         from app.bootstrap.runtime_decision_operator import decision_read_ref, read_bound_decisions, valid_scope
+
+        is_result = operation.startswith('result-')
+        action = 'read-result-key' if is_result else 'read-decisions'
+        read_ref = result_read_ref if is_result else decision_read_ref
+        read_bound = read_bound_result_context if is_result else read_bound_decisions
+        validate_scope = valid_result_scope if is_result else valid_scope
 
         raw = sys.stdin.buffer.read(4 * _MAX + 1)
         if not 0 < len(raw) <= 4 * _MAX:
             raise _deny()
         packet = json.loads(raw)
         decision = packet['scope']
-        if not valid_scope(decision):
+        if not validate_scope(decision):
             raise _deny()
-        if operation == 'decision-prove':
+        if operation in ('decision-prove', 'result-prove'):
             if set(packet) != {'scope'} or version != '-' or _DB.exists():
                 raise _deny()
             key = _role_key()
@@ -225,8 +232,8 @@ def main() -> None:
             statement = role_statement(
                 p,
                 role='reviewer',
-                operation='read-decisions',
-                content_ref=decision_read_ref(p, decision),
+                operation=action,
+                content_ref=read_ref(p, decision),
                 nonce=nonce,
                 issued_at=now,
                 expires_at=now + timedelta(seconds=60),
@@ -241,16 +248,18 @@ def main() -> None:
             proof.statement,
             proof.signature,
             role='reviewer',
-            operation='read-decisions',
-            content_ref=decision_read_ref(p, decision),
+            operation=action,
+            content_ref=read_ref(p, decision),
             nonce=nonce,
             now=datetime.now(UTC),
         ):
             raise _deny()
+        if is_result and not os.statvfs('/run/kaori/remote-preflight-source').f_flag & os.ST_RDONLY:
+            raise _deny()
         with redirect_stdout(sys.stderr):
             app = create_locked_ledger_app(int(version))
             with app.app_context():
-                result = read_bound_decisions(
+                result = read_bound(
                     p=p,
                     verified_native=native,
                     scope=decision,
@@ -261,7 +270,9 @@ def main() -> None:
         sys.stdout.buffer.write(
             canonical_statement(
                 {
-                    'schema': 'kaori.automation.runtime_decision_transport_result.v1',
+                    'schema': 'kaori.automation.result_key_transport_result.v1'
+                    if is_result
+                    else 'kaori.automation.runtime_decision_transport_result.v1',
                     'nonce': nonce,
                     'state': 'current' if result else 'not_qualified',
                     'wire': result.hex() if result else None,

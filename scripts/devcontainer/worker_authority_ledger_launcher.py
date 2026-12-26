@@ -45,22 +45,26 @@ def ledger_job(
     _binding(project, cluster, source, image)
     _binding(project, cluster, native_source, image)
     require(
-        operation in ('prove', 'read', 'decision-prove', 'decision-read')
+        operation in ('prove', 'read', 'decision-prove', 'decision-read', 'result-prove', 'result-read')
         and type(connection_id) is int
         and 0 < connection_id <= 999999999
         and re.fullmatch(r'[a-f0-9]{64}', nonce) is not None,
         'Exact proof/ledger scope required',
     )
-    args = _job(project, checkout, network='none' if operation in ('prove', 'decision-prove') else project + '_default')
+    args = _job(
+        project,
+        checkout,
+        network='none' if operation in ('prove', 'decision-prove', 'result-prove') else project + '_default',
+    )
     for name in ('intake.json', 'output/public-pins.json'):
         args += [
             '--mount',
             _mount(project, RELATIVE + '/' + name, '/run/kaori/worker-attachment-input/' + name.rsplit('/', 1)[-1]),
         ]
     args += ['--mount', _mount(project, _REGISTRATION + '/registration', '/run/kaori/worker-deployment-principals')]
-    if operation in ('prove', 'decision-prove'):
+    if operation in ('prove', 'decision-prove', 'result-prove'):
         require(db_version is None and review_scope is None, 'Signer never receives database scope')
-        if operation == 'decision-prove':
+        if operation in ('decision-prove', 'result-prove'):
             args += ['--interactive']
         args += [
             '--mount',
@@ -99,10 +103,15 @@ def ledger_job(
             '--mount',
             f'type=volume,source={project}-ssh-trust-authority,target=/run/kaori/ssh-trust-authority,volume-nocopy,readonly',
         ]
-        if operation == 'decision-read':
+        if operation in ('decision-read', 'result-read'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
+            ]
+        if operation == 'result-read':
+            args += [
+                '--mount',
+                f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',
             ]
         env = {
             'APP_ENV': 'development',
@@ -159,7 +168,9 @@ print(json.dumps(scope,sort_keys=True,separators=(',',':')))
 """
 
 
-def collect_current_ledger(project: str, connection_id: int, *, decision: dict | None = None) -> dict:
+def collect_current_ledger(
+    project: str, connection_id: int, *, decision: dict | None = None, result_scope: dict | None = None
+) -> dict:
     """Use the real appointed reviewer and exact private ledger process, no write."""
     import hashlib
     import json
@@ -286,17 +297,34 @@ def collect_current_ledger(project: str, connection_id: int, *, decision: dict |
             ),
             'Exact current measurement decision selector required',
         )
+    require(not (decision is not None and result_scope is not None), 'One exact protected reader operation required')
+    if result_scope is not None:
+        from app.bootstrap.result_key_operator import valid_result_scope
+
+        require(valid_result_scope(result_scope), 'Exact current paired result key scope required')
+    selected = result_scope if result_scope is not None else decision
+    prove_operation = (
+        'result-prove' if result_scope is not None else 'decision-prove' if decision is not None else 'prove'
+    )
+    read_operation = 'result-read' if result_scope is not None else 'decision-read' if decision is not None else 'read'
+    response_schema = (
+        'kaori.automation.result_key_transport_result.v1'
+        if result_scope is not None
+        else 'kaori.automation.runtime_decision_transport_result.v1'
+        if decision is not None
+        else 'kaori.automation.ledger_transport_result.v1'
+    )
     proof = subprocess.run(
         [
             'docker',
             *ledger_job(
                 **common,
-                operation='decision-prove' if decision is not None else 'prove',
+                operation=prove_operation,
                 db_version=None,
                 review_scope=None,
             ),
         ],
-        input=json.dumps({'scope': decision}).encode('ascii') if decision is not None else None,
+        input=json.dumps({'scope': selected}).encode('ascii') if selected is not None else None,
         capture_output=True,
         check=False,
         timeout=20,
@@ -309,13 +337,13 @@ def collect_current_ledger(project: str, connection_id: int, *, decision: dict |
             'docker',
             *ledger_job(
                 **common,
-                operation='decision-read' if decision is not None else 'read',
+                operation=read_operation,
                 db_version=db_version,
                 review_scope=review_scope,
             ),
         ],
-        input=json.dumps({'scope': decision, 'proof': proof.stdout.hex()}).encode('ascii')
-        if decision is not None
+        input=json.dumps({'scope': selected, 'proof': proof.stdout.hex()}).encode('ascii')
+        if selected is not None
         else proof.stdout,
         capture_output=True,
         check=False,
@@ -326,12 +354,7 @@ def collect_current_ledger(project: str, connection_id: int, *, decision: dict |
     require(
         type(result) is dict
         and set(result) == {'schema', 'nonce', 'state', 'wire'}
-        and result['schema']
-        == (
-            'kaori.automation.runtime_decision_transport_result.v1'
-            if decision is not None
-            else 'kaori.automation.ledger_transport_result.v1'
-        )
+        and result['schema'] == response_schema
         and result['nonce'] == nonce
         and (
             (result['state'] == 'not_qualified' and result['wire'] is None)
