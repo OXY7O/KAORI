@@ -72,7 +72,7 @@ def material_plan(monkeypatch):
     from app.bootstrap.result_key_operator import context_wire
     from tests.integrations.test_result_worker_delivery_5557 import context
 
-    p, keys, ctx, now = context.__wrapped__()
+    p, keys, ctx, now = getattr(context, '__wrapped__')()
     ctx = replace(ctx, started_at=now, start_fingerprint='b' * 64)
     selected = _selection()
     p = replace(p, cluster=selected.deployment.transit.cluster_id)
@@ -148,7 +148,7 @@ def test_worker_material_is_only_after_current_signed_use_marker(material_plan, 
     assert auth is not None
     if failure == 'wrong_proof':
         auth = replace(auth, signature=keys['observer'].sign(auth.statement))
-    monkeypatch.setattr(worker.os if hasattr(worker, 'os') else __import__('os'), 'geteuid', lambda: 1000)
+    monkeypatch.setattr(__import__('os'), 'geteuid', lambda: 1000)
     monkeypatch.setattr(__import__('os'), 'getppid', lambda: 2 if failure == 'wrong_namespace' else 1)
     monkeypatch.setattr(__import__('os'), 'getpid', lambda: 20)
     calls = []
@@ -174,6 +174,7 @@ def test_worker_material_is_only_after_current_signed_use_marker(material_plan, 
             return None
         challenge = worker.authorize_material_read(p, keys['reviewer'], ctx, plan, receipt, nonce=nonce, now=now)
         if failure == 'wrong_proof':
+            assert challenge is not None
             challenge = replace(challenge, signature=keys['observer'].sign(challenge.statement))
         return challenge
 
@@ -187,3 +188,44 @@ def test_worker_material_is_only_after_current_signed_use_marker(material_plan, 
         assert out is None
         if failure in ('wrong_proof', 'wrong_namespace'):
             assert calls == []
+
+
+def test_install_intent_binds_exact_key_cluster_project_and_version():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app.bootstrap.ssh_material_broker import material_broker_install_fingerprint
+    from app.secrets_pki.issuer_authority import deployment_identity_ref
+
+    selected = _selection()
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key()
+    other = rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key()
+    expected = material_broker_install_fingerprint(selected, project=project, public_key=key)
+    assert len(expected) == 64
+    assert expected == material_broker_install_fingerprint(selected, project=project, public_key=key)
+    assert expected != material_broker_install_fingerprint(selected, project=project, public_key=other)
+    assert expected != material_broker_install_fingerprint(
+        selected, project='kaori-dev-fresh-vscode-' + 'b' * 16, public_key=key
+    )
+    next_version = replace(
+        selected, selector=replace(selected.selector, credential=replace(selected.selector.credential, version=99))
+    )
+    assert expected != material_broker_install_fingerprint(next_version, project=project, public_key=key)
+    transit = replace(selected.deployment.transit, cluster_id=str(uuid4()))
+    scope = replace(
+        selected.deployment.scope, deployment_ref=deployment_identity_ref(selected.deployment.scope, transit)
+    )
+    moved = replace(
+        selected,
+        deployment=replace(selected.deployment, scope=scope, transit=transit),
+        selector=replace(selected.selector, deployment_ref=scope.deployment_ref),
+    )
+    assert expected != material_broker_install_fingerprint(moved, project=project, public_key=key)
+    from app.common.secret_provider_contracts import SecretProviderError
+
+    with pytest.raises(SecretProviderError):
+        material_broker_install_fingerprint(
+            selected,
+            project=project,
+            public_key=rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(),
+        )

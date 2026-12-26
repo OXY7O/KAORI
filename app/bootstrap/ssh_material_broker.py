@@ -140,6 +140,37 @@ def material_broker_enrollment(
     )
 
 
+def _install_fingerprint(plan: MaterialBrokerPlan, cluster: str, enrollment: WorkloadEnrollment) -> str:
+    return sha256(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.ssh_material_broker_install.v1',
+                'project': plan.project,
+                'cluster': cluster,
+                'parent_policy': plan.parent_policy,
+                'parent_acl': plan.parent_acl,
+                'child_policy': plan.child_policy,
+                'child_acl': plan.child_acl,
+                'child_role': plan.child_role,
+                'mount': enrollment.mount,
+                'role': enrollment.role,
+                'config': enrollment.config,
+                'role_config': enrollment.role_config,
+            }
+        )
+    ).hexdigest()
+
+
+def material_broker_install_fingerprint(
+    selection: NativeCredentialSelection, *, project: str, public_key: rsa.RSAPublicKey
+) -> str:
+    """Prepare the exact public deployment decision without a provider connection."""
+    plan = material_broker_plan(selection, project=project)
+    cluster = selection.deployment.transit.cluster_id
+    enrollment = material_broker_enrollment(plan, cluster_id=cluster, public_key=public_key)
+    return _install_fingerprint(plan, cluster, enrollment)
+
+
 def _check_role(transport, token, plan):
     role = native._data(transport, token, '/v1/auth/token/roles/' + plan.child_policy)
     policy = native._data(transport, token, '/v1/sys/policies/acl/' + plan.child_policy)
@@ -207,24 +238,7 @@ def install_material_broker(
             native._data(transport, bootstrap_root, path) is not None for path in (role_path, parent_path, child_path)
         ):
             raise _deny()
-        approved_fingerprint = sha256(
-            canonical_statement(
-                {
-                    'schema': 'kaori.automation.ssh_material_broker_install.v1',
-                    'project': project,
-                    'cluster': cluster,
-                    'parent_policy': plan.parent_policy,
-                    'parent_acl': plan.parent_acl,
-                    'child_policy': plan.child_policy,
-                    'child_acl': plan.child_acl,
-                    'child_role': plan.child_role,
-                    'mount': enrollment.mount,
-                    'role': enrollment.role,
-                    'config': enrollment.config,
-                    'role_config': enrollment.role_config,
-                }
-            )
-        ).hexdigest()
+        approved_fingerprint = _install_fingerprint(plan, cluster, enrollment)
 
         def current():
             if authority_current(approved_fingerprint) is not True:
