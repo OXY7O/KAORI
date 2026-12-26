@@ -335,4 +335,5 @@ def test_expired_console_trust_action_requires_fresh_session_and_native_confirma
         assert ('name="expected_revision" value="1"' in ' '.join(html.split())) is fresh
         assert ('name="confirm_renewal"' in html) is fresh
         assert ('data-kaori-native-dialog' in html) is fresh
+        assert ('data-kaori-dialog-open' in html and 'data-dialog-target="expired-console-renewal-8"' in html) is fresh
         assert 'name="requester_id"' not in html and 'name="verifier_id"' not in html
