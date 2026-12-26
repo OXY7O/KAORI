@@ -1670,3 +1670,12 @@ def test_worker_principal_appointment_requires_exact_connection_and_private_netw
     for invalid in (None, '0', '2;echo BAD'):
         with pytest.raises(RuntimeError):
             HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-principal-prepare', invalid)
+
+def test_broker_deployment_requires_private_exact_connection():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-material-broker-prepare', '2')
+    assert '--network' in args and args[args.index('--network') + 1] == 'none'
+    assert '--interactive' in args and '--tty' in args and args[-2:] == ['ssh-material-broker-prepare', '2']
+    for invalid in (None, '', '0', '../2', '2;echo'):
+        with pytest.raises(RuntimeError):
+            HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-material-broker-prepare', invalid)
+    assert "operator, 'worker-principal-prepare', sys.argv[2]" in (ROOT / '.devcontainer/initialize-portable.py').read_text()

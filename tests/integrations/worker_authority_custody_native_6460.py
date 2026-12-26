@@ -941,15 +941,40 @@ def material_broker_fixture(mode):
         else:
             # SecretProviderError is a ValueError.
             raise ValueError('UNAPPROVED_BROKER_INSTALLED')
-        installed = install_material_broker(
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        from app.bootstrap.ssh_material_broker import material_broker_install_fingerprint
+        from app.bootstrap.ssh_material_broker_preparation import MaterialBrokerInstallIntent
+        from scripts import ssh_material_broker_recovery as broker_recovery
+        from scripts.devcontainer.worker_broker_plan_transport import key_pin
+        from tests.unit.test_worker_authority_principals_6460 import fixture as fixture_appointment
+
+        assert isinstance(public, rsa.RSAPublicKey)
+        p, _ = fixture_appointment()
+        p = replace(p, project=m['project'], cluster=m['cluster'])
+        prepared = (
             selection,
-            project=m['project'],
-            public_key=public,
-            transport=transport,
-            bootstrap_root=root,
-            authority_current=lambda _: True,
+            MaterialBrokerInstallIntent(
+                material_broker_install_fingerprint(selection, project=p.project, public_key=public),
+                key_pin(public),
+                'a' * 64,
+                'b' * 64,
+                ('c' * 64, 'd' * 64, 'e' * 64),
+                'f' * 64,
+                min(deployment.expires_at, datetime.now(UTC) + timedelta(minutes=2)),
+            ),
         )
-        require(installed == plan, 'BROKER_PLAN_READBACK')
+        # Only the canonical DB plan is synthetic here. Native writes execute
+        # through the actual provider-only recovery adapter; no root token is
+        # passed to any DB/signer process.
+        broker = broker_recovery.BrokerRecovery(p, public, prepared, confirmed=True)
+        with patch.object(broker_recovery, 'request_current', return_value=prepared) as refresh:
+            broker.enroll(transport, root)
+            require(broker.installed and refresh.call_count >= 7, 'NATIVE_GUARDED_BROKER_INSTALL_READBACK')
+        print(
+            'NATIVE_GUARDED_BROKER_RECOVERY_ADAPTER=PASS; synthetic current plan and real initial-only native writes',
+            flush=True,
+        )
         try:
             install_material_broker(
                 selection,
