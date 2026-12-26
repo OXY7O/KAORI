@@ -2049,6 +2049,14 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
     python3 -m scripts.devcontainer.portable_worker_attachment_setup "$project"
     ;;
+  worker-ledger-observe)
+    [[ $# = 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && ! -t 0 ]] ||
+      abort 'bound worker ledger noninteractive operator required'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
+    python3 -m scripts.devcontainer.worker_authority_ledger_launcher "$project" "$1"
+    ;;
   worker-principal-prepare)
     [[ $# = 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && -t 0 && -t 1 && -t 2 ]] ||
       abort 'bound worker principal private operator required'

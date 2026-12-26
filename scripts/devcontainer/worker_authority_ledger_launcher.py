@@ -1,0 +1,318 @@
+"""Private operator job construction for separated reviewer and ledger reader."""
+
+from __future__ import annotations
+
+import re
+from typing import TypedDict
+
+from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
+
+_REGISTRATION = 'worker-deployment-principals'
+_SCOPE_KEYS = {
+    'KAORI_LOCAL_INVENTORY_PROVIDER_ID',
+    'KAORI_LOCAL_INVENTORY_KV_MOUNT',
+    'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID',
+    'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT',
+    'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT',
+}
+
+
+class LedgerJobScope(TypedDict):
+    project: str
+    cluster: str
+    source: str
+    native_source: str
+    image: str
+    checkout: str
+    connection_id: int
+    nonce: str
+
+
+def ledger_job(
+    *,
+    project: str,
+    cluster: str,
+    source: str,
+    native_source: str,
+    image: str,
+    checkout: str,
+    connection_id: int,
+    nonce: str,
+    operation: str,
+    db_version: int | None,
+    review_scope: dict[str, str] | None,
+) -> list[str]:
+    _binding(project, cluster, source, image)
+    _binding(project, cluster, native_source, image)
+    require(
+        operation in ('prove', 'read')
+        and type(connection_id) is int
+        and 0 < connection_id <= 999999999
+        and re.fullmatch(r'[a-f0-9]{64}', nonce) is not None,
+        'Exact proof/ledger scope required',
+    )
+    args = _job(project, checkout, network='none' if operation == 'prove' else project + '_default')
+    for name in ('intake.json', 'output/public-pins.json'):
+        args += [
+            '--mount',
+            _mount(project, RELATIVE + '/' + name, '/run/kaori/worker-attachment-input/' + name.rsplit('/', 1)[-1]),
+        ]
+    args += ['--mount', _mount(project, _REGISTRATION + '/registration', '/run/kaori/worker-deployment-principals')]
+    if operation == 'prove':
+        require(db_version is None and review_scope is None, 'Signer never receives database scope')
+        args += [
+            '--mount',
+            _mount(project, _REGISTRATION + '/reviewer/identity.pem', '/run/kaori/principal-role/identity.pem'),
+        ]
+    else:
+        require(
+            type(db_version) is int
+            and 0 < db_version <= 999999999
+            and type(review_scope) is dict
+            and set(review_scope) == _SCOPE_KEYS,
+            'Exact independent current local review configuration required',
+        )
+        assert review_scope is not None
+        require(
+            all(
+                re.fullmatch(r'[1-9][0-9]{0,8}', review_scope[k]) is not None
+                for k in ('KAORI_LOCAL_INVENTORY_PROVIDER_ID', 'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID')
+            )
+            and review_scope['KAORI_LOCAL_INVENTORY_KV_MOUNT']
+            == review_scope['KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT']
+            == 'kaori-automation'
+            and review_scope['KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT'] == 'development',
+            'Exact Development inventory scope required',
+        )
+        args += [
+            '--interactive',
+            '--mount',
+            _mount(project, 'startup/postgresql-runtime.json', '/run/kaori/setup-db/postgresql-runtime.json'),
+            '--mount',
+            _mount(project, 'ca/ca.crt', '/run/kaori/postgres-ca.crt'),
+            '--mount',
+            _mount(project, 'public-ca.crt', '/run/kaori/setup-provider-ca.crt'),
+            '--mount',
+            f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+            '--mount',
+            f'type=volume,source={project}-ssh-trust-authority,target=/run/kaori/ssh-trust-authority,volume-nocopy,readonly',
+        ]
+        env = {
+            'APP_ENV': 'development',
+            'FLASK_SKIP_DOTENV': '1',
+            'KAORI_DEV_VSCODE_NATIVE': '1',
+            'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW': '1',
+            'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '1',
+            'KAORI_INTERNAL_SECRET_STORE_PROVIDER': 'openbao',
+            'KAORI_INTERNAL_SECRET_STORE_ENDPOINT': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_CA_BUNDLE': '/run/kaori/setup-provider-ca.crt',
+            **review_scope,
+        }
+        for key, value in sorted(env.items()):
+            args += ['-e', key + '=' + value]
+    return [
+        *args,
+        image,
+        '-B',
+        '-m',
+        'scripts.devcontainer.worker_ledger_transport',
+        operation,
+        project,
+        cluster,
+        native_source,
+        image,
+        str(connection_id),
+        nonce,
+        str(db_version) if db_version is not None else '-',
+    ]
+
+
+# The active official Debug process supplies only the exact nonsecret selectors.
+# Its private environment and any other process values never leave the workspace.
+_DEBUG_SCOPE = r"""
+import json,runpy
+from pathlib import Path
+scope=runpy.run_path('/workspace/kaori/.vscode/automation-review.py')['publisher_review_scope']()
+required={'APP_ENV':'development','KAORI_DEV_VSCODE_NATIVE':'1','KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW':'1','KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW':'1',**scope}
+found=False
+for pid in Path('/proc').iterdir():
+ if not pid.name.isdigit(): continue
+ try:
+  args=(pid/'cmdline').read_bytes().split(b'\0')
+  if b'/workspace/kaori/.vscode/automation-review.py' not in args or b'--port=5443' not in args: continue
+  selected={}
+  for item in (pid/'environ').read_bytes().split(b'\0'):
+   key,_,value=item.partition(b'=')
+   if key.decode('ascii',errors='ignore') in required: selected[key.decode('ascii')]=value.decode('ascii')
+  if selected==required: found=True
+ except (OSError,UnicodeError): continue
+assert found,'Current canonical Debug review scope missing'
+print(json.dumps(scope,sort_keys=True,separators=(',',':')))
+"""
+
+
+def observe_current_ledger(project: str, connection_id: int) -> None:
+    """Use the real appointed reviewer and exact private ledger process, no write."""
+    import hashlib
+    import json
+    import os
+    import secrets
+    import subprocess
+    import sys
+
+    from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT
+    from scripts.devcontainer.portable_worker_custody_setup import _docker, _git, _read_private
+
+    require(
+        PROJECT.fullmatch(project) is not None
+        and os.environ.get('KAORI_PORTABLE_PROJECT') == project
+        and os.geteuid() == 1000
+        and not sys.stdin.isatty(),
+        'Bound noninteractive portable deployment reader required',
+    )
+    require(type(connection_id) is int and 0 < connection_id <= 999999999, 'Exact connection required')
+    state = PARENT / project
+    for fd, lock in ((8, PARENT / 'lifecycle.lock'), (9, state / 'lifecycle.lock')):
+        require(os.readlink(f'/proc/self/fd/{fd}') == str(lock), 'Existing lifecycle locks required')
+    require(state.resolve(strict=True) == state, 'Canonical portable state required')
+    head = _git('rev-parse', 'HEAD')
+    require(not _git('status', '--porcelain', '--untracked-files=all'), 'Clean exact source required')
+    installed = _read_private(state / 'installed-source', 128).decode('ascii').strip()
+    cluster = _read_private(state / 'cluster-id', 128).decode('ascii').strip()
+    require(
+        _read_private(state / 'native-local-recovery-verified', 128) == f'{installed} {cluster}\n'.encode('ascii'),
+        'Existing verified installed native receipt required',
+    )
+    raw = _read_private(state / RELATIVE / 'intake.json', 16384)
+    handoff = _read_private(state / RELATIVE / 'output/public-pins.json', 16384)
+    registered = _read_private(state / _REGISTRATION / 'registration/appointment.json', 4096)
+    i, h, p = json.loads(raw), json.loads(handoff), json.loads(registered)
+    require(
+        i['project'] == h['project'] == p['project'] == project
+        and i['cluster'] == h['cluster'] == p['cluster'] == cluster
+        and h['intake_sha256'] == hashlib.sha256(raw).hexdigest()
+        and p['connection_id'] == connection_id,
+        'Exact appointed project, custody and connection required',
+    )
+    native_source, image = i['source'], i['image']
+    _binding(project, cluster, head, image)
+    for previous in (installed, native_source, p['source_revision']):
+        require(re.fullmatch(r'[a-f0-9]{40}', previous) is not None, 'Exact deployment source required')
+        subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', previous, head], check=True, timeout=15)
+
+    def workspace_id():
+        return _docker(
+            'ps',
+            '--no-trunc',
+            '-q',
+            '--filter',
+            'label=com.docker.compose.project=' + project,
+            '--filter',
+            'label=com.docker.compose.service=workspace',
+        )
+
+    workspace = workspace_id()
+    require(
+        re.fullmatch(r'[a-f0-9]{64}', workspace) is not None
+        and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image,
+        'Existing exact workspace required',
+    )
+    require(
+        _docker(
+            'network', 'inspect', '--format', '{{index .Labels "com.docker.compose.project"}}', project + '_default'
+        )
+        == project,
+        'Exact native network required',
+    )
+    db_version = json.loads(_read_private(state / 'startup/postgresql-runtime.json', 32768))['version']
+    require(type(db_version) is int and 0 < db_version <= 999999999, 'Protected native database version required')
+
+    def scope():
+        result = subprocess.run(
+            ['docker', 'exec', '-u', 'vscode', workspace, 'python', '-B', '-c', _DEBUG_SCOPE],
+            check=False,
+            capture_output=True,
+            timeout=12,
+        )
+        require(
+            result.returncode == 0 and 0 < len(result.stdout) <= 1024,
+            'Current official Debug review scope not qualified',
+        )
+        return json.loads(result.stdout)
+
+    review_scope = scope()
+
+    def current():
+        require(
+            _git('rev-parse', 'HEAD') == head
+            and not _git('status', '--porcelain', '--untracked-files=all')
+            and workspace_id() == workspace
+            and _read_private(state / RELATIVE / 'intake.json', 16384) == raw
+            and _read_private(state / RELATIVE / 'output/public-pins.json', 16384) == handoff
+            and _read_private(state / _REGISTRATION / 'registration/appointment.json', 4096) == registered,
+            'Current source, workspace or appointment changed',
+        )
+
+    nonce = secrets.token_hex(32)
+    common = LedgerJobScope(
+        project=project,
+        cluster=cluster,
+        source=head,
+        native_source=native_source,
+        image=image,
+        checkout=os.environ['KAORI_PORTABLE_SOURCE'],
+        connection_id=connection_id,
+        nonce=nonce,
+    )
+    current()
+    proof = subprocess.run(
+        ['docker', *ledger_job(**common, operation='prove', db_version=None, review_scope=None)],
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    require(proof.returncode == 0 and 0 < len(proof.stdout) <= 16384, 'Registered reviewer challenge refused')
+    current()
+    require(scope() == review_scope, 'Current official Debug review scope changed')
+    output = subprocess.run(
+        ['docker', *ledger_job(**common, operation='read', db_version=db_version, review_scope=review_scope)],
+        input=proof.stdout,
+        capture_output=True,
+        check=False,
+        timeout=40,
+    )
+    require(output.returncode == 0 and 0 < len(output.stdout) <= 65536, 'Authenticated ledger job refused')
+    result = json.loads(output.stdout)
+    require(
+        type(result) is dict
+        and set(result) == {'schema', 'nonce', 'state', 'wire'}
+        and result['schema'] == 'kaori.automation.ledger_transport_result.v1'
+        and result['nonce'] == nonce
+        and (
+            (result['state'] == 'not_qualified' and result['wire'] is None)
+            or (
+                result['state'] == 'current'
+                and type(result['wire']) is str
+                and re.fullmatch(r'[a-f0-9]+', result['wire']) is not None
+            )
+        ),
+        'Challenge-correlated ledger result not qualified',
+    )
+    current()
+    # No ledger payload, role proof, database material or actor IDs in logs.
+    print(
+        f'AUTHENTICATED_LEDGER_TRANSPORT=PASS; state={result["state"]}; no runtime or execution authority',
+        flush=True,
+    )
+
+
+if __name__ == '__main__':
+    import sys
+
+    try:
+        if len(sys.argv) != 3 or re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is None:
+            raise ValueError()
+        observe_current_ledger(sys.argv[1], int(sys.argv[2]))
+    except Exception:
+        raise SystemExit('Protected ledger observation refused; preserve target.') from None
