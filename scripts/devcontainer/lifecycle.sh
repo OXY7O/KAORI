@@ -181,6 +181,9 @@ issuer_receipt_source_compatible() {
   git -C "$root" diff --quiet "$reviewed_return" "$returned" -- . &&
     git -C "$root" merge-base --is-ancestor "$returned" "$source_sha" &&
     git -C "$root" merge-base --is-ancestor "$reviewed_renewal" "$source_sha" || return 1
+  # The exact Development holding successor has a separate content-addressed
+  # qualification. Preserve the historical renewal route if it is unavailable.
+  if issuer_holding_renewal_source_compatible; then return 0; fi
   # The policy points to the exact tested implementation candidate. The
   # candidate must extend the reviewed renewal only with this dedicated
   # gate and regression; only the pin file itself may follow that candidate.
@@ -195,6 +198,35 @@ issuer_receipt_source_compatible() {
       ':(exclude)tests/unit/test_devcontainer_issuer_source_qualification.py' &&
     git -C "$root" diff --quiet "$pin" "$source_sha" -- . \
       ':(exclude)scripts/devcontainer/issuer-tooling-transition.tsv'
+}
+
+
+# The accepted X300 holding baseline predates the issuer-only repair. Its
+# exact subsequent tested tree is pinned independently of the historic
+# publisher-return transition; no arbitrary latest source is authorized.
+issuer_holding_renewal_source_compatible() {
+  local reviewed_holding=03cb7468fbe6054b26ea0861722206da4763433f
+  local policy from pin extra calculated
+  [[ "$action" = issuer-receipt-prepare && "$source_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
+  policy=$(git -C "$root" show "$source_sha:scripts/devcontainer/issuer-renewal-holding-transition.tsv" 2>/dev/null) || return 1
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from pin extra <<< "$policy"
+  [[ "$from" = "$reviewed_holding" && "$pin" =~ ^[a-f0-9]{64}$ && -z "$extra" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$reviewed_holding" "$source_sha" || return 1
+  git -C "$root" diff --quiet "$reviewed_holding" "$source_sha" -- . \
+    ':(exclude)scripts/devcontainer/lifecycle.sh' \
+    ':(exclude)scripts/devcontainer/issuer-renewal-holding-transition.tsv' \
+    ':(exclude)tests/unit/test_devcontainer_issuer_source_qualification.py' \
+    ':(exclude)app/templates/infrastructure_automation/_issuer_setup_review.html' \
+    ':(exclude)app/infrastructure_automation/plan_routes.py' \
+    ':(exclude)tests/contracts/platform_operations/test_infrastructure_automation_workspace_5157_contract.py' || return 1
+  # Pin the full committed tree listing (including file modes and blob IDs),
+  # excluding only the self-referential policy record. Squash integration
+  # preserves this identity; all later unrelated source drift is refused.
+  calculated=$(git -C "$root" ls-tree -r --full-tree "$source_sha" |
+    awk -F '\t' '$2 != "scripts/devcontainer/issuer-renewal-holding-transition.tsv"' |
+    sha256sum) || return 1
+  [[ "$calculated" = "$pin  -" ]]
 }
 
 require_issuer_receipt_source() {

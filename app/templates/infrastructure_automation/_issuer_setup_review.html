@@ -37,7 +37,7 @@
     </div>
     {% set review_copy %}
         {% if setup.message %}
-            <p role="alert" class="text-sm text-content-primary">{{ setup.message }}</p>
+            <p role="alert" class="text-sm leading-5 text-status-warning-text">{{ setup.message }}</p>
         {% endif %}
         {% if setup.state == 'expired' %}
             <p role="status" class="text-sm leading-5 text-content-secondary">This request expired. Submit a new request to start a new review.</p>
@@ -54,7 +54,7 @@
             {% if setup.receipt_verified %}
                 <p role="status" class="text-sm leading-5 text-content-primary">Signed evidence is available. Verify the receipt and notify the requester.</p>
             {% else %}
-                <p role="status" class="text-sm leading-5 text-content-secondary">The deployment operator must sign and install the receipt. The Super Admin can then verify it and notify the requester.</p>
+                <p role="status" class="text-sm leading-5 text-content-secondary">Install the signed receipt before verification.</p>
             {% endif %}
         {% elif setup.state == 'pending' %}
             <p role="status" class="text-sm leading-5 text-content-secondary">Request sent to the Super Admin Inbox.</p>
@@ -70,7 +70,7 @@
              class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div class="flex min-w-0 flex-1 items-start gap-3">
                 <span class="w-9 shrink-0" aria-hidden="true"></span>
-                <div class="min-w-0 flex-1">{{ review_copy }}</div>
+                <div class="min-w-0 flex-1 space-y-1">{{ review_copy }}</div>
             </div>
             {% if can_continue %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"

@@ -169,3 +169,57 @@ docker_local() {
     assert (result.returncode == 0) is allowed, (mode, result.stderr)
     if allowed:
         assert result.stdout.strip() == 'e' * 64
+
+
+@pytest.mark.parametrize(
+    ('mode', 'allowed'),
+    [
+        ('exact', True),
+        ('wrong_tree', False),
+        ('wrong_baseline', False),
+        ('other_source', False),
+        ('unrelated_delta', False),
+        ('missing_policy', False),
+        ('wrong_action', False),
+        ('extra_field', False),
+    ],
+)
+def test_holding_renewal_pin_covers_full_exact_tree(mode, allowed):
+    import hashlib
+
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = lifecycle.split('issuer_holding_renewal_source_compatible() {', 1)[1].split('\n}', 1)[0]
+    rows = '100644 blob ' + 'a' * 40 + '\tapp/issuer.py\n'
+    digest = hashlib.sha256(rows.encode()).hexdigest()
+    # The fake Git exposes only the exact source checks used by the gate.
+    script = r"""
+set -euo pipefail
+mode=$1; expected=$2; root=/fixture; source_sha=$(printf 'c%.0s' {1..40}); action=issuer-receipt-prepare
+[[ "$mode" != wrong_action ]] || action=other
+git() {
+  case "$3" in
+    show)
+      [[ "$mode" != missing_policy ]] || return 1
+      baseline=03cb7468fbe6054b26ea0861722206da4763433f
+      [[ "$mode" != wrong_baseline ]] || baseline=$(printf 'b%.0s' {1..40})
+      pin=$expected
+      [[ "$mode" != wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
+      printf '%s %s' "$baseline" "$pin"
+      [[ "$mode" != extra_field ]] || printf ' extra'
+      printf '\n';;
+    merge-base) [[ "$mode" != other_source ]];;
+    diff) [[ "$mode" != unrelated_delta ]];;
+    ls-tree)
+      printf '100644 blob %s\tapp/issuer.py\n' "$(printf 'a%.0s' {1..40})"
+      printf '100644 blob %s\tscripts/devcontainer/issuer-renewal-holding-transition.tsv\n' "$(printf 'b%.0s' {1..40})";;
+    *) return 1;;
+  esac
+}
+"""
+    script += (
+        '\nissuer_holding_renewal_source_compatible() {' + helper + '\n}\nissuer_holding_renewal_source_compatible\n'
+    )
+    result = subprocess.run(
+        ['bash', '-c', script, 'fixture', mode, digest], capture_output=True, text=True, check=False
+    )
+    assert (result.returncode == 0) is allowed, (mode, result.stderr)
