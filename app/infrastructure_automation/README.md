@@ -646,3 +646,42 @@ custody deployment, root pin installation, canonical Compose attachment,
 runtime admission/transition and transaction-owner contracts remain distinct.
 No real provider access, key creation, deployment, worker admission or
 dispatch is performed by these tests.
+
+#### Optional portable deployment attachment and setup
+
+The portable operator projects an existing protected, project-scoped
+`worker-review-attachment.json` configuration only after both exact
+external local volumes qualify. Volume labels and the marker do not
+authenticate policy, roots or statements. With no marker, existing
+startup remains unchanged. The authority volume is read-only/no-copy in
+workspace and automation-worker; the pinned public source volume is
+read-only/no-copy in automation-worker only. The source selector
+`/run/kaori/remote-preflight-source` is fixed, and both review and execution
+remain disabled in the attachment projection. Workspace normalization and
+publisher transition preserve only the canonical authority mount. Worker-only
+refresh refuses missing workspace authority, conflicting attachments and
+unexpected source selectors, never recreating workspace.
+
+The existing native startup operator now derives a create-only custody
+enrollment plan from distinct externally held public workload identities.
+The independently authenticated deployment caller must provide exact,
+current plan approval and hold the lifecycle lock. The function preflights
+absence of the exact project Transit mount, JWT roles and ACL policies,
+creates distinct nonexportable Ed25519 keys and purpose-restricted
+JWT/ACL resources, and verifies native readback. It returns only public
+pins. Existing or partially created resources refuse rather than silently
+repair or overwrite. It does not appoint deployment actors, publish trust
+pins, create the attachment marker, sign application proof, or grant
+execution. Live invocation, root pin installation and actual source/authority
+projection still require the separate deployment operator authorization;
+no fixture approval or label may substitute for that decision.
+
+The isolated native tests use stock HTTPS OpenBao with synthetic identities
+and the real installer function, and real Compose with new synthetic named
+volumes and the actual published worker. The Compose reproduction accepts
+an exact public source checkout and pinned cached tool/worker identities;
+it reconstructs the clean pinned source object, checks metadata and both
+read-only mounts, verifies source through the worker while review/execution
+remain disabled, and cleans only its generated fixture project. These are
+source/deployment-path QA, never live X300 admission or remote preflight.
+

@@ -15,6 +15,7 @@ import secrets
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from getpass import getpass
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,12 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     CHECKPOINT_MOUNT,
     CHECKPOINT_POLICY,
+    WorkloadEnrollment,
     acquire_checkpoint_token,
     checkpoint_workload_enrollment,
+    worker_custody_contract,
+    worker_custody_enrollment,
+    worker_custody_policy,
 )
 from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
 from app.security.authority_files import read_authority_file
@@ -348,6 +353,178 @@ def _provision_local_issuer(transport: KV2HTTPTransport, root: str, cluster_id: 
         {'type': 'ed25519', 'derived': False, 'exportable': False, 'allow_plaintext_backup': False},
     )
     _verify_local_issuer_key(transport, root, cluster_id)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerCustodyPurpose:
+    purpose: str
+    key: str
+    policy: str
+    acl: str
+    public_sha256: str
+    enrollment: WorkloadEnrollment
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerCustodyEnrollmentPlan:
+    project: str
+    cluster_id: str
+    transit_mount: str
+    purposes: tuple[WorkerCustodyPurpose, WorkerCustodyPurpose]
+    fingerprint: str
+
+
+def plan_worker_custody_enrollment(
+    *, project: str, cluster_id: str, review_key: rsa.RSAPublicKey, measurement_key: rsa.RSAPublicKey
+) -> WorkerCustodyEnrollmentPlan:
+    """Derive exact native enrollment from two independently held public identities."""
+
+    def purpose_plan(purpose: str, public_key: rsa.RSAPublicKey) -> tuple[str, WorkerCustodyPurpose]:
+        enrollment = worker_custody_enrollment(
+            project=project, purpose=purpose, cluster_id=cluster_id, public_key=public_key
+        )
+        _, policy, mount, key = worker_custody_contract(project, purpose)
+        fingerprint = hashlib.sha256(
+            public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        ).hexdigest()
+        return mount, WorkerCustodyPurpose(
+            purpose, key, policy, worker_custody_policy(project, purpose), fingerprint, enrollment
+        )
+
+    mount, review = purpose_plan('review', review_key)
+    other_mount, measurement = purpose_plan('measurement', measurement_key)
+    _require(mount == other_mount and review.public_sha256 != measurement.public_sha256)
+    purposes = (review, measurement)
+    statement = {
+        'project': project,
+        'cluster_id': cluster_id,
+        'transit_mount': mount,
+        'purposes': [
+            {
+                'purpose': item.purpose,
+                'key': item.key,
+                'policy': item.policy,
+                'acl': item.acl,
+                'workload_public_sha256': item.public_sha256,
+                'mount': item.enrollment.mount,
+                'role': item.enrollment.role,
+                'config': item.enrollment.config,
+                'role_config': item.enrollment.role_config,
+            }
+            for item in purposes
+        ],
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(statement, sort_keys=True, separators=(',', ':')).encode('ascii')
+    ).hexdigest()
+    return WorkerCustodyEnrollmentPlan(project, cluster_id, mount, purposes, fingerprint)
+
+
+def provision_worker_custody(
+    *,
+    transport: KV2HTTPTransport,
+    root: str,
+    plan: WorkerCustodyEnrollmentPlan,
+    authority_current: Callable[[str], bool],
+) -> dict[str, str]:
+    """Create only exact purpose-specific keys/ACL/JWT under native operator custody.
+
+    The deployment caller must supply independently authenticated current
+    approval of this exact plan fingerprint and hold the deployment lifecycle
+    lock. This method deliberately has no CLI, ambient token or automatic
+    execution path. It does not appoint application actors, publish a root
+    pin, issue application grants, sign statements, or attach volumes.
+    A partial error is retained; existing paths always refuse.
+    """
+    _require(type(plan) is WorkerCustodyEnrollmentPlan)
+    _require(authority_current(plan.fingerprint) is True)
+    _require(
+        os.getenv('APP_ENV') == 'development'
+        and os.getenv('KAORI_LOCAL_RECOVERY_TARGET') == plan.project
+        and not os.getenv('KAORI_SERVER_NATIVE_TARGET')
+        and transport.endpoint == bootstrap.ENDPOINT
+        and not transport.namespace
+    )
+    keys: list[rsa.RSAPublicKey] = []
+    for item in plan.purposes:
+        pem = item.enrollment.config.get('jwt_validation_pubkeys')
+        if not isinstance(pem, list) or len(pem) != 1 or not isinstance(pem[0], str):
+            raise RuntimeError('Worker custody enrollment plan invalid.')
+        key = serialization.load_pem_public_key(pem[0].encode('ascii'))
+        if not isinstance(key, rsa.RSAPublicKey):
+            raise RuntimeError('Worker custody enrollment plan invalid.')
+        keys.append(key)
+    _require(len(keys) == 2)
+    qualified = plan_worker_custody_enrollment(
+        project=plan.project, cluster_id=plan.cluster_id, review_key=keys[0], measurement_key=keys[1]
+    )
+    _require(qualified == plan)
+    plan = qualified
+
+    def current() -> None:
+        _require(authority_current(plan.fingerprint) is True)
+        _require_current_cluster(transport, cluster_id=plan.cluster_id)
+
+    def write(path: str, payload: dict) -> None:
+        current()
+        bootstrap._write(transport, root, path, payload)
+
+    current()
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    mounts = bootstrap._read_metadata(transport, root, '/v1/sys/mounts')
+    auth = bootstrap._read_metadata(transport, root, '/v1/sys/auth')
+    _require(plan.transit_mount + '/' not in mounts)
+    # Preflight every exact resource before the first provider mutation.
+    for item in plan.purposes:
+        _require(item.enrollment.mount + '/' not in auth)
+        _require(bootstrap._data(transport, root, '/v1/sys/policies/acl/' + item.policy) is None)
+    write('/v1/sys/mounts/' + plan.transit_mount, {'type': 'transit'})
+    pins = {}
+    for item in plan.purposes:
+        path = f'/v1/{plan.transit_mount}/keys/{item.key}'
+        _require(bootstrap._data(transport, root, path) is None)
+        write(path, {'type': 'ed25519', 'derived': False, 'exportable': False, 'allow_plaintext_backup': False})
+        metadata = bootstrap._data(transport, root, path)
+        if not isinstance(metadata, dict):
+            raise RuntimeError('Worker custody Transit metadata denied.')
+        raw = base64.b64decode(metadata['keys']['1']['public_key'], validate=True)
+        binding = TransitIssuerBinding(
+            'openbao',
+            bootstrap.ENDPOINT,
+            plan.cluster_id,
+            '',
+            plan.transit_mount,
+            item.key,
+            1,
+            hashlib.sha256(raw).hexdigest(),
+        )
+        _require(qualify_transit_public_key(metadata, binding) == raw)
+        pins[item.purpose] = raw.hex()
+        policy_path = '/v1/sys/policies/acl/' + item.policy
+        _require(bootstrap._data(transport, root, policy_path) is None)
+        write(policy_path, {'policy': item.acl})
+        policy = bootstrap._data(transport, root, policy_path)
+        _require(policy is not None and bootstrap._policy_matches(policy, item.acl))
+        mount = '/v1/auth/' + item.enrollment.mount
+        write('/v1/sys/auth/' + item.enrollment.mount, {'type': 'jwt'})
+        for endpoint, expected in (
+            (mount + '/config', item.enrollment.config),
+            (mount + '/role/' + item.enrollment.role, item.enrollment.role_config),
+        ):
+            write(endpoint, expected)
+            actual = bootstrap._data(transport, root, endpoint)
+            _require(
+                actual is not None
+                and (
+                    bootstrap._jwt_config_readback_matches(actual, expected)
+                    if endpoint.endswith('/config')
+                    else all(actual.get(name) == value for name, value in expected.items())
+                )
+            )
+    current()
+    _require(set(pins) == {'review', 'measurement'} and pins['review'] != pins['measurement'])
+    return pins
 
 
 def _verify_local_issuer_key(transport: KV2HTTPTransport, root: str, cluster_id: str) -> None:
