@@ -45,9 +45,10 @@ _OPERATIONS = {
             'confirm-result-start',
             'confirm-result-failure',
             'authorize-material-read',
+            'authorize-result-transaction',
         }
     ),
-    'observer': frozenset({'observe-worker', 'observe-worker-ee', 'observe-result-cessation'}),
+    'observer': frozenset({'observe-worker', 'observe-worker-ee', 'observe-result-cessation', 'observe-result-launch'}),
     'provenance': frozenset({'verify-registry'}),
 }
 _HEX = re.compile(r'[0-9a-f]{64}')
