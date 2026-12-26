@@ -444,3 +444,20 @@ manual collection jobs, routes, source/role negative tests and evidence
 recording. Current read-only workspace coverage does not mean HV-04/05
 provider datasets, HV-08 privileged operation, HV-15 executable Reports
 or real DevContainer/human acceptance are complete.
+
+### Exact-version typed credential evidence renewal
+
+The fixed credential evidence filename is generation zero. After that signed
+receipt's original expiry, an independently qualified fresh proof for the
+same exact selector, issuer and deployment may append one numbered immutable
+generation. No existing receipt or committed grant reference is edited.
+The protected authority reader validates the bounded contiguous history
+(including expired generations), rejects overlaps, malformed or ambiguous
+history, and exposes only the latest currently valid proof. Historical proofs
+are never authorization, and the original TTL and independent approvals do
+not carry over. A new grant remains a distinct current maker/checker decision.
+The installer serializes append attempts and permits exact latest-byte
+idempotence only. No generation is deleted or compacted by this path (maximum
+64 per selector); directory ownership and read-only application mounts remain
+required. A storage administrator deleting a trailing history suffix is outside
+what the receipt files can prove; committed grant evidence digests remain exact.

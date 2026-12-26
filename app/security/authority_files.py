@@ -51,3 +51,34 @@ def read_authority_file(directory: Path, name: str, *, max_bytes: int = 16384) -
             os.close(file_fd)
         if directory_fd is not None:
             os.close(directory_fd)
+
+
+def list_authority_files(directory: Path, prefix: str, *, max_matches: int) -> tuple[str, ...] | None:
+    """Enumerate a bounded fixed family on the same protected read-only authority mount."""
+    if (
+        not isinstance(prefix, str)
+        or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,90}', prefix) is None
+        or type(max_matches) is not int
+        or not 1 <= max_matches <= 128
+    ):
+        return None
+    fd = None
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if not _safe_file(os.fstat(fd), directory=True) or not os.fstatvfs(fd).f_flag & os.ST_RDONLY:
+            return None
+        names = []
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 8192:
+                    return None
+                if entry.name.startswith(prefix):
+                    names.append(entry.name)
+                    if len(names) > max_matches:
+                        return None
+        return tuple(sorted(names))
+    except (OSError, AttributeError, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)

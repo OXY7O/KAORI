@@ -30,7 +30,7 @@ from app.secrets_pki.credential_evidence_publication import (
     _prepare_with_openbao_transit,
     finalize_openbao_credential_evidence,
 )
-from app.secrets_pki.issuer_authority import _read_authority_file, credential_evidence_name
+from app.secrets_pki.issuer_authority import credential_evidence_history, credential_publication_name
 from scripts.devcontainer.credential_evidence_intake import (
     PublicationSelection,
     _current_draft_rows,
@@ -49,7 +49,6 @@ class WorkspaceStageError(ValueError):
     def __init__(self, stage: str):
         super().__init__('Exact SSH evidence workspace boundary refused.')
         self.stage = stage
-
 
 
 def current_selection(connection_id: int) -> PublicationSelection:
@@ -183,9 +182,17 @@ def rebind_attested_checkpoint(connection_id: int, intake: dict) -> bytes:
         expires_at=rebound.expires_at,
         now=datetime.now(UTC),
     )
-    if artifact is None or requalify_intake(
-        new_bundle, current_selection(connection_id), receipt=receipt, cluster=intake['cluster'], now=datetime.now(UTC)
-    ) != rebound:
+    if (
+        artifact is None
+        or requalify_intake(
+            new_bundle,
+            current_selection(connection_id),
+            receipt=receipt,
+            cluster=intake['cluster'],
+            now=datetime.now(UTC),
+        )
+        != rebound
+    ):
         raise _deny()
     return canonical_statement({**intake, 'bundle': base64.b64encode(new_bundle).decode('ascii')})
 
@@ -197,7 +204,20 @@ def operation(mode: str, connection_id: int, intake: dict) -> bytes:
         if intake:
             raise _deny()
         selection = current_selection(connection_id)
-        if _read_authority_file(credential_evidence_name(selection.native.selector)) is not None:
+        history = credential_evidence_history(
+            selection.native.selector,
+            deployment=selection.native.deployment,
+            issuer_evidence_ref=selection.issuer_evidence_ref,
+            verification_key=Ed25519PublicKey.from_public_bytes(bytes.fromhex(selection.verification_key_hex)),
+            now=selection.issued_at,
+        )
+        if (
+            history is None
+            or credential_publication_name(
+                selection.native.selector, history, issued_at=selection.issued_at, evidence_ref=''
+            )
+            is None
+        ):
             raise _deny()
         return serialize_intake(connection_id, selection)
     bundle = _decode(intake['bundle'], limit=16384)

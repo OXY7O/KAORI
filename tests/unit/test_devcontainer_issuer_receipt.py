@@ -359,6 +359,46 @@ def test_receipt_publication_on_real_read_only_runtime_mount(monkeypatch):
         is None
     )
 
+    # Renew the same exact version only after its initial proof expires.
+    from app.secrets_pki.issuer_authority import credential_evidence_name
+
+    first_path = publisher / credential_evidence_name(selector)
+    original = first_path.read_bytes()
+    next_time = expires
+    next_expiry = next_time + timedelta(seconds=30)
+    next_statement = provider_credential_version_statement(selector, issued_at=next_time, expires_at=next_expiry)
+    assert next_statement is not None
+    next_args = dict(proof_args, issued_at=next_time, expires_at=next_expiry, now=next_time)
+    next_payload = credential_evidence_publication.prepare_credential_evidence_payload(
+        selector, issuer_evidence_ref=ref, issuer_signature=issuer.sign(next_statement), **next_args
+    )
+    assert next_payload is not None
+    next_ref = install_openbao_credential_evidence(
+        publisher,
+        selector=selector,
+        payload=next_payload,
+        independent_signature=signing.sign(next_payload),
+        **next_args,
+    )
+    assert next_ref != credential_ref
+    assert first_path.read_bytes() == original
+    next_path = publisher / credential_evidence_name(selector, 1)
+    assert next_path.is_file()
+    latest = resolve_typed_credential_evidence(
+        selector, deployment=installed, issuer_evidence_ref=ref, verification_key=issuer.public_key(), now=next_time
+    )
+    assert latest is not None and latest.evidence_ref == next_ref and latest.expires_at == next_expiry
+    assert (
+        install_openbao_credential_evidence(
+            publisher,
+            selector=selector,
+            payload=next_payload,
+            independent_signature=signing.sign(next_payload),
+            **next_args,
+        )
+        == next_ref
+    )
+
     renewed_at = now + timedelta(minutes=3)
     assert resolve_deployment_authority(scope, now=renewed_at) is None
     renewed_payload = {
