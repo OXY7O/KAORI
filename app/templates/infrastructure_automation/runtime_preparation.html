@@ -16,7 +16,7 @@
         'awaiting_independent_review': ('Awaiting Review', 'Pending Review', 'info', 'Awaiting Independent Super Admin Review', 'Return before the review window expires.'),
         'stale_request_window': ('Request Not Current', 'Not Current', 'warning', 'Previous Request Is No Longer Current', 'Review changed access or inventory evidence before submitting a new request.'),
         'request_ready': ('Ready for Review Request', 'Ready to Request', 'info', 'Current Access Evidence Qualifies', 'Submit a request for independent review.'),
-        'access_preparation_required': ('Access Preparation Required', 'Not Ready', 'warning', 'Complete Access Preparation First', 'Review current inventory, credential records and independently verified SSH trust in Plans.'),
+        'access_preparation_required': ('Access Preparation Required', 'Not Ready', 'warning', 'Complete Access Preparation First', 'Review inventory, credentials and SSH trust.'),
         'request_unavailable': ('No Current Request', 'Not Recorded', 'unknown', 'No Current Runtime Request', 'No current request is available for your review.')
         } %}
     {% set state = review_states.get(posture.status, review_states['request_unavailable']) %}
