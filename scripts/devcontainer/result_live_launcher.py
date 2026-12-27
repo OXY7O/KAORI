@@ -95,7 +95,7 @@ def read_admitted_plan(project: str, connection_id: int) -> LiveResultDeployment
 def qualify_artifacts(plan: LiveResultDeployment, transport):
     from scripts.devcontainer.result_controller_tooling import ControllerToolingPlan, qualify_image
     from scripts.devcontainer.result_gate_artifact import BASE, GateArtifactPlan, _inspect, qualify_gate_image
-    from scripts.devcontainer.worker_result_network import _inspect as inspect_container
+    from scripts.devcontainer.worker_result_network import _docker, _inspect as inspect_container
 
     gate = _inspect(plan.gate_image)
     require(qualify_gate_image(GateArtifactPlan(plan.source), _inspect(BASE), gate) and gate['Id'] == plan.gate_image)
@@ -134,8 +134,15 @@ def qualify_artifacts(plan: LiveResultDeployment, transport):
             controller,
         )
     )
-    running = inspect_container('kaori-portable-operator-' + plan.project.rsplit('-', 1)[1])
-    require(running['Image'] == plan.controller_image and controller['Id'] == plan.controller_image)
+    name = 'kaori-portable-operator-' + plan.project.rsplit('-', 1)[1]
+    identifier = _docker('container', 'inspect', '--format', '{{.Id}}', name)
+    require(HEX.fullmatch(identifier) is not None)
+    running = inspect_container(identifier)
+    require(
+        running['Name'] == '/' + name
+        and running['Image'] == plan.controller_image
+        and controller['Id'] == plan.controller_image
+    )
 
 
 def broker_pin(project: str, source: str) -> str:
@@ -179,9 +186,13 @@ def exact_gate_binding(plan: LiveResultDeployment):
         'label=com.docker.compose.service=secret-store',
     )
     require(HEX.fullmatch(provider) is not None)
-    network = _inspect(plan.project + '_default', 'network')
+    name = plan.project + '_default'
+    identifier = _docker('network', 'inspect', '--format', '{{.Id}}', name)
+    require(HEX.fullmatch(identifier) is not None)
+    network = _inspect(identifier, 'network')
+    require(network['Name'] == name)
     row = _inspect(provider)
-    attached = row['NetworkSettings']['Networks'][plan.project + '_default']
+    attached = row['NetworkSettings']['Networks'][name]
     binding = GateBinding(
         plan.project, network['Id'], provider, attached['IPAddress'], plan.gate_image, secrets.token_hex(32)
     )
