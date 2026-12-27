@@ -8,11 +8,9 @@ broker identity. This module cannot obtain or infer deployment admission.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 
 from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerOutcome
 from app.bootstrap.runtime_decision_operator import (
@@ -22,6 +20,7 @@ from app.bootstrap.runtime_decision_operator import (
     valid_scope,
 )
 from app.infrastructure_automation.remote_runtime_measurement import _digest
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, report_refusal
 from scripts.devcontainer.result_controller_binding import ResultControllerBinding
 from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
 from scripts.devcontainer.worker_result_connected import run_connected_attempt
@@ -33,46 +32,6 @@ from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
 
 def _deny() -> ValueError:
     return ValueError('Protected prepared result attempt refused')
-
-
-class RefusalStage(StrEnum):
-    CURRENT_BINDING = 'current-binding'
-    FRESH_MEASUREMENT = 'fresh-measurement'
-    PROJECTION_VALIDATION = 'projection-validation'
-    PREDECESSOR_BIND = 'predecessor-bind'
-    PRODUCER_POOL_PREPARE = 'producer-pool-prepare'
-    PRODUCER_POOL_CREATE = 'producer-pool-create'
-    PRODUCER_POOL_INSPECT = 'producer-pool-inspect'
-    PRODUCER_POOL_READY = 'producer-pool-ready'
-    PAIRED_OBSERVATION = 'paired-observation'
-    OBSERVER_PROOF = 'observer-proof'
-    LEDGER_REFRESH = 'ledger-refresh'
-    MEASUREMENT_REVIEWER = 'measurement-reviewer'
-    MEASUREMENT_CUSTODY = 'measurement-custody'
-    MEASUREMENT_WRITER = 'measurement-writer'
-    RUNTIME_DECISIONS = 'runtime-decisions'
-    PROJECTION_READ = 'projection-read'
-    PRODUCER_TEARDOWN = 'producer-teardown'
-    CONNECTED_ACTIVATION = 'connected-activation'
-
-
-def report_refusal(stage: RefusalStage) -> None:
-    # Only a fixed source-owned label is emitted. Never report exception text,
-    # argument values, wire bytes, credential material, or native stderr.
-    try:
-        print('REMOTE_PREFLIGHT_STAGE_REFUSED=' + stage.value, flush=True)
-    except OSError:
-        pass
-
-
-@contextmanager
-def refusal_stage(stage: RefusalStage, *, enabled: bool = True) -> Iterator[None]:
-    try:
-        yield
-    except Exception:
-        if enabled:
-            report_refusal(stage)
-        raise
 
 
 def read_current_projection(
