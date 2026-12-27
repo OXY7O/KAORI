@@ -365,8 +365,8 @@ def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monk
         ctx.setattr(sys, 'stdout', SimpleNamespace(buffer=registry_out))
         producer._measurement_job('measurement-provenance', p, release, '2' * 64, defer_registry_proof=True)
     registry = json.loads(registry_out.getvalue()[len(epoch.READY) :])
-    for role, value in (('worker', vw), ('ee', ve)):
-        role_proof, observed = producer._decode(bytes.fromhex(registry[role]), 'provenance')
+    for label, value in (('worker', vw), ('ee', ve)):
+        role_proof, observed = producer._decode(bytes.fromhex(registry[label]), 'provenance')
         assert observed == value
         issued = datetime.fromisoformat(json.loads(role_proof.statement)['issued_at'])
         expires = datetime.fromisoformat(json.loads(role_proof.statement)['expires_at'])
