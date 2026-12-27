@@ -345,17 +345,21 @@ def test_broker_reader_uses_same_final_locked_snapshot(prepared, monkeypatch, qu
     from types import SimpleNamespace
 
     p, selected, key, intent, _ = prepared
-    scope = dict(connection_id=p.connection_id, maker_id=7, checker_id=9, request_fingerprint=intent.request_fingerprint)
+    scope = dict(
+        connection_id=p.connection_id, maker_id=7, checker_id=9, request_fingerprint=intent.request_fingerprint
+    )
     ledger = object()
     calls = []
-    session = SimpleNamespace(in_transaction=lambda: False, new=set(), dirty=set(), deleted=set(),
-                              rollback=lambda: calls.append('rollback'))
+    session = SimpleNamespace(
+        in_transaction=lambda: False, new=set(), dirty=set(), deleted=set(), rollback=lambda: calls.append('rollback')
+    )
     monkeypatch.setattr(wire, 'db', SimpleNamespace(session=lambda: session))
     monkeypatch.setattr(wire, 'verify_role_proof', lambda *a, **k: True)
     monkeypatch.setattr(wire, 'begin_security_review_transaction', lambda: calls.append('begin'))
     monkeypatch.setattr(wire, '_discover_runtime_ledger_scope', lambda **kw: scope)
-    monkeypatch.setattr(wire, '_prepare_material_broker_snapshot',
-                        lambda **kw: (selected, intent, ledger) if qualified else None)
+    monkeypatch.setattr(
+        wire, '_prepare_material_broker_snapshot', lambda **kw: (selected, intent, ledger) if qualified else None
+    )
     monkeypatch.setattr(wire, '_wire', lambda actual, *a: calls.append(actual) or b'final-ledger')
     monkeypatch.setattr(wire, 'decode_bound_ledger', lambda *a, **kw: ledger)
     monkeypatch.setattr(wire, 'read_protected_appointment', lambda **kw: p)
