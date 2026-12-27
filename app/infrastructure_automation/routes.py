@@ -77,7 +77,9 @@ def index() -> ResponseReturnValue:
     if 'connection_id' in request.args and (connection_id is None or connection_id <= 0):
         abort(404)
     runtime_review = request.args.get('runtime_review')
-    if runtime_review is not None and (runtime_review != '1' or tab != 'lifecycle' or connection_id is None or choose_scope is not None):
+    if runtime_review is not None and (
+        runtime_review != '1' or tab != 'lifecycle' or connection_id is None or choose_scope is not None
+    ):
         abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
