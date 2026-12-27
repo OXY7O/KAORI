@@ -411,3 +411,20 @@ def test_explicit_checkpoint_preserves_both_markers_and_refuses_replay(tmp_path)
             launcher.identity(folder, reconcile=True, resume=True)
     finally:
         os.umask(old)
+
+
+def test_resume_checkpoint_binds_custody_and_exact_current_plan(prepared):
+    import json
+
+    p, selected, key, intent, _ = prepared
+    b = bound()
+    assert b.project == p.project
+    plan = wire.encode_plan(p, '1' * 64, selected, intent)
+    first = launcher.resume_checkpoint(b, b'a' * 40 + b'\n', b'b' * 40 + b'\n', b'public-pem', plan)
+    value = json.loads(first)
+    assert value['schema'] == 'kaori.automation.broker_resume_checkpoint.v1'
+    assert value['source'] == b.source and value['connection_id'] == b.connection_id
+    assert value['install_fingerprint'] == intent.install_fingerprint
+    assert value['acknowledgement_fingerprint'] == intent.acknowledgement_fingerprint
+    assert selected.path.encode() not in first
+    assert launcher.resume_checkpoint(b, b'a' * 40 + b'\n', b'b' * 40 + b'\n', b'other-pem', plan) != first
