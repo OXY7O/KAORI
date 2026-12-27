@@ -1813,13 +1813,24 @@ not deployment approval or official staging/production admission.
 
 Credential policies and revisions retain their immutable history. The
 protected credential readers lock the complete exact principal/assignment
-cohort in stable 32-row pages, then lock each page's actual latest revisions
+cohort in stable 64-row transport pages, then lock each page's actual latest revisions
 using a set-based lookup. Any missing, inconsistent, malformed or ambiguous
 latest record refuses. The 32-record relevance bound applies to still
 unexpired active/draft intervals (including future intervals), not the
 number of expired historical records. Existing remote-active, overlapping
 grant, duplicate-current, maker/checker, exact target, proof and expiry
 checks remain independent. No history is deleted or silently skipped.
+
+The relevance maximum stays 32 independently of the transport page size.
+Explicit permission qualification locks only the current account-state and
+role identity columns, the active role row, and actual permission membership
+rows; unrelated eager ORM relationship loading is not evidence. The
+post-replacement reader locks the two exact targets and two exact predecessor
+revisions in two bounded set-based reads, refusing any missing or ambiguous
+row. Each independent initial, final, precommit and postcommit pass remains
+mandatory. No permission result, policy, proof or source is cached across
+transactions.
+
 
 The owner projection reader can return a fixed, correlated terminal refusal
 code on its private role pipe. Only source-owned codes are rendered; no
@@ -1831,8 +1842,37 @@ remain distinguishable from owner predicate failures.
 The isolated native persisted-preflight qualification runner supports
 `--renewal-stress`: a synthetic 34-policy-per-host history and the measured
 27.721-second post-measurement freshness headroom, without extending the
-original signed deadline. The ordinary fixture remains unchanged. These
-results are disposable-source evidence, not live Development acceptance.
+original signed deadline. The ordinary fixture remains unchanged. The composed qualification mode
+`--production-supervisor --full-supervisor-measurement --role-transport
+--real-public-proofs` exercises actual prewarmed measurement/decision producer
+roles, independent reviewer and owner role pipes, native result-key custody
+and root writer, and the protected result transaction. The controller's
+bounded Debug scope probe evaluates a fresh nonce-bound scope on every call,
+with no cached scope or cold fallback; it closes at the lifecycle boundary.
+Independent final projection and verified producer retirement may overlap,
+but both must complete before atomic activation under the original deadline.
+
+The stronger fixture uses freshly generated disposable signed typed credential
+and console artifacts, exact persisted issuer metadata, a canonical historical
+inventory receipt and the pinned native Ansible parser before measurement.
+The separate owner uses the original public file and committed-state
+verifiers. Historical provider readback, registry/provenance witnesses, worker
+signature process and owner database startup are explicitly fixture
+representations. This is not a live provider publication, native X300
+credential/custody exercise, or acceptance of X300 transport. Qualification
+requires complete exact commit and verified cleanup with positive measured
+freshness/attempt margin, not a partial stage result.
+
+The stronger observed-headroom stress variant additionally uses 66 retained
+policy records per host and 12 expired, contiguous signed typed credential
+generations, then deliberately spends real elapsed time after the guarded
+measurement writer until the prior observed 27.721-second original
+freshness headroom. It does not rewrite signed issuance, expiry, proof
+identity or attempt authority; a missing history generation or stale
+measurement still refuses. The complete protected result and exact teardown
+must succeed under the original deadlines.
+ These are
+disposable-source evidence, not live Development acceptance.
 
 Inside the atomic owner savepoint the already-qualified paired predecessor
 has two initial independent full passes. The nested inert preparation now

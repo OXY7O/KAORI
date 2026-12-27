@@ -31,6 +31,7 @@ from app.bootstrap.result_failure_operator import ResultClosure, closure_ref, st
 from app.bootstrap.result_key_operator import (
     ResultKeyContext,
     _project,
+    _project_locked_context,
     context_wire,
     decode_result_context,
     valid_result_scope,
@@ -52,6 +53,7 @@ from app.infrastructure_automation.remote_facts_attempt_state import (
 from app.infrastructure_automation.remote_paired_activation import (
     _ACTION,
     _TARGET,
+    CurrentPairedRemoteActivation,
     _current_paired_remote_activation,
     _PairedPredecessors,
     _stage_paired_runtime_activation,
@@ -408,8 +410,16 @@ def _activate(
             == projection
         )
 
-    checkpoint = _stage_paired_runtime_activation(source_path=source_path, _validate_predecessors=validate, **scope)
-    if checkpoint is None:
+    staged: CurrentPairedRemoteActivation | None = None
+
+    def capture(value: CurrentPairedRemoteActivation):
+        nonlocal staged
+        staged = value
+
+    checkpoint = _stage_paired_runtime_activation(
+        source_path=source_path, _validate_predecessors=validate, _capture_staged=capture, **scope
+    )
+    if checkpoint is None or staged is None or staged.checkpoint != checkpoint:
         return None
     result_scope = {
         'job_public_id': checkpoint.job_public_id,
@@ -419,7 +429,11 @@ def _activate(
         'worker_identity': scope['worker_identity'],
         'runtime_identity': scope['runtime_identity'],
     }
-    context = _project(p, result_scope, source_path)
+    # Build the exact worker context from the final staged view under the
+    # same locked transaction. This cannot escape through the input wire;
+    # run_owner_request still independently reads all durable scope and
+    # receipts both before and after commit.
+    context = _project_locked_context(p, result_scope, scope, staged)
     if context is None or context.checkpoint_fingerprint != checkpoint.fingerprint or context.started_at is not None:
         return None
     db.session.add(

@@ -72,3 +72,61 @@ def test_pool_one_use_and_original_deadline():
     with pytest.raises(ValueError):
         pool.run('decision-writer', b'{}', deadline)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_close_overlaps_independent_exact_removals(monkeypatch, drift):
+    import json
+    from threading import Event, Lock
+
+    from scripts.devcontainer import worker_producer_prewarm as module
+
+    p, _ = fixture()
+    launch = LaunchIdentity(str(uuid4()), 'a' * 64, 'b' * 64)
+    pool = FixedProducerPool(binding(p), launch, 'c' * 64, 'd' * 64, 'e' * 64, current=lambda: True)
+    roles = tuple(pool.commands)
+    pool.ids = {role: f'{i + 1:064x}' for i, role in enumerate(roles)}
+    identifiers = {ident: role for role, ident in pool.ids.items()}
+    first, second = pool.ids[roles[0]], pool.ids[roles[1]]
+    first_started, second_started = Event(), Event()
+    removed, verified = set(), set()
+    lock = Lock()
+
+    def docker(*args):
+        cid = args[-1].removeprefix('id=')
+        if args[0] == 'inspect':
+            if cid == first:
+                first_started.set()
+                assert second_started.wait(1), 'independent exact inspections must overlap'
+            elif cid == second:
+                second_started.set()
+                assert first_started.wait(1)
+            return json.dumps(
+                [
+                    {
+                        'Id': cid,
+                        'Config': {
+                            'Labels': {
+                                'kaori.result.launch-nonce': launch.launch_nonce,
+                                'kaori.result.producer-role': 'foreign' if drift and cid == first else identifiers[cid],
+                            }
+                        },
+                    }
+                ]
+            )
+        if args[0] == 'rm':
+            with lock:
+                removed.add(cid)
+            return cid
+        if args[0] == 'ps':
+            with lock:
+                assert cid in removed
+                verified.add(cid)
+            return ''
+        raise AssertionError(args)
+
+    monkeypatch.setattr(module, '_docker', docker)
+    assert pool.close() is not drift
+    expected = set(identifiers) - ({first} if drift else set())
+    assert removed == verified == expected
+    assert not pool.close()

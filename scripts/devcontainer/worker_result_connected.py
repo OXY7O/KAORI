@@ -35,6 +35,7 @@ from app.bootstrap.runtime_decision_operator import (
 )
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, timing_stage
 from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof, verify_role_proof
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof
@@ -424,25 +425,30 @@ def _run_connected_attempt(
         if prewarmed is not None:
             if prewarmed.binding != binding or prewarmed.launch != launch:
                 raise ValueError('Protected prewarmed binding mismatch')
-            prewarmed.bind(request_wire(request), projection.expires_at)
+            with timing_stage(RefusalStage.ACTIVATE_BIND, deadline=projection.expires_at):
+                prewarmed.bind(request_wire(request), projection.expires_at)
         exchange = prewarmed.call if prewarmed is not None else None
-        proof = observe_transport(
-            p,
-            binding,
-            request_wire(request),
-            capture,
-            broker_pin=worker.spec.broker_pin,
-            gate_image=worker.gate.binding.image,
-            current=current,
-            clock=clock,
-        )
+        with timing_stage(
+            RefusalStage.ACTIVATE_OBSERVER, deadline=projection.expires_at, enabled=prewarmed is not None
+        ):
+            proof = observe_transport(
+                p,
+                binding,
+                request_wire(request),
+                capture,
+                broker_pin=worker.spec.broker_pin,
+                gate_image=worker.gate.binding.image,
+                current=current,
+                clock=clock,
+            )
         if proof is None or worker.observe_created() != launch or not current():
             raise ValueError('Protected activation refused')
         attempted = True
         outcome = OwnerOutcome('commit-unknown')
-        outcome = call_owner_transport(
-            p, binding, request, current=current, observer=proof, clock=clock, exchange=exchange
-        )
+        with timing_stage(RefusalStage.ACTIVATE_OWNER, deadline=projection.expires_at, enabled=prewarmed is not None):
+            outcome = call_owner_transport(
+                p, binding, request, current=current, observer=proof, clock=clock, exchange=exchange
+            )
         if outcome.status != 'committed':
             if outcome.status not in ('refused', 'commit-unknown', 'committed-unverified'):
                 outcome = OwnerOutcome('commit-unknown')
@@ -484,7 +490,8 @@ def _run_connected_attempt(
         p, binding, worker, launch, capture, current=current, clock=clock, exchange=exchange, key_roles=key_roles
     )
     try:
-        outcome = run_committed_attempt(p, queued, launch, ports, clock=clock)
+        with timing_stage(RefusalStage.RESULT_PARENT, deadline=queued.expires_at, enabled=prewarmed is not None):
+            outcome = run_committed_attempt(p, queued, launch, ports, clock=clock, trace=prewarmed is not None)
     except Exception:
         # Unexpected parent exception: a write may have been attempted.
         try:

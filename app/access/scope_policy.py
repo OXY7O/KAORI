@@ -472,22 +472,34 @@ def _valid_issuer_scope(scope: CredentialIssuerScope) -> bool:
 def lock_explicit_permissions(actor_id: int, required: set[str]) -> bool:
     if uses_reviewer_lock_boundary():
         return reviewer_lock_access(actor_id, required)
-    # Lock actual role membership rows, not only a previously loaded relationship.
+    # Lock the actual user and role rows independently. Column-only reads
+    # avoid loading unrelated identity links, role users and permissions
+    # before the explicit, separately locked membership query below.
     actor = db.session.execute(
-        select(User).where(User.id == actor_id).with_for_update(of=User).execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-    if actor is None or not actor.is_active or actor.role_id is None:
+        select(User.account_is_active, User.deleted_at, User.role_id)
+        .where(User.id == actor_id)
+        .with_for_update(of=User)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if actor is None:
         return False
-    role = db.session.execute(
-        select(Role).where(Role.id == actor.role_id).with_for_update(of=Role).execution_options(populate_existing=True)
+    active, deleted_at, role_id = actor
+    # Exact User.is_active semantics: active account and not soft deleted.
+    if not active or deleted_at is not None or role_id is None:
+        return False
+    role_active = db.session.execute(
+        select(Role.is_active)
+        .where(Role.id == role_id)
+        .with_for_update(of=Role)
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if role is None or not role.is_active:
+    if not role_active:
         return False
     keys = (
         db.session.execute(
             select(Permission.key)
             .join(RolePermission, RolePermission.permission_id == Permission.id)
-            .where(RolePermission.role_id == role.id, Permission.key.in_(required))
+            .where(RolePermission.role_id == role_id, Permission.key.in_(required))
             .order_by(Permission.key)
             .with_for_update(of=(RolePermission, Permission))
         )

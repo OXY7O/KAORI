@@ -18,7 +18,7 @@ from tests.integrations.test_ssh_material_broker_5204 import material_plan  # no
 @pytest.mark.parametrize(
     'fault', ['none', 'start_unknown', 'material_drift', 'duplicate', 'removal', 'bad_exit', 'result_unknown']
 )
-def test_single_attempt_parent_order(material_plan, fault):  # noqa: F811
+def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F811
     from scripts.devcontainer.worker_result_parent import run_committed_attempt
 
     p, keys, started, plan, receipt, now = material_plan
@@ -125,9 +125,26 @@ def test_single_attempt_parent_order(material_plan, fault):  # noqa: F811
             assert context in (queued, started)
             return OwnerOutcome('committed', 'c' * 64, b'')
 
-    outcome = run_committed_attempt(p, queued, launch, Ports(), clock=lambda: now)
+    outcome = run_committed_attempt(p, queued, launch, Ports(), clock=lambda: now, trace=True)
+    trace = capsys.readouterr().out
+    assert 'REMOTE_PREFLIGHT_STAGE_TIMING=result-open;' in trace
+    assert 'REMOTE_PREFLIGHT_STAGE_TIMING=result-remove;' in trace
+    assert 'fixture-result' not in trace
     if fault == 'none':
         assert outcome.status == 'committed'
+        for phase in (
+            'result-key',
+            'result-start',
+            'result-start-proof',
+            'material-stage',
+            'material-read',
+            'material-gate',
+            'material-proof',
+            'facts-receive',
+            'result-finish',
+            'result-commit',
+        ):
+            assert f'REMOTE_PREFLIGHT_STAGE_TIMING={phase};' in trace
         assert events == [
             'open',
             'result-key-offer',

@@ -199,9 +199,12 @@ class BoundLedger:
     intake: bytes
     handoff: bytes
     require_current: Callable[[], None]
+    close: Callable[[], bool] = lambda: True
 
 
-def prepare_ledger_binding(project: str, connection_id: int, *, interactive: bool = False) -> BoundLedger:
+def prepare_ledger_binding(
+    project: str, connection_id: int, *, interactive: bool = False, persistent_scope: bool = False
+) -> BoundLedger:
     """Read only the installed deployment binding under both existing lifecycle locks."""
     import hashlib
     import json
@@ -288,7 +291,15 @@ def prepare_ledger_binding(project: str, connection_id: int, *, interactive: boo
     db_version = version()
     require(type(db_version) is int and 0 < db_version <= 999999999, 'Protected native database version required')
 
+    probe = None
+    if persistent_scope:
+        from scripts.devcontainer.debug_scope_probe import open_debug_scope_probe
+
+        probe = open_debug_scope_probe(workspace, _DEBUG_SCOPE)
+
     def scope():
+        if probe is not None:
+            return probe.read()
         result = subprocess.run(
             ['docker', 'exec', '-u', 'vscode', workspace, 'python', '-B', '-c', _DEBUG_SCOPE],
             check=False,
@@ -301,27 +312,59 @@ def prepare_ledger_binding(project: str, connection_id: int, *, interactive: boo
         )
         return json.loads(result.stdout)
 
-    review_scope = scope()
-    require(type(review_scope) is dict and set(review_scope) == _SCOPE_KEYS, 'Exact canonical Debug scope required')
-    checkout = os.environ['KAORI_PORTABLE_SOURCE']
+    try:
+        review_scope = scope()
+        require(type(review_scope) is dict and set(review_scope) == _SCOPE_KEYS, 'Exact canonical Debug scope required')
+        checkout = os.environ['KAORI_PORTABLE_SOURCE']
+    except BaseException:
+        if probe is not None:
+            probe.close()
+        raise
 
     def current():
+        # These read ports have no dependency on each other's result. Every
+        # call still reads the exact source, workspace, network, Debug process
+        # and protected records anew; nothing is cached across a challenge.
+        from concurrent.futures import ThreadPoolExecutor
+
+        locks_current()
+
+        def source_current():
+            return _git('rev-parse', 'HEAD') == head and not _git('status', '--porcelain', '--untracked-files=all')
+
+        def workspace_current():
+            return (
+                workspace_id() == workspace
+                and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            source_check = pool.submit(source_current)
+            workspace_check = pool.submit(workspace_current)
+            network_check = pool.submit(network_current)
+            scope_check = pool.submit(scope)
+            records_current = (
+                os.environ.get('KAORI_PORTABLE_SOURCE') == checkout
+                and _read_private(state / 'native-local-recovery-verified', 128) == receipt
+                and _read_private(state / 'installed-source', 128).decode('ascii').strip() == installed
+                and _read_private(state / 'cluster-id', 128).decode('ascii').strip() == cluster
+                and version() == db_version
+                and _read_private(state / RELATIVE / 'intake.json', 16384) == raw
+                and _read_private(state / RELATIVE / 'output/public-pins.json', 16384) == handoff
+                and _read_private(state / _REGISTRATION / 'registration/appointment.json', 4096) == registered
+            )
+            checks = (
+                source_check.result(),
+                workspace_check.result(),
+                network_check.result(),
+                scope_check.result() == review_scope,
+            )
+        # No result is returned until every port completes. Recheck the
+        # canonical lifecycle locks and exact workspace identity after the
+        # independent Debug verification, including a concurrent replacement.
         locks_current()
         require(
-            _git('rev-parse', 'HEAD') == head
-            and not _git('status', '--porcelain', '--untracked-files=all')
-            and workspace_id() == workspace
-            and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image
-            and network_current()
-            and os.environ.get('KAORI_PORTABLE_SOURCE') == checkout
-            and _read_private(state / 'native-local-recovery-verified', 128) == receipt
-            and _read_private(state / 'installed-source', 128).decode('ascii').strip() == installed
-            and _read_private(state / 'cluster-id', 128).decode('ascii').strip() == cluster
-            and version() == db_version
-            and scope() == review_scope
-            and _read_private(state / RELATIVE / 'intake.json', 16384) == raw
-            and _read_private(state / RELATIVE / 'output/public-pins.json', 16384) == handoff
-            and _read_private(state / _REGISTRATION / 'registration/appointment.json', 4096) == registered,
+            records_current and all(checks) and workspace_id() == workspace,
             'Current source, workspace or appointment changed',
         )
 
@@ -339,6 +382,7 @@ def prepare_ledger_binding(project: str, connection_id: int, *, interactive: boo
         raw,
         handoff,
         current,
+        probe.close if probe is not None else lambda: True,
     )
 
 

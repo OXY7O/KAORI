@@ -171,3 +171,29 @@ def test_refusal_stage_exposes_only_fixed_label_and_propagates_original_exceptio
         with refusal.refusal_stage(refusal.RefusalStage.PRODUCER_POOL_READY, enabled=False):
             raise failure
     assert capsys.readouterr().out == ''
+
+
+def test_timing_stage_uses_fixed_label_only_and_never_masks_failure(capsys):
+    from datetime import UTC, datetime, timedelta
+
+    failure = ValueError('PRIVATE_PAYLOAD_SENTINEL')
+    times = iter((10.0, 10.125))
+    now = datetime(2026, 12, 27, tzinfo=UTC)
+    with pytest.raises(ValueError) as caught:
+        with refusal.timing_stage(
+            refusal.RefusalStage.RUNTIME_DECISION_SIGNERS,
+            deadline=now + timedelta(seconds=2),
+            monotonic=lambda: next(times),
+            clock=lambda: now,
+        ):
+            raise failure
+    assert caught.value is failure
+    assert capsys.readouterr().out == (
+        'REMOTE_PREFLIGHT_STAGE_TIMING=runtime-decision-signers; status=error; elapsed_ms=125; remaining_ms=2000\n'
+    )
+
+
+def test_timing_stage_does_not_emit_when_disabled(capsys):
+    with refusal.timing_stage(refusal.RefusalStage.RUNTIME_DECISION_SIGNERS, enabled=False):
+        pass
+    assert capsys.readouterr().out == ''

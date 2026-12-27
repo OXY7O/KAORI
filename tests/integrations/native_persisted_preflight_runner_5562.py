@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,6 +25,62 @@ def docker(*args):
 
 
 def run(args):
+    if not args.production_supervisor:
+        return _run(args)
+    import shutil
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    if not args.accepted_git or not args.controller_image:
+        raise ValueError('Exact accepted baseline Git and controller image required')
+    accepted = Path(args.accepted_git).resolve(strict=True)
+    env = {**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}
+    head = subprocess.check_output(
+        ['git', '-C', str(accepted), 'rev-parse', 'HEAD'], env=env, text=True, timeout=15
+    ).strip()
+    if (
+        head != '3047c4ab6c47bb83b8116de7eec3c2b83d9d5951'
+        or subprocess.check_output(
+            ['git', '-C', str(accepted), 'status', '--porcelain', '--untracked-files=all'],
+            env=env,
+            text=True,
+            timeout=15,
+        ).strip()
+    ):
+        raise ValueError('Fixture baseline changed; preserve target')
+    if (
+        not re.fullmatch(r'sha256:[0-9a-f]{64}', args.controller_image)
+        or docker('image', 'inspect', '--format', '{{.Id}}', args.controller_image) != args.controller_image
+    ):
+        raise ValueError('Exact cached fixture controller required')
+    with tempfile.TemporaryDirectory(prefix='kaori-qa-supervisor-') as folder:
+        root = Path(folder)
+        for role in ('reviewer', 'observer', 'provenance'):
+            path = root / (role + '.pem')
+            path.write_bytes(
+                Ed25519PrivateKey.generate().private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+                )
+            )
+            path.chmod(0o600)
+        debug = root / 'debug'
+        debug.mkdir()
+        shutil.copyfile(Path(args.checkout) / '.vscode/automation-review.py', debug / 'automation-review.py')
+        scope = {
+            'KAORI_LOCAL_INVENTORY_PROVIDER_ID': '1',
+            'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID': '1',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT': 'kaori-automation',
+            'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT': 'development',
+        }
+        (debug / 'automation-inventory-review.local.env').write_text(
+            ''.join(k + '=' + v + '\n' for k, v in scope.items())
+        )
+        return _run(args, fixture=(root, scope, head, accepted))
+
+
+def _run(args, fixture=None):
     checkout = Path(args.checkout).resolve(strict=True)
     if (
         not checkout.is_dir()
@@ -53,10 +110,36 @@ def run(args):
     volume = project + '-automation-worker-authority'
     if volume in docker('volume', 'ls', '--format', '{{.Name}}').splitlines():
         raise ValueError('Fixture volume already exists')
-    if docker('volume', 'create', '--label', 'org.kaori.qa.temporary=' + project, volume) != volume:
+    if (
+        docker(
+            'volume',
+            'create',
+            '--label',
+            'org.kaori.qa.temporary=' + project,
+            '--label',
+            'org.kaori.automation-worker-authority.project=' + project,
+            '--label',
+            'org.kaori.automation-worker-authority.purpose=independent-review',
+            volume,
+        )
+        != volume
+    ):
         raise ValueError('Fixture volume creation failed')
     parent = None
     try:
+        fixture_mounts = []
+        if fixture is not None:
+            root, scope, head, accepted = fixture
+            fixture_mounts = [
+                '--label',
+                'com.docker.compose.project=' + project,
+                '--label',
+                'com.docker.compose.service=workspace',
+                '--mount',
+                f'type=bind,source={root / "debug"},target=/workspace/kaori/.vscode,readonly',
+                '--mount',
+                f'type=bind,source={root},target=/fixture-supervisor-keys,readonly',
+            ]
         parent = docker(
             'run',
             '-d',
@@ -66,7 +149,8 @@ def run(args):
             'none',
             '--read-only',
             '--label',
-            'org.kaori.qa.temporary=' + parent_label,
+            'org.kaori.qa.temporary=' + (project if fixture is not None else parent_label),
+            *fixture_mounts,
             '--tmpfs',
             '/tmp:rw,nosuid,nodev,size=256m',
             '--mount',
@@ -82,6 +166,33 @@ def run(args):
             args.tool_image,
             '600',
         )
+        if fixture is not None:
+            # Inert fixture process only. The real canonical _DEBUG_SCOPE
+            # reads these exact nonsecret selectors from /proc on each nonce;
+            # no Flask server or live application session is started.
+            debug_env = {
+                'APP_ENV': 'development',
+                'KAORI_DEV_VSCODE_NATIVE': '1',
+                'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW': '1',
+                'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '1',
+                **scope,
+            }
+            flags = []
+            for key, value in debug_env.items():
+                flags += ['-e', key + '=' + value]
+            docker(
+                'exec',
+                '-d',
+                '-u',
+                'vscode',
+                *flags,
+                parent,
+                'python',
+                '-c',
+                'import time;time.sleep(420)',
+                '/workspace/kaori/.vscode/automation-review.py',
+                '--port=5443',
+            )
         cmd = [
             sys.executable,
             '-B',
@@ -117,6 +228,30 @@ def run(args):
             'KAORI_QA_NATIVE_UPSTREAM': '1',
             'KAORI_QA_NATIVE_PROJECT': project,
         }
+        for key in (
+            'KAORI_QA_FULL_SUPERVISOR_MEASUREMENT',
+            'KAORI_QA_FULL_ROLE_TRANSPORT',
+            'KAORI_QA_REAL_PUBLIC_PROOFS',
+            'KAORI_QA_OBSERVED_HEADROOM_STRESS',
+        ):
+            env.pop(key, None)
+        if fixture is not None:
+            if args.full_supervisor_measurement:
+                env['KAORI_QA_FULL_SUPERVISOR_MEASUREMENT'] = '1'
+            if args.role_transport:
+                env['KAORI_QA_FULL_ROLE_TRANSPORT'] = '1'
+            if args.real_public_proofs:
+                env['KAORI_QA_REAL_PUBLIC_PROOFS'] = '1'
+            if args.observed_headroom_stress:
+                env['KAORI_QA_OBSERVED_HEADROOM_STRESS'] = '1'
+            env.update(
+                KAORI_QA_NATIVE_SUPERVISOR='1',
+                KAORI_QA_FIXTURE_WORKER_REF=args.worker_ref,
+                KAORI_QA_SUPERVISOR_IMAGE=args.controller_image,
+                KAORI_QA_FIXTURE_KEY_DIR=str(root),
+                KAORI_QA_FIXTURE_HEAD=head,
+                KAORI_QA_ACCEPTED_GIT=str(accepted),
+            )
         env.pop('KAORI_QA_RENEWAL_STRESS', None)
         if args.renewal_stress:
             env['KAORI_QA_RENEWAL_STRESS'] = '1'
@@ -127,9 +262,8 @@ def run(args):
         return result.returncode
     finally:
         if parent is not None:
-            if (
-                docker('inspect', '--format', '{{index .Config.Labels "org.kaori.qa.temporary"}}', parent)
-                != parent_label
+            if docker('inspect', '--format', '{{index .Config.Labels "org.kaori.qa.temporary"}}', parent) != (
+                project if fixture is not None else parent_label
             ):
                 raise ValueError('Fixture parent cleanup scope refused')
             docker('rm', '-f', parent)
@@ -159,7 +293,35 @@ def main():
         action='store_true',
         help='34 historical policies per host; original freshness capped by observed 27.721s headroom',
     )
-    raise SystemExit(run(parser.parse_args()))
+    parser.add_argument('--production-supervisor', action='store_true')
+    parser.add_argument(
+        '--full-supervisor-measurement',
+        action='store_true',
+        help='Use actual persisted fresh ledger, observer, measurement producers and guarded writer; no artificial freshness clamp',
+    )
+    parser.add_argument('--role-transport', action='store_true')
+    parser.add_argument(
+        '--real-public-proofs',
+        action='store_true',
+        help='Use actual persisted typed credential and console public proof verifiers with synthetic signed artifacts',
+    )
+    parser.add_argument(
+        '--observed-headroom-stress',
+        action='store_true',
+        help='66 policy records per host, 12 expired typed generations, and actual elapsed wait to prior 27.721s original freshness headroom',
+    )
+    parser.add_argument('--accepted-git')
+    parser.add_argument('--controller-image')
+    args = parser.parse_args()
+    if args.full_supervisor_measurement and not (args.production_supervisor and args.renewal_stress):
+        parser.error('full supervisor measurement requires production supervisor and renewal stress')
+    if args.role_transport and not args.full_supervisor_measurement:
+        parser.error('role transport requires the full supervisor measurement fixture')
+    if args.real_public_proofs and not args.role_transport:
+        parser.error('real public proofs require separated role transport')
+    if args.observed_headroom_stress and not args.real_public_proofs:
+        parser.error('observed headroom stress requires actual public proof fixture')
+    raise SystemExit(run(args))
 
 
 if __name__ == '__main__':

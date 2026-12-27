@@ -30,7 +30,9 @@ def test_exact_plan_fingerprint(deployment):
         replace(deployment, gate_image='fixture:latest').encode()
 
 
-@pytest.mark.parametrize('fail', ['none', 'missing_callback', 'pin_drift', 'unknown_commit', 'gate_close'])
+@pytest.mark.parametrize(
+    'fail', ['none', 'missing_callback', 'pin_drift', 'unknown_commit', 'gate_close', 'artifact_failure', 'probe_close']
+)
 def test_live_factory_runs_only_after_delivery_callback_and_closes(monkeypatch, deployment, fail):
     from app.bootstrap.result_transaction_operator import OwnerOutcome
     from scripts.devcontainer import (
@@ -41,9 +43,17 @@ def test_live_factory_runs_only_after_delivery_callback_and_closes(monkeypatch, 
     )
 
     trace = []
-    controller = SimpleNamespace(transport=object(), current=lambda: True)
+    controller = SimpleNamespace(
+        transport=object(), current=lambda: True, close=lambda: trace.append('probe-close') or fail != 'probe_close'
+    )
     monkeypatch.setattr(live, 'read_admitted_plan', lambda *_: deployment)
-    monkeypatch.setattr(live, 'qualify_artifacts', lambda *_: trace.append('qualified'))
+
+    def qualify(*_):
+        trace.append('qualified')
+        if fail == 'artifact_failure':
+            raise ValueError
+
+    monkeypatch.setattr(live, 'qualify_artifacts', qualify)
     pins = iter(['a' * 64, 'b' * 64 if fail == 'pin_drift' else 'a' * 64])
     monkeypatch.setattr(live, 'broker_pin', lambda *_: next(pins))
     monkeypatch.setattr(result_controller_binding, 'prepare_result_controller_binding', lambda *_: controller)
@@ -78,15 +88,17 @@ def test_live_factory_runs_only_after_delivery_callback_and_closes(monkeypatch, 
         return OwnerOutcome('commit-unknown' if fail == 'unknown_commit' else 'committed')
 
     monkeypatch.setattr(worker_evidence_launcher, 'main', deliver)
-    if fail in ('missing_callback', 'pin_drift', 'gate_close'):
+    if fail in ('missing_callback', 'pin_drift', 'gate_close', 'artifact_failure', 'probe_close'):
         with pytest.raises(ValueError):
             live.run(deployment.project, deployment.connection_id)
     else:
         assert live.run(deployment.project, deployment.connection_id) == (fail == 'none')
-    if fail in ('none', 'unknown_commit', 'gate_close'):
-        assert trace == ['qualified', 'registry-ready', 'gate-open', 'attempt', 'gate-close']
+    if fail in ('none', 'unknown_commit', 'gate_close', 'probe_close'):
+        assert trace == ['qualified', 'registry-ready', 'gate-open', 'attempt', 'gate-close', 'probe-close']
+    elif fail == 'artifact_failure':
+        assert trace == ['qualified', 'probe-close']
     else:
-        assert trace == ['qualified', 'registry-ready']
+        assert trace == ['qualified', 'registry-ready', 'probe-close']
 
 
 @pytest.mark.parametrize('wrong_name', [False, True])

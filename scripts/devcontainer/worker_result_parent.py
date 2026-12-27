@@ -28,6 +28,7 @@ from app.bootstrap.result_key_operator import (
 from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerOutcome, OwnerRequest, _valid_launch
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, timing_stage
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof, verify_role_proof
 from scripts.devcontainer.worker_result_key_delivery import ResultKeyOffer, offer_statement
 from scripts.devcontainer.worker_ssh_material import _material_ref
@@ -77,6 +78,7 @@ def run_committed_attempt(
     ports: ParentPorts,
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    trace: bool = False,
 ) -> OwnerOutcome:
     """Use only the known queued context returned by the committed activation.
 
@@ -90,6 +92,10 @@ def run_committed_attempt(
     closure: ResultClosure | None = None
     removal_attempted = False
     reason = 'denied'
+
+    def timed_operation(stage, method, *args, **kwargs):
+        with timing_stage(stage, deadline=deadline, enabled=trace, clock=clock):
+            return method(*args, **kwargs)
 
     def current() -> None:
         if not valid_result_context(p, context, now=clock()) or context.expires_at != deadline:
@@ -113,7 +119,13 @@ def run_committed_attempt(
         current()
         request = OwnerRequest(operation, launch, context.scope, context_wire(context), payload)
         try:
-            outcome = ports.owner(request)
+            stage = {
+                'start': RefusalStage.RESULT_START,
+                'material': RefusalStage.MATERIAL_STAGE,
+                'read-material': RefusalStage.MATERIAL_READ,
+                'result': RefusalStage.RESULT_COMMIT,
+            }[operation]
+            outcome = timed_operation(stage, ports.owner, request)
         except Exception:
             if operation != 'read-material':
                 uncertainty = OwnerOutcome('commit-unknown')
@@ -138,7 +150,7 @@ def run_committed_attempt(
             return closure
         removal_attempted = True
         try:
-            value = ports.remove(reason)
+            value = timed_operation(RefusalStage.RESULT_REMOVE, ports.remove, reason)
             if (
                 type(value) is ResultClosure
                 and value.container_id == launch.container_id
@@ -161,7 +173,7 @@ def run_committed_attempt(
         return OwnerOutcome('refused')
 
     try:
-        ports.open(context, deadline)
+        timed_operation(RefusalStage.RESULT_OPEN, ports.open, context, deadline)
         frame = receive('result-key-offer', {'public_key', 'proof'})
         offer = ResultKeyOffer(_hex(frame['public_key'], size=32), _hex(frame['proof'], size=64))
         if offer.public_key in (p.runtime_root, p.review_root, p.reviewer_key, p.observer_key, p.provenance_key):
@@ -169,7 +181,7 @@ def run_committed_attempt(
         Ed25519PublicKey.from_public_bytes(offer.public_key).verify(
             offer.proof, offer_statement(queued, offer.public_key)
         )
-        if not ports.deliver(context, offer):
+        if not timed_operation(RefusalStage.RESULT_KEY, ports.deliver, context, offer):
             raise _deny()
         send({'kind': 'receipt-ready'})
         frame = receive('worker-start-proof', {'proof'})
@@ -184,7 +196,7 @@ def run_committed_attempt(
             uncertainty = OwnerOutcome('committed-unverified', started.fingerprint)
             raise _deny()
         context = observed
-        proof = ports.start_proof(context)
+        proof = timed_operation(RefusalStage.RESULT_START_PROOF, ports.start_proof, context)
         if (
             proof is None
             or proof.nonce != launch.launch_nonce
@@ -227,13 +239,15 @@ def run_committed_attempt(
             item['fingerprint'], item['plan_fingerprint'], item['job_public_id'], plan.expires_at
         )
         current()
-        if not ports.activate(plan.hosts, deadline=plan.expires_at) or not ports.verify_active(plan.hosts):
+        if not timed_operation(
+            RefusalStage.MATERIAL_GATE, ports.activate, plan.hosts, deadline=plan.expires_at
+        ) or not ports.verify_active(plan.hosts):
             raise _deny()
         send({'kind': 'material-plan', 'plan': body['plan'], 'receipt': item})
         seen: set[str] = set()
         while True:
             current()
-            frame = ports.receive(deadline)
+            frame = timed_operation(RefusalStage.FACTS_RECEIVE, ports.receive, deadline)
             current()
             if type(frame) is not dict or not ports.verify_active(plan.hosts):
                 raise _deny()
@@ -257,7 +271,7 @@ def run_committed_attempt(
             fresh = owner('read-material')
             if (fresh.fingerprint, fresh.private_wire) != (receipt.fingerprint, raw):
                 raise _deny()
-            proof = ports.material_proof(context, raw, nonce)
+            proof = timed_operation(RefusalStage.MATERIAL_PROOF, ports.material_proof, context, raw, nonce)
             if (
                 proof is None
                 or proof.nonce != nonce
@@ -275,7 +289,7 @@ def run_committed_attempt(
                 raise _deny()
             send({'kind': 'material-currentness-proof', **_proof_packet(proof)})
         reason = 'abnormal_exit'
-        if not ports.finish(deadline):
+        if not timed_operation(RefusalStage.RESULT_FINISH, ports.finish, deadline):
             raise _deny()
         reason = 'invalid_result'
         closure = remove()
@@ -294,7 +308,7 @@ def run_committed_attempt(
         if uncertainty is not None:
             return uncertainty
         try:
-            failed = ports.failure(context, closure)
+            failed = timed_operation(RefusalStage.RESULT_FAILURE, ports.failure, context, closure)
             if failed.status == 'committed' and _digest(failed.fingerprint):
                 return OwnerOutcome('failed-closed', failed.fingerprint)
             if failed.status in _AMBIGUOUS:

@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
@@ -277,15 +278,20 @@ class FixedProducerPool:
                     process.stdin.close()
                 except OSError:
                     valid = False
-        for process in self.processes.values():
-            if process.poll() is None:
-                try:
+
+        def wait_eof(process):
+            try:
+                if process.poll() is None:
                     process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                except OSError:
-                    valid = False
-        for role, cid in self.ids.items():
+                return True
+            except subprocess.TimeoutExpired:
+                # Exact role removal still follows, including a refused child.
+                return True
+            except OSError:
+                return False
+
+        def remove_exact(item):
+            role, cid = item
             try:
                 rows = json.loads(_docker('inspect', '--type', 'container', cid))
                 labels = rows[0]['Config']['Labels']
@@ -298,10 +304,26 @@ class FixedProducerPool:
                     raise _deny()
                 if _docker('rm', '-f', cid) != cid or _docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + cid):
                     raise _deny()
+                return True
             except Exception:
-                valid = False
-        for process in self.processes.values():
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
+                return False
+
+        def retire_attach(process):
+            try:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                return False
+
+        # Each role has its own immutable container identity. All receive EOF
+        # before any removal, then each independently verifies its labels,
+        # removes only itself, and checks exact absence. Wait for every result
+        # even when an unrelated role refused; no teardown or proof is skipped.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            waited = tuple(pool.map(wait_eof, self.processes.values()))
+            removed = tuple(pool.map(remove_exact, self.ids.items()))
+            retired = tuple(pool.map(retire_attach, self.processes.values()))
+        valid = valid and all(waited) and all(removed) and all(retired)
         return valid

@@ -1,8 +1,10 @@
 """Fixed, dependency-free sanitized diagnostics for protected preflight refusal."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from enum import StrEnum
+from time import monotonic as monotonic_clock
 
 
 class RefusalStage(StrEnum):
@@ -29,6 +31,23 @@ class RefusalStage(StrEnum):
     PROJECTION_READ = 'projection-read'
     PRODUCER_TEARDOWN = 'producer-teardown'
     CONNECTED_ACTIVATION = 'connected-activation'
+    ACTIVATE_BIND = 'activate-bind'
+    ACTIVATE_OBSERVER = 'activate-observer'
+    ACTIVATE_OWNER = 'activate-owner'
+    RESULT_PARENT = 'result-parent'
+    RESULT_OPEN = 'result-open'
+    RESULT_KEY = 'result-key'
+    RESULT_START = 'result-start'
+    RESULT_START_PROOF = 'result-start-proof'
+    MATERIAL_STAGE = 'material-stage'
+    MATERIAL_READ = 'material-read'
+    MATERIAL_GATE = 'material-gate'
+    MATERIAL_PROOF = 'material-proof'
+    FACTS_RECEIVE = 'facts-receive'
+    RESULT_FINISH = 'result-finish'
+    RESULT_REMOVE = 'result-remove'
+    RESULT_COMMIT = 'result-commit'
+    RESULT_FAILURE = 'result-failure'
     PROJECTION_ROLE_PROOF = 'projection-role-proof'
     PROJECTION_ROLE_OWNER = 'projection-role-owner'
     PROJECTION_ROLE_DECODE = 'projection-role-decode'
@@ -68,3 +87,35 @@ def refusal_stage(stage: RefusalStage, *, enabled: bool = True) -> Iterator[None
         if enabled:
             report_refusal(stage)
         raise
+
+
+@contextmanager
+def timing_stage(
+    stage: RefusalStage,
+    *,
+    deadline: datetime | None = None,
+    enabled: bool = True,
+    monotonic: Callable[[], float] = monotonic_clock,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Iterator[None]:
+    """Fixed label, duration and original deadline margin only; never authority."""
+    if not enabled:
+        yield
+        return
+    begin = monotonic()
+    status = 'error'
+    try:
+        yield
+        status = 'ok'
+    finally:
+        try:
+            elapsed = round((monotonic() - begin) * 1000)
+            remaining = 'not-set' if deadline is None else str(round((deadline - clock()).total_seconds() * 1000))
+            print(
+                f'REMOTE_PREFLIGHT_STAGE_TIMING={stage.value}; status={status}; elapsed_ms={elapsed}; remaining_ms={remaining}',
+                flush=True,
+            )
+        except Exception:
+            # Timing output cannot turn a refusal into an outcome or mask an
+            # existing exception. It is not used by any security decision.
+            pass

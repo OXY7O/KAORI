@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import select
 import subprocess
@@ -43,6 +44,27 @@ def line(process, deadline):
     raw = process.stdout.readline(262145)
     require(0 < len(raw) <= 262144 and raw.endswith(b'\n'))
     return raw
+
+
+def read_parent_proof(parent, cutoff, *, guard=None):
+    """Fixture-only nested relay; preserve the original native role cutoff."""
+    guards = 0
+    while True:
+        require(time.monotonic() < cutoff)
+        raw = line(parent, cutoff)
+        if raw.startswith(b'REAL_OWNER_FRESH_PROFILE'):
+            print(raw.decode('ascii', errors='replace')[:240], flush=True)
+            continue
+        if raw == b'FIXTURE_SUPERVISOR_GUARD\n':
+            require(guard is not None and parent.stdin is not None and guards < 4)
+            guard(cutoff)
+            require(time.monotonic() < cutoff)
+            guards += 1
+            parent.stdin.write(b'FIXTURE_SUPERVISOR_CURRENT\n')
+            parent.stdin.flush()
+            continue
+        require(raw.startswith(b'FIXTURE_AUTHORITY_PROOF='))
+        return json.loads(raw.split(b'=', 1)[1])
 
 
 class NativeFixtureRoles:
@@ -112,6 +134,19 @@ for name,key in obj.items():
     def prepare(self):
         require(not self.children)
         for role in ROLES:
+            if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1' and role in (
+                'admission-sign',
+                'transition-sign',
+                'decision-write',
+            ):
+                continue
+            if os.environ.get('KAORI_QA_FULL_SUPERVISOR_MEASUREMENT') == '1' and role in (
+                'measurement-sign',
+                'measurement-write',
+            ):
+                continue
+            if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1' and role in ('result-sign', 'result-write'):
+                continue
             name = self.project + '-native-' + role
             require(name not in docker('ps', '-a', '--format', '{{.Names}}').splitlines())
             cmd = list(self.common)
@@ -181,7 +216,7 @@ for name,key in obj.items():
                 raise
         print('PERSISTED_NATIVE_AUTHORITY_ROLES_PREWARMED=' + str(len(self.children)), flush=True)
 
-    def call(self, role, request, parent):
+    def call(self, role, request, parent, *, guard=None):
         require(role in self.children and role not in self.used)
         self.used.add(role)
         _, child = self.children[role]
@@ -198,12 +233,7 @@ for name,key in obj.items():
             if kind in ('verify-current', 'verify-result-current'):
                 parent.stdin.write(packet(message))
                 parent.stdin.flush()
-                raw = line(parent, cutoff)
-                while raw.startswith(b'REAL_OWNER_FRESH_PROFILE'):
-                    print(raw.decode('ascii', errors='replace')[:240], flush=True)
-                    raw = line(parent, cutoff)
-                require(raw.startswith(b'FIXTURE_AUTHORITY_PROOF='))
-                response = json.loads(raw.split(b'=', 1)[1])
+                response = read_parent_proof(parent, cutoff, guard=guard)
                 child.stdin.write(packet(response))
                 child.stdin.flush()
                 continue
@@ -215,6 +245,44 @@ for name,key in obj.items():
                 f'PERSISTED_NATIVE_AUTHORITY_ROLE={role}; PASS; remaining={cutoff - time.monotonic():.3f}s', flush=True
             )
             return
+
+    def call_pair(self, requests, parent):
+        from concurrent.futures import ThreadPoolExecutor
+
+        require(set(requests) == {'admission-sign', 'transition-sign'})
+        require(not (set(requests) & self.used))
+        self.used.update(requests)
+        deadline = None
+        for role, request in requests.items():
+            require(role in self.children and 'projection' in request and len(request['candidates']) == 1)
+            selected = datetime.fromisoformat(request['deadline'])
+            require(deadline is None or selected == deadline)
+            deadline = selected
+        require(deadline is not None)
+        seconds = (deadline - datetime.now(UTC)).total_seconds()
+        require(0 < seconds <= 60)
+        cutoff = time.monotonic() + seconds
+
+        def sign(item):
+            role, request = item
+            _, child = self.children[role]
+            require(child.stdin is not None)
+            child.stdin.write(packet(request))
+            child.stdin.flush()
+            message = json.loads(line(child, cutoff))
+            # This typed signer contract performs independent exact projection
+            # and reviewer-proof checks in the native purpose role. No generic
+            # relay or interactive verification channel is allowed for the pair.
+            require(set(message) == {'kind', 'signature'} and message['kind'] == 'signed')
+            require(child.wait(timeout=max(0.01, cutoff - time.monotonic())) == 0)
+            return role, message
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = dict(pool.map(sign, requests.items()))
+        require(time.monotonic() < cutoff and parent.stdin is not None)
+        parent.stdin.write(packet(replies))
+        parent.stdin.flush()
+        print(f'PERSISTED_NATIVE_DECISION_PAIR=PASS; remaining={cutoff - time.monotonic():.3f}s', flush=True)
 
     def close(self):
         for name, child in self.children.values():

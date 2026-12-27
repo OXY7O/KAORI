@@ -18,7 +18,7 @@ from scripts.devcontainer.portable_worker_custody_setup import (
     _mount,
     require,
 )
-from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage, timing_stage
 
 _MAX = 262144
 
@@ -160,7 +160,10 @@ def deliver_runtime_decisions(
             result = read()
         return {'wire': result['wire'], 'nonce': result['nonce']}
 
-    with refusal_stage(RefusalStage.RUNTIME_DECISION_PROJECTION, enabled=producer_pool is not None):
+    with (
+        timing_stage(RefusalStage.RUNTIME_DECISION_PROJECTION, deadline=deadline, enabled=producer_pool is not None),
+        refusal_stage(RefusalStage.RUNTIME_DECISION_PROJECTION, enabled=producer_pool is not None),
+    ):
         first = fresh()
     from scripts.devcontainer.portable_docker import PARENT
     from scripts.devcontainer.portable_worker_custody_setup import _read_private
@@ -216,11 +219,17 @@ def deliver_runtime_decisions(
         for purpose in ('admission', 'transition')
     }
     body = {**first, 'scope': scope, 'measurement_selector': selector, 'authorization_nonces': nonces}
-    with refusal_stage(RefusalStage.RUNTIME_DECISION_REVIEWER, enabled=producer_pool is not None):
+    with (
+        timing_stage(RefusalStage.RUNTIME_DECISION_REVIEWER, deadline=deadline, enabled=producer_pool is not None),
+        refusal_stage(RefusalStage.RUNTIME_DECISION_REVIEWER, enabled=producer_pool is not None),
+    ):
         body.update(run('reviewer', body))
     # Distinct native provider roles can run concurrently; no shared key,
     # transaction or writer access. Preserve the original bounded deadline.
-    with refusal_stage(RefusalStage.RUNTIME_DECISION_SIGNERS, enabled=producer_pool is not None):
+    with (
+        timing_stage(RefusalStage.RUNTIME_DECISION_SIGNERS, deadline=deadline, enabled=producer_pool is not None),
+        refusal_stage(RefusalStage.RUNTIME_DECISION_SIGNERS, enabled=producer_pool is not None),
+    ):
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(run, 'admission', body)
             t = pool.submit(run, 'transition', body)
@@ -239,7 +248,10 @@ def deliver_runtime_decisions(
         return result
 
     success = b'CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority'
-    with refusal_stage(RefusalStage.RUNTIME_DECISION_WRITER, enabled=producer_pool is not None):
+    with (
+        timing_stage(RefusalStage.RUNTIME_DECISION_WRITER, deadline=deadline, enabled=producer_pool is not None),
+        refusal_stage(RefusalStage.RUNTIME_DECISION_WRITER, enabled=producer_pool is not None),
+    ):
         if producer_pool is not None:
             require(deadline is not None, 'Exact prepared decision deadline required')
             producer_pool.writer('decision-writer', encode(body), refresh, deadline, success=success)

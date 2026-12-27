@@ -18,7 +18,10 @@ from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
-_PAGE = 32
+# Paging is a transport optimization only. The independent eligibility
+# cardinality limit must not grow with retained immutable history.
+_PAGE = 64
+_MAX_RELEVANT = 32
 
 
 def locked_credential_policy_history(
@@ -115,7 +118,7 @@ def locked_credential_policy_history(
                 return None
             if revision.lifecycle_status in ('active', 'draft') and revision.effective_until > relevant_at:
                 relevant += 1
-                if relevant > _PAGE:
+                if relevant > _MAX_RELEVANT:
                     return None
             result.append((policy, revision))
     return result

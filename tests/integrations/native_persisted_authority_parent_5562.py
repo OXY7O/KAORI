@@ -32,6 +32,8 @@ def nonce():
 class NativeParentBridge:
     def __init__(self, p, keys, metadata, monkeypatch):
         self.p = p
+        self.role_launch = None
+        self.fixture_owner_public = None
         self.keys = keys
         self.metadata = metadata
         self.native = (p.review_identity_ref, p.measurement_identity_ref, p.review_root, p.runtime_root)
@@ -54,7 +56,7 @@ class NativeParentBridge:
         )
         return statement, self.keys['reviewer'].sign(statement)
 
-    def read_ledger(self):
+    def _ledger_wire(self):
         challenge = nonce()
         statement, signature = self.proof(
             'read-ledger', ledger_operator.ledger_read_ref(self.p), challenge, now() + timedelta(seconds=30)
@@ -68,6 +70,10 @@ class NativeParentBridge:
             statement=statement,
             signature=signature,
         )
+        return raw, challenge
+
+    def read_ledger(self):
+        raw, challenge = self._ledger_wire()
         return ledger_operator.decode_bound_ledger(raw, appointment=self.p, nonce=challenge, now=now()) if raw else None
 
     def current_ledger(self):
@@ -130,6 +136,209 @@ class NativeParentBridge:
                 return packet
             print('FIXTURE_AUTHORITY_PROOF=' + json.dumps(response, sort_keys=True, separators=(',', ':')), flush=True)
 
+    def prepare_supervisor(self, owner_public=None):
+        if owner_public is not None:
+            self.fixture_owner_public = owner_public
+            print(
+                'FIXTURE_SUPERVISOR_PREPARE='
+                + json.dumps(
+                    {'appointment': _encode(self.p).hex(), 'owner_public': owner_public},
+                    sort_keys=True,
+                    separators=(',', ':'),
+                ),
+                flush=True,
+            )
+            ready = json.loads(sys.stdin.readline())
+            assert set(ready) == {'observed', 'launch'}
+            self.observed = ready['observed']
+            from app.bootstrap.result_transaction_operator import LaunchIdentity, _valid_launch
+
+            self.role_launch = LaunchIdentity(**ready['launch'])
+            assert _valid_launch(self.role_launch)
+        else:
+            print('FIXTURE_SUPERVISOR_PREPARE=' + _encode(self.p).hex(), flush=True)
+            self.observed = json.loads(sys.stdin.readline())
+        assert set(self.observed) == {'worker_identity', 'runtime_identity'}
+        assert self.observed['worker_identity'].startswith('automation@fixture-observer-')
+        assert len(self.observed['runtime_identity']) == 64
+
+    def role_request(self, kind, **kw):
+        assert self.role_launch is not None
+        print(
+            'FIXTURE_SUPERVISOR_ROLE_CALL=' + json.dumps({'kind': kind, **kw}, sort_keys=True, separators=(',', ':')),
+            flush=True,
+        )
+        raw = sys.stdin.buffer.readline(400129)
+        assert 0 < len(raw) <= 400128
+        return json.loads(raw)
+
+    def bind_role_activation(self, request, deadline):
+        from app.bootstrap.result_transaction_operator import request_wire
+
+        assert self.role_request('role-bind', wire=request_wire(request).hex(), deadline=deadline.isoformat()) == {
+            'bound': True
+        }
+
+    def role_owner(self, request, observer, deadline):
+        from app.bootstrap.result_transaction_operator import request_wire
+        from scripts.devcontainer.worker_result_transaction_transport import decode_owner_outcome
+
+        challenge = nonce()
+        witness = (
+            None
+            if observer is None
+            else {'statement': observer.statement.hex(), 'signature': observer.signature.hex(), 'nonce': observer.nonce}
+        )
+        data = self.role_request(
+            'owner-call',
+            wire=request_wire(request).hex(),
+            observer=witness,
+            nonce=challenge,
+            deadline=deadline.isoformat(),
+        )
+        out = decode_owner_outcome(bytes.fromhex(data['wire']), expected_nonce=challenge)
+        assert out is not None
+        return out
+
+    def role_current(self, context):
+        from app.bootstrap.result_key_operator import context_wire
+
+        assert self.role_request(
+            'fresh-context',
+            wire=context_wire(context).hex(),
+            scope=context.scope,
+            deadline=context.expires_at.isoformat(),
+        ) == {'current': True}
+
+    def role_reviewer(self, operation, challenge, raw, deadline):
+        result = self.role_request(
+            'reviewer-call', operation=operation, nonce=challenge, wire=raw.hex(), deadline=deadline.isoformat()
+        )
+        return bytes.fromhex(result['wire'])
+
+    def role_result_key(self, context, offer):
+        from app.bootstrap.result_key_operator import context_wire
+
+        assert self.role_request(
+            'deliver-key',
+            wire=context_wire(context).hex(),
+            scope=context.scope,
+            public_key=offer.public_key.hex(),
+            proof=offer.proof.hex(),
+            deadline=context.expires_at.isoformat(),
+        ) == {'delivered': True}
+        return True
+
+    def close_role_transport(self):
+        assert self.role_request('role-close') == {'closed': True}
+
+    def guard_supervisor(self):
+        if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+            print('FIXTURE_SUPERVISOR_GUARD', flush=True)
+            assert sys.stdin.readline().strip() == 'FIXTURE_SUPERVISOR_CURRENT'
+
+    def measure_supervisor(self):
+        raw, challenge = self._ledger_wire()
+        assert (
+            raw
+            and ledger_operator.decode_bound_ledger(raw, appointment=self.p, nonce=challenge, now=now()) == self.ledger
+        )
+        request = {'kind': 'measure', 'wire': raw.hex(), 'nonce': challenge}
+        print('FIXTURE_SUPERVISOR_MEASURE=' + json.dumps(request, sort_keys=True, separators=(',', ':')), flush=True)
+        while True:
+            raw = sys.stdin.buffer.readline(262145)
+            assert 0 < len(raw) <= 262144
+            data = json.loads(raw)
+            if data == {'kind': 'read-ledger'}:
+                fresh, challenge = self._ledger_wire()
+                assert (
+                    fresh
+                    and ledger_operator.decode_bound_ledger(fresh, appointment=self.p, nonce=challenge, now=now())
+                    == self.ledger
+                )
+                print(
+                    'FIXTURE_SUPERVISOR_LEDGER='
+                    + json.dumps(
+                        {'wire': fresh.hex(), 'nonce': challenge, 'state': 'current'},
+                        sort_keys=True,
+                        separators=(',', ':'),
+                    ),
+                    flush=True,
+                )
+                continue
+            assert set(data) == {'statement', 'signature', 'deadline'}
+            statement = bytes.fromhex(data['statement'])
+            payload = json.loads(statement)
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.metadata['pins']['measurement'])).verify(
+                bytes.fromhex(data['signature']), statement
+            )
+            assert payload['expires_at'] == data['deadline'] and now() < datetime.fromisoformat(payload['expires_at'])
+            wire = canonical_statement({'payload': payload, 'signature': data['signature']})
+            name = 'measurement-' + sha256(canonical_statement(payload['selector'])).hexdigest() + '.json'
+            self.measurement_ref = {'measurement_name': name, 'measurement_ref': sha256(wire).hexdigest()}
+            return name, wire, payload
+
+    def supervise_decisions(self, payload, measurement_wire):
+        import time
+
+        deadline = datetime.fromisoformat(payload['expires_at'])
+        request = {
+            'measurement': {
+                'statement': canonical_statement(payload).hex(),
+                'signature': json.loads(measurement_wire)['signature'],
+            },
+            'deadline': deadline.isoformat(),
+        }
+        print('FIXTURE_SUPERVISOR_PROFILE=parent-deliver-enter', flush=True)
+        print('FIXTURE_SUPERVISOR_DELIVER=' + json.dumps(request, sort_keys=True, separators=(',', ':')), flush=True)
+        expected = {k: payload['selector'][k] for k in ('worker_identity', 'runtime_identity', 'request_fingerprint')}
+        expected['measurement_fingerprint'] = sha256(measurement_wire).hexdigest()
+        reads = 0
+        while True:
+            raw = sys.stdin.buffer.readline(262145)
+            assert 0 < len(raw) <= 262144 and now() < deadline
+            data = json.loads(raw)
+            if data.get('kind') == 'read-projection':
+                assert set(data) == {'kind', 'scope'} and data['scope'] == expected
+                challenge = nonce()
+                proof, signature = self.proof(
+                    'read-decisions', decisions.decision_read_ref(self.p, expected), challenge, deadline
+                )
+                started = time.monotonic()
+                fresh = decisions.read_bound_decisions(
+                    p=self.p,
+                    verified_native=self.native,
+                    scope=expected,
+                    nonce=challenge,
+                    statement=proof,
+                    signature=signature,
+                    expected_predecessor=self.ledger,
+                )
+                assert (
+                    fresh is not None
+                    and decisions.decode_projection(fresh, self.p, expected, nonce=challenge, now=now()) is not None
+                )
+                reads += 1
+                print(
+                    f'FIXTURE_SUPERVISOR_PROFILE=projection-{reads}; ms={int((time.monotonic() - started) * 1000)}; remaining={(deadline - now()).total_seconds():.3f}',
+                    flush=True,
+                )
+                result = {'state': 'current', 'wire': fresh.hex(), 'nonce': challenge}
+                print(
+                    'FIXTURE_SUPERVISOR_PROJECTION=' + json.dumps(result, sort_keys=True, separators=(',', ':')),
+                    flush=True,
+                )
+                continue
+            if self.role_launch is not None:
+                assert (
+                    set(data) == {'wire', 'nonce', 'teardown_ms', 'role_reads'}
+                    and reads == 0
+                    and data['role_reads'] >= 4
+                )
+                return bytes.fromhex(data['wire']), data['nonce'], data['role_reads']
+            assert set(data) == {'wire', 'nonce', 'teardown_ms'} and reads >= 4
+            return bytes.fromhex(data['wire']), data['nonce'], reads
+
     def measurement(self, payload):
         deadline = datetime.fromisoformat(payload['expires_at'])
         # Original payload is scoped to the actual persisted ledger. Observer
@@ -160,30 +369,55 @@ class NativeParentBridge:
     def decisions(self, projection, candidates):
         material = []
         for candidate in candidates:
-            base = {
-                'purpose': candidate.purpose,
-                'name': candidate.name,
-                'statement': candidate.statement.hex(),
-                'authorization': authorize_decision(
-                    self.p, self.keys['reviewer'], candidate, statement_nonce=nonce(), delivery_nonce=nonce(), now=now()
-                ),
-            }
-            request = {'candidates': [base], **self.measurement_ref}
-            if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
-                # The live native signers independently rederive their exact
-                # candidate from the same fresh reviewer projection and source.
-                # They do not cold-read the DB again per signer. Test this live
-                # contract, while retaining the extra guarded DB read for the
-                # ordinary (stronger-than-live) disposable fixture.
-                request['projection'] = decisions.encode_projection(projection).hex()
-            signed = self.call(
-                candidate.purpose + '-sign',
-                request,
-                deadline=projection.expires_at,
-                refs=(sha256(candidate.statement).hexdigest(),),
-                verify=lambda: self.current_projection(projection),
+            material.append(
+                {
+                    'purpose': candidate.purpose,
+                    'name': candidate.name,
+                    'statement': candidate.statement.hex(),
+                    'authorization': authorize_decision(
+                        self.p,
+                        self.keys['reviewer'],
+                        candidate,
+                        statement_nonce=nonce(),
+                        delivery_nonce=nonce(),
+                        now=now(),
+                    ),
+                }
             )
-            material.append({**base, 'signature': signed['signature']})
+        if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
+            # Match actual independent native signer concurrency. Both verify
+            # the same real persisted projection and immutable source in their
+            # separate purpose-specific custody processes, no DB/custody sharing.
+            requests = {
+                candidate.purpose + '-sign': {
+                    'candidates': [item],
+                    **self.measurement_ref,
+                    'projection': decisions.encode_projection(projection).hex(),
+                    'appointment': _encode(self.p).hex(),
+                    'deadline': projection.expires_at.isoformat(),
+                }
+                for candidate, item in zip(candidates, material, strict=True)
+            }
+            print('FIXTURE_AUTHORITY_PAIR=' + json.dumps(requests, sort_keys=True, separators=(',', ':')), flush=True)
+            result = json.loads(sys.stdin.buffer.readline(262145))
+            assert now() < projection.expires_at and set(result) == set(requests)
+            for candidate, item in zip(candidates, material, strict=True):
+                packet = result[candidate.purpose + '-sign']
+                assert packet.get('kind') == 'signed' and set(packet) == {'kind', 'signature'}
+                Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.metadata['pins'][candidate.purpose])).verify(
+                    bytes.fromhex(packet['signature']), candidate.statement
+                )
+                item['signature'] = packet['signature']
+        else:
+            for candidate, item in zip(candidates, material, strict=True):
+                signed = self.call(
+                    candidate.purpose + '-sign',
+                    {'candidates': [item], **self.measurement_ref},
+                    deadline=projection.expires_at,
+                    refs=(sha256(candidate.statement).hexdigest(),),
+                    verify=lambda: self.current_projection(projection),
+                )
+                item['signature'] = signed['signature']
         refs = (sha256(canonical_statement([sha256(c.statement).hexdigest() for c in candidates])).hexdigest(),)
         assert self.call(
             'decision-write',
