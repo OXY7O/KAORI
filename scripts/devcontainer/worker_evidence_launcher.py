@@ -422,15 +422,13 @@ def main(
         def encoded(value):
             return json.dumps(value, sort_keys=True, separators=(',', ':')).encode('ascii')
 
-        registry = json.loads(run('measurement-provenance', worker_nonce, encoded({**common, **bundles})))
-        current()
-        remote = json.loads(bytes.fromhex(registry['ee']))['value']
-        ee = obs.VerifiedRegistryWorker(
-            ee_release,
-            remote['evidence_ref'],
-            datetime.fromisoformat(remote['verified_at']),
-            datetime.fromisoformat(remote['expires_at']),
-        )
+        from scripts.devcontainer.worker_registry_epoch import DeferredRegistry
+
+        cold_registry = None
+        held: DeferredRegistry | None = None
+        if prepare_result is None:
+            cold_registry = json.loads(run('measurement-provenance', worker_nonce, encoded({**common, **bundles})))
+            current()
         scope = {
             'selected_digest': ledger['intent']['ee_digest'],
             'request_fingerprint': ledger['request']['request_fingerprint'],
@@ -469,11 +467,38 @@ def main(
                     )
                     pool.prepare()
             try:
+                with phase(RefusalStage.REGISTRY_PROOF_ISSUE):
+                    if result_attempt is not None:
+                        require(held is not None, 'Exact verified registry epoch required')
+                        assert held is not None
+                        current()
+                        registry = json.loads(held.issue())
+                        current()
+                    else:
+                        registry = cold_registry
+                    require(type(registry) is dict, 'Exact registry evidence required')
+                    remote = json.loads(bytes.fromhex(registry['ee']))['value']
+                    ee = obs.VerifiedRegistryWorker(
+                        ee_release,
+                        remote['evidence_ref'],
+                        datetime.fromisoformat(remote['verified_at']),
+                        datetime.fromisoformat(remote['expires_at']),
+                    )
+                    # Scheduling only; isolated roles authenticate both exact proofs.
+                    registry_deadline = min(
+                        datetime.fromisoformat(
+                            json.loads(bytes.fromhex(json.loads(bytes.fromhex(registry[k]))['proof']['statement']))[
+                                'expires_at'
+                            ]
+                        )
+                        for k in ('worker', 'ee')
+                    )
                 with phase(RefusalStage.PAIRED_OBSERVATION):
                     capture = obs.capture_paired_observer(project, release, ee, scope=scope)
                 measurement_deadline = min(
                     scope['expires_at'],
                     ee.expires_at,
+                    registry_deadline,
                     datetime.fromisoformat(capture['finished']) + timedelta(seconds=60),
                 )
 
@@ -606,18 +631,41 @@ def main(
                         raise ValueError('Protected producer teardown unverified')
 
         if prepare_result is not None:
-            # Expensive registry verification already completed. Only now
-            # prepare the admitted closed worker/roles, then capture fresh evidence.
-            return execute_prepared_measurement(
-                prepare_result,
-                complete_measurement,
+            # Registry verification runs before the admitted closed worker/roles.
+            # The same isolated process retains only the verified public result
+            # and issues its first 60-second proof after all roles are ready.
+            current()
+            args = producer_job(
                 project=project,
                 cluster=cluster,
                 source=head,
                 image=image,
                 checkout=os.environ['KAORI_PORTABLE_SOURCE'],
                 connection_id=connection_id,
+                nonce=worker_nonce,
+                role='measurement-provenance',
+                tools=tools,
             )
+            with subprocess.Popen(
+                ['docker', *args, '--defer-registry-proof'],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            ) as process:
+                with DeferredRegistry(process) as held:
+                    held.prepare(encoded({**common, **bundles}))
+                    current()
+                    return execute_prepared_measurement(
+                        prepare_result,
+                        complete_measurement,
+                        project=project,
+                        cluster=cluster,
+                        source=head,
+                        image=image,
+                        checkout=os.environ['KAORI_PORTABLE_SOURCE'],
+                        connection_id=connection_id,
+                    )
         complete_measurement()
         return None
 
