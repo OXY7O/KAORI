@@ -967,12 +967,23 @@ def material_broker_fixture(mode):
         # Only the canonical DB plan is synthetic here. Native writes execute
         # through the actual provider-only recovery adapter; no root token is
         # passed to any DB/signer process.
-        broker = broker_recovery.BrokerRecovery(p, public, prepared, confirmed=True)
+        broker = broker_recovery.BrokerRecovery(p, public, prepared, confirmed=True, reconcile=True)
         with patch.object(broker_recovery, 'request_current', return_value=prepared) as refresh:
             broker.enroll(transport, root)
             require(broker.installed and refresh.call_count >= 7, 'NATIVE_GUARDED_BROKER_INSTALL_READBACK')
         print(
             'NATIVE_GUARDED_BROKER_RECOVERY_ADAPTER=PASS; synthetic current plan and real initial-only native writes',
+            flush=True,
+        )
+        completed = broker_recovery.BrokerRecovery(p, public, prepared, confirmed=True, reconcile=True)
+        with (
+            patch.object(broker_recovery, 'request_current', return_value=prepared),
+            patch.object(broker_recovery, 'install_material_broker', side_effect=ValueError('BROKER_REPLAY_REFUSED')),
+        ):
+            completed.enroll(transport, root)
+            require(completed.installed, 'NATIVE_BROKER_RECONCILIATION_COMPLETE')
+        print(
+            'NATIVE_BROKER_RECONCILIATION=PASS; absent initial install and exact complete metadata-only readback',
             flush=True,
         )
         try:

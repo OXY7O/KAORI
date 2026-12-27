@@ -153,7 +153,9 @@ def broker_pin(project: str, source: str) -> str:
     if (state / 'reconcile-attempted').exists() or (state / 'reconcile-attempted').is_symlink():
         reconciled = _read_private(state / 'reconcile-attempted', 128).decode('ascii').strip()
         require(SHA.fullmatch(reconciled) is not None)
-        subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', reconciled, source], check=True, timeout=15)
+        subprocess.run(
+            ['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', reconciled, source], check=True, timeout=15
+        )
     pub = serialization.load_pem_public_key(_read_private(state / 'public.pem', 4096))
     require(isinstance(pub, rsa.RSAPublicKey) and pub.key_size == 3072)
     assert isinstance(pub, rsa.RSAPublicKey)

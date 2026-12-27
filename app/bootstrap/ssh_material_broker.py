@@ -243,11 +243,14 @@ def reconcile_material_broker_install(
         mounts = native._read_metadata(transport, bootstrap_root, '/v1/sys/auth')
         present = (
             enrollment.mount + '/' in mounts,
-            *(native._data(transport, bootstrap_root, path) is not None for path in (
-                '/v1/auth/token/roles/' + plan.child_policy,
-                '/v1/sys/policies/acl/' + plan.parent_policy,
-                '/v1/sys/policies/acl/' + plan.child_policy,
-            )),
+            *(
+                native._data(transport, bootstrap_root, path) is not None
+                for path in (
+                    '/v1/auth/token/roles/' + plan.child_policy,
+                    '/v1/sys/policies/acl/' + plan.parent_policy,
+                    '/v1/sys/policies/acl/' + plan.child_policy,
+                )
+            ),
         )
         if not any(present):
             current()

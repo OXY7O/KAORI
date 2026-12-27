@@ -32,7 +32,6 @@ class BrokerPlanError(ValueError):
     """Only a fixed, sanitized stage code may leave the plan supervisor."""
 
 
-
 def plan_job(bound: BoundLedger, nonce: str, operation: str) -> list[str]:
     require(operation in ('prove', 'read'), 'Exact broker plan operation required')
     scope = LedgerJobScope(
@@ -106,8 +105,7 @@ def read_plan(bound: BoundLedger, nonce: str) -> bytes:
         raise BrokerPlanError('binding-before-proof-refused') from None
     try:
         proof = subprocess.run(
-            ['docker', *plan_job(bound, nonce, 'prove')], capture_output=True,
-            timeout=PLAN_PROOF_TIMEOUT, check=False
+            ['docker', *plan_job(bound, nonce, 'prove')], capture_output=True, timeout=PLAN_PROOF_TIMEOUT, check=False
         )
     except subprocess.TimeoutExpired:
         raise BrokerPlanError('reviewer-proof-timeout') from None
@@ -119,8 +117,11 @@ def read_plan(bound: BoundLedger, nonce: str) -> bytes:
         raise BrokerPlanError('binding-before-reader-refused') from None
     try:
         result = subprocess.run(
-            ['docker', *plan_job(bound, nonce, 'read')], input=proof.stdout,
-            capture_output=True, timeout=PLAN_READ_TIMEOUT, check=False
+            ['docker', *plan_job(bound, nonce, 'read')],
+            input=proof.stdout,
+            capture_output=True,
+            timeout=PLAN_READ_TIMEOUT,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         raise BrokerPlanError('plan-reader-timeout') from None
@@ -206,8 +207,10 @@ def identity(folder: Path, *, reconcile: bool = False) -> bytes:
         'Prior or partial native install exists; preserve target and reconcile, no automatic retry',
     )
     if reconcile:
-        require(re.fullmatch(rb'[a-f0-9]{40}\n', _read_private(folder / 'attempted', 128)) is not None,
-                'Protected original attempt marker required')
+        require(
+            re.fullmatch(rb'[a-f0-9]{40}\n', _read_private(folder / 'attempted', 128)) is not None,
+            'Protected original attempt marker required',
+        )
     protected_file(folder / 'identity.pem')
     pub = _read_private(folder / 'public.pem', 4096)
     derived = subprocess.check_output(
@@ -227,8 +230,8 @@ def main(project: str, connection: int, *, reconcile: bool = False):
     confirmation = 'RECONCILE SSH MATERIAL BROKER' if reconcile else 'PREPARE SSH MATERIAL BROKER'
     print(
         'Reconcile existing broker identity and initial enrollment by exact native metadata; absent only may resume.'
-        if reconcile else
-        'Prepare one protected workload identity and exact initial broker enrollment only. No host access, grant, or execution.',
+        if reconcile
+        else 'Prepare one protected workload identity and exact initial broker enrollment only. No host access, grant, or execution.',
         flush=True,
     )
     require(input(f'Type {confirmation} to continue: ') == confirmation, 'Operator declined')
@@ -237,8 +240,9 @@ def main(project: str, connection: int, *, reconcile: bool = False):
         pub = identity(folder, reconcile=reconcile)
         if reconcile:
             original = _read_private(folder / 'attempted', 128).decode('ascii').strip()
-            subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', original, bound.source],
-                           check=True, timeout=15)
+            subprocess.run(
+                ['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', original, bound.source], check=True, timeout=15
+            )
 
         def refresh(nonce):
             require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')

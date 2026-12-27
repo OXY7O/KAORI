@@ -8,6 +8,7 @@ import socket
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from time import monotonic
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -27,6 +28,7 @@ SOCKET = '/run/kaori/broker-exchange/plan.sock'
 
 def request_current(p: PrincipalAppointment, key: rsa.RSAPublicKey):
     nonce = secrets.token_hex(32)
+    deadline = monotonic() + PLAN_SOCKET_TIMEOUT
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(PLAN_SOCKET_TIMEOUT)
         client.connect(SOCKET)
@@ -34,6 +36,10 @@ def request_current(p: PrincipalAppointment, key: rsa.RSAPublicKey):
         client.shutdown(socket.SHUT_WR)
         out = bytearray()
         while len(out) <= MAX:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Protected broker plan read timed out')
+            client.settimeout(remaining)
             block = client.recv(min(4096, MAX + 1 - len(out)))
             if not block:
                 break
@@ -64,6 +70,7 @@ class BrokerRecovery:
         return self.prepared
 
     def enroll(self, transport: KV2HTTPTransport, temporary_root: str) -> None:
+        print('BROKER_NATIVE_STAGE=exact-install-readback', flush=True)
         self.validate()
         if self.installed:
             raise ValueError
@@ -74,8 +81,12 @@ class BrokerRecovery:
 
         if self.reconcile:
             state = reconcile_material_broker_install(
-                selected, project=self.appointment.project, public_key=self.key,
-                transport=transport, bootstrap_root=temporary_root, authority_current=current,
+                selected,
+                project=self.appointment.project,
+                public_key=self.key,
+                transport=transport,
+                bootstrap_root=temporary_root,
+                authority_current=current,
             )
             print(f'BROKER_NATIVE_RECONCILIATION={state.upper()}', flush=True)
             if state == 'complete':
@@ -96,8 +107,11 @@ class BrokerRecovery:
 
 def main():
     reconcile = len(sys.argv) == 7 and sys.argv[-1] == '--reconcile'
-    if (len(sys.argv) != (7 if reconcile else 6) or os.geteuid() != 1000
-            or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))):
+    if (
+        len(sys.argv) != (7 if reconcile else 6)
+        or os.geteuid() != 1000
+        or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))
+    ):
         raise ValueError
     project, cluster, source, image, connection = sys.argv[1:6]
     if (
@@ -125,8 +139,10 @@ def main():
         )
     ):
         raise ValueError
+    print('BROKER_NATIVE_STAGE=public-context', flush=True)
     p, _ = _context(project, cluster, source, image, int(connection))
     key = public_key()
+    print('BROKER_NATIVE_STAGE=initial-plan-read', flush=True)
     prepared = request_current(p, key)
     if prepared is None:
         raise ValueError
@@ -134,13 +150,16 @@ def main():
     recovery.confirm_recovery_input(project, 'Confirm the exact Development instance for broker deployment.')
     recovery.confirm_recovery_input(
         'RECONCILE-SSH-MATERIAL-BROKER' if reconcile else 'PROVISION-SSH-MATERIAL-BROKER',
-        (f'Classify exact broker metadata; continue initial installation only if entirely absent. '
-         f'Complete may finalize the existing public pin; partial is refused. Plan {intent.install_fingerprint}. '
-         'No signing, material read, grant, host access or execution.')
-        if reconcile else
-        f'Install one initial exact version broker policy and public workload identity. Plan {intent.install_fingerprint}. No signing, material read, grant, host access or execution.',
+        (
+            f'Classify exact broker metadata; continue initial installation only if entirely absent. '
+            f'Complete may finalize the existing public pin; partial is refused. Plan {intent.install_fingerprint}. '
+            'No signing, material read, grant, host access or execution.'
+        )
+        if reconcile
+        else f'Install one initial exact version broker policy and public workload identity. Plan {intent.install_fingerprint}. No signing, material read, grant, host access or execution.',
     )
     broker = BrokerRecovery(p, key, prepared, confirmed=True, reconcile=reconcile)
+    print('BROKER_NATIVE_STAGE=confirmed-plan-read', flush=True)
     broker.validate()
     shares = recovery.collect_recovery_shares(recovery.hidden)
     transport = KV2HTTPTransport(
@@ -155,7 +174,9 @@ def main():
     token = recovery.operator_login(transport, password)
     del password
     try:
+        print('BROKER_NATIVE_STAGE=operator-boundary', flush=True)
         recovery.verify_operator_boundary(transport, token)
+        print('BROKER_NATIVE_STAGE=pre-quorum-plan-and-recovery', flush=True)
         recovery.prove_quorum(
             transport,
             cluster,
