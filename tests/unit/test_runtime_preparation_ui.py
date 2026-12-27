@@ -107,3 +107,19 @@ def test_runtime_preparation_opens_standard_native_modal_from_plans():
     controller = (root.parents[1] / 'static/js/native_dialogs.js').read_text()
     assert 'automation-runtime-preparation-slot' in controller
     assert 'data-kaori-runtime-preparation-state' in controller
+
+
+def test_runtime_preparation_has_one_canonical_modal_entry():
+    root = Path(__file__).resolve().parents[2]
+    dialog = (root / 'app/templates/infrastructure_automation/_runtime_preparation_dialog.html').read_text()
+    routes = (root / 'app/infrastructure_automation/routes.py').read_text()
+    host_routes = (root / 'app/infrastructure_automation/host_routes.py').read_text()
+    route = host_routes.split('def runtime_preparation(', 1)[1]
+    deck = (root / 'app/templates/platform_operations/notifications/partials/_notification_deck_inbox.html').read_text()
+    card = deck.split('{% if runtime_review_items %}', 1)[1].split('{% if kubespray_plan_items %}', 1)[0]
+    assert 'runtime_review_open' in routes
+    assert 'data-kaori-dialog-auto-open' in dialog
+    assert 'hx-trigger="load once"' in dialog
+    assert "htmx_target() == 'automation-runtime-preparation-slot'" in route
+    assert "runtime_review='1'" in route
+    assert 'center_item.assigned_review_item' in card
