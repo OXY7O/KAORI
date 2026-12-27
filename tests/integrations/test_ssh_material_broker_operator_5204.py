@@ -366,3 +366,19 @@ def test_broker_reader_uses_same_final_locked_snapshot(prepared, monkeypatch, qu
 
     assert result == (wire.encode_plan(p, nonce, selected, intent) if qualified else None)
     assert calls == (['begin', ledger, 'rollback'] if qualified else ['begin', 'rollback'])
+
+
+@pytest.mark.parametrize('remaining, expected', [(719, False), (720, True), (721, True)])
+def test_initial_plan_budget_denies_short_window_before_custody_marker(remaining, expected):
+    from scripts.devcontainer.broker_plan_limits import has_broker_budget
+
+    now = datetime.now(UTC)
+    assert has_broker_budget(now + timedelta(seconds=remaining), now=now, stage='initial') is expected
+
+
+@pytest.mark.parametrize('remaining, expected', [(479, False), (480, True), (481, True)])
+def test_pre_quorum_budget_denies_late_recovery(remaining, expected):
+    from scripts.devcontainer.broker_plan_limits import has_broker_budget
+
+    now = datetime.now(UTC)
+    assert has_broker_budget(now + timedelta(seconds=remaining), now=now, stage='pre-quorum') is expected
