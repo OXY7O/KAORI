@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.infrastructure_automation import remote_credential_transition as service
+from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
 from tests.integrations.test_remote_result_handoff_5555 import _TARGETS
 
 _SCOPE = {
@@ -31,7 +32,7 @@ def pair(monkeypatch):
         'provider_namespace': '',
         'mount': 'ssh',
         'scope_level': 'automation_credential',
-        'permission_key': service.CREDENTIAL_USE_PERMISSION,
+        'permission_key': CREDENTIAL_USE_PERMISSION,
     }
     policies = [
         SimpleNamespace(id='local', current_revision=2, **common),
@@ -86,7 +87,9 @@ def pair(monkeypatch):
     monkeypatch.setattr(service, 'review_source_only_credential_grant', lambda **kwargs: state.local)
     monkeypatch.setattr(service, 'review_source_only_remote_credential_draft', lambda **kwargs: state.remote)
     monkeypatch.setattr(service, 'review_source_only_access_preparation', lambda **kwargs: state.access)
-    monkeypatch.setattr(service, '_latest_revision', revisions.get)
+    monkeypatch.setattr(
+        service, 'locked_credential_policy_history', lambda **kwargs: [(p, revisions.get(p.id)) for p in policies]
+    )
     monkeypatch.setattr(
         service,
         'db',

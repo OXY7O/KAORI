@@ -1808,3 +1808,48 @@ fixture separately verifies the exact four allowed endpoints, denial of
 others and reactivation, and automatic denial of all four on expiry even
 while the namespace is still alive. These are Development source checks,
 not deployment approval or official staging/production admission.
+
+#### Renewal history and refusal diagnostics
+
+Credential policies and revisions retain their immutable history. The
+protected credential readers lock the complete exact principal/assignment
+cohort in stable 32-row pages, then lock each page's actual latest revisions
+using a set-based lookup. Any missing, inconsistent, malformed or ambiguous
+latest record refuses. The 32-record relevance bound applies to still
+unexpired active/draft intervals (including future intervals), not the
+number of expired historical records. Existing remote-active, overlapping
+grant, duplicate-current, maker/checker, exact target, proof and expiry
+checks remain independent. No history is deleted or silently skipped.
+
+The owner projection reader can return a fixed, correlated terminal refusal
+code on its private role pipe. Only source-owned codes are rendered; no
+exception strings, credential data, raw receipt, wire or identity is
+reported. A refusal closes the role session and cannot be accepted as a
+projection, permit or retry. Supervisor proof, transport and decode failures
+remain distinguishable from owner predicate failures.
+
+The isolated native persisted-preflight qualification runner supports
+`--renewal-stress`: a synthetic 34-policy-per-host history and the measured
+27.721-second post-measurement freshness headroom, without extending the
+original signed deadline. The ordinary fixture remains unchanged. These
+results are disposable-source evidence, not live Development acceptance.
+
+Inside the atomic owner savepoint the already-qualified paired predecessor
+has two initial independent full passes. The nested inert preparation now
+compares one new complete locked pass against that same baseline and
+reverifies signed admission, transition and measurement receipts. After
+staging replacement, the initial exact locked replacement/target read and
+final independent full readback bracket the inert consumption/audit writes.
+No commit is allowed after freshness expires; denial rolls back the staged
+revisions, job, and audit together. This composes checks within a single
+transaction without caching a permit or extending any deadline.
+
+The renewal stress fixture uses the production-shaped signer input: each
+native signer independently decodes the fresh reviewer projection, rederives
+its candidate from the immutable reviewed source and verifies the exact
+authorization and public measurement. Unlike the deliberately stronger
+ordinary fixture, it does not cold-read the database twice solely for the
+two signers. The actual owner projection, independent guarded writer
+readbacks and atomic activation remain real. The fixture signatures are
+still serial, while the live supervisor runs the two purpose-separated
+signers in parallel.

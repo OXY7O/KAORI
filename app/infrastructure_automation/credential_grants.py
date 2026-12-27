@@ -29,6 +29,7 @@ from app.infrastructure_automation.credential_evidence import (
     resolve_remote_draft_credential_evidence,
     resolve_source_only_credential_evidence,
 )
+from app.infrastructure_automation.credential_policy_history import locked_credential_policy_history
 from app.infrastructure_automation.credential_scope_target import (
     CREDENTIAL_USE_PERMISSION,
     READ_ONLY_FACTS_OPERATION,
@@ -262,30 +263,16 @@ def _no_conflicting_active_grant(
     # The activation writer serializes local approval transactions. Refuse
     # any overlapping active grant for this principal and assignment, even
     # when another grant has stale metadata or an unqualified proof.
-    candidates = (
-        db.session.execute(
-            select(ScopeAccessPolicy)
-            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-            .where(
-                ScopeAccessPolicy.id != policy.id,
-                ScopeAccessPolicy.principal_user_id == policy.principal_user_id,
-                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-                ScopeAccessPolicy.scope_level == 'automation_credential',
-                AutomationCredentialScopeTarget.ansible_connection_id == target.ansible_connection_id,
-                AutomationCredentialScopeTarget.assignment_id == target.assignment_id,
-            )
-            .order_by(ScopeAccessPolicy.id)
-            .limit(33)
-            .with_for_update(of=ScopeAccessPolicy)
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
+    cohort = locked_credential_policy_history(
+        actor_id=policy.principal_user_id,
+        connection_id=target.ansible_connection_id,
+        assignment_id=target.assignment_id,
+        relevant_at=current.effective_from,
+        exclude_policy_id=policy.id,
     )
-    if len(candidates) > 32:
+    if cohort is None:
         return False
-    for candidate in candidates:
-        latest = _latest_revision(candidate.id)
+    for candidate, latest in cohort:
         if latest is None or latest.revision_number != candidate.current_revision:
             return False
         if latest.lifecycle_status == 'active' and (
@@ -555,30 +542,13 @@ def _review_current_credential_grant(
         )
     ):
         return None
-    policies = (
-        db.session.execute(
-            select(ScopeAccessPolicy)
-            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-            .where(
-                ScopeAccessPolicy.principal_user_id == actor_user_id,
-                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-                ScopeAccessPolicy.scope_level == 'automation_credential',
-                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
-                AutomationCredentialScopeTarget.assignment_id == assignment_id,
-            )
-            .order_by(ScopeAccessPolicy.id)
-            .limit(33)
-            .with_for_update(of=ScopeAccessPolicy)
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
+    cohort = locked_credential_policy_history(
+        actor_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, relevant_at=now
     )
-    if len(policies) > 32:
+    if cohort is None:
         return None
     matches = []
-    for policy in policies:
-        current = _latest_revision(policy.id)
+    for policy, current in cohort:
         if current is None or current.revision_number != policy.current_revision:
             return None
         if current.lifecycle_status != 'active':
@@ -671,32 +641,17 @@ def _review_remote_credential_draft(
         )
     ):
         return None
-    policies = (
-        db.session.execute(
-            select(ScopeAccessPolicy)
-            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-            .where(
-                ScopeAccessPolicy.principal_user_id == actor_user_id,
-                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-                ScopeAccessPolicy.scope_level == 'automation_credential',
-                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
-                AutomationCredentialScopeTarget.assignment_id == assignment_id,
-                AutomationCredentialScopeTarget.source_revision == REMOTE_CANDIDATE_SHA,
-                AutomationCredentialScopeTarget.operation_key == REMOTE_PLAYBOOK,
-            )
-            .order_by(ScopeAccessPolicy.id)
-            .limit(33)
-            .with_for_update(of=ScopeAccessPolicy)
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
+    cohort = locked_credential_policy_history(
+        actor_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        relevant_at=now,
+        remote_only=True,
     )
-    if len(policies) > 32:
+    if cohort is None:
         return None
     candidates = []
-    for policy in policies:
-        revision = _latest_revision(policy.id)
+    for policy, revision in cohort:
         if revision is None or revision.revision_number != policy.current_revision:
             return None
         if revision.lifecycle_status == 'active':

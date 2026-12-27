@@ -516,6 +516,11 @@ def test_paired_owner_stages_all_six_real_revisions_with_inert_job(
             None, prep, review, evidence, paired.read_transition_admission(review, **scope, now=now), snapshot
         ),
     )
+    monkeypatch.setattr(
+        paired,
+        '_recheck_paired_predecessors',
+        lambda scope, expected: paired._read_paired_predecessors(scope) == expected,
+    )
     monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
     readback = SimpleNamespace(
         fingerprint='f' * 64, expires_at=deadline, execution_authorized=False, mutation_authorized=False

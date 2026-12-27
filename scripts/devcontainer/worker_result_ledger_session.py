@@ -41,6 +41,7 @@ from app.bootstrap.worker_authority_ledger_operator import (
 )
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+from scripts.devcontainer.preflight_refusal_stage import ProjectionOwnerStage
 from scripts.devcontainer.worker_authority_principals import (
     PrincipalAppointment,
     RoleProof,
@@ -84,6 +85,28 @@ def session_response(operation: str, nonce: str, raw: bytes, result: bytes) -> b
             'nonce': nonce,
             'request_ref': sha256(raw).hexdigest(),
             'wire': result.hex(),
+        }
+    )
+
+
+class ProjectionOwnerRefused(ValueError):
+    """Terminal diagnostic only: never a transport result or usable authority."""
+
+    def __init__(self, stage: ProjectionOwnerStage):
+        super().__init__('Protected projection owner refused')
+        self.stage = stage
+
+
+def session_refusal(operation: str, nonce: str, raw: bytes, stage: ProjectionOwnerStage) -> bytes:
+    if operation != 'decision-read' or type(stage) is not ProjectionOwnerStage:
+        raise _deny()
+    return canonical_statement(
+        {
+            'schema': 'kaori.automation.result_role_refusal.v1',
+            'operation': operation,
+            'nonce': nonce,
+            'request_ref': sha256(raw).hexdigest(),
+            'stage': stage.value,
         }
     )
 
@@ -410,6 +433,7 @@ def owner_response(
             schema = 'kaori.automation.ledger_transport_result.v1'
         else:
             scope = packet['scope']
+            failures = []
             body = read_bound_decisions(
                 p=p,
                 verified_native=native,
@@ -418,10 +442,11 @@ def owner_response(
                 statement=proof.statement,
                 signature=proof.signature,
                 expected_predecessor=predecessor,
+                on_refusal=failures.append,
             )
             projection = decode_projection(body, p, scope, nonce=nonce, now=session.clock()) if body else None
             if projection is None or body is None:
-                raise _deny()
+                raise ProjectionOwnerRefused(failures[-1] if failures else ProjectionOwnerStage.FINAL)
             session.last_projection = projection
             schema = 'kaori.automation.runtime_decision_transport_result.v1'
         return canonical_statement({'schema': schema, 'nonce': nonce, 'state': 'current', 'wire': body.hex()})
@@ -540,7 +565,13 @@ def serve_role(
             _send(writer, canonical_statement({'bound': sha256(raw).hexdigest()}))
             continue
         operation, nonce, raw = session.accept(line[:-1])
-        response = invoke(operation, nonce, raw)
+        try:
+            response = invoke(operation, nonce, raw)
+        except ProjectionOwnerRefused as exc:
+            session.closed = True
+            if session.role == 'owner' and operation == 'decision-read':
+                _send(writer, session_refusal(operation, nonce, raw, exc.stage))
+            raise
         if not current():
             raise _deny()
         _send(writer, session_response(operation, nonce, raw, response))

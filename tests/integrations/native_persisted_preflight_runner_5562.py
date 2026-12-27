@@ -117,6 +117,9 @@ def run(args):
             'KAORI_QA_NATIVE_UPSTREAM': '1',
             'KAORI_QA_NATIVE_PROJECT': project,
         }
+        env.pop('KAORI_QA_RENEWAL_STRESS', None)
+        if args.renewal_stress:
+            env['KAORI_QA_RENEWAL_STRESS'] = '1'
         env.pop('KAORI_QA_AGED_MEASUREMENT', None)
         env.pop('KAORI_QA_AGED_SECONDS', None)
         result = subprocess.run(cmd, cwd=checkout, env=env, timeout=420, check=False)
@@ -151,6 +154,11 @@ def main():
         'revision',
     ):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument(
+        '--renewal-stress',
+        action='store_true',
+        help='34 historical policies per host; original freshness capped by observed 27.721s headroom',
+    )
     raise SystemExit(run(parser.parse_args()))
 
 

@@ -794,6 +794,7 @@ def test_full_synthetic_remote_facts_rehearsal_rolls_back_every_stage(atomic_pre
         'missing_transition',
         'target_changed',
         'late_admission',
+        'late_replacement_readback',
         'different_authority',
         'same_issuer',
         'shorter_transition',
@@ -947,13 +948,24 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
             else paired._PairedPredecessors(None, prep, review, evidence, transition, snapshot)
         ),
     )
+    monkeypatch.setattr(
+        paired,
+        '_recheck_paired_predecessors',
+        lambda scope, expected: paired._read_paired_predecessors(scope) == expected,
+    )
     monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
     monkeypatch.setattr(paired, 'lock_explicit_permissions', lambda *_: True)
     monkeypatch.setattr(activation, '_runtime_super_checker', lambda _: True)
     monkeypatch.setattr(
         paired, 'read_transition_admission', lambda *_, **__: None if failure == 'missing_transition' else transition
     )
-    monkeypatch.setattr(paired, '_review_replacement_readback', lambda **_: readback)
+    replacement_reads = []
+
+    def replacement_reader(**_):
+        replacement_reads.append(1)
+        return None if failure == 'late_replacement_readback' and len(replacement_reads) > 1 else readback
+
+    monkeypatch.setattr(paired, '_review_replacement_readback', replacement_reader)
     monkeypatch.setattr(
         paired, '_review_replaced_target', lambda **_: None if failure == 'target_changed' else '9' * 64
     )

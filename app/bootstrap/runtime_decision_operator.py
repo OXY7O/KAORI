@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -38,6 +39,7 @@ from app.infrastructure_automation.remote_runtime_preparation import (
     _read_preparation_pass,
 )
 from app.infrastructure_automation.security_review import begin_security_review_transaction
+from scripts.devcontainer.preflight_refusal_stage import ProjectionOwnerStage
 from scripts.devcontainer.worker_authority_principals import (
     PrincipalAppointment,
     appointment_fingerprint,
@@ -320,7 +322,19 @@ def read_bound_decisions(
     statement: bytes,
     signature: bytes,
     expected_predecessor: RemoteRuntimeLedger | None = None,
+    on_refusal: Callable[[ProjectionOwnerStage], None] | None = None,
 ) -> bytes | None:
+    failure = None
+
+    def mark(stage: ProjectionOwnerStage) -> None:
+        nonlocal failure
+        failure = stage
+
+    def refuse(stage: ProjectionOwnerStage) -> None:
+        if on_refusal is not None:
+            on_refusal(stage)
+        return None
+
     try:
 
         def read_appointment():
@@ -341,29 +355,33 @@ def read_bound_decisions(
             )
 
         if not authorized():
-            return None
+            return refuse(ProjectionOwnerStage.PROOF)
         session = db.session()
         if session.in_transaction() or session.new or session.dirty or session.deleted:
-            return None
+            return refuse(ProjectionOwnerStage.TRANSACTION)
         try:
             begin_security_review_transaction()
             ack_scope = _discover_runtime_ledger_scope(connection_id=p.connection_id)
-            if ack_scope is None:
-                return None
-            if ack_scope['request_fingerprint'] != scope['request_fingerprint']:
-                return None
+            if ack_scope is None or ack_scope['request_fingerprint'] != scope['request_fingerprint']:
+                return refuse(ProjectionOwnerStage.REQUEST)
 
             def snapshot():
                 # Each pass independently locks and requalifies the full
                 # request/ack, three targets, signed measurement and six grant
                 # revisions. Never accept externally supplied prepared state.
                 current = _read_preparation_pass(
-                    ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
+                    ack_scope,
+                    worker_identity=scope['worker_identity'],
+                    runtime_identity=scope['runtime_identity'],
+                    on_refusal=mark,
                 )
                 if current is None:
+                    if failure is None:
+                        mark(ProjectionOwnerStage.PREPARATION)
                     return None
                 locked_scope, ledger, prepared = current
                 if expected_predecessor is not None and ledger != expected_predecessor:
+                    mark(ProjectionOwnerStage.PREDECESSOR)
                     return None
                 review = _review_prepared_replacement_pass(
                     prepared,
@@ -372,18 +390,27 @@ def read_bound_decisions(
                     checker_id=ledger.acknowledgement['acknowledged_by'],
                     _scope=locked_scope,
                 )
-                return None if review is None else (current, review)
+                if review is None:
+                    mark(ProjectionOwnerStage.REPLACEMENT)
+                    return None
+                return current, review
 
             first = snapshot()
-            if first is None or not authorized():
-                return None
+            if first is None:
+                return refuse(failure or ProjectionOwnerStage.PREPARATION)
+            if not authorized():
+                return refuse(ProjectionOwnerStage.PROOF)
             final = snapshot()
-            if final is None or final != first or not authorized():
-                return None
+            if final is None:
+                return refuse(failure or ProjectionOwnerStage.READBACK)
+            if final != first:
+                return refuse(ProjectionOwnerStage.READBACK)
+            if not authorized():
+                return refuse(ProjectionOwnerStage.PROOF)
             (_, ledger, prepared), review = final
             result = project_current_decisions(p, ledger, prepared, review, scope, nonce=nonce, now=datetime.now(UTC))
-            return encode_projection(result) if result else None
+            return encode_projection(result) if result else refuse(ProjectionOwnerStage.FINAL)
         finally:
             session.rollback()
     except Exception:
-        return None
+        return refuse(ProjectionOwnerStage.UNEXPECTED)
