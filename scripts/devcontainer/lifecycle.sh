@@ -2114,7 +2114,7 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     require_clean
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
     if [[ "$action" = ssh-material-broker-resume ]]; then
-      exec python3 -B -m scripts.devcontainer.portable_ssh_material_broker "$project" "$connection" --resume
+      python3 -B -m scripts.devcontainer.portable_ssh_material_broker "$project" "$1" --resume
     elif [[ "$action" = ssh-material-broker-reconcile ]]; then
       python3 -m scripts.devcontainer.portable_ssh_material_broker "$project" "$1" --reconcile
     else
