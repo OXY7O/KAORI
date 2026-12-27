@@ -5,6 +5,7 @@ roles are prepared. It issues the *first* short-lived proof only once the
 supervisor sends the exact readiness challenge. No proof refresh, provider
 access, signer export, runtime admission or host operation is added.
 """
+
 from __future__ import annotations
 
 import json
