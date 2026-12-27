@@ -1689,6 +1689,32 @@ def test_broker_reconciliation_requires_private_exact_connection():
             HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-material-broker-reconcile', invalid)
 
 
+
+@pytest.mark.parametrize('invalid', ['', '0', '../2', '2;echo'])
+def test_broker_resume_shell_rejects_invalid_connection_before_state(invalid):
+    result = subprocess.run(
+        ['bash', str(ROOT / '.devcontainer/portable-operator.sh'),
+         PROJECT, 'a' * 64, 'ssh-material-broker-resume', invalid],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr.strip() == 'ABORT: portable operator: invalid issuer connection'
+
+
+def test_broker_resume_shell_preserves_every_reconciliation_boundary():
+    shell = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    reconcile_edges = [line for line in shell.splitlines()
+                       if 'ssh-material-broker-reconcile' in line]
+    assert len(reconcile_edges) == 5
+    assert all('ssh-material-broker-resume' in line for line in reconcile_edges)
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-material-broker-resume', '2',
+    )
+    assert args[args.index('--network') + 1] == 'none'
+    assert '--interactive' in args and '--tty' in args
+    assert args[-2:] == ['ssh-material-broker-resume', '2']
+
+
 def test_live_preflight_host_action_exact_noninteractive_bundle():
     args = HOST['operator_args']('/var/run/docker.sock','a'*64,'controller:sha','worker-remote-preflight','2')
     assert args[args.index('--network') + 1]=='none'
