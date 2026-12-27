@@ -95,7 +95,8 @@ def read_admitted_plan(project: str, connection_id: int) -> LiveResultDeployment
 def qualify_artifacts(plan: LiveResultDeployment, transport):
     from scripts.devcontainer.result_controller_tooling import ControllerToolingPlan, qualify_image
     from scripts.devcontainer.result_gate_artifact import BASE, GateArtifactPlan, _inspect, qualify_gate_image
-    from scripts.devcontainer.worker_result_network import _docker, _inspect as inspect_container
+    from scripts.devcontainer.worker_result_network import _docker
+    from scripts.devcontainer.worker_result_network import _inspect as inspect_container
 
     gate = _inspect(plan.gate_image)
     require(qualify_gate_image(GateArtifactPlan(plan.source), _inspect(BASE), gate) and gate['Id'] == plan.gate_image)
