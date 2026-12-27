@@ -149,8 +149,12 @@ def test_runtime_inbox_card_uses_semantic_icon_and_compact_action():
     )
     macro = env.get_template('platform_operations/notifications/components/_activity_center_items.html').module
     html = macro.assigned_review_item(
-        'Runtime Preparation · Kubespray X300', 'Review expires 08:21 WIB.',
-        'Pending Review', '/runtime/2', 'Review Runtime', 'shield-check',
+        'Runtime Preparation · Kubespray X300',
+        'Review expires 08:21 WIB.',
+        'Pending Review',
+        '/runtime/2',
+        'Review Runtime',
+        'shield-check',
     )
     assert 'data-lucide="shield-check"' in html
     assert 'Pending Review' in html and 'Review Runtime' in html
