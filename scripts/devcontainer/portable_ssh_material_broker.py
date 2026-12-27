@@ -13,7 +13,8 @@ import sys
 import threading
 from pathlib import Path
 
-from scripts.devcontainer.portable_docker import PARENT, PROJECT
+from scripts.devcontainer.broker_plan_limits import PLAN_PROOF_TIMEOUT, PLAN_READ_TIMEOUT, PLAN_SOCKET_TIMEOUT
+from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT
 from scripts.devcontainer.portable_worker_custody_setup import _exclusive_file, _job, _mount, _read_private, require
 from scripts.devcontainer.worker_authority_ledger_launcher import (
     BoundLedger,
@@ -25,6 +26,11 @@ from scripts.devcontainer.worker_authority_ledger_launcher import (
 RELATIVE = 'ssh-material-broker'
 PUBLIC = '/run/kaori/broker-install/public.pem'
 MAX = 16384
+
+
+class BrokerPlanError(ValueError):
+    """Only a fixed, sanitized stage code may leave the plan supervisor."""
+
 
 
 def plan_job(bound: BoundLedger, nonce: str, operation: str) -> list[str]:
@@ -53,7 +59,7 @@ def plan_job(bound: BoundLedger, nonce: str, operation: str) -> list[str]:
     return args
 
 
-def recovery_job(bound: BoundLedger) -> list[str]:
+def recovery_job(bound: BoundLedger, *, reconcile: bool = False) -> list[str]:
     args = _job(bound.project, bound.checkout, network=bound.project + '_default')
     args += ['--interactive', '--tty']
     for relative, target in (
@@ -88,20 +94,42 @@ def recovery_job(bound: BoundLedger) -> list[str]:
         bound.native_source,
         bound.image,
         str(bound.connection_id),
+        *(['--reconcile'] if reconcile else []),
     ]
 
 
 def read_plan(bound: BoundLedger, nonce: str) -> bytes:
     require(re.fullmatch(r'[a-f0-9]{64}', nonce) is not None, 'Exact plan nonce required')
-    bound.require_current()
-    proof = subprocess.run(['docker', *plan_job(bound, nonce, 'prove')], capture_output=True, timeout=20, check=False)
-    require(proof.returncode == 0 and 0 < len(proof.stdout) <= MAX, 'Protected broker reviewer proof refused')
-    bound.require_current()
-    result = subprocess.run(
-        ['docker', *plan_job(bound, nonce, 'read')], input=proof.stdout, capture_output=True, timeout=40, check=False
-    )
-    require(result.returncode == 0 and 0 < len(result.stdout) <= MAX, 'Current exact broker plan not qualified')
-    bound.require_current()
+    try:
+        bound.require_current()
+    except Exception:
+        raise BrokerPlanError('binding-before-proof-refused') from None
+    try:
+        proof = subprocess.run(
+            ['docker', *plan_job(bound, nonce, 'prove')], capture_output=True,
+            timeout=PLAN_PROOF_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired:
+        raise BrokerPlanError('reviewer-proof-timeout') from None
+    if proof.returncode != 0 or not 0 < len(proof.stdout) <= MAX:
+        raise BrokerPlanError('reviewer-proof-refused')
+    try:
+        bound.require_current()
+    except Exception:
+        raise BrokerPlanError('binding-before-reader-refused') from None
+    try:
+        result = subprocess.run(
+            ['docker', *plan_job(bound, nonce, 'read')], input=proof.stdout,
+            capture_output=True, timeout=PLAN_READ_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired:
+        raise BrokerPlanError('plan-reader-timeout') from None
+    if result.returncode != 0 or not 0 < len(result.stdout) <= MAX:
+        raise BrokerPlanError('plan-reader-refused')
+    try:
+        bound.require_current()
+    except Exception:
+        raise BrokerPlanError('binding-after-reader-refused') from None
     return result.stdout
 
 
@@ -116,7 +144,7 @@ def serve(server: socket.socket, stop: threading.Event, refresh):
             continue
         with client:
             try:
-                client.settimeout(45)
+                client.settimeout(PLAN_SOCKET_TIMEOUT)
                 raw = bytearray()
                 while len(raw) <= 64:
                     block = client.recv(65 - len(raw))
@@ -130,9 +158,11 @@ def serve(server: socket.socket, stop: threading.Event, refresh):
                 data = refresh(nonce)
                 if 0 < len(data) <= MAX:
                     client.sendall(data)
+            except BrokerPlanError as exc:
+                # Stage codes are fixed above; never disclose subprocess output or selectors.
+                print(f'BROKER_PLAN_REFUSED={exc}', file=sys.stderr, flush=True)
             except Exception:
-                # Refusal is EOF. Never log private plan, tokens, or selectors.
-                continue
+                print('BROKER_PLAN_REFUSED=socket-or-internal', file=sys.stderr, flush=True)
 
 
 def protected_file(path: Path):
@@ -147,7 +177,9 @@ def protected_file(path: Path):
     )
 
 
-def identity(folder: Path) -> bytes:
+def identity(folder: Path, *, reconcile: bool = False) -> bytes:
+    if reconcile:
+        require(os.path.lexists(folder), 'Existing broker identity required for explicit reconciliation')
     if not os.path.lexists(folder):
         folder.mkdir(mode=0o700)
         with (folder / 'identity.pem').open('xb') as stream:
@@ -169,9 +201,13 @@ def identity(folder: Path) -> bytes:
         'Exact protected broker custody directory required',
     )
     require(
-        set(p.name for p in folder.iterdir()) == {'identity.pem', 'public.pem'},
+        set(p.name for p in folder.iterdir())
+        == ({'identity.pem', 'public.pem', 'attempted'} if reconcile else {'identity.pem', 'public.pem'}),
         'Prior or partial native install exists; preserve target and reconcile, no automatic retry',
     )
+    if reconcile:
+        require(re.fullmatch(rb'[a-f0-9]{40}\n', _read_private(folder / 'attempted', 128)) is not None,
+                'Protected original attempt marker required')
     protected_file(folder / 'identity.pem')
     pub = _read_private(folder / 'public.pem', 4096)
     derived = subprocess.check_output(
@@ -181,23 +217,28 @@ def identity(folder: Path) -> bytes:
     return pub
 
 
-def main(project: str, connection: int):
+def main(project: str, connection: int, *, reconcile: bool = False):
     require(
         PROJECT.fullmatch(project) is not None and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
         'Private exact broker deployment terminal required',
     )
     bound = prepare_ledger_binding(project, connection, interactive=True)
     folder = PARENT / project / RELATIVE
+    confirmation = 'RECONCILE SSH MATERIAL BROKER' if reconcile else 'PREPARE SSH MATERIAL BROKER'
     print(
+        'Reconcile existing broker identity and initial enrollment by exact native metadata; absent only may resume.'
+        if reconcile else
         'Prepare one protected workload identity and exact initial broker enrollment only. No host access, grant, or execution.',
         flush=True,
     )
-    require(
-        input('Type PREPARE SSH MATERIAL BROKER to continue: ') == 'PREPARE SSH MATERIAL BROKER', 'Operator declined'
-    )
+    require(input(f'Type {confirmation} to continue: ') == confirmation, 'Operator declined')
     old = os.umask(0o077)
     try:
-        pub = identity(folder)
+        pub = identity(folder, reconcile=reconcile)
+        if reconcile:
+            original = _read_private(folder / 'attempted', 128).decode('ascii').strip()
+            subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', original, bound.source],
+                           check=True, timeout=15)
 
         def refresh(nonce):
             require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
@@ -221,8 +262,9 @@ def main(project: str, connection: int):
             server.listen(1)
             worker = threading.Thread(target=serve, args=(server, stop, refresh), daemon=True)
             worker.start()
-            _exclusive_file(folder / 'attempted', bound.source.encode('ascii') + b'\n')
-            result = subprocess.run(['docker', *recovery_job(bound)], check=False)
+            marker = 'reconcile-attempted' if reconcile else 'attempted'
+            _exclusive_file(folder / marker, bound.source.encode('ascii') + b'\n')
+            result = subprocess.run(['docker', *recovery_job(bound, reconcile=reconcile)], check=False)
             require(result.returncode == 0, 'Native broker enrollment incomplete; preserve target, no automatic retry')
             bound.require_current()
             protected_file(folder / 'identity.pem')
@@ -237,7 +279,7 @@ def main(project: str, connection: int):
         finally:
             stop.set()
             if worker is not None:
-                worker.join(timeout=50)
+                worker.join(timeout=PLAN_SOCKET_TIMEOUT + 5)
             server.close()
             os.close(dirfd)
             if not worker or not worker.is_alive():
@@ -250,9 +292,12 @@ def main(project: str, connection: int):
 if __name__ == '__main__':
     try:
         require(
-            len(sys.argv) == 3 and re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
+            (len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] == '--reconcile'))
+            and re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
             'Exact connection required',
         )
-        main(sys.argv[1], int(sys.argv[2]))
+        main(sys.argv[1], int(sys.argv[2]), reconcile=len(sys.argv) == 4)
+    except BrokerPlanError as exc:
+        raise SystemExit(f'ABORT: broker plan refused ({exc}); preserve target. No automatic retry.') from None
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: broker setup incomplete. Preserve target; no automatic retry.') from None

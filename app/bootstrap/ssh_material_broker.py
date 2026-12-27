@@ -200,6 +200,73 @@ def _check_role(transport, token, plan):
         raise _deny()
 
 
+def reconcile_material_broker_install(
+    selection: NativeCredentialSelection,
+    *,
+    project: str,
+    public_key: rsa.RSAPublicKey,
+    transport: KV2HTTPTransport,
+    bootstrap_root: str,
+    authority_current: Callable[[str], bool],
+) -> str:
+    """Classify an explicitly resumed initial install by exact metadata only.
+
+    Absence permits the existing create-only installer to qualify independently;
+    complete requires exact readback. Partial, conflicting or unknown states
+    are refused without writes, rotation, fallback, or material access.
+    """
+    try:
+        plan = material_broker_plan(selection, project=project)
+        cluster = selection.deployment.transit.cluster_id
+        enrollment = material_broker_enrollment(plan, cluster_id=cluster, public_key=public_key)
+        approved = _install_fingerprint(plan, cluster, enrollment)
+
+        def current():
+            if authority_current(approved) is not True:
+                raise _deny()
+            native._require_current_cluster(transport, cluster_id=cluster)
+
+        root = native._data(transport, bootstrap_root, '/v1/auth/token/lookup-self')
+        if (
+            transport.endpoint != native.ENDPOINT
+            or transport.namespace
+            or root is None
+            or root.get('policies') != ['root']
+            or root.get('identity_policies') not in (None, [])
+        ):
+            raise _deny()
+        current()
+        native._verify_internal_audit(native._read_metadata(transport, bootstrap_root, '/v1/sys/audit'))
+        mount = native._read_metadata(transport, bootstrap_root, '/v1/sys/mounts').get('kaori-automation/')
+        if not isinstance(mount, dict) or not native._mount_matches(mount, kv=True):
+            raise _deny()
+        mounts = native._read_metadata(transport, bootstrap_root, '/v1/sys/auth')
+        present = (
+            enrollment.mount + '/' in mounts,
+            *(native._data(transport, bootstrap_root, path) is not None for path in (
+                '/v1/auth/token/roles/' + plan.child_policy,
+                '/v1/sys/policies/acl/' + plan.parent_policy,
+                '/v1/sys/policies/acl/' + plan.child_policy,
+            )),
+        )
+        if not any(present):
+            current()
+            return 'absent'
+        if not all(present) or mounts[enrollment.mount + '/'].get('type') != 'jwt':
+            raise _deny()
+        _check_role(transport, bootstrap_root, plan)
+        native._verify_runtime_reader_enrollment(
+            transport,
+            bootstrap_root,
+            {plan.parent_policy: plan.parent_acl, plan.child_policy: plan.child_acl},
+            [enrollment],
+        )
+        current()
+        return 'complete'
+    except Exception:
+        raise _deny() from None
+
+
 def install_material_broker(
     selection: NativeCredentialSelection,
     *,
