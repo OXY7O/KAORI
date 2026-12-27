@@ -258,6 +258,7 @@ def _stage_paired_runtime_activation(
     *,
     source_path: str,
     _validate_predecessors: Callable[[_PairedPredecessors], bool] | None = None,
+    _capture_staged: Callable[[CurrentPairedRemoteActivation], None] | None = None,
     **scope: Unpack[_Scope],
 ) -> PairedRemoteActivation | None:
     """Stage both one-use decisions, six revisions, and one inert bound attempt."""
@@ -488,7 +489,19 @@ def _stage_paired_runtime_activation(
             session.flush()
             if _read_bound_runtime_admission(preparation, scope, current=current) != admission:
                 raise deny()
-        return PairedRemoteActivation(attempt.binding.job_public_id, fingerprint, target, expires)
+        checkpoint = PairedRemoteActivation(attempt.binding.job_public_id, fingerprint, target, expires)
+        if _capture_staged is not None:
+            # Only after final signed receipt, complete replacement/target
+            # readback and successful nested staging. This redacted view is
+            # strictly transaction-local and never supplies admission. The
+            # owner independently reprojects the durable records before
+            # commit and in a separate postcommit transaction.
+            _capture_staged(
+                CurrentPairedRemoteActivation(
+                    checkpoint, _AttemptAuthority(allocated, preparation, source), replacement
+                )
+            )
+        return checkpoint
     except Exception:
         return None
 

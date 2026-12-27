@@ -1258,7 +1258,17 @@ def gated_remote_facts(metadata, material):
     )
 
 
-def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, prepare_gate=None, native_roles=None):
+def fixture_inventory_parser_reply(fingerprint):
+    """Exact one-line fixture parser response; never an admission statement."""
+    require(
+        isinstance(fingerprint, str) and re.fullmatch(r'[a-f0-9]{64}', fingerprint), 'FIXTURE_INVENTORY_PARSER_REPLY'
+    )
+    return json.dumps({'fingerprint': fingerprint}, sort_keys=True, separators=(',', ':')).encode('ascii') + bytes([10])
+
+
+def drive_parent_postgres_fixture(
+    workspace, checkout, run_facts, hosts=None, prepare_gate=None, native_roles=None, inventory_ee=None
+):
     # Explicit test-only connection: the DB is newly created on a dedicated
     # loopback port in the existing workspace namespace. Never use its live DB.
     import select
@@ -1294,6 +1304,7 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
         '55447',
     )
     process = None
+    supervisor = None
     try:
         for _ in range(40):
             if (
@@ -1353,6 +1364,21 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
             env['KAORI_QA_NATIVE_UPSTREAM'] = json.dumps(
                 {key: native_roles.metadata[key] for key in ('project', 'cluster', 'pins', 'workload_pins')}
             )
+        if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+            require(native_roles is not None and real_parent, 'COMPOSED_SUPERVISOR_FIXTURE_SCOPE')
+            from tests.integrations.native_runtime_supervisor_host_5562 import NativeDecisionSupervisor
+
+            supervisor = NativeDecisionSupervisor(native_roles, workspace=workspace, checkout=checkout)
+            env['KAORI_QA_NATIVE_SUPERVISOR'] = '1'
+            env['KAORI_QA_FIXTURE_HEAD'] = os.environ['KAORI_QA_FIXTURE_HEAD']
+            if os.environ.get('KAORI_QA_FULL_SUPERVISOR_MEASUREMENT') == '1':
+                env['KAORI_QA_FULL_SUPERVISOR_MEASUREMENT'] = '1'
+            if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1':
+                env['KAORI_QA_FULL_ROLE_TRANSPORT'] = '1'
+            if os.environ.get('KAORI_QA_REAL_PUBLIC_PROOFS') == '1':
+                env['KAORI_QA_REAL_PUBLIC_PROOFS'] = '1'
+            if os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1':
+                env['KAORI_QA_OBSERVED_HEADROOM_STRESS'] = '1'
         if prepare_gate is not None:
             require(real_parent, 'COMPOSED_FIXTURE_DEFERRED_SCOPE')
             env['KAORI_QA_DEFERRED_GATE'] = '1'
@@ -1400,12 +1426,17 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
         outer_seconds = (
             240 if native_roles is not None else (150 if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1' else 95)
         )
+        if os.environ.get('KAORI_QA_FULL_SUPERVISOR_MEASUREMENT') == '1':
+            outer_seconds = 300
+        if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1':
+            outer_seconds = 340
         expiry = time.monotonic() + outer_seconds
         print(f'COMPOSED_FIXTURE_OUTER_BOUND={outer_seconds}s', flush=True)
         buf = bytearray()
         triggered = False
         gate_prepared = prepare_gate is None
         committed = False
+        parser_completed = False
         while time.monotonic() < expiry:
             ready = select.select([process.stdout], [], [], max(0, expiry - time.monotonic()))[0]
             require(bool(ready), 'COMPOSED_FIXTURE_PIPE_TIMEOUT')
@@ -1418,7 +1449,119 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
                 line, _, tail = buf.partition(b'\n')
                 buf = bytearray(tail)
                 message = line.decode('utf-8', errors='replace')
-                if message == 'FIXTURE_GATE_PREPARE':
+                if message.startswith('FIXTURE_INVENTORY_PARSER_REQUEST='):
+                    require(
+                        os.environ.get('KAORI_QA_REAL_PUBLIC_PROOFS') == '1'
+                        and not parser_completed
+                        and not gate_prepared
+                        and hosts is not None
+                        and isinstance(inventory_ee, str)
+                        and re.fullmatch(r'ghcr[.]io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}', inventory_ee),
+                        'FIXTURE_NATIVE_INVENTORY_PARSER_SCOPE',
+                    )
+                    raw_doc = message.split('=', 1)[1].encode('ascii')
+                    require(0 < len(raw_doc) <= 32768, 'FIXTURE_NATIVE_INVENTORY_PARSER_SIZE')
+                    document = json.loads(raw_doc)
+                    require(
+                        document['schema'] == 'kaori.kubespray.inventory_config.v1'
+                        and document['environment'] == 'laboratory'
+                        and document['execution_authorized'] is False
+                        and len(document['hosts']) == 3
+                        and {(h['asset_id'], h['address'], h['role']) for h in document['hosts']}
+                        == {(h['asset_id'], h['address'], h['role']) for h in hosts}
+                        and all(
+                            set(h) == {'asset_id', 'name', 'address', 'ssh_port', 'role'} for h in document['hosts']
+                        ),
+                        'FIXTURE_NATIVE_INVENTORY_PARSER_DOCUMENT',
+                    )
+                    parser_code = (
+                        'import json,sys;from hashlib import sha256;'
+                        'from app.common.credential_version_proof import canonical_statement;'
+                        'from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory;'
+                        'raw=sys.stdin.buffer.read(32769);doc=json.loads(raw);'
+                        'assert 0<len(raw)<=32768 and canonical_statement(doc)==raw and doc["execution_authorized"] is False;'
+                        'verify_ansible_inventory(doc);print(sha256(raw).hexdigest())'
+                    )
+                    parsed = subprocess.run(
+                        [
+                            'docker',
+                            'run',
+                            '--rm',
+                            '--pull',
+                            'never',
+                            '--network',
+                            'none',
+                            '--user',
+                            '1000:1000',
+                            '--read-only',
+                            '--tmpfs',
+                            '/tmp:rw,nosuid,nodev,size=128m',
+                            '--cap-drop',
+                            'ALL',
+                            '--security-opt',
+                            'no-new-privileges:true',
+                            '--log-driver',
+                            'none',
+                            '--mount',
+                            f'type=bind,source={checkout}/app,target=/workspace/kaori/app,readonly',
+                            '--workdir',
+                            '/workspace/kaori',
+                            '-e',
+                            'HOME=/tmp',
+                            '-i',
+                            '--entrypoint',
+                            'python',
+                            inventory_ee,
+                            '-B',
+                            '-c',
+                            parser_code,
+                        ],
+                        input=raw_doc,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    fingerprint = hashlib.sha256(raw_doc).hexdigest()
+                    require(
+                        parsed.returncode == 0 and parsed.stdout.strip() == fingerprint.encode('ascii'),
+                        'FIXTURE_NATIVE_INVENTORY_PARSER_REFUSED',
+                    )
+                    parser_completed = True
+                    process.stdin.write(fixture_inventory_parser_reply(fingerprint))
+                    process.stdin.flush()
+                    print('ACTUAL_PINNED_INVENTORY_PARSER=PASS; same disposable canonical document', flush=True)
+                elif message.startswith('FIXTURE_SUPERVISOR_PREPARE='):
+                    require(supervisor is not None and not gate_prepared, 'COMPOSED_SUPERVISOR_PREPARE_SCOPE')
+                    if os.environ.get('KAORI_QA_REAL_PUBLIC_PROOFS') == '1':
+                        require(parser_completed, 'FIXTURE_NATIVE_INVENTORY_PARSER_NOT_VERIFIED')
+                    request = message.split('=', 1)[1]
+                    if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1':
+                        config = json.loads(request)
+                        require(set(config) == {'appointment', 'owner_public'}, 'FIXTURE_OWNER_PUBLIC_SCOPE')
+                        supervisor.prepare(config['appointment'], owner_public=config['owner_public'])
+                        ready = {'observed': supervisor.observed, 'launch': supervisor.role_launch}
+                    else:
+                        supervisor.prepare(request)
+                        ready = supervisor.observed
+                    process.stdin.write(
+                        json.dumps(ready, sort_keys=True, separators=(',', ':')).encode('ascii') + b'\n'
+                    )
+                    process.stdin.flush()
+                elif message.startswith('FIXTURE_SUPERVISOR_MEASURE='):
+                    require(supervisor is not None and gate_prepared, 'COMPOSED_SUPERVISOR_MEASUREMENT_SCOPE')
+                    supervisor.measure(json.loads(message.split('=', 1)[1]), process)
+                elif message.startswith('FIXTURE_SUPERVISOR_DELIVER='):
+                    require(supervisor is not None and gate_prepared, 'COMPOSED_SUPERVISOR_DELIVER_SCOPE')
+                    print('COMPOSED_SUPERVISOR_DELIVERY_RELAY_ENTER', flush=True)
+                    supervisor.deliver(json.loads(message.split('=', 1)[1]), process)
+                elif message.startswith('FIXTURE_SUPERVISOR_ROLE_CALL='):
+                    require(supervisor is not None and gate_prepared, 'COMPOSED_SUPERVISOR_ROLE_SCOPE')
+                    supervisor.role_request(json.loads(message.split('=', 1)[1]), process)
+                elif message == 'FIXTURE_SUPERVISOR_GUARD':
+                    require(supervisor is not None, 'COMPOSED_SUPERVISOR_GUARD_SCOPE')
+                    supervisor.guard()
+                    process.stdin.write(b'FIXTURE_SUPERVISOR_CURRENT\n')
+                    process.stdin.flush()
+                elif message == 'FIXTURE_GATE_PREPARE':
                     require(
                         not gate_prepared and not triggered and prepare_gate is not None, 'COMPOSED_FIXTURE_GATE_REPLAY'
                     )
@@ -1426,11 +1569,19 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
                     gate_prepared = True
                     process.stdin.write(b'FIXTURE_GATE_PREPARED\n')
                     process.stdin.flush()
+                elif message.startswith('FIXTURE_AUTHORITY_PAIR='):
+                    require(gate_prepared and native_roles is not None, 'COMPOSED_NATIVE_UPSTREAM_NOT_PREPARED')
+                    native_roles.call_pair(json.loads(message.split('=', 1)[1]), process)
                 elif message.startswith('FIXTURE_AUTHORITY_REQUEST='):
                     require(gate_prepared and native_roles is not None, 'COMPOSED_NATIVE_UPSTREAM_NOT_PREPARED')
                     authority_request = json.loads(message.split('=', 1)[1])
                     require(set(authority_request) == {'role', 'request'}, 'COMPOSED_NATIVE_UPSTREAM_PACKET')
-                    native_roles.call(authority_request['role'], authority_request['request'], process)
+                    native_roles.call(
+                        authority_request['role'],
+                        authority_request['request'],
+                        process,
+                        guard=supervisor.guard if supervisor is not None else None,
+                    )
                 elif message.startswith('FIXTURE_FACTS_REQUEST='):
                     require(gate_prepared and not triggered, 'COMPOSED_FIXTURE_REPLAY')
                     triggered = True
@@ -1464,8 +1615,13 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
                 elif real_parent and message.startswith(
                     (
                         'RENEWAL_STRESS_HISTORY_PER_HOST',
+                        'ACTUAL_FIXTURE_OBSERVED_HEADROOM_STRESS=',
+                        'ACTUAL_FIXTURE_TYPED_CREDENTIAL_PROOF=PASS',
+                        'ACTUAL_FIXTURE_INVENTORY_RECEIPT=PASS',
                         'REAL_OWNER_STAGE',
+                        'FIXTURE_SUPERVISOR_PROFILE=',
                         'PERSISTED_REAL_PROJECTION',
+                        'REMOTE_PREFLIGHT_STAGE_TIMING=',
                         'FULL_LOCKED_SCOPE_EVALUATIONS',
                         'PROJECTION_EXACT_CREDENTIAL_PROOF_EVALUATIONS',
                         'FAILED ',
@@ -1493,6 +1649,12 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
             flush=True,
         )
     finally:
+        supervisor_cleanup_ok = True
+        if supervisor is not None:
+            try:
+                supervisor.close()
+            except Exception:
+                supervisor_cleanup_ok = False
         if process is not None and process.poll() is None:
             if process.stdin is not None and not process.stdin.closed:
                 process.stdin.close()
@@ -1506,6 +1668,7 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
             'COMPOSED_FIXTURE_DB_SCOPE',
         )
         require(d('rm', '-f', database) == database, 'COMPOSED_FIXTURE_DB_REMOVE')
+        require(supervisor_cleanup_ok, 'COMPOSED_SUPERVISOR_CLEANUP')
 
 
 def gated_broker_fixture(
@@ -1882,6 +2045,7 @@ for name,value in json.loads(sys.stdin.buffer.read()).items():
                             hosts=hosts,
                             prepare_gate=prepare_gate,
                             native_roles=native_roles,
+                            inventory_ee=ee,
                         )
                     else:
                         prepare_gate()

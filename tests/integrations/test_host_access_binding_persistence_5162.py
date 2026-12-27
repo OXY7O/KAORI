@@ -82,6 +82,13 @@ from app.secrets_pki.issuer_authority import TypedCredentialEvidence
 
 
 def _source_metadata():
+    digest = 'sha256:' + 'b' * 64
+    if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+        from scripts.devcontainer.worker_authority_observation import selected_ee_release
+
+        # The actual production selector requires the real pinned cached EE.
+        # Bind it before any fixture request, approval, or measurement exists.
+        digest = selected_ee_release().manifest_digest
     return {
         'source_repository': REPOSITORY,
         'source_sha': SOURCE_CANDIDATE_SHA,
@@ -89,7 +96,7 @@ def _source_metadata():
         'ansible_core_version': ANSIBLE_CORE_VERSION,
         'ansible_runner_version': ANSIBLE_RUNNER_VERSION,
         'kubespray_release': KUBESPRAY_RELEASE,
-        'execution_environment_digest': 'sha256:' + 'b' * 64,
+        'execution_environment_digest': digest,
         'source_validation': {
             'status': 'source_checked',
             'repository': REPOSITORY,
@@ -1789,8 +1796,301 @@ def _seed_expired_credential_history(connection_id, count, *, defect=None):
     db.session.remove()
 
 
+@pytest.mark.parametrize(
+    'historical_count,relevant,expected_reads',
+    [(34, False, 2), (65, False, 4), (31, True, 2), (32, True, 2)],
+)
+def test_locked_history_pages_independent_of_relevant_cap(activation_store, historical_count, relevant, expected_reads):
+    """Real PostgreSQL: bounded paging may be wider than authority cardinality."""
+    from sqlalchemy import event
+
+    from app.infrastructure_automation.credential_policy_history import locked_credential_policy_history
+
+    actor, checker, request, validity = _credential_request(activation_store)
+    policy = credential_grants.request_automation_credential_grant(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=request,
+        validity=validity,
+        reason_code='operational_access',
+    )
+    target = db.session.get(AutomationCredentialScopeTarget, policy.id)
+    assignment_id, connection_id = target.assignment_id, target.ansible_connection_id
+    revision = ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id, revision_number=1).one()
+    now = datetime.now(UTC)
+
+    def columns(row, excluded):
+        return {c.name: getattr(row, c.name) for c in row.__table__.columns if c.name not in excluded}
+
+    for _ in range(historical_count):
+        historical = ScopeAccessPolicy(**columns(policy, {'id', 'created_at', 'updated_at'}))
+        db.session.add(historical)
+        db.session.flush()
+        db.session.add(AutomationCredentialScopeTarget(policy_id=historical.id, **columns(target, {'policy_id'})))
+        end = now + timedelta(minutes=2) if relevant else now - timedelta(days=1)
+        db.session.add(
+            ScopeAccessPolicyRevision(
+                policy_id=historical.id,
+                effective_from=end - timedelta(minutes=10),
+                effective_until=end,
+                **columns(revision, {'id', 'policy_id', 'effective_from', 'effective_until', 'created_at'}),
+            )
+        )
+    db.session.commit()
+    db.session.remove()
+    selects = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            selects.append(1)
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        with db.session.begin():
+            rows = locked_credential_policy_history(
+                actor_id=actor,
+                connection_id=connection_id,
+                assignment_id=assignment_id,
+                relevant_at=now,
+            )
+            if relevant and historical_count + 1 > 32:
+                assert rows is None
+            else:
+                assert rows is not None and len(rows) == historical_count + 1
+                assert [item[0].id for item in rows] == sorted(item[0].id for item in rows)
+                assert all(item[0].current_revision == item[1].revision_number for item in rows)
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+        db.session.remove()
+    assert len(selects) == expected_reads, f'exact history read count: {len(selects)}'
+
+
+def test_locked_replacement_rows_are_exact_and_batched(activation_store):
+    """Lock both targets and each exact historical revision; missing rows deny."""
+    from sqlalchemy import event
+
+    from app.infrastructure_automation import remote_credential_readback as readback
+
+    actor, checker, request, validity = _credential_request(activation_store)
+    local = credential_grants.request_automation_credential_grant(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=request,
+        validity=validity,
+        reason_code='operational_access',
+    )
+    target = db.session.get(AutomationCredentialScopeTarget, local.id)
+    revision = ScopeAccessPolicyRevision.query.filter_by(policy_id=local.id, revision_number=1).one()
+
+    def columns(row, excluded):
+        return {c.name: getattr(row, c.name) for c in row.__table__.columns if c.name not in excluded}
+
+    remote = ScopeAccessPolicy(**columns(local, {'id', 'created_at', 'updated_at'}))
+    db.session.add(remote)
+    db.session.flush()
+    db.session.add(AutomationCredentialScopeTarget(policy_id=remote.id, **columns(target, {'policy_id'})))
+    db.session.add(
+        ScopeAccessPolicyRevision(policy_id=remote.id, **columns(revision, {'id', 'policy_id', 'created_at'}))
+    )
+    local_id, remote_id = local.id, remote.id
+    db.session.commit()
+    db.session.remove()
+    reads = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            reads.append('FOR UPDATE' in statement.upper())
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        with db.session.begin():
+            rows = readback._locked_replacement_rows(local_id, remote_id, 1, 1)
+            assert rows is not None
+            lt, rt, lr, rr = rows
+            assert (lt.policy_id, rt.policy_id, lr.policy_id, rr.policy_id) == (
+                local_id,
+                remote_id,
+                local_id,
+                remote_id,
+            )
+            assert (lr.revision_number, rr.revision_number) == (1, 1)
+        assert reads == [True, True]
+        reads.clear()
+        with db.session.begin():
+            assert readback._locked_replacement_rows(local_id, remote_id, 1, 2) is None
+        assert reads == [True, True]
+        reads.clear()
+        with db.session.begin():
+            assert readback._locked_replacement_rows(local_id, local_id, 1, 1) is None
+        assert reads == []
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+        db.session.remove()
+
+
+def test_explicit_permissions_lock_only_qualified_columns(activation_store):
+    """Real PostgreSQL: user, role and actual permission locks; no eager unrelated graph."""
+    from sqlalchemy import event
+
+    from app.access.scope_policy import lock_explicit_permissions
+
+    actor, _checker, _intent = activation_store
+    db.session.remove()
+    required = {'integrations.manage', 'inventory.view'}
+    reads = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            reads.append('FOR UPDATE' in statement.upper())
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        with db.session.begin():
+            assert lock_explicit_permissions(actor, required)
+        assert reads == [True, True, True], f'permission query count: {len(reads)}'
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+        db.session.remove()
+
+    def denied():
+        with db.session.begin():
+            assert not lock_explicit_permissions(actor, required)
+        db.session.remove()
+
+    user = db.session.get(User, actor)
+    user.account_is_active = False
+    db.session.commit()
+    db.session.remove()
+    denied()
+    user = db.session.get(User, actor)
+    user.account_is_active = True
+    user.deleted_at = datetime.now(UTC)
+    db.session.commit()
+    db.session.remove()
+    denied()
+    user = db.session.get(User, actor)
+    user.deleted_at = None
+    role_id = user.role_id
+    db.session.get(Role, role_id).is_active = False
+    db.session.commit()
+    db.session.remove()
+    denied()
+    db.session.get(Role, role_id).is_active = True
+    permission = Permission.query.filter_by(key='inventory.view').one()
+    membership = RolePermission.query.filter_by(role_id=role_id, permission_id=permission.id).one()
+    db.session.delete(membership)
+    db.session.commit()
+    db.session.remove()
+    denied()
+
+
+def test_actual_fixture_typed_credential_public_proof(activation_store, monkeypatch):
+    """Actual PostgreSQL issuer metadata and native proof parser; no provider access."""
+    from app.models.secrets_pki import SecretCredentialIssuerRevision
+    from tests.integrations.native_fixture_issuer_5562 import seed_fixture_typed_evidence
+
+    actor, checker, request, validity = _credential_request(activation_store)
+    policy = credential_grants.request_automation_credential_grant(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=request,
+        validity=validity,
+        reason_code='operational_access',
+    )
+    policy_id = policy.id
+    db.session.remove()
+    files, _scope, _public, proof = seed_fixture_typed_evidence(
+        policy_id,
+        owner_id=actor,
+        checker_id=checker,
+        expires_at=validity.effective_until,
+        monkeypatch=monkeypatch,
+    )
+
+    def resolve():
+        with db.session.begin():
+            policy = db.session.get(ScopeAccessPolicy, policy_id)
+            target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+            value = credential_evidence._resolve_qualified_credential_evidence(policy, target, now=datetime.now(UTC))
+        db.session.remove()
+        return value
+
+    assert resolve() == proof
+    name = next(k for k in files if k.startswith('credential-'))
+    exact = files[name]
+    files[name] = exact[:-1] + b'!'
+    assert resolve() is None
+    files[name] = exact
+    assert resolve() == proof
+    root = files['root.pub']
+    files['root.pub'] = b'0' * 64
+    assert resolve() is None
+    files['root.pub'] = root
+    assert resolve() == proof
+    issuer = SecretCredentialIssuerRevision.query.one()
+    issuer.lifecycle_status = 'revoked'
+    db.session.commit()
+    db.session.remove()
+    assert resolve() is None
+
+
+def test_fixture_inventory_receipt_rederives_exact_host_document(activation_store):
+    """Actual historical validator; the parser port is isolated in this unit of work."""
+    from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
+    from tests.integrations.native_fixture_inventory_5562 import seed_fixture_inventory_receipt
+
+    _actor, _checker, intent = activation_store
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    for i in (2, 3):
+        host = AutomationHostAsset(name=f'fixture-worker-{i}', environment='laboratory', address=f'10.0.0.{i}')
+        db.session.add(
+            AutomationInventoryAssignment(integration_instance_id=connection.id, host=host, role='worker', enabled=True)
+        )
+    provider_id = IntegrationInstance.query.filter_by(provider_key='vault').one().id
+    connection_id = connection.id
+    db.session.commit()
+    db.session.remove()
+    parsed = []
+
+    def parser(document):
+        assert document['execution_authorized'] is False and len(document['hosts']) == 3
+        parsed.append(document)
+        # The full native fixture calls the pinned EE; this focused test
+        # exercises persisted receipt rederivation and denial after drift.
+        return sha256(canonical_statement(document)).hexdigest()
+
+    receipt = seed_fixture_inventory_receipt(connection_id, provider_id, parser)
+    assert len(parsed) == 1 and receipt.parser_verified and not receipt.execution_authorized
+    connection = db.session.get(IntegrationInstance, connection_id)
+    assert committed_inventory_receipt_review(connection) == receipt
+    data = dict(connection.metadata_json)
+    historical = dict(data['local_inventory_store_receipt'])
+    historical['provider_origin_sha256'] = '0' * 64
+    connection.metadata_json = {**data, 'local_inventory_store_receipt': historical}
+    db.session.commit()
+    assert committed_inventory_receipt_review(connection).state == 'provider_changed'
+    connection.metadata_json = data
+    db.session.commit()
+    host = AutomationHostAsset.query.filter_by(name='fixture-worker-2').one()
+    host.address = '10.0.0.99'
+    db.session.commit()
+    assert committed_inventory_receipt_review(connection).state == 'source_changed'
+
+
 def test_native_projection_three_persisted_hosts_benchmark(activation_store, monkeypatch):
-    history = 16 if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1' else 0
+    history = (
+        32
+        if os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1'
+        else 16
+        if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1'
+        else 0
+    )
     _persisted_projection_benchmark(activation_store, monkeypatch, history, None)
 
 
@@ -1890,8 +2190,29 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
         )
         db.session.remove()
     _disable_preparation_connection(local_ids[0])
-    proof = TypedCredentialEvidence('a' * 64, datetime.now(UTC) - timedelta(seconds=1), validity.effective_until)
-    monkeypatch.setattr(credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof)
+    real_public_proofs = os.environ.get('KAORI_QA_REAL_PUBLIC_PROOFS') == '1'
+    issuer_files = exact_issuer_scope = issuer_public_key = None
+    if real_public_proofs:
+        assert native_parent and os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1'
+        from tests.integrations.native_fixture_issuer_5562 import seed_fixture_typed_evidence
+
+        issuer_files, exact_issuer_scope, issuer_public_key, proof = seed_fixture_typed_evidence(
+            local_ids[0],
+            owner_id=actor,
+            checker_id=checker_id,
+            expires_at=validity.effective_until,
+            monkeypatch=monkeypatch,
+            history_count=12 if os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1' else 0,
+        )
+        print(
+            'ACTUAL_FIXTURE_TYPED_CREDENTIAL_PROOF=PASS; real persisted issuer metadata and signed public receipt',
+            flush=True,
+        )
+    else:
+        proof = TypedCredentialEvidence('a' * 64, datetime.now(UTC) - timedelta(seconds=1), validity.effective_until)
+        monkeypatch.setattr(
+            credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof
+        )
     root = Ed25519PrivateKey.generate()
     files = {'root.pub': root.public_key().public_bytes_raw().hex().encode('ascii')}
     for pid, key, req in zip(local_ids, host_keys, reqs, strict=True):
@@ -1946,10 +2267,23 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
     if native_parent and historical_count and os.environ.get('KAORI_QA_RENEWAL_STRESS') != '1':
         pytest.skip('Expanded cohort scenarios do not start native fixture hosts.')
     _seed_expired_credential_history(intent.connection_id, historical_count, defect=history_defect)
-    receipt = InventoryReceiptReview(
-        'historical_aligned', 'Fixture historical evidence', fingerprint='a' * 64, parser_verified=True
-    )
-    monkeypatch.setattr(remote_preflight_target, 'committed_inventory_receipt_review', lambda connection: receipt)
+    if real_public_proofs:
+        from tests.integrations.native_fixture_inventory_5562 import seed_fixture_inventory_receipt
+
+        def native_parser(document):
+            print('FIXTURE_INVENTORY_PARSER_REQUEST=' + canonical_statement(document).decode('ascii'), flush=True)
+            reply = __import__('json').loads(input())
+            assert set(reply) == {'fingerprint'}
+            return reply['fingerprint']
+
+        assert exact_issuer_scope is not None
+        receipt = seed_fixture_inventory_receipt(intent.connection_id, exact_issuer_scope.instance_id, native_parser)
+        print('ACTUAL_FIXTURE_INVENTORY_RECEIPT=PASS; native parser and exact committed receipt rederived', flush=True)
+    else:
+        receipt = InventoryReceiptReview(
+            'historical_aligned', 'Fixture historical evidence', fingerprint='a' * 64, parser_verified=True
+        )
+        monkeypatch.setattr(remote_preflight_target, 'committed_inventory_receipt_review', lambda connection: receipt)
     if history_defect is not None:
         with db.session.begin():
             assert any(
@@ -1994,6 +2328,20 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
 
         assert native_parent
         mkey = None
+        if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+            from pathlib import Path
+
+            for role in ('reviewer', 'observer', 'provenance'):
+                keys[role] = serialization.load_pem_private_key(
+                    Path('/fixture-supervisor-keys', role + '.pem').read_bytes(), password=None
+                )
+            p = replace(
+                p,
+                source_revision=os.environ['KAORI_QA_FIXTURE_HEAD'],
+                reviewer_key=keys['reviewer'].public_key().public_bytes_raw(),
+                observer_key=keys['observer'].public_key().public_bytes_raw(),
+                provenance_key=keys['provenance'].public_key().public_bytes_raw(),
+            )
         p = replace(
             p,
             connection_id=intent.connection_id,
@@ -2005,6 +2353,48 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
             measurement_identity_ref=native_metadata['workload_pins']['measurement'],
         )
         bridge = NativeParentBridge(p, keys, native_metadata, monkeypatch)
+        if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+            owner_public = None
+            if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1':
+                from app.models.scope_access import ScopeAccessPolicy
+                from app.models.secrets_pki import SecretProviderRepresentation
+                from tests.integrations.native_fixture_issuer_5562 import signed_fixture_issuer
+
+                with db.session.begin():
+                    schema = db.session.execute(text('SELECT current_schema()')).scalar_one()
+                    local_target = db.session.get(AutomationCredentialScopeTarget, local_ids[0])
+                    local_policy = db.session.get(ScopeAccessPolicy, local_ids[0])
+                    rep = db.session.get(SecretProviderRepresentation, local_target.secret_representation_id)
+                    assert (
+                        rep.provider_key == 'vault'
+                        and local_policy.integration_instance_id == rep.integration_instance_id
+                    )
+                    if not real_public_proofs:
+                        issuer_files, exact_issuer_scope, issuer_public_key = signed_fixture_issuer(
+                            instance_id=rep.integration_instance_id,
+                            namespace=rep.provider_namespace,
+                            mount=rep.mount,
+                            owner_id=actor,
+                            checker_id=checker_id,
+                            now=datetime.now(UTC),
+                        )
+                owner_public = {
+                    'schema': 'kaori.qa.disposable_owner_public.v1',
+                    'connection_id': p.connection_id,
+                    'db_schema': schema,
+                    'typed_proof': {
+                        'evidence_ref': proof.evidence_ref,
+                        'issued_at': proof.issued_at.isoformat(),
+                        'expires_at': proof.expires_at.isoformat(),
+                    },
+                    'console_files': {k: v.hex() for k, v in files.items()},
+                    'inventory_receipt': asdict(receipt),
+                    'issuer_files': {k: v.hex() for k, v in issuer_files.items()},
+                    'issuer_scope': asdict(exact_issuer_scope),
+                    'issuer_public_key': issuer_public_key.hex(),
+                    'real_public_proofs': real_public_proofs,
+                }
+            bridge.prepare_supervisor(owner_public)
     else:
         mkey = Ed25519PrivateKey.generate()
         p = replace(p, connection_id=intent.connection_id, runtime_root=mkey.public_key().public_bytes_raw())
@@ -2017,6 +2407,9 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
         'worker_identity': 'automation@fixture',
         'runtime_identity': 'd' * 64,
     }
+    if os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1':
+        assert bridge is not None
+        args.update(bridge.observed)
     selector = measurement._selector(req, ack, **args)
     assert selector is not None
     if os.environ.get('KAORI_QA_DEFERRED_GATE') == '1':
@@ -2039,7 +2432,16 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
         'issued_at': measured.isoformat(),
         'expires_at': expires.isoformat(),
     }
-    if bridge is not None:
+    if os.environ.get('KAORI_QA_FULL_SUPERVISOR_MEASUREMENT') == '1':
+        assert bridge is not None
+        name, wire, payload = bridge.measure_supervisor()
+        assert payload['selector'] == selector
+        expires = datetime.fromisoformat(payload['expires_at'])
+        measured = datetime.fromisoformat(payload['measured_at'])
+        assert (
+            measured < expires <= measured + timedelta(seconds=60) and measurement._read_measurement_file(name) == wire
+        )
+    elif bridge is not None:
         name, wire = bridge.measurement(payload)
         assert measurement._read_measurement_file(name) == wire
     else:
@@ -2050,14 +2452,25 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
         }
         monkeypatch.setattr(measurement, '_read_measurement_file', mfiles.get)
     if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
-        assert native_parent and bridge is not None and historical_count == 16
+        assert native_parent and bridge is not None and historical_count in (16, 32)
         # Match the failed live receipt's actual remaining original freshness,
         # after actual native measurement write. Never extend it.
         remaining = (expires - datetime.now(UTC)).total_seconds()
         assert remaining > 0
-        time.sleep(max(0, remaining - 27.721))
+        if (
+            os.environ.get('KAORI_QA_FULL_SUPERVISOR_MEASUREMENT') != '1'
+            or os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1'
+        ):
+            time.sleep(max(0, remaining - 27.721))
+            if os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1':
+                print(
+                    'ACTUAL_FIXTURE_OBSERVED_HEADROOM_STRESS=12 expired typed generations; original signed deadline unchanged',
+                    flush=True,
+                )
+        else:
+            print('ACTUAL_MEASUREMENT_NO_ARTIFICIAL_CLAMP', flush=True)
         print(
-            'RENEWAL_STRESS_HISTORY_PER_HOST=34; freshness_remaining='
+            f'RENEWAL_STRESS_HISTORY_PER_HOST={2 * historical_count + 2}; freshness_remaining='
             + str(round((expires - datetime.now(UTC)).total_seconds(), 3)),
             flush=True,
         )
@@ -2119,14 +2532,20 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
 
     monkeypatch.setattr(grants_module, 'resolve_source_only_credential_evidence', counted_evidence)
     start = time.monotonic()
-    raw = decision.read_bound_decisions(
-        p=p,
-        verified_native=native,
-        scope=scope,
-        nonce=nonce,
-        statement=statement,
-        signature=keys['reviewer'].sign(statement),
-    )
+    supervised = os.environ.get('KAORI_QA_NATIVE_SUPERVISOR') == '1'
+    if supervised:
+        assert bridge is not None
+        raw, nonce, reads = bridge.supervise_decisions(payload, wire)
+    else:
+        reads = 1
+        raw = decision.read_bound_decisions(
+            p=p,
+            verified_native=native,
+            scope=scope,
+            nonce=nonce,
+            statement=statement,
+            signature=keys['reviewer'].sign(statement),
+        )
     elapsed = time.monotonic() - start
     print(
         'PERSISTED_REAL_PROJECTION',
@@ -2139,14 +2558,20 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
     assert raw is not None
     assert decision.decode_projection(raw, p, scope, nonce=nonce, now=datetime.now(UTC)) is not None
     print('FULL_LOCKED_SCOPE_EVALUATIONS', len(evaluations), flush=True)
-    assert evaluations == [True, True], 'two independent complete locked passes, no nested duplicates'
-    print('PROJECTION_EXACT_CREDENTIAL_PROOF_EVALUATIONS', len(evidence_calls), flush=True)
-    assert len(evidence_calls) == 12, (
-        'one exact local and remote proof for each of three hosts in each independent pass'
-    )
+    if os.environ.get('KAORI_QA_FULL_ROLE_TRANSPORT') == '1':
+        assert bridge is not None and bridge.role_launch is not None and reads >= 4
+        assert not evaluations and not evidence_calls
+        print('ACTUAL_SEPARATE_OWNER_PROJECTIONS=' + str(reads) + '; no parent local projection bypass', flush=True)
+    else:
+        assert evaluations == [True] * (2 * reads), 'two independent complete locked passes per fresh projection'
+        print('PROJECTION_EXACT_CREDENTIAL_PROOF_EVALUATIONS', len(evidence_calls), flush=True)
+        assert len(evidence_calls) == 12 * reads, (
+            'one exact local and remote proof for each of three hosts in each independent pass'
+        )
     assert not db.session().in_transaction()
     with db.session.begin():
-        assert not scope_snapshots[-1]._same_transaction(), 'prior rolled-back transaction must not convey access'
+        if scope_snapshots:
+            assert not scope_snapshots[-1]._same_transaction(), 'prior rolled-back transaction must not convey access'
         assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
 
     if os.getenv('KAORI_QA_COMPOSE_REAL_TRANSITION') == '1':
@@ -2194,10 +2619,30 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
             )
         source = review_remote_source_candidate('/fixture-source')
         assert source.revision == REMOTE_CANDIDATE_SHA and not source.execution_authorized
-        candidates = decision_candidates(p, pins, projection, source, issued=datetime.now(UTC), now=datetime.now(UTC))
+        issued = datetime.now(UTC)
+        if supervised:
+            import json as fixture_json
+
+            name = (
+                'runtime-admission-' + sha256(canonical_statement(projection.admission_selector)).hexdigest() + '.json'
+            )
+            receipt_raw = admission.read_authority_file(admission._AUTHORITY_DIR, name)
+            assert receipt_raw is not None
+            issued = datetime.fromisoformat(fixture_json.loads(receipt_raw)['payload']['issued_at'])
+        candidates = decision_candidates(p, pins, projection, source, issued=issued, now=datetime.now(UTC))
         assert candidates is not None
         if bridge is not None:
-            signatures = bridge.decisions(projection, candidates)
+            if supervised:
+                signatures = tuple(
+                    bytes.fromhex(
+                        __import__('json').loads(
+                            admission.read_authority_file(admission._AUTHORITY_DIR, candidate.name)
+                        )['signature']
+                    )
+                    for candidate in candidates
+                )
+            else:
+                signatures = bridge.decisions(projection, candidates)
             for candidate, signature in zip(candidates, signatures, strict=True):
                 expected = canonical_statement(
                     {'payload': __import__('json').loads(candidate.statement), 'signature': signature.hex()}
@@ -2218,7 +2663,8 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
                 )
             monkeypatch.setattr(admission, 'read_authority_file', lambda _dir, name: roots.get(name))
             monkeypatch.setattr(transition, 'read_authority_file', lambda _dir, name: roots.get(name))
-        monkeypatch.setattr(paired, 'committed_inventory_receipt_review', lambda connection: receipt)
+        if not real_public_proofs:
+            monkeypatch.setattr(paired, 'committed_inventory_receipt_review', lambda connection: receipt)
         if native_parent:
             # Actual protected owner and canonical DB context, not synthetic
             # replacement/attempt/currentness. External typed inventory/provider
@@ -2364,3 +2810,13 @@ def _persisted_projection_benchmark(activation_store, monkeypatch, historical_co
             assert paired._stage_paired_runtime_activation(source_path='/fixture-source', **args) is None
             assert passes == 2 and db.session.query(JobExecution).count() == 0
         print('PAIRED_PROJECTION_AND_SECOND_PASS_DENIAL=PASS', flush=True)
+
+
+def test_fixture_source_metadata_binds_exact_selected_ee_in_supervised_mode(monkeypatch):
+    from scripts.devcontainer.worker_authority_observation import selected_ee_release
+
+    ordinary = _source_metadata()
+    monkeypatch.setenv('KAORI_QA_NATIVE_SUPERVISOR', '1')
+    assert _source_metadata()['execution_environment_digest'] == selected_ee_release().manifest_digest
+    monkeypatch.delenv('KAORI_QA_NATIVE_SUPERVISOR')
+    assert _source_metadata() == ordinary

@@ -118,3 +118,50 @@ def test_guarded_input_fault_never_yields_partial_proof():
 
     with pytest.raises(ValueError):
         _read_guarded_inputs(lambda: None, deny, lambda: b'observer', datetime.now(UTC) + timedelta(seconds=5))
+
+
+def test_final_projection_and_producer_teardown_overlap_and_gate_result():
+    from datetime import UTC, datetime, timedelta
+    from threading import Event
+
+    from scripts.devcontainer.worker_evidence_launcher import _final_projection_and_teardown
+
+    read_started, close_started = Event(), Event()
+
+    def read():
+        read_started.set()
+        assert close_started.wait(1)
+        return 'exact freshly authenticated projection'
+
+    def close():
+        close_started.set()
+        assert read_started.wait(1)
+        return True
+
+    assert (
+        _final_projection_and_teardown(lambda: True, read, close, datetime.now(UTC) + timedelta(seconds=10))
+        == 'exact freshly authenticated projection'
+    )
+
+
+@pytest.mark.parametrize('failure', ('close', 'projection', 'drift', 'expired'))
+def test_final_projection_requires_verified_cleanup_and_original_deadline(failure):
+    from datetime import UTC, datetime, timedelta
+
+    from scripts.devcontainer.worker_evidence_launcher import _final_projection_and_teardown
+
+    closed = []
+
+    def close():
+        closed.append(True)
+        return failure != 'close'
+
+    def read():
+        if failure == 'projection':
+            raise ValueError('fixture projection refused')
+        return 'projection'
+
+    deadline = datetime.now(UTC) + timedelta(seconds=-1 if failure == 'expired' else 15)
+    with pytest.raises(ValueError):
+        _final_projection_and_teardown(lambda: failure != 'drift', read, close, deadline)
+    assert closed == [True]

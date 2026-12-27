@@ -365,7 +365,12 @@ def test_live_decision_projection_refusal_reports_specific_fixed_stage(monkeypat
             current=lambda: True,
             producer_pool=object(),
         )
-    assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=runtime-decision-projection\n'
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == 'REMOTE_PREFLIGHT_STAGE_REFUSED=runtime-decision-projection'
+    assert len(out) == 2 and out[1].startswith(
+        'REMOTE_PREFLIGHT_STAGE_TIMING=runtime-decision-projection; status=error; elapsed_ms='
+    )
+    assert out[1].endswith('; remaining_ms=not-set')
 
 
 def test_signed_pair_has_identical_bounded_attempt_intent(current):

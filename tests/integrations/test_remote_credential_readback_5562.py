@@ -73,7 +73,17 @@ def replaced(request, monkeypatch):
         'locked_credential_policy_history',
         lambda **kwargs: [(p, prior.revisions.get(p.id)) for p in prior.policies],
     )
-    monkeypatch.setattr(service, '_revision', lambda policy_id, revision: old.get((policy_id, revision)))
+
+    def locked_rows(local_id, remote_id, local_revision, remote_revision):
+        rows = (
+            prior.targets.get(local_id),
+            prior.targets.get(remote_id),
+            old.get((local_id, local_revision)),
+            old.get((remote_id, remote_revision)),
+        )
+        return rows if all(row is not None for row in rows) else None
+
+    monkeypatch.setattr(service, '_locked_replacement_rows', locked_rows)
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: state.permitted)
     monkeypatch.setattr(service, 'resolve_source_only_credential_evidence', lambda *args, **kwargs: state.proof)
     monkeypatch.setattr(service, 'review_source_only_console_trust', lambda *args, **kwargs: state.trust)

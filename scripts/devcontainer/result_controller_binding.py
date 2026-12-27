@@ -53,10 +53,19 @@ class ResultControllerBinding:
     appointment: PrincipalAppointment
     transport: OwnerTransportBinding
     current: Callable[[], bool]
+    close: Callable[[], bool] = lambda: True
 
 
 def prepare_result_controller_binding(project: str, connection_id: int) -> ResultControllerBinding:
-    bound = prepare_ledger_binding(project, connection_id)
+    bound = prepare_ledger_binding(project, connection_id, persistent_scope=True)
+    try:
+        return _qualify_binding(project, bound)
+    except BaseException:
+        bound.close()
+        raise
+
+
+def _qualify_binding(project: str, bound: BoundLedger) -> ResultControllerBinding:
     completed = qualify_completed_handoff(
         bound.intake,
         bound.handoff,
@@ -89,15 +98,19 @@ def prepare_result_controller_binding(project: str, connection_id: int) -> Resul
 
     if not current():
         raise _deny()
-    return ResultControllerBinding(p, transport, current)
+    return ResultControllerBinding(p, transport, current, bound.close)
 
 
 def main() -> None:
     if len(sys.argv) != 3 or not sys.argv[2].isascii() or not sys.argv[2].isdigit():
         raise _deny()
     result = prepare_result_controller_binding(sys.argv[1], int(sys.argv[2]))
-    if not result.current():
-        raise _deny()
+    try:
+        if not result.current():
+            raise _deny()
+    finally:
+        if not result.close():
+            raise _deny()
     print(
         'RESULT_CONTROLLER_BINDING=PASS; exact public appointment, verified custody, locks, source and Debug scope; no authority change'
     )

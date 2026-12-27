@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
@@ -57,16 +57,67 @@ class _ReplacementReadback:
     members: tuple[_ReplacementMemberSelection, ...] = ()
 
 
-def _revision(policy_id: str, revision_number: int) -> ScopeAccessPolicyRevision | None:
-    return db.session.execute(
+def _locked_replacement_rows(
+    local_id: str, remote_id: str, local_revision: int, remote_revision: int
+) -> (
+    tuple[
+        AutomationCredentialScopeTarget,
+        AutomationCredentialScopeTarget,
+        ScopeAccessPolicyRevision,
+        ScopeAccessPolicyRevision,
+    ]
+    | None
+):
+    """Two exact locked reads in stable policy order, within one existing pass.
+
+    The complete history cohort was already locked by the caller. Preserve
+    separate target and predecessor revision locks, and require the exact
+    two row sets; no state filter or missing-row substitution.
+    """
+    if (
+        not isinstance(local_id, str)
+        or not isinstance(remote_id, str)
+        or not local_id
+        or not remote_id
+        or local_id == remote_id
+        or type(local_revision) is not int
+        or type(remote_revision) is not int
+        or local_revision <= 0
+        or remote_revision <= 0
+    ):
+        return None
+    ids = {local_id, remote_id}
+    targets = db.session.scalars(
+        select(AutomationCredentialScopeTarget)
+        .where(AutomationCredentialScopeTarget.policy_id.in_(sorted(ids)))
+        .order_by(AutomationCredentialScopeTarget.policy_id)
+        .with_for_update(of=AutomationCredentialScopeTarget)
+        .execution_options(populate_existing=True)
+    ).all()
+    by_target = {row.policy_id: row for row in targets}
+    if len(targets) != 2 or set(by_target) != ids:
+        return None
+    identities = {(local_id, local_revision), (remote_id, remote_revision)}
+    revisions = db.session.scalars(
         select(ScopeAccessPolicyRevision)
         .where(
-            ScopeAccessPolicyRevision.policy_id == policy_id,
-            ScopeAccessPolicyRevision.revision_number == revision_number,
+            tuple_(ScopeAccessPolicyRevision.policy_id, ScopeAccessPolicyRevision.revision_number).in_(
+                sorted(identities)
+            )
         )
+        .order_by(ScopeAccessPolicyRevision.policy_id, ScopeAccessPolicyRevision.revision_number)
         .with_for_update(of=ScopeAccessPolicyRevision)
         .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+    ).all()
+    by_revision = {(row.policy_id, row.revision_number): row for row in revisions}
+    if len(revisions) != 2 or set(by_revision) != identities:
+        return None
+    return (
+        by_target[local_id],
+        by_target[remote_id],
+        by_revision[(local_id, local_revision)],
+        by_revision[(remote_id, remote_revision)],
+    )
 
 
 def _window(row: ScopeAccessPolicyRevision) -> tuple[datetime, datetime]:
@@ -159,24 +210,18 @@ def _review_replaced_member(
     ):
         return None
     local, remote = by_id[member.local_policy_id], by_id[member.remote_policy_id]
-    local_target = db.session.get(
-        AutomationCredentialScopeTarget, local.id, populate_existing=True, with_for_update=True
-    )
-    remote_target = db.session.get(
-        AutomationCredentialScopeTarget, remote.id, populate_existing=True, with_for_update=True
-    )
-    if local_target is None or remote_target is None:
+    rows = _locked_replacement_rows(local.id, remote.id, member.local_revision, member.remote_revision)
+    if rows is None:
         return None
+    local_target, remote_target, old_local, old_remote = rows
     if not _readback_targets_match(local, remote, local_target, remote_target, member, actor_id, connection_id):
         return None
 
-    old_local = _revision(local.id, member.local_revision)
-    old_remote = _revision(remote.id, member.remote_revision)
     latest = {policy.id: revision for policy, revision in cohort}
     if not _replacement_revisions_current(latest, by_id):
         return None
     revoked, active = latest[local.id], latest[remote.id]
-    if old_local is None or old_remote is None or revoked is None or active is None:
+    if revoked is None or active is None:
         return None
     if not _readback_revisions_match(old_local, old_remote, revoked, active, member, actor_id, checker_id, now):
         return None

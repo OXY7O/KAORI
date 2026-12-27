@@ -152,3 +152,93 @@ def test_controller_appointment_matches_completed_public_custody():
     assert qualify_appointment(bound, completed) == p
     with pytest.raises(ValueError):
         qualify_appointment(bound, replace(completed, measurement_root=b'X' * 32))
+
+
+def test_current_binding_overlaps_independent_debug_and_network_reads(bound_env, monkeypatch):
+    """Every guard still obtains both fresh independent observations."""
+    from threading import Event
+
+    from scripts.devcontainer import portable_worker_custody_setup as setup
+    from scripts.devcontainer.worker_authority_ledger_launcher import prepare_ledger_binding
+
+    project, _, _, _, _, _ = bound_env
+    original_docker = setup._docker
+    from subprocess import run as original_run
+
+    debug_started, network_started = Event(), Event()
+
+    def docker(*args):
+        if args[0] == 'network':
+            network_started.set()
+            assert debug_started.wait(1), 'fresh Debug probe must overlap network read'
+        return original_docker(*args)
+
+    def run(args, **kwargs):
+        if args[:2] == ['docker', 'exec']:
+            debug_started.set()
+            assert network_started.wait(1), 'fresh network read must overlap Debug probe'
+        return original_run(args, **kwargs)
+
+    monkeypatch.setattr(setup, '_docker', docker)
+    monkeypatch.setattr('subprocess.run', run)
+    # Binding captures the original function, so install adapters first;
+    # skip the initial qualification and exercise the repeated currentness guard.
+    network_started.set()
+    debug_started.set()
+    bound = prepare_ledger_binding(project, 2)
+    network_started.clear()
+    debug_started.clear()
+    bound.require_current()
+
+
+def test_opt_in_probe_uses_exact_workspace_and_refuses_fresh_drift(bound_env, monkeypatch):
+    from scripts.devcontainer import debug_scope_probe
+    from scripts.devcontainer import worker_authority_ledger_launcher as launcher
+
+    project, _, _, _, mutable, _ = bound_env
+    calls = []
+
+    class Probe:
+        def read(self):
+            calls.append('read')
+            return mutable['scope']
+
+        def close(self):
+            calls.append('close')
+            return True
+
+    def factory(workspace, source):
+        assert workspace == mutable['workspace']
+        assert source == launcher._DEBUG_SCOPE
+        calls.append('open')
+        return Probe()
+
+    monkeypatch.setattr(debug_scope_probe, 'open_debug_scope_probe', factory, raising=False)
+    bound = launcher.prepare_ledger_binding(project, 2, persistent_scope=True)
+    bound.require_current()
+    mutable['scope'] = {}
+    with pytest.raises(ValueError):
+        bound.require_current()
+    assert bound.close()
+    assert calls == ['open', 'read', 'read', 'read', 'close']
+
+
+def test_initial_scope_refusal_closes_probe(bound_env, monkeypatch):
+    from scripts.devcontainer import debug_scope_probe
+    from scripts.devcontainer import worker_authority_ledger_launcher as launcher
+
+    project, _, _, _, _, _ = bound_env
+    closed = []
+
+    class Probe:
+        def read(self):
+            return {}
+
+        def close(self):
+            closed.append(True)
+            return True
+
+    monkeypatch.setattr(debug_scope_probe, 'open_debug_scope_probe', lambda *_: Probe(), raising=False)
+    with pytest.raises(ValueError):
+        launcher.prepare_ledger_binding(project, 2, persistent_scope=True)
+    assert closed == [True]

@@ -184,6 +184,37 @@ def _read_guarded_inputs[Ledger, Observation](
     return values
 
 
+def _final_projection_and_teardown[Projection](
+    current: Callable[[], object],
+    read_projection: Callable[[], Projection],
+    close_producers: Callable[[], bool],
+    deadline: datetime,
+) -> Projection:
+    """Independent post-publication read and exact producer retirement.
+
+    The guarded writer has already returned its verified terminal receipt.
+    The fresh owner projection uses distinct prewarmed reader roles, not
+    any retiring producer. Await both, recheck deployment currentness and
+    the original deadline, and never return evidence on uncertain cleanup.
+    """
+    submitted = False
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            retired = executor.submit(close_producers)
+            submitted = True
+            try:
+                require(datetime.now(UTC) < deadline, 'Final projection deadline elapsed')
+                result = read_projection()
+            finally:
+                require(retired.result() is True, 'Protected producer teardown unverified')
+        require(current() is not False, 'Final projection context changed')
+        require(datetime.now(UTC) < deadline, 'Final projection deadline elapsed')
+        return result
+    finally:
+        if not submitted:
+            require(close_producers() is True, 'Protected producer teardown unverified')
+
+
 def guarded_writer_process(
     process: subprocess.Popen[bytes], body: bytes, refresh, *, success: bytes, seconds: float
 ) -> None:
@@ -472,10 +503,15 @@ def main(
         }
 
         def complete_measurement(result_attempt: PreparedResultAttempt | None = None) -> DecisionProjection | None:
-            from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage
+            from contextlib import contextmanager
 
-            def phase(stage: RefusalStage):
-                return refusal_stage(stage, enabled=result_attempt is not None)
+            from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage, timing_stage
+
+            @contextmanager
+            def phase(stage: RefusalStage, deadline=None):
+                enabled = result_attempt is not None
+                with timing_stage(stage, deadline=deadline, enabled=enabled), refusal_stage(stage, enabled=enabled):
+                    yield
 
             result_controller = result_attempt.controller if result_attempt is not None else None
             if result_attempt is not None:
@@ -549,7 +585,7 @@ def main(
                         return pool.run(role, body, measurement_deadline)
                     return run(role, nonce, body)
 
-                with phase(RefusalStage.OBSERVER_PROOF):
+                with phase(RefusalStage.OBSERVER_PROOF, measurement_deadline):
                     pair = run_measured(
                         'measurement-observer',
                         observer_nonce,
@@ -557,7 +593,7 @@ def main(
                     )
                 # Fresh independent ledger read must have identical content, ignoring
                 # only the prior challenge nonce. Never substitute a newer request.
-                with phase(RefusalStage.LEDGER_REFRESH):
+                with phase(RefusalStage.LEDGER_REFRESH, measurement_deadline):
                     fresh = read_ledger()
                     require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
                     renewed = json.loads(bytes.fromhex(fresh['wire']))
@@ -585,11 +621,11 @@ def main(
                 # Exact separate challenges for authorization, native purpose signature,
                 # and guarded writer. No role private key is available to this supervisor.
                 evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
-                with phase(RefusalStage.MEASUREMENT_REVIEWER):
+                with phase(RefusalStage.MEASUREMENT_REVIEWER, measurement_deadline):
                     approval = json.loads(run_measured('measurement-reviewer', statement_nonce, encoded(evidence)))
                 evidence.update(approval)
                 current()
-                with phase(RefusalStage.MEASUREMENT_CUSTODY):
+                with phase(RefusalStage.MEASUREMENT_CUSTODY, measurement_deadline):
                     signed = json.loads(run_measured('measurement-custody', statement_nonce, encoded(evidence)))
                 evidence.update(signed)
                 # The original signed expiry may be shorter than observation +60.
@@ -628,7 +664,7 @@ def main(
                     )
                     return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
 
-                with phase(RefusalStage.MEASUREMENT_WRITER):
+                with phase(RefusalStage.MEASUREMENT_WRITER, measurement_deadline):
                     if pool is not None:
                         pool.writer(
                             'measurement-writer',
@@ -647,7 +683,7 @@ def main(
                 if decisions:
                     from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
 
-                    with phase(RefusalStage.RUNTIME_DECISIONS):
+                    with phase(RefusalStage.RUNTIME_DECISIONS, measurement_deadline):
                         decision_scope = deliver_runtime_decisions(
                             project=project,
                             cluster=cluster,
@@ -663,8 +699,24 @@ def main(
                     if result_controller is not None:
                         from scripts.devcontainer.result_controller_attempt import read_current_projection
 
-                        with phase(RefusalStage.PROJECTION_READ):
-                            return read_current_projection(result_controller, decision_scope, reader=read_ledger)
+                        def final_projection():
+                            with phase(RefusalStage.PROJECTION_READ, measurement_deadline):
+                                return read_current_projection(result_controller, decision_scope, reader=read_ledger)
+
+                        if pool is None:
+                            return final_projection()
+                        retiring_pool, pool = pool, None
+
+                        def retire():
+                            with phase(RefusalStage.PRODUCER_TEARDOWN):
+                                return retiring_pool.close()
+
+                        return _final_projection_and_teardown(
+                            lambda: current() is not False and result_controller.current(),
+                            final_projection,
+                            retire,
+                            measurement_deadline,
+                        )
                 return
             finally:
                 with phase(RefusalStage.PRODUCER_TEARDOWN):

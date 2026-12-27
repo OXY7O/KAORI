@@ -49,7 +49,10 @@ def exercise_parent(
 ):
     from app.bootstrap import remote_ssh_material_operator as material
 
-    _, _, _, template, _, _ = getattr(material_plan, '__wrapped__')(monkeypatch)
+    separate = native_bridge is not None and native_bridge.role_launch is not None
+    template = None
+    if not separate:
+        _, _, _, template, _, _ = getattr(material_plan, '__wrapped__')(monkeypatch)
     session = ResultWorkerSession(queued)
     offer = session.offer()
     events = []
@@ -93,7 +96,19 @@ def exercise_parent(
             return None
         return value
 
-    if os.environ.get('KAORI_QA_REAL_MATERIAL_PLAN') == '1':
+    if separate:
+        # The parent is explicitly a fixture process; supply *identical signed
+        # public bytes* to the real issuer parser, not a resolver bypass.
+        from app.secrets_pki import issuer_authority
+        from tests.integrations.native_fixture_issuer_5562 import select_fixture_issuer
+
+        value = native_bridge.fixture_owner_public
+        assert value is not None
+        issuer_files = {k: bytes.fromhex(v) for k, v in value['issuer_files'].items()}
+        monkeypatch.setattr(issuer_authority, '_read_authority_file', issuer_files.get)
+        select_fixture_issuer(value, now=datetime.now(UTC))
+        assert material.resolve_deployment_authority is issuer_authority.resolve_deployment_authority
+    elif os.environ.get('KAORI_QA_REAL_MATERIAL_PLAN') == '1':
         assert native_hosts is not None
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -177,6 +192,8 @@ def exercise_parent(
         def deliver(self, context, observed_offer):
             assert context == queued and observed_offer == offer
             events.append('key-delivery')
+            if native_bridge is not None and native_bridge.role_launch is not None:
+                return native_bridge.role_result_key(context, observed_offer)
             fresh_context(context)
             req = DeliveryRequest(context, observed_offer, uuid4().hex * 2, uuid4().hex * 2)
             approval = reviewer_call('reviewer-key', uuid4().hex * 2, delivery_request_wire(req))
@@ -311,7 +328,7 @@ def exercise_parent(
             raise AssertionError('positive composed fixture entered failure path: ' + str(events))
 
     started = datetime.now(UTC)
-    outcome = run_committed_attempt(p, queued, launch, Ports())
+    outcome = run_committed_attempt(p, queued, launch, Ports(), trace=native_bridge is not None)
     assert outcome.status == 'committed', events
     assert events.count('start') == events.count('material') == events.count('result') == 1
     assert events.index('fixture-removal') < events.index('result')
@@ -379,27 +396,39 @@ def exercise_real_persisted_parent(
         keys['runtime'] = mkey
     for mod in (owner, result_key_operator, result_failure_operator):
         monkeypatch.setattr(mod, 'read_protected_appointment', lambda **_: p)
-    launch = owner.LaunchIdentity(str(uuid4()), 'b' * 64, 'c' * 64)
+    external_roles = native_bridge is not None and native_bridge.role_launch is not None
+    launch = native_bridge.role_launch if external_roles else owner.LaunchIdentity(str(uuid4()), 'b' * 64, 'c' * 64)
     decision_scope = projection.scope
     initial = owner.OwnerRequest('activate', launch, decision_scope, encode_projection(projection))
-    reviewer = RoleSession(p, launch, 'reviewer')
-    dbrole = RoleSession(p, launch, 'owner')
-    for role in (reviewer, dbrole):
-        role.bind(owner.request_wire(initial))
+    reviewer = dbrole = None
+    if external_roles:
+        native_bridge.bind_role_activation(initial, projection.expires_at)
+    else:
+        reviewer = RoleSession(p, launch, 'reviewer')
+        dbrole = RoleSession(p, launch, 'owner')
+        for role in (reviewer, dbrole):
+            role.bind(owner.request_wire(initial))
 
     def reviewer_call(operation, nonce, raw):
+        if external_roles:
+            return native_bridge.role_reviewer(operation, nonce, raw, phase_deadline)
         op, challenge, body = reviewer.accept(session_request(operation, nonce, raw))
         return reviewer_response(reviewer, keys['reviewer'], op, challenge, body, now=datetime.now(UTC))
 
     def owner_call(request, observer=None):
-        nonce = uuid4().hex * 2
-        raw = owner.request_wire(request)
-        proof = decode_read_proof(reviewer_call('owner-prove', nonce, raw), expected_nonce=nonce)
-        assert proof is not None
-        packet = transport.owner_packet(raw, proof, observer)
-        op, challenge, body = dbrole.accept(session_request('owner-run', nonce, packet))
-        result = owner_response(dbrole, native, op, challenge, body, source_path='/fixture-source')
-        out = transport.decode_owner_outcome(result, expected_nonce=nonce)
+        if external_roles:
+            out = native_bridge.role_owner(request, observer, phase_deadline)
+        else:
+            if native_bridge is not None:
+                native_bridge.guard_supervisor()
+            nonce = uuid4().hex * 2
+            raw = owner.request_wire(request)
+            proof = decode_read_proof(reviewer_call('owner-prove', nonce, raw), expected_nonce=nonce)
+            assert proof is not None
+            packet = transport.owner_packet(raw, proof, observer)
+            op, challenge, body = dbrole.accept(session_request('owner-run', nonce, packet))
+            result = owner_response(dbrole, native, op, challenge, body, source_path='/fixture-source')
+            out = transport.decode_owner_outcome(result, expected_nonce=nonce)
         assert out is not None
         print(
             'REAL_OWNER_STAGE',
@@ -411,6 +440,10 @@ def exercise_real_persisted_parent(
             {k: (v[0], round(v[1], 3)) for k, v in samples.items()},
             flush=True,
         )
+        if request.operation == 'activate' and out.status == 'committed':
+            assert samples.get('remote_paired_activation._review_replacement_readback', (0, 0))[0] <= 6, (
+                'Activation must use its exact final staged context inside the same transaction, retain full independent precommit and postcommit reads'
+            )
         if (
             request.operation == 'result'
             and out.status == 'committed'
@@ -420,9 +453,16 @@ def exercise_real_persisted_parent(
                 'Result initial material qualification should supply the same locked owner attempt; retain independent final and postcommit checks'
             )
         samples.clear()
+        if native_bridge is not None and not external_roles:
+            native_bridge.guard_supervisor()
         return out
 
     def fresh_context(ctx):
+        if external_roles:
+            native_bridge.role_current(ctx)
+            return
+        if native_bridge is not None:
+            native_bridge.guard_supervisor()
         nonce = uuid4().hex * 2
         raw = canonical_statement({'scope': ctx.scope})
         proof = reviewer_call('result-prove', nonce, raw)
@@ -435,11 +475,46 @@ def exercise_real_persisted_parent(
             'fresh protected result read requires exactly two full independent replacement checks'
         )
         samples.clear()
+        if native_bridge is not None:
+            native_bridge.guard_supervisor()
 
     observer = owner.authorize_request(
         p, keys['observer'], initial, nonce=uuid4().hex * 2, now=datetime.now(UTC), role='observer'
     )
     assert observer is not None
+    if os.environ.get('KAORI_QA_ACTIVATION_PRECOMMIT_DRIFT') == '1':
+        from app.models.audit import AuditEvent
+
+        # Disposable PostgreSQL only. Simulate a damaged staged audit marker
+        # after the transaction-local context was captured, before the full
+        # independent durable readback. The entire activation must roll back.
+        activate = owner._activate
+
+        def corrupt_staged_record(*a, **kw):
+            context = activate(*a, **kw)
+            assert context is not None
+            row = db.session.query(AuditEvent).filter_by(target_type=paired._TARGET).one()
+            row.metadata_json = {**row.metadata_json, 'record_fingerprint': '0' * 64}
+            db.session.flush()
+            return context
+
+        monkeypatch.setattr(owner, '_activate', corrupt_staged_record)
+        result = owner_call(initial, observer)
+        assert result.status == 'refused' and result.private_wire is None
+        with db.session.begin():
+            assert db.session.query(JobExecution).count() == 0
+            assert (
+                db.session.query(AuditEvent)
+                .filter(AuditEvent.target_type.in_((paired._TARGET, paired._CONSUMPTION_TARGET, owner._LAUNCH_TARGET)))
+                .count()
+                == 0
+            )
+            assert not db.session.get(IntegrationInstance, args['connection_id']).enabled
+        print(
+            'ACTIVATION_STAGED_DRIFT_ROLLBACK=PASS; independent precommit rejects damaged marker, zero jobs/markers',
+            flush=True,
+        )
+        return
     result = owner_call(initial, observer)
     assert result.status == 'committed' and result.private_wire is not None
     ctx = decode_result_context(result.private_wire, p, json.loads(result.private_wire)['scope'], now=datetime.now(UTC))
@@ -517,6 +592,8 @@ def exercise_real_persisted_parent(
         assert expires < datetime.now(UTC) < phase_deadline, (
             'actual result commit must cross original freshness while attempt remains current'
         )
+    if external_roles:
+        native_bridge.close_role_transport()
     print(
         'REAL_PERSISTED_PARENT_COMMIT=PASS; attempt deadline remaining',
         round((phase_deadline - datetime.now(UTC)).total_seconds(), 3),

@@ -208,10 +208,15 @@ def run(project: str, connection_id: int):
     from scripts.devcontainer.worker_result_network import ResultNetworkGate
 
     plan = read_admitted_plan(project, connection_id)
-    controller = prepare_result_controller_binding(project, connection_id)
-    qualify_artifacts(plan, controller.transport)
-    pin = broker_pin(project, plan.source)
     with ExitStack() as stack:
+        controller = prepare_result_controller_binding(project, connection_id)
+
+        def close_controller():
+            require(controller.close())
+
+        stack.callback(close_controller)
+        qualify_artifacts(plan, controller.transport)
+        pin = broker_pin(project, plan.source)
         invoked = False
 
         def prepare():
