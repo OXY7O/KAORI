@@ -18,7 +18,7 @@ from tests.integrations.test_worker_result_connected_5562 import binding
 
 
 @pytest.mark.parametrize('fault', ['none', 'stale', 'missing', 'changed', 'projector_error', 'keys_refused'])
-def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, fault):  # noqa: F811
+def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsys, fault):  # noqa: F811
     p, _, ledger, prep, review, scope, now, _ = current
     projection = project_current_decisions(p, ledger, prep, review, scope, nonce='1' * 64, now=now)
     assert projection is not None
@@ -122,6 +122,14 @@ def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, fault
     if fault != 'none':
         assert 'connected' not in events and events.count('remove') == 1
         assert 'close-reviewer' in events and 'close-custody' in events
+    emitted = capsys.readouterr().out
+    if fault == 'projector_error':
+        assert 'REMOTE_PREFLIGHT_STAGE_REFUSED=fresh-measurement' in emitted
+        assert 'fixture failure' not in emitted
+    elif fault in ('missing', 'stale', 'changed'):
+        assert 'REMOTE_PREFLIGHT_STAGE_REFUSED=projection-validation' in emitted
+    else:
+        assert 'REMOTE_PREFLIGHT_STAGE_REFUSED=' not in emitted
     assert attempt.execute(measure).status == 'refused' and events.count('fresh') == 1
 
 
@@ -149,3 +157,16 @@ def test_projection_reader_exact_current_request(current, monkeypatch, fault):  
     monkeypatch.setattr(svc, 'collect_current_ledger', read)
     assert svc.read_current_projection(c, scope, clock=lambda: now) == (projection if fault == 'none' else None)
     assert len(calls) == 1
+
+
+def test_refusal_stage_exposes_only_fixed_label_and_propagates_original_exception(capsys):
+    failure = ValueError('PRIVATE_PAYLOAD_SENTINEL')
+    with pytest.raises(ValueError) as caught:
+        with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY):
+            raise failure
+    assert caught.value is failure
+    assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=producer-pool-ready\\n'
+    with pytest.raises(ValueError):
+        with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY, enabled=False):
+            raise failure
+    assert capsys.readouterr().out == ''
