@@ -277,7 +277,21 @@ def qualify_current_measurement(
         comparison = _qualify(policy, snapshot, purpose='measurement', now=now)
         if comparison is None:
             return None
-        return _prepare_measurement(policy, snapshot, comparison, issued=issued, now=now)
+        prepared = _prepare_measurement(policy, snapshot, comparison, issued=issued, now=now)
+        if prepared is None:
+            return None
+        # Authenticated role proofs are independently bounded to 60 seconds.
+        # A signed candidate may not promise a later deadline than any proof
+        # the guarded writer must still verify at each currentness challenge.
+        deadline = prepared.deadline
+        for proof in (worker_proof, ee_proof, observer_proof):
+            expiry = _time(json.loads(proof.statement)['expires_at'])
+            if expiry is None or not now < expiry:
+                return None
+            deadline = min(deadline, expiry)
+        if not now < deadline:
+            return None
+        return _Prepared(prepared.name, {**prepared.payload, 'expires_at': deadline.isoformat()}, deadline)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
