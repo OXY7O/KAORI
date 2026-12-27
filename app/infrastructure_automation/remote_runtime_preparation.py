@@ -6,7 +6,7 @@ No source acceptance, enablement, provider access, dispatch or mutation.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, TypedDict
@@ -115,7 +115,13 @@ def _read_current_ledger(
     deadline = min(request_deadline, ack_deadline, scope.intent.expires_at)
     if deadline <= now:
         return None
-    return scope, RemoteRuntimeLedger(scope.intent, dict(request), dict(ack), deadline)
+    # Source-only review calculates a moving now + 15 minute upper bound.
+    # Bind its intent to the already committed request/ack window, never extending
+    # either deadline or the underlying evidence. Repeated reads can then compare
+    # the entire locked scope without treating elapsed time as evidence drift.
+    intent = replace(scope.intent, expires_at=deadline)
+    scope = replace(scope, intent=intent)
+    return scope, RemoteRuntimeLedger(intent, dict(request), dict(ack), deadline)
 
 
 def resolve_current_runtime_ledger(
