@@ -188,8 +188,12 @@ def _prepare_material_broker_install(
     public_key: rsa.RSAPublicKey,
 ) -> tuple[NativeCredentialSelection, MaterialBrokerInstallIntent] | None:
     snapshot = _prepare_material_broker_snapshot(
-        connection_id=connection_id, maker_id=maker_id, checker_id=checker_id,
-        request_fingerprint=request_fingerprint, project=project, public_key=public_key,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        project=project,
+        public_key=public_key,
     )
     return None if snapshot is None else (snapshot[0], snapshot[1])
 
