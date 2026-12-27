@@ -20,6 +20,7 @@ from app.bootstrap.runtime_decision_operator import (
     valid_scope,
 )
 from app.infrastructure_automation.remote_runtime_measurement import _digest
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, report_refusal
 from scripts.devcontainer.result_controller_binding import ResultControllerBinding
 from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
 from scripts.devcontainer.worker_result_connected import run_connected_attempt
@@ -111,6 +112,7 @@ class PreparedResultAttempt:
             return OwnerOutcome('refused')
         self.consumed = True
         p = self.controller.appointment
+        stage = RefusalStage.CURRENT_BINDING
         try:
             if (
                 not self.controller.current()
@@ -122,7 +124,9 @@ class PreparedResultAttempt:
             ):
                 raise _deny()
             # Exactly one source-owned fresh-measurement/decision operation.
+            stage = RefusalStage.FRESH_MEASUREMENT
             projection = obtain_fresh_projection()
+            stage = RefusalStage.PROJECTION_VALIDATION
             now = self.clock()
             if (
                 type(projection) is not DecisionProjection
@@ -136,10 +140,11 @@ class PreparedResultAttempt:
             ):
                 raise _deny()
         except Exception:
+            report_refusal(stage)
             return OwnerOutcome('refused' if self._retire() else 'teardown-unverified')
         # The fixed connected parent takes ownership of every outcome; it must
         # not choose a cold fallback after our four isolated roles exist.
-        return run_connected_attempt(
+        outcome = run_connected_attempt(
             p,
             self.controller.transport,
             projection,
@@ -149,6 +154,9 @@ class PreparedResultAttempt:
             prewarmed=self.ledger,
             key_roles=self.keys,
         )
+        if outcome.status == 'refused':
+            report_refusal(RefusalStage.CONNECTED_ACTIVATION)
+        return outcome
 
 
 def prepare_result_attempt(

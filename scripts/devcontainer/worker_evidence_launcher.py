@@ -440,27 +440,37 @@ def main(
         }
 
         def complete_measurement(result_attempt: PreparedResultAttempt | None = None) -> DecisionProjection | None:
+            from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage
+
+            def phase(stage: RefusalStage):
+                return refusal_stage(stage, enabled=result_attempt is not None)
+
             result_controller = result_attempt.controller if result_attempt is not None else None
             if result_attempt is not None:
                 assert result_controller is not None
-                result_attempt.ledger.bind_predecessor(result_controller.appointment, bytes.fromhex(wire), ledger_nonce)
+                with phase(RefusalStage.PREDECESSOR_BIND):
+                    result_attempt.ledger.bind_predecessor(
+                        result_controller.appointment, bytes.fromhex(wire), ledger_nonce
+                    )
             statement_nonce, delivery_nonce = secrets.token_hex(32), secrets.token_hex(32)
             pool = None
             if result_attempt is not None:
                 from scripts.devcontainer.worker_producer_prewarm import FixedProducerPool
 
                 assert result_controller is not None
-                pool = FixedProducerPool(
-                    result_controller.transport,
-                    result_attempt.launch,
-                    observer_nonce,
-                    statement_nonce,
-                    delivery_nonce,
-                    current=result_controller.current,
-                )
-                pool.prepare()
+                with phase(RefusalStage.PRODUCER_POOL_PREPARE):
+                    pool = FixedProducerPool(
+                        result_controller.transport,
+                        result_attempt.launch,
+                        observer_nonce,
+                        statement_nonce,
+                        delivery_nonce,
+                        current=result_controller.current,
+                    )
+                    pool.prepare()
             try:
-                capture = obs.capture_paired_observer(project, release, ee, scope=scope)
+                with phase(RefusalStage.PAIRED_OBSERVATION):
+                    capture = obs.capture_paired_observer(project, release, ee, scope=scope)
                 measurement_deadline = min(
                     scope['expires_at'],
                     ee.expires_at,
@@ -479,21 +489,23 @@ def main(
                         return pool.run(role, body, measurement_deadline)
                     return run(role, nonce, body)
 
-                pair = run_measured(
-                    'measurement-observer',
-                    observer_nonce,
-                    encoded({**common, 'registry': registry, 'capture': capture}),
-                )
+                with phase(RefusalStage.OBSERVER_PROOF):
+                    pair = run_measured(
+                        'measurement-observer',
+                        observer_nonce,
+                        encoded({**common, 'registry': registry, 'capture': capture}),
+                    )
                 # Fresh independent ledger read must have identical content, ignoring
                 # only the prior challenge nonce. Never substitute a newer request.
-                fresh = read_ledger()
-                require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
-                renewed = json.loads(bytes.fromhex(fresh['wire']))
-                require(
-                    {k: v for k, v in renewed.items() if k != 'nonce'}
-                    == {k: v for k, v in ledger.items() if k != 'nonce'},
-                    'Current request/ack changed',
-                )
+                with phase(RefusalStage.LEDGER_REFRESH):
+                    fresh = read_ledger()
+                    require(fresh['state'] == 'current', 'Current request/ack no longer qualified')
+                    renewed = json.loads(bytes.fromhex(fresh['wire']))
+                    require(
+                        {k: v for k, v in renewed.items() if k != 'nonce'}
+                        == {k: v for k, v in ledger.items() if k != 'nonce'},
+                        'Current request/ack changed',
+                    )
                 source_volume = project + '-remote-review-source'
                 require(
                     _docker('volume', 'inspect', '--format', '{{.Name}}', source_volume) == source_volume,
@@ -513,10 +525,12 @@ def main(
                 # Exact separate challenges for authorization, native purpose signature,
                 # and guarded writer. No role private key is available to this supervisor.
                 evidence.update(statement_nonce=statement_nonce, delivery_nonce=delivery_nonce)
-                approval = json.loads(run_measured('measurement-reviewer', statement_nonce, encoded(evidence)))
+                with phase(RefusalStage.MEASUREMENT_REVIEWER):
+                    approval = json.loads(run_measured('measurement-reviewer', statement_nonce, encoded(evidence)))
                 evidence.update(approval)
                 current()
-                signed = json.loads(run_measured('measurement-custody', statement_nonce, encoded(evidence)))
+                with phase(RefusalStage.MEASUREMENT_CUSTODY):
+                    signed = json.loads(run_measured('measurement-custody', statement_nonce, encoded(evidence)))
                 evidence.update(signed)
                 # The original signed expiry may be shorter than observation +60.
                 measured = json.loads(bytes.fromhex(evidence['statement']))
@@ -548,16 +562,17 @@ def main(
                     current()
                     return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
 
-                if pool is not None:
-                    pool.writer(
-                        'measurement-writer',
-                        encoded(evidence),
-                        refresh,
-                        measurement_deadline,
-                        success=b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
-                    )
-                else:
-                    guarded_writer(args, encoded(evidence), refresh)
+                with phase(RefusalStage.MEASUREMENT_WRITER):
+                    if pool is not None:
+                        pool.writer(
+                            'measurement-writer',
+                            encoded(evidence),
+                            refresh,
+                            measurement_deadline,
+                            success=b'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
+                        )
+                    else:
+                        guarded_writer(args, encoded(evidence), refresh)
                 current()
                 print(
                     'CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or execution authority',
@@ -566,26 +581,29 @@ def main(
                 if decisions:
                     from scripts.devcontainer.runtime_decision_launcher import deliver_runtime_decisions
 
-                    decision_scope = deliver_runtime_decisions(
-                        project=project,
-                        cluster=cluster,
-                        head=head,
-                        image=image,
-                        connection_id=connection_id,
-                        measurement=evidence,
-                        current=current,
-                        ledger_reader=read_ledger if result_attempt is not None else None,
-                        producer_pool=pool,
-                        deadline=measurement_deadline,
-                    )
+                    with phase(RefusalStage.RUNTIME_DECISIONS):
+                        decision_scope = deliver_runtime_decisions(
+                            project=project,
+                            cluster=cluster,
+                            head=head,
+                            image=image,
+                            connection_id=connection_id,
+                            measurement=evidence,
+                            current=current,
+                            ledger_reader=read_ledger if result_attempt is not None else None,
+                            producer_pool=pool,
+                            deadline=measurement_deadline,
+                        )
                     if result_controller is not None:
                         from scripts.devcontainer.result_controller_attempt import read_current_projection
 
-                        return read_current_projection(result_controller, decision_scope, reader=read_ledger)
+                        with phase(RefusalStage.PROJECTION_READ):
+                            return read_current_projection(result_controller, decision_scope, reader=read_ledger)
                 return
             finally:
-                if pool is not None and not pool.close():
-                    raise ValueError('Protected producer teardown unverified')
+                with phase(RefusalStage.PRODUCER_TEARDOWN):
+                    if pool is not None and not pool.close():
+                        raise ValueError('Protected producer teardown unverified')
 
         if prepare_result is not None:
             # Expensive registry verification already completed. Only now

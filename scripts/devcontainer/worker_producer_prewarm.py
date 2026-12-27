@@ -150,6 +150,8 @@ class FixedProducerPool:
         self.closed = False
 
     def prepare(self) -> None:
+        from scripts.devcontainer.preflight_refusal_stage import RefusalStage, report_refusal
+
         if (
             self.closed
             or self.ids
@@ -171,17 +173,21 @@ class FixedProducerPool:
         env = tuple(rows[0]['Config']['Env'])
         read_identity_volume(self.binding.project, self.launch.launch_nonce)
         release_hashes = public_release_hashes(Path('/workspace/kaori'))
+        stage = RefusalStage.PRODUCER_POOL_CREATE
         try:
             for role, args in self.commands.items():
+                stage = RefusalStage.PRODUCER_POOL_CREATE
                 cid = _docker(*args)
                 if re.fullmatch(r'[a-f0-9]{64}', cid) is None:
                     raise _deny()
                 self.ids[role] = cid
+                stage = RefusalStage.PRODUCER_POOL_INSPECT
                 rows = json.loads(_docker('inspect', '--type', 'container', cid))
                 if len(rows) != 1 or not qualify_guarded_role(
                     cid, args, self.launch, role, self.binding.image, env, rows[0], producer=True
                 ):
                     raise _deny()
+            stage = RefusalStage.PRODUCER_POOL_READY
             deadline = datetime.now(UTC) + timedelta(seconds=45)
             for role, cid in self.ids.items():
                 self.processes[role] = subprocess.Popen(
@@ -214,6 +220,7 @@ class FixedProducerPool:
             if not self.current():
                 raise _deny()
         except Exception:
+            report_refusal(stage)
             self.close()
             raise
 
