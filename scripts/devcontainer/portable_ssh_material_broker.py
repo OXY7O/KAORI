@@ -14,6 +14,7 @@ import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from scripts.devcontainer.broker_plan_limits import (
     PLAN_PROOF_TIMEOUT,
@@ -251,27 +252,37 @@ def resume_checkpoint(bound: BoundLedger, original: bytes, reconciliation: bytes
         'Exact current plan required',
     )
     intent = value['intent']
-    names = ('install_fingerprint', 'public_key_sha256', 'request_fingerprint', 'acknowledgement_fingerprint',
-             'source_evidence_sha256')
+    names = (
+        'install_fingerprint',
+        'public_key_sha256',
+        'request_fingerprint',
+        'acknowledgement_fingerprint',
+        'source_evidence_sha256',
+    )
     require(
         all(isinstance(intent.get(name), str) and re.fullmatch(r'[a-f0-9]{64}', intent[name]) for name in names)
-        and intent.get('deployment_authorized') is False and intent.get('execution_authorized') is False,
+        and intent.get('deployment_authorized') is False
+        and intent.get('execution_authorized') is False,
         'Exact non-authorizing broker intent required',
     )
-    return json.dumps(
-        {
-            'schema': 'kaori.automation.broker_resume_checkpoint.v1',
-            'project': bound.project,
-            'connection_id': bound.connection_id,
-            'source': bound.source,
-            'original_marker_sha256': hashlib.sha256(original).hexdigest(),
-            'reconciliation_marker_sha256': hashlib.sha256(reconciliation).hexdigest(),
-            'public_pem_sha256': hashlib.sha256(pub).hexdigest(),
-            **{name: intent[name] for name in names},
-            'expires_at': intent['expires_at'],
-        },
-        sort_keys=True, separators=(',', ':'),
-    ).encode('ascii') + b'\n'
+    return (
+        json.dumps(
+            {
+                'schema': 'kaori.automation.broker_resume_checkpoint.v1',
+                'project': bound.project,
+                'connection_id': bound.connection_id,
+                'source': bound.source,
+                'original_marker_sha256': hashlib.sha256(original).hexdigest(),
+                'reconciliation_marker_sha256': hashlib.sha256(reconciliation).hexdigest(),
+                'public_pem_sha256': hashlib.sha256(pub).hexdigest(),
+                **{name: intent[name] for name in names},
+                'expires_at': intent['expires_at'],
+            },
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode('ascii')
+        + b'\n'
+    )
 
 
 def main(project: str, connection: int, *, reconcile: bool = False, resume: bool = False):
@@ -283,7 +294,11 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
     folder = PARENT / project / RELATIVE
     require(not resume or reconcile, 'Resume requires exact reconciliation mode')
     confirmation = (
-        'RESUME SSH MATERIAL BROKER' if resume else 'RECONCILE SSH MATERIAL BROKER' if reconcile else 'PREPARE SSH MATERIAL BROKER'
+        'RESUME SSH MATERIAL BROKER'
+        if resume
+        else 'RECONCILE SSH MATERIAL BROKER'
+        if reconcile
+        else 'PREPARE SSH MATERIAL BROKER'
     )
     print(
         'Reconcile existing broker identity and initial enrollment by exact native metadata; absent only may resume.'
@@ -300,8 +315,17 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
             for marker in ('attempted', 'reconcile-attempted') if resume else ('attempted',):
                 prior[marker] = _read_private(folder / marker, 128)
                 subprocess.run(
-                    ['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', prior[marker].decode('ascii').strip(), bound.source],
-                    check=True, timeout=15,
+                    [
+                        'git',
+                        '-C',
+                        str(ROOT),
+                        'merge-base',
+                        '--is-ancestor',
+                        prior[marker].decode('ascii').strip(),
+                        bound.source,
+                    ],
+                    check=True,
+                    timeout=15,
                 )
         checkpoint = None
 
@@ -309,14 +333,24 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
             require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
             raw = read_plan(bound, nonce)
             if checkpoint is not None:
-                require(all(_read_private(folder / name, 128) == value for name, value in prior.items()), 'Prior marker drift')
-                require(resume_checkpoint(bound, prior['attempted'], prior['reconcile-attempted'], pub, raw) == checkpoint,
-                        'Current resume checkpoint drift')
+                require(
+                    all(_read_private(folder / name, 128) == value for name, value in prior.items()),
+                    'Prior marker drift',
+                )
+                require(
+                    resume_checkpoint(bound, prior['attempted'], prior['reconcile-attempted'], pub, raw) == checkpoint,
+                    'Current resume checkpoint drift',
+                )
             return raw
 
         # Current plan is required before opening a native recovery ceremony.
         # A stale ledger preserves the create-only identity but never starts recovery.
+        started = monotonic()
         initial_plan = refresh(secrets.token_hex(32))
+        elapsed = monotonic() - started
+        print(f'BROKER_PLAN_READ_SECONDS={elapsed:.2f}', flush=True)
+        if elapsed > 30:
+            raise BrokerPlanError('readback-latency-too-high')
         try:
             expires = datetime.fromisoformat(json.loads(initial_plan)['intent']['expires_at'])
         except Exception:
@@ -327,8 +361,10 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
             checkpoint = resume_checkpoint(bound, prior['attempted'], prior['reconcile-attempted'], pub, initial_plan)
             fingerprint = hashlib.sha256(checkpoint).hexdigest()
             print('Exact append-only resume checkpoint:', fingerprint, flush=True)
-            require(input('Type RESUME ' + fingerprint + ' to continue: ') == 'RESUME ' + fingerprint,
-                    'Operator declined exact checkpoint')
+            require(
+                input('Type RESUME ' + fingerprint + ' to continue: ') == 'RESUME ' + fingerprint,
+                'Operator declined exact checkpoint',
+            )
             if not has_broker_budget(expires, now=datetime.now(UTC), stage='initial'):
                 raise BrokerPlanError('insufficient-review-window')
         del initial_plan
@@ -386,7 +422,12 @@ if __name__ == '__main__':
             and re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
             'Exact connection required',
         )
-        main(sys.argv[1], int(sys.argv[2]), reconcile=len(sys.argv) == 4, resume=len(sys.argv) == 4 and sys.argv[3] == '--resume')
+        main(
+            sys.argv[1],
+            int(sys.argv[2]),
+            reconcile=len(sys.argv) == 4,
+            resume=len(sys.argv) == 4 and sys.argv[3] == '--resume',
+        )
     except BrokerPlanError as exc:
         raise SystemExit(f'ABORT: broker plan refused ({exc}); preserve target. No automatic retry.') from None
     except (Exception, KeyboardInterrupt):
