@@ -157,8 +157,8 @@ def resolve_current_runtime_ledger(
         return None
 
 
-def discover_current_runtime_ledger(*, connection_id: int) -> RemoteRuntimeLedger | None:
-    """Discover the current committed selectors, then acquire canonical locks.
+def _discover_runtime_ledger_scope(*, connection_id: int) -> _AcknowledgementScope | None:
+    """Discover selectors only; the caller must qualify all canonical locks.
 
     Only a protected deployment reader may call this for its registered
     connection. Preliminary lookups do not lock ahead of the existing actor
@@ -198,14 +198,20 @@ def discover_current_runtime_ledger(*, connection_id: int) -> RemoteRuntimeLedge
             or ack.metadata_json.get('request_fingerprint') != fingerprint
         ):
             return None
-        return resolve_current_runtime_ledger(
-            connection_id=connection_id,
-            maker_id=request.actor_user_id,
-            checker_id=ack.actor_user_id,
-            request_fingerprint=fingerprint,
-        )
+        return {
+            'connection_id': connection_id,
+            'maker_id': request.actor_user_id,
+            'checker_id': ack.actor_user_id,
+            'request_fingerprint': fingerprint,
+        }
     except Exception:
         return None
+
+
+def discover_current_runtime_ledger(*, connection_id: int) -> RemoteRuntimeLedger | None:
+    """Resolve a current committed ledger using the existing exact two-pass locks."""
+    scope = _discover_runtime_ledger_scope(connection_id=connection_id)
+    return None if scope is None else resolve_current_runtime_ledger(**scope)
 
 
 def resolve_current_runtime_preparation(

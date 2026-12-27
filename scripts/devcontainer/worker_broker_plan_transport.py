@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.access.scope_policy import CredentialIssuerScope
 from app.bootstrap.ssh_material_broker import material_broker_install_fingerprint
-from app.bootstrap.ssh_material_broker_preparation import MaterialBrokerInstallIntent, _prepare_material_broker_install
+from app.bootstrap.ssh_material_broker_preparation import MaterialBrokerInstallIntent, _prepare_material_broker_snapshot
 from app.bootstrap.worker_authority_ledger_operator import _wire, decode_bound_ledger
 from app.common.credential_version_proof import (
     CredentialVersionSelector,
@@ -26,7 +26,7 @@ from app.common.credential_version_proof import (
     canonical_statement,
 )
 from app.extensions.db import db
-from app.infrastructure_automation.remote_runtime_preparation import discover_current_runtime_ledger
+from app.infrastructure_automation.remote_runtime_preparation import _discover_runtime_ledger_scope
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.secrets_pki.issuer_authority import resolve_deployment_authority
 from app.secrets_pki.native_credential_reader import NativeCredentialSelection, _paths
@@ -190,22 +190,15 @@ def read_current(p: PrincipalAppointment, native, nonce: str, key: rsa.RSAPublic
         return None
     try:
         begin_security_review_transaction()
-        ledger = discover_current_runtime_ledger(connection_id=p.connection_id)
-        if (
-            ledger is None
-            or decode_bound_ledger(_wire(ledger, p, nonce), appointment=p, nonce=nonce, now=datetime.now(UTC)) is None
-        ):
+        scope = _discover_runtime_ledger_scope(connection_id=p.connection_id)
+        if scope is None:
             return None
-        prepared = _prepare_material_broker_install(
-            connection_id=p.connection_id,
-            maker_id=ledger.intent.actor_id,
-            checker_id=ledger.acknowledgement['acknowledged_by'],
-            request_fingerprint=ledger.request['request_fingerprint'],
-            project=p.project,
-            public_key=key,
-        )
+        prepared = _prepare_material_broker_snapshot(**scope, project=p.project, public_key=key)
+        if prepared is None:
+            return None
+        selection, intent, ledger = prepared
         if (
-            prepared is None
+            decode_bound_ledger(_wire(ledger, p, nonce), appointment=p, nonce=nonce, now=datetime.now(UTC)) != ledger
             or not current()
             or p
             != read_protected_appointment(
@@ -213,7 +206,7 @@ def read_current(p: PrincipalAppointment, native, nonce: str, key: rsa.RSAPublic
             )
         ):
             return None
-        return encode_plan(p, nonce, *prepared)
+        return encode_plan(p, nonce, selection, intent)
     finally:
         session.rollback()
 

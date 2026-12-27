@@ -338,3 +338,93 @@ def test_reconcile_enrollment_never_replays_existing_provider_state(prepared, mo
     else:
         obj.enroll(None, 'synthetic')  # type: ignore[arg-type]
         assert obj.installed and installs == ([True] if state == 'absent' else [])
+
+
+@pytest.mark.parametrize('qualified', [True, False])
+def test_broker_reader_uses_same_final_locked_snapshot(prepared, monkeypatch, qualified):
+    from types import SimpleNamespace
+
+    p, selected, key, intent, _ = prepared
+    scope = dict(
+        connection_id=p.connection_id, maker_id=7, checker_id=9, request_fingerprint=intent.request_fingerprint
+    )
+    ledger = object()
+    calls = []
+    session = SimpleNamespace(
+        in_transaction=lambda: False, new=set(), dirty=set(), deleted=set(), rollback=lambda: calls.append('rollback')
+    )
+    monkeypatch.setattr(wire, 'db', SimpleNamespace(session=lambda: session))
+    monkeypatch.setattr(wire, 'verify_role_proof', lambda *a, **k: True)
+    monkeypatch.setattr(wire, 'begin_security_review_transaction', lambda: calls.append('begin'))
+    monkeypatch.setattr(wire, '_discover_runtime_ledger_scope', lambda **kw: scope)
+    monkeypatch.setattr(
+        wire, '_prepare_material_broker_snapshot', lambda **kw: (selected, intent, ledger) if qualified else None
+    )
+    monkeypatch.setattr(wire, '_wire', lambda actual, *a: calls.append(actual) or b'final-ledger')
+    monkeypatch.setattr(wire, 'decode_bound_ledger', lambda *a, **kw: ledger)
+    monkeypatch.setattr(wire, 'read_protected_appointment', lambda **kw: p)
+    nonce = '1' * 64
+    proof = wire.RoleProof(b'proof', b'signature', nonce)
+
+    result = wire.read_current(p, (), nonce, key, proof)
+
+    assert result == (wire.encode_plan(p, nonce, selected, intent) if qualified else None)
+    assert calls == (['begin', ledger, 'rollback'] if qualified else ['begin', 'rollback'])
+
+
+@pytest.mark.parametrize('remaining, expected', [(719, False), (720, True), (721, True)])
+def test_initial_plan_budget_denies_short_window_before_custody_marker(remaining, expected):
+    from scripts.devcontainer.broker_plan_limits import has_broker_budget
+
+    now = datetime.now(UTC)
+    assert has_broker_budget(now + timedelta(seconds=remaining), now=now, stage='initial') is expected
+
+
+@pytest.mark.parametrize('remaining, expected', [(479, False), (480, True), (481, True)])
+def test_pre_quorum_budget_denies_late_recovery(remaining, expected):
+    from scripts.devcontainer.broker_plan_limits import has_broker_budget
+
+    now = datetime.now(UTC)
+    assert has_broker_budget(now + timedelta(seconds=remaining), now=now, stage='pre-quorum') is expected
+
+
+def test_explicit_checkpoint_preserves_both_markers_and_refuses_replay(tmp_path):
+    import os
+
+    if os.geteuid() != 1000:
+        pytest.skip('requires native UID 1000')
+    folder = tmp_path / 'broker'
+    old = os.umask(0o077)
+    try:
+        pub = launcher.identity(folder)
+        original = b'a' * 40 + b'\n'
+        reconcile = b'b' * 40 + b'\n'
+        launcher._exclusive_file(folder / 'attempted', original)
+        launcher._exclusive_file(folder / 'reconcile-attempted', reconcile)
+        with pytest.raises(ValueError):
+            launcher.identity(folder, reconcile=True)
+        assert launcher.identity(folder, reconcile=True, resume=True) == pub
+        assert (folder / 'attempted').read_bytes() == original
+        assert (folder / 'reconcile-attempted').read_bytes() == reconcile
+        launcher._exclusive_file(folder / 'resume-attempted', b'checkpoint')
+        with pytest.raises(ValueError):
+            launcher.identity(folder, reconcile=True, resume=True)
+    finally:
+        os.umask(old)
+
+
+def test_resume_checkpoint_binds_custody_and_exact_current_plan(prepared):
+    import json
+
+    p, selected, key, intent, _ = prepared
+    b = bound()
+    assert b.project == p.project
+    plan = wire.encode_plan(p, '1' * 64, selected, intent)
+    first = launcher.resume_checkpoint(b, b'a' * 40 + b'\n', b'b' * 40 + b'\n', b'public-pem', plan)
+    value = json.loads(first)
+    assert value['schema'] == 'kaori.automation.broker_resume_checkpoint.v1'
+    assert value['source'] == b.source and value['connection_id'] == b.connection_id
+    assert value['install_fingerprint'] == intent.install_fingerprint
+    assert value['acknowledgement_fingerprint'] == intent.acknowledgement_fingerprint
+    assert selected.path.encode() not in first
+    assert launcher.resume_checkpoint(b, b'a' * 40 + b'\n', b'b' * 40 + b'\n', b'other-pem', plan) != first

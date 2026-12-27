@@ -18,7 +18,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.secrets_pki.native_credential_reader import NativeCredentialSelection
 from scripts import openbao_native_recovery as recovery
-from scripts.devcontainer.broker_plan_limits import PLAN_SOCKET_TIMEOUT
+from scripts.devcontainer.broker_plan_limits import PLAN_SOCKET_TIMEOUT, has_broker_budget
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment
 from scripts.devcontainer.worker_broker_plan_transport import MAX, decode_plan, public_key
 from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context
@@ -177,6 +177,9 @@ def main():
         print('BROKER_NATIVE_STAGE=operator-boundary', flush=True)
         recovery.verify_operator_boundary(transport, token)
         print('BROKER_NATIVE_STAGE=pre-quorum-plan-and-recovery', flush=True)
+        if not has_broker_budget(intent.expires_at, now=datetime.now(UTC), stage='pre-quorum'):
+            print('BROKER_NATIVE_STAGE=insufficient-review-window; no root generation', flush=True)
+            raise ValueError('Current review window too short for native installation.')
         recovery.prove_quorum(
             transport,
             cluster,
