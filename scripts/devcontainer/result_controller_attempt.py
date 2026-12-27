@@ -75,7 +75,6 @@ def refusal_stage(stage: RefusalStage, *, enabled: bool = True) -> Iterator[None
         raise
 
 
-
 def read_current_projection(
     controller: ResultControllerBinding,
     scope: dict,
