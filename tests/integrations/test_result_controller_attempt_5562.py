@@ -165,7 +165,7 @@ def test_refusal_stage_exposes_only_fixed_label_and_propagates_original_exceptio
         with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY):
             raise failure
     assert caught.value is failure
-    assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=producer-pool-ready\\n'
+    assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=producer-pool-ready\n'
     with pytest.raises(ValueError):
         with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY, enabled=False):
             raise failure
