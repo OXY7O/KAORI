@@ -320,6 +320,60 @@ def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monk
         'registry': {'worker': producer.encode_result(wp, vw).hex(), 'ee': producer.encode_result(ep, ve).hex()},
         'observer': producer.encode_result(op, pair).hex(),
     }
+    # Verified registry evidence is retained in the isolated role. Its first
+    # proof is issued only after the exact post-prewarm request, not at readiness.
+    import signal
+
+    from scripts.devcontainer import worker_registry_epoch as epoch
+
+    registry_out = io.BytesIO()
+    ready_at = []
+    signed_at = []
+    verified = []
+
+    class RegistryInput:
+        first = True
+
+        def readline(self, limit):
+            if self.first:
+                self.first = False
+                return json.dumps({**body, 'worker_bundles': {}, 'ee_bundles': {}}).encode() + b'\n'
+            assert registry_out.getvalue() == epoch.READY
+            assert len(verified) == 2 and not signed_at
+            ready_at.append(datetime.now(UTC))
+            return epoch.ISSUE
+
+        def read(self, limit):
+            return b''
+
+    def verify_public(candidate, bundles):
+        assert bundles == {}
+        verified.append(candidate)
+        return vw if candidate == release else ve
+
+    def registry_key():
+        assert ready_at and not signed_at
+        signed_at.append(datetime.now(UTC))
+        return keys['provenance']
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(producer.obs, 'selected_ee_release', lambda: ee)
+        ctx.setattr(producer, '_public_verification', verify_public)
+        ctx.setattr(producer, '_role_key', registry_key)
+        ctx.setattr(signal, 'alarm', lambda seconds: None)
+        ctx.setattr(sys, 'stdin', SimpleNamespace(buffer=RegistryInput()))
+        ctx.setattr(sys, 'stdout', SimpleNamespace(buffer=registry_out))
+        producer._measurement_job('measurement-provenance', p, release, '2' * 64, defer_registry_proof=True)
+    registry = json.loads(registry_out.getvalue()[len(epoch.READY) :])
+    for label, value in (('worker', vw), ('ee', ve)):
+        role_proof, observed = producer._decode(bytes.fromhex(registry[label]), 'provenance')
+        assert observed == value
+        issued = datetime.fromisoformat(json.loads(role_proof.statement)['issued_at'])
+        expires = datetime.fromisoformat(json.loads(role_proof.statement)['expires_at'])
+        assert ready_at[0] <= issued <= signed_at[0]
+        assert expires - issued == timedelta(seconds=60)
+    body['registry'] = registry
+
     monkeypatch.setattr(producer.obs, 'selected_ee_release', lambda: ee)
     monkeypatch.setattr(producer, 'review_remote_source_candidate', lambda path: cur.source)
     monkeypatch.setattr(producer, '_role_key', lambda: keys['reviewer'])

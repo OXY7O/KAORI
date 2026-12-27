@@ -14,6 +14,7 @@ class RefusalStage(StrEnum):
     PRODUCER_POOL_CREATE = 'producer-pool-create'
     PRODUCER_POOL_INSPECT = 'producer-pool-inspect'
     PRODUCER_POOL_READY = 'producer-pool-ready'
+    REGISTRY_PROOF_ISSUE = 'registry-proof-issue'
     PAIRED_OBSERVATION = 'paired-observation'
     OBSERVER_PROOF = 'observer-proof'
     LEDGER_REFRESH = 'ledger-refresh'
