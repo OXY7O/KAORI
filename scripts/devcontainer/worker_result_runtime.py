@@ -15,6 +15,7 @@ from typing import BinaryIO, Never
 
 from app.bootstrap.result_key_operator import ResultKeyContext, decode_result_context, valid_result_context
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
 from app.infrastructure_automation.remote_execution_watchdog import _run_isolated_watchdog
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof
 from scripts.devcontainer.worker_result_session import ResultWorkerSession
@@ -106,11 +107,14 @@ def run_result_worker_namespace(
 ) -> Never:
     """Dedicated non-root PID 1 only; deadline is the existing signed window."""
     seconds = int((context.expires_at - clock()).total_seconds())
-    if not valid_result_context(p, context, now=clock()) or not 0 < seconds <= 60:
+    if not valid_result_context(p, context, now=clock()) or not 0 < seconds <= (
+        MAX_READ_ONLY_ATTEMPT_SECONDS if context.attempt_authority is not None else 60
+    ):
         raise ValueError('Protected worker namespace refused')
     _run_isolated_watchdog(
         lambda: run_result_worker(p, context, reader=reader, writer=writer, collect=collect, clock=clock),
         timeout_seconds=seconds,
+        **({'_attempt_authority': context.attempt_authority} if context.attempt_authority is not None else {}),
     )
 
 

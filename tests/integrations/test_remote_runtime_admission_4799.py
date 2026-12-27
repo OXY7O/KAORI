@@ -30,7 +30,7 @@ def evidence(monkeypatch):
     now = datetime.now(UTC)
     measurement = RuntimeMeasurementEvidence('b' * 64, now - timedelta(seconds=2), now + timedelta(seconds=50))
     prepared = RemoteRuntimePreparation('c' * 64, _TARGETS, measurement, now + timedelta(seconds=45))
-    monkeypatch.setattr(service, 'resolve_current_runtime_preparation', lambda **scope: prepared)
+    monkeypatch.setattr(service, '_read_preparation_pass', lambda *args, **scope: (None, None, prepared))
     signer = Ed25519PrivateKey.generate()
     pins = {
         'runtime-admission-root.pub': signer.public_key().public_bytes_raw().hex().encode(),
@@ -119,7 +119,7 @@ def test_expiry_cannot_exceed_current_preparation(evidence):
 def test_final_preparation_drift_denies(evidence, monkeypatch):
     prepared, _, _ = evidence
     reads = iter((prepared, replace(prepared, fingerprint='a' * 64)))
-    monkeypatch.setattr(service, 'resolve_current_runtime_preparation', lambda **scope: next(reads))
+    monkeypatch.setattr(service, '_read_preparation_pass', lambda *args, **scope: (None, None, next(reads)))
     assert service.read_current_remote_runtime_admission(**_SCOPE) is None
 
 

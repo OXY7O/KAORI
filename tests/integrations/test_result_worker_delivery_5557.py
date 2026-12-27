@@ -256,3 +256,57 @@ def test_result_transport_jobs_separate_reviewer_private_key_from_db(context):
     assert any('automation-worker-authority' in arg and 'readonly' in arg for arg in read)
     assert any('postgresql-runtime.json' in arg and 'readonly' in arg for arg in read)
     assert not any('/reviewer/identity.pem' in arg for arg in read)
+
+
+def test_ninety_second_consumed_attempt_keeps_individual_role_proofs_short(context, monkeypatch):
+    from app.bootstrap.result_key_operator import valid_result_context
+    from app.infrastructure_automation.remote_attempt_authority import ConsumedAttemptAuthority
+    from scripts.devcontainer import (
+        worker_result_key_delivery as delivery,
+    )
+    from scripts.devcontainer import (
+        worker_result_key_transport as transport,
+    )
+    from scripts.devcontainer import (
+        worker_result_runtime as runtime,
+    )
+    from scripts.devcontainer.worker_result_session import ResultWorkerSession
+
+    p, keys, value, now = context
+    authority = ConsumedAttemptAuthority(
+        'b' * 64,
+        value.measurement.fingerprint,
+        'c' * 64,
+        'd' * 64,
+        now,
+        value.measurement.expires_at,
+        now + timedelta(seconds=90),
+    )
+    value = replace(value, expires_at=authority.expires_at, attempt_authority=authority)
+    assert valid_result_context(p, value, now=now)
+    assert not valid_result_context(p, replace(value, attempt_authority=None), now=now)
+    session = ResultWorkerSession(value)
+    offer = session.offer()
+    candidate = delivery.result_key_candidate(p, value, offer, issued_at=now, now=now)
+    assert candidate is not None
+    auth = delivery.authorize_result_key(
+        p,
+        keys['reviewer'],
+        value,
+        offer,
+        candidate,
+        observed_launch_nonce=value.scope['launch_nonce'],
+        signing_nonce='a' * 64,
+        delivery_nonce='b' * 64,
+        now=now,
+    )
+    assert auth is not None
+    import json
+
+    assert datetime.fromisoformat(json.loads(auth.signing.statement)['expires_at']) == now + timedelta(seconds=60)
+    assert candidate.expires_at == now + timedelta(seconds=90)
+    assert 60 < transport._remaining(value) <= 90
+    calls = []
+    monkeypatch.setattr(runtime, '_run_isolated_watchdog', lambda run, **kw: calls.append(kw))
+    runtime.run_result_worker_namespace(p, value, reader=None, writer=None, collect=lambda _: None, clock=lambda: now)
+    assert calls == [{'timeout_seconds': 90, '_attempt_authority': authority}]

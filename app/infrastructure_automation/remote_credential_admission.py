@@ -33,6 +33,13 @@ from app.infrastructure_automation.remote_activation_request import (
     review_current_activation_acknowledgement,
     review_current_activation_request,
 )
+from app.infrastructure_automation.remote_attempt_authority import (
+    ConsumedAttemptAuthority,
+    ReadOnlyAttemptIntent,
+    attempt_intent_wire,
+    consumed_attempt_current,
+    decode_attempt_intent,
+)
 from app.infrastructure_automation.remote_credential_transition import RemoteCredentialTransitionReview
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
 from app.infrastructure_automation.remote_runtime_measurement import (
@@ -65,6 +72,7 @@ class TransitionAdmissionReceipt:
     issuer_id: int | None = None
     source_acceptance_ref: str | None = None
     target_authority_ref: str | None = None
+    attempt_intent: ReadOnlyAttemptIntent | None = None
 
 
 def _digest(value: object) -> bool:
@@ -129,20 +137,25 @@ def _selector(
 def _transition_payload_matches(
     payload: Any, signature: Any, selector: dict[str, Any], maker_id: int, checker_id: int
 ) -> bool:
+    if type(payload) is not dict:
+        return False
+    v2 = payload.get('schema') == 'kaori.automation.remote_credential_transition_admission.v2'
     return not (
-        type(payload) is not dict
-        or set(payload)
-        != {
-            'schema',
-            'state',
-            'selector',
-            'issuer_id',
-            'source_acceptance_ref',
-            'target_authority_ref',
-            'issued_at',
-            'expires_at',
-        }
-        or payload['schema'] != _SCHEMA
+        set(payload)
+        != (
+            {
+                'schema',
+                'state',
+                'selector',
+                'issuer_id',
+                'source_acceptance_ref',
+                'target_authority_ref',
+                'issued_at',
+                'expires_at',
+            }
+            | ({'attempt_intent'} if v2 else set())
+        )
+        or (not v2 and payload['schema'] != _SCHEMA)
         or payload['state'] != 'replacement_approved'
         or canonical_statement({'selector': payload['selector']}) != canonical_statement({'selector': selector})
         or not _actor(payload['issuer_id'])
@@ -163,6 +176,7 @@ def read_transition_admission(
     worker_identity: str,
     runtime_identity: str,
     now: datetime,
+    _consumed: ConsumedAttemptAuthority | None = None,
 ) -> TransitionAdmissionReceipt | None:
     """Resolve independent approval of the exact locked predecessor scope.
 
@@ -180,8 +194,14 @@ def read_transition_admission(
             worker_identity=worker_identity,
             runtime_identity=runtime_identity,
         )
-        if selector is None or now.utcoffset() is None or now >= review.expires_at:
+        if (
+            selector is None
+            or now.utcoffset() is None
+            or (not consumed_attempt_current(_consumed, now=now) if _consumed is not None else now >= review.expires_at)
+        ):
             return None
+        actual = now
+        now = _consumed.consumed_at if _consumed is not None else actual
         name = 'transition-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
         root = read_authority_file(_AUTHORITY_DIR, 'transition-root.pub')
         measurement_root = read_authority_file(_AUTHORITY_DIR, 'runtime-root.pub')
@@ -225,6 +245,28 @@ def read_transition_admission(
             )
         ):
             return None
+        v2 = payload['schema'] == 'kaori.automation.remote_credential_transition_admission.v2'
+        intent = decode_attempt_intent(canonical_statement(payload['attempt_intent'])) if v2 else None
+        if v2 and (
+            intent is None
+            or (
+                intent.request_fingerprint != request_fingerprint
+                or intent.preparation_fingerprint != review.preparation_fingerprint
+                or intent.transition_fingerprint != review.fingerprint
+                or intent.target_authority_ref != payload['target_authority_ref']
+                or intent.freshness_expires_at != expires
+                or now >= intent.not_after
+            )
+        ):
+            return None
+        if _consumed is not None and (
+            intent is None
+            or sha256(attempt_intent_wire(intent)).hexdigest() != _consumed.intent_fingerprint
+            or _consumed.transition_receipt_fingerprint != sha256(raw.strip()).hexdigest()
+            or _consumed.freshness_expires_at != expires
+            or not consumed_attempt_current(_consumed, now=actual)
+        ):
+            return None
         return TransitionAdmissionReceipt(
             sha256(raw.strip()).hexdigest(),
             issued,
@@ -232,6 +274,7 @@ def read_transition_admission(
             issuer_id=payload['issuer_id'],
             source_acceptance_ref=payload['source_acceptance_ref'],
             target_authority_ref=payload['target_authority_ref'],
+            attempt_intent=intent,
         )
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None
@@ -311,7 +354,9 @@ def _capture_transition_measurement(
     return snapshot if _transition_measurement_current(snapshot) else None
 
 
-def _transition_measurement_current(snapshot: _TransitionMeasurementSnapshot) -> bool:
+def _transition_measurement_current(
+    snapshot: _TransitionMeasurementSnapshot, *, _consumed: ConsumedAttemptAuthority | None = None
+) -> bool:
     """Recheck exact ledger and signed measurement after the grant replacement.
 
     The prior local-active/remote-draft predicate is deliberately not called
@@ -322,8 +367,20 @@ def _transition_measurement_current(snapshot: _TransitionMeasurementSnapshot) ->
         if type(snapshot) is not _TransitionMeasurementSnapshot:
             return False
         now = datetime.now(UTC)
-        if now >= min(snapshot.deadline, snapshot.measurement.expires_at):
-            return False
+        if _consumed is None:
+            if now >= min(snapshot.deadline, snapshot.measurement.expires_at):
+                return False
+            proof_time = now
+        else:
+            if (
+                not consumed_attempt_current(_consumed, now=now)
+                or _consumed.measurement_fingerprint != snapshot.measurement.fingerprint
+                or not snapshot.measurement.measured_at
+                <= _consumed.consumed_at
+                < min(snapshot.deadline, snapshot.measurement.expires_at)
+            ):
+                return False
+            proof_time = _consumed.consumed_at
         for actor_id in sorted((snapshot.maker_id, snapshot.checker_id)):
             if not lock_explicit_permissions(actor_id, _PERMISSIONS):
                 return False
@@ -352,12 +409,16 @@ def _transition_measurement_current(snapshot: _TransitionMeasurementSnapshot) ->
         if deadline is None:
             return False
         measured = _verify_receipt(
-            selector, acknowledged_at=snapshot.acknowledged_at, deadline=deadline, now=datetime.now(UTC)
+            selector, acknowledged_at=snapshot.acknowledged_at, deadline=deadline, now=proof_time
         )
         return (
             measured == snapshot.measurement
             and ledger_current()
-            and datetime.now(UTC) < min(snapshot.deadline, snapshot.measurement.expires_at)
+            and (
+                consumed_attempt_current(_consumed, now=datetime.now(UTC)) and datetime.now(UTC) < deadline
+                if _consumed is not None
+                else datetime.now(UTC) < min(snapshot.deadline, snapshot.measurement.expires_at)
+            )
         )
     except Exception:
         return False

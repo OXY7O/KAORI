@@ -14,6 +14,8 @@ from hashlib import sha256
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
+    CurrentCredentialGrant,
+    RemoteCredentialDraftReview,
     review_current_credential_grant,
     review_remote_credential_draft,
     review_source_only_credential_grant,
@@ -80,6 +82,26 @@ def _review_plan_bound_host_access(
     )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _AccessBundle:
+    """Private same-pass values, never independent authority or material."""
+
+    actor_user_id: int
+    connection_id: int
+    assignment_id: int
+    access: RemoteAccessEvidence
+    local: CurrentCredentialGrant
+    remote: RemoteCredentialDraftReview
+
+
+def _read_source_only_access_bundle(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> _AccessBundle | None:
+    return _read_access_bundle(
+        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=True
+    )
+
+
 def _review_remote_access_evidence(
     *,
     actor_user_id: int,
@@ -89,6 +111,26 @@ def _review_remote_access_evidence(
     source_only: bool,
     expected_reference_fingerprint: str | None = None,
 ) -> RemoteAccessEvidence | None:
+    bundle = _read_access_bundle(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=source_only,
+        expected_reference_fingerprint=expected_reference_fingerprint,
+    )
+    return bundle.access if bundle is not None else None
+
+
+def _read_access_bundle(
+    *,
+    actor_user_id: int,
+    connection_id: int,
+    assignment_id: int,
+    now: datetime,
+    source_only: bool,
+    expected_reference_fingerprint: str | None = None,
+) -> _AccessBundle | None:
     """Require one active credential grant AND current independently verified host trust."""
     grant_reader = review_source_only_credential_grant if source_only else review_current_credential_grant
     draft_reader = review_source_only_remote_credential_draft if source_only else review_remote_credential_draft
@@ -150,4 +192,6 @@ def _review_remote_access_evidence(
             }
         )
     ).hexdigest()
-    return RemoteAccessEvidence(fingerprint, expires_at)
+    return _AccessBundle(
+        actor_user_id, connection_id, assignment_id, RemoteAccessEvidence(fingerprint, expires_at), grant, draft
+    )

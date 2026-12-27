@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 
 from app.extensions.db import db
 from app.infrastructure_automation.remote_facts_job_admission import _staged_parameters
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_facts_worker_claim import (
     _CLAIM_ACTION,
     _CLAIM_TARGET,
@@ -97,7 +98,12 @@ def _prepared_targets(preparation: RemoteRuntimePreparation) -> tuple[RemoteFact
 
 
 def _prepare_remote_facts_attempt(
-    *, job_public_id: str, claim_fingerprint: str, source_path: str, **scope: Unpack[_Scope]
+    *,
+    job_public_id: str,
+    claim_fingerprint: str,
+    source_path: str,
+    _bound: _BoundFactsPreparation | None = None,
+    **scope: Unpack[_Scope],
 ) -> PreparedRemoteFactsAttempt | None:
     """Re-derive context instead of trusting a result-supplied job or target.
 
@@ -106,6 +112,7 @@ def _prepare_remote_facts_attempt(
     bind an independently issued result key before executing anything.
     """
     try:
+        admission_reader = _bound.read_admission if _bound is not None else read_current_remote_runtime_admission
         session = db.session()
         if (
             str(UUID(job_public_id)) != job_public_id
@@ -119,8 +126,9 @@ def _prepare_remote_facts_attempt(
         ):
             return None
         # Canonical activation/authority locks precede the job row lock.
-        evidence = read_current_remote_runtime_admission(**scope)
-        preparation = resolve_current_runtime_preparation(**scope)
+        evidence = admission_reader(**scope)
+        preparation_reader = _bound.read_preparation if _bound is not None else resolve_current_runtime_preparation
+        preparation = preparation_reader(**scope)
         if (
             evidence is None
             or preparation is None
@@ -150,12 +158,16 @@ def _prepare_remote_facts_attempt(
                 admission_fingerprint=evidence.fingerprint,
                 consumption=consumption,
                 parameter_fingerprint=staged_fingerprint,
-                expires_at=evidence.expires_at,
+                expires_at=evidence.attempt_expires_at,
             )
         ):
             return None
-        source = review_remote_source_candidate(source_path)
-        if source.revision != REMOTE_CANDIDATE_SHA or source.execution_authorized is not False:
+        source = (
+            _bound.read_source(source_path, **scope)
+            if _bound is not None
+            else review_remote_source_candidate(source_path)
+        )
+        if source is None or source.revision != REMOTE_CANDIDATE_SHA or source.execution_authorized is not False:
             return None
         targets = _prepared_targets(preparation)
         attempt = RemoteResultAttempt(
@@ -171,14 +183,19 @@ def _prepare_remote_facts_attempt(
         )
         binding = attempt.binding(job_public_id)
         if (
-            review_remote_source_candidate(source_path) != source
-            or read_current_remote_runtime_admission(**scope) != evidence
-            or resolve_current_runtime_preparation(**scope) != preparation
+            (
+                _bound.read_source(source_path, **scope)
+                if _bound is not None
+                else review_remote_source_candidate(source_path)
+            )
+            != source
+            or admission_reader(**scope) != evidence
+            or preparation_reader(**scope) != preparation
             or datetime.now(UTC) >= evidence.expires_at
         ):
             return None
         return PreparedRemoteFactsAttempt(
-            attempt, binding, targets, preparation.measurement, evidence.expires_at, evidence.fingerprint
+            attempt, binding, targets, preparation.measurement, evidence.attempt_expires_at, evidence.fingerprint
         )
     except Exception:
         return None

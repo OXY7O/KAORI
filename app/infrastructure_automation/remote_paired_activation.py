@@ -10,7 +10,8 @@ post-transition checkpoint before it can claim/start or collect results.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Unpack
@@ -25,10 +26,16 @@ from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.remote_attempt_authority import (
+    build_attempt_intent,
+    consume_attempt_intent,
+    consumed_attempt_current,
+    decode_consumed_attempt,
+)
 from app.infrastructure_automation.remote_credential_admission import (
     _CONSUMPTION_ACTION,
     _CONSUMPTION_TARGET,
-    _capture_transition_measurement,
+    TransitionAdmissionReceipt,
     _stage_transition_consumption,
     _transition_measurement_current,
     _transition_unconsumed,
@@ -40,7 +47,7 @@ from app.infrastructure_automation.remote_credential_rehearsal import _stage_rep
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _ReplacementMember,
-    review_remote_credential_transition,
+    _review_prepared_replacement_pass,
 )
 from app.infrastructure_automation.remote_facts_attempt_state import (
     _attempt_from_ledger,
@@ -48,21 +55,24 @@ from app.infrastructure_automation.remote_facts_attempt_state import (
     _lock_job,
     _stage_remote_facts_preparation,
 )
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_facts_worker_claim import _consume_fingerprint
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, review_remote_source_candidate
 from app.infrastructure_automation.remote_preflight_target import _lock_remote_target_assignments
 from app.infrastructure_automation.remote_runtime_admission import (
+    RemoteRuntimeAdmissionEvidence,
     _read_bound_runtime_admission,
     _Scope,
-    read_current_remote_runtime_admission,
 )
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence, _actor, _digest, _time
 from app.infrastructure_automation.remote_runtime_measurement import _selector as measurement_selector
 from app.infrastructure_automation.remote_runtime_preparation import (
+    RemoteRuntimeLedger,
     RemoteRuntimePreparation,
+    _AcknowledgementScope,
     _qualified_transaction,
-    resolve_current_runtime_preparation,
+    _read_preparation_pass,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.audit import AuditEvent
@@ -148,15 +158,100 @@ def _review_replaced_target(
     )
 
 
-def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope]) -> PairedRemoteActivation | None:
+@dataclass(frozen=True, slots=True, repr=False)
+class _PairedPredecessors:
+    ledger: RemoteRuntimeLedger
+    preparation: RemoteRuntimePreparation
+    review: RemoteCredentialTransitionReview
+    admission: RemoteRuntimeAdmissionEvidence
+    transition: TransitionAdmissionReceipt
+    snapshot: _TransitionMeasurementSnapshot
+
+
+def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
+    """Two independent complete locked passes plus exact signed receipt readback."""
+    ack_scope: _AcknowledgementScope = {
+        'connection_id': scope['connection_id'],
+        'maker_id': scope['maker_id'],
+        'checker_id': scope['checker_id'],
+        'request_fingerprint': scope['request_fingerprint'],
+    }
+
+    def read():
+        prepared = _read_preparation_pass(
+            ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
+        )
+        if prepared is None:
+            return None
+        review = _review_prepared_replacement_pass(
+            prepared[2],
+            maker_id=scope['maker_id'],
+            checker_id=scope['checker_id'],
+            connection_id=scope['connection_id'],
+            _scope=prepared[0],
+        )
+        return (prepared, review) if review is not None else None
+
+    first = read()
+    if first is None:
+        return None
+    (_, ledger, preparation), review = first
+    transition = read_transition_admission(review, **scope, now=datetime.now(UTC))
+    if transition is None:
+        return None
+    selector = measurement_selector(ledger.request, ledger.acknowledgement, **scope)
+    acknowledged_at = _time(ledger.acknowledgement.get('acknowledged_at'))
+    deadline = _time(ledger.acknowledgement.get('expires_at'))
+    if selector is None or acknowledged_at is None or deadline is None:
+        return None
+    snapshot = _TransitionMeasurementSnapshot(
+        canonical_statement(ledger.request),
+        canonical_statement(ledger.acknowledgement),
+        canonical_statement(selector),
+        preparation.measurement,
+        scope['connection_id'],
+        scope['maker_id'],
+        scope['checker_id'],
+        acknowledged_at,
+        min(deadline, review.expires_at),
+    )
+    if not _transition_measurement_current(snapshot):
+        return None
+
+    def current() -> bool:
+        return (
+            read() == first
+            and read_transition_admission(review, **scope, now=datetime.now(UTC)) == transition
+            and _transition_measurement_current(snapshot)
+        )
+
+    admission = _read_bound_runtime_admission(preparation, scope, current=current)
+    if admission is None or datetime.now(UTC) >= min(admission.expires_at, transition.expires_at, snapshot.deadline):
+        return None
+    return _PairedPredecessors(ledger, preparation, review, admission, transition, snapshot)
+
+
+def _stage_paired_runtime_activation(
+    *,
+    source_path: str,
+    _validate_predecessors: Callable[[_PairedPredecessors], bool] | None = None,
+    **scope: Unpack[_Scope],
+) -> PairedRemoteActivation | None:
     """Stage both one-use decisions, six revisions, and one inert bound attempt."""
     try:
         if not _qualified_transaction():
             return None
         session = db.session()
-        preparation = resolve_current_runtime_preparation(**scope)
-        admission = read_current_remote_runtime_admission(**scope)
-        review = review_remote_credential_transition(**scope)
+        predecessors = _read_paired_predecessors(scope)
+        if predecessors is None or (_validate_predecessors is not None and not _validate_predecessors(predecessors)):
+            return None
+        preparation, admission, review, transition, snapshot = (
+            predecessors.preparation,
+            predecessors.admission,
+            predecessors.review,
+            predecessors.transition,
+            predecessors.snapshot,
+        )
         if (
             preparation is None
             or admission is None
@@ -179,8 +274,6 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
         source = review_remote_source_candidate(source_path)
         if source.revision != REMOTE_CANDIDATE_SHA or source.execution_authorized is not False:
             return None
-        transition = read_transition_admission(review, **scope, now=datetime.now(UTC))
-        snapshot = _capture_transition_measurement(review, **scope)
         request = scope['request_fingerprint']
         if (
             transition is None
@@ -194,6 +287,7 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
             or admission.source_acceptance_ref != transition.source_acceptance_ref
             or admission.target_authority_ref != transition.target_authority_ref
             or admission.expires_at != transition.expires_at
+            or admission.attempt_intent != transition.attempt_intent
             or snapshot is None
             or snapshot.measurement != preparation.measurement
             or not _transition_unconsumed(snapshot, request_fingerprint=request)
@@ -204,26 +298,60 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
         ):
             return None
         deadline = min(admission.expires_at, transition.expires_at, snapshot.deadline, review.expires_at)
+        allocated = admission
+        if admission.attempt_intent is not None:
+            now = datetime.now(UTC)
+            ceiling = min(predecessors.ledger.expires_at, *(member.expires_at for member in review.members))
+            expected = build_attempt_intent(
+                preparation.measurement,
+                request_fingerprint=request,
+                preparation_fingerprint=preparation.fingerprint,
+                transition_fingerprint=review.fingerprint,
+                target_authority_ref=admission.target_authority_ref,
+                authority_not_after=ceiling,
+                freshness_expires_at=deadline,
+                now=now,
+            )
+            if expected is None:
+                return None
+            lease = consume_attempt_intent(
+                admission.attempt_intent,
+                expected=expected,
+                measurement=preparation.measurement,
+                consumed_at=now,
+                authority_not_after=ceiling,
+                admission_fingerprint=admission.fingerprint,
+                transition_receipt_fingerprint=transition.fingerprint,
+            )
+            if lease is None:
+                return None
+            allocated = replace(admission, attempt_authority=lease)
 
         def deny() -> AutomationPilotDenied:
             return AutomationPilotDenied('Paired runtime activation is unavailable or unqualified')
 
         with session.begin_nested():
-            attempt = _stage_remote_facts_preparation(source_path=source_path, **scope)
+            parent = _BoundFactsPreparation._from_locked(scope, source_path, allocated, preparation, source)
+
+            def recheck(initial: _AttemptAuthority) -> bool:
+                return (
+                    initial == _AttemptAuthority(allocated, preparation, source)
+                    and _read_paired_predecessors(scope) == predecessors
+                    and review_remote_source_candidate(source_path) == source
+                )
+
+            attempt = _stage_remote_facts_preparation(
+                source_path=source_path, _bound_parent=parent, _recheck=recheck, **scope
+            )
             if (
                 attempt is None
                 or attempt.admission_fingerprint != admission.fingerprint
                 or attempt.measurement != preparation.measurement
                 or attempt.attempt.source_review_fingerprint != source.fingerprint
-                or attempt.expires_at != admission.expires_at
-                or attempt.expires_at > deadline
+                or attempt.expires_at != allocated.attempt_expires_at
                 or attempt.attempt.target_review_fingerprint != preparation.fingerprint
                 or _qualified_targets(attempt.targets) != _qualified_targets(preparation.targets)
                 or attempt.execution_authorized is not False
-                or read_current_remote_runtime_admission(**scope) != admission
-                or review_remote_credential_transition(**scope) != review
-                or read_transition_admission(review, **scope, now=datetime.now(UTC)) != transition
-                or not _transition_measurement_current(snapshot)
                 or datetime.now(UTC) >= deadline
             ):
                 raise deny()
@@ -261,7 +389,7 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
                     == target
                 )
 
-            if not current() or _read_bound_runtime_admission(preparation, scope, current=current) != admission:
+            if _read_bound_runtime_admission(preparation, scope, current=current) != admission:
                 raise deny()
             consumption = _stage_transition_consumption(
                 snapshot=snapshot,
@@ -272,7 +400,11 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
             )
             if consumption is None:
                 raise deny()
-            expires = min(deadline, replacement.expires_at)
+            expires = (
+                allocated.attempt_expires_at
+                if allocated.attempt_authority is not None
+                else min(deadline, replacement.expires_at)
+            )
             material = {
                 'schema_version': 1,
                 'status': 'paired_activation_staged',
@@ -308,6 +440,8 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
                 'execution_authorized': False,
                 'mutation_authorized': False,
             }
+            if allocated.attempt_authority is not None:
+                material['attempt_authority'] = to_json_compatible(allocated.attempt_authority)
             fingerprint = payload_fingerprint(material)
             session.add(
                 AuditEvent(
@@ -320,7 +454,7 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
                 )
             )
             session.flush()
-            if not current() or _read_bound_runtime_admission(preparation, scope, current=current) != admission:
+            if _read_bound_runtime_admission(preparation, scope, current=current) != admission:
                 raise deny()
         return PairedRemoteActivation(attempt.binding.job_public_id, fingerprint, target, expires)
     except Exception:
@@ -331,6 +465,7 @@ def _stage_paired_runtime_activation(*, source_path: str, **scope: Unpack[_Scope
 class CurrentPairedRemoteActivation:
     checkpoint: PairedRemoteActivation
     authority: _AttemptAuthority
+    replacement: _ReplacementReadback | None = None
 
 
 def _decode_predecessor(value: dict[str, Any]) -> tuple[RemoteRuntimePreparation, RemoteCredentialTransitionReview]:
@@ -370,7 +505,12 @@ def _decode_predecessor(value: dict[str, Any]) -> tuple[RemoteRuntimePreparation
 
 
 def _current_paired_remote_activation(
-    *, job_public_id: str, source_path: str, expected_terminal_result: str | None = None, **scope: Unpack[_Scope]
+    *,
+    job_public_id: str,
+    source_path: str,
+    expected_terminal_result: str | None = None,
+    _validate_current: Callable[[CurrentPairedRemoteActivation], bool] | None = None,
+    **scope: Unpack[_Scope],
 ) -> CurrentPairedRemoteActivation | None:
     """Resolve the durable post-replacement checkpoint in a new locked transaction.
 
@@ -439,6 +579,20 @@ def _current_paired_remote_activation(
             )
         ):
             return None
+        consumed = (
+            decode_consumed_attempt(canonical_statement(record['attempt_authority']))
+            if 'attempt_authority' in record
+            else None
+        )
+        if 'attempt_authority' in record and (
+            consumed is None
+            or not consumed_attempt_current(consumed, now=datetime.now(UTC))
+            or consumed.expires_at != expiry
+            or consumed.admission_fingerprint != record.get('admission_fingerprint')
+            or consumed.transition_receipt_fingerprint != record.get('transition_receipt_fingerprint')
+        ):
+            return None
+        historical = {'_consumed': consumed} if consumed is not None else {}
         predecessor = record['predecessor']
         preparation, review = _decode_predecessor(predecessor)
         selector = measurement_selector(request, ack, **scope)
@@ -493,11 +647,11 @@ def _current_paired_remote_activation(
             or record.get('preparation_fingerprint') != preparation.fingerprint
             or record.get('measurement_fingerprint') != preparation.measurement.fingerprint
             or record.get('transition_fingerprint') != review.fingerprint
-            or not _transition_measurement_current(snapshot)
+            or not _transition_measurement_current(snapshot, **historical)
         ):
             return None
         source = review_remote_source_candidate(source_path)
-        transition = read_transition_admission(review, **scope, now=datetime.now(UTC))
+        transition = read_transition_admission(review, **scope, now=datetime.now(UTC), **historical)
 
         def readback():
             return _review_replacement_readback(
@@ -505,6 +659,7 @@ def _current_paired_remote_activation(
                 actor_id=scope['maker_id'],
                 checker_id=scope['checker_id'],
                 connection_id=scope['connection_id'],
+                **historical,
             )
 
         replacement = readback()
@@ -528,8 +683,8 @@ def _current_paired_remote_activation(
             return (
                 datetime.now(UTC) < expiry
                 and activation._runtime_super_checker(scope['checker_id'])
-                and _transition_measurement_current(snapshot)
-                and read_transition_admission(review, **scope, now=datetime.now(UTC)) == transition
+                and _transition_measurement_current(snapshot, **historical)
+                and read_transition_admission(review, **scope, now=datetime.now(UTC), **historical) == transition
                 and review_remote_source_candidate(source_path) == source
                 and readback() == replacement
                 and _review_replaced_target(
@@ -538,82 +693,143 @@ def _current_paired_remote_activation(
                 == target
             )
 
-        admission = _read_bound_runtime_admission(preparation, scope, current=current)
-        if (
-            admission is None
-            or admission.fingerprint != record.get('admission_fingerprint')
-            or not _actor(admission.issuer_id)
-            or not _actor(transition.issuer_id)
-            or admission.issuer_id == transition.issuer_id
-            or admission.issuer_id != record.get('admission_issuer_id')
-            or transition.issuer_id != record.get('transition_issuer_id')
-            or admission.source_acceptance_ref != transition.source_acceptance_ref
-            or admission.source_acceptance_ref != record.get('source_acceptance_ref')
-            or admission.target_authority_ref != transition.target_authority_ref
-            or admission.target_authority_ref != record.get('target_authority_ref')
-            or not _digest(admission.source_acceptance_ref)
-            or not _digest(admission.target_authority_ref)
-            or expiry
-            != min(admission.expires_at, transition.expires_at, deadline, review.expires_at, replacement.expires_at)
-        ):
-            return None
-        # Both independent one-use markers must exist in the durable ledger.
-        markers = (
-            db.session.execute(
-                select(AuditEvent)
-                .where(
-                    AuditEvent.target_type == _CONSUMPTION_TARGET,
-                    AuditEvent.target_id == scope['request_fingerprint'],
+        def validate_admission(admission: RemoteRuntimeAdmissionEvidence) -> bool:
+            # Check the durable markers and exact job before the final full
+            # replacement/ledger/source check and signed receipt readback.
+            if (
+                admission.fingerprint != record.get('admission_fingerprint')
+                or not _actor(admission.issuer_id)
+                or not _actor(transition.issuer_id)
+                or admission.issuer_id == transition.issuer_id
+                or admission.issuer_id != record.get('admission_issuer_id')
+                or transition.issuer_id != record.get('transition_issuer_id')
+                or admission.source_acceptance_ref != transition.source_acceptance_ref
+                or admission.source_acceptance_ref != record.get('source_acceptance_ref')
+                or admission.target_authority_ref != transition.target_authority_ref
+                or admission.target_authority_ref != record.get('target_authority_ref')
+                or not _digest(admission.source_acceptance_ref)
+                or not _digest(admission.target_authority_ref)
+                or admission.attempt_intent != transition.attempt_intent
+                or (
+                    consumed is None
+                    and (
+                        admission.attempt_intent is not None
+                        or expiry
+                        != min(
+                            admission.expires_at,
+                            transition.expires_at,
+                            deadline,
+                            review.expires_at,
+                            replacement.expires_at,
+                        )
+                    )
                 )
-                .limit(2)
-                .with_for_update(of=AuditEvent)
-                .execution_options(populate_existing=True)
+            ):
+                return False
+            if consumed is not None:
+                if admission.attempt_intent is None or admission.attempt_authority != consumed:
+                    return False
+                request_expiry, ack_expiry = _time(request.get('expires_at')), _time(ack.get('expires_at'))
+                if request_expiry is None or ack_expiry is None:
+                    return False
+                ceiling = min(request_expiry, ack_expiry, *(member.expires_at for member in review.members))
+                expected = build_attempt_intent(
+                    preparation.measurement,
+                    request_fingerprint=scope['request_fingerprint'],
+                    preparation_fingerprint=preparation.fingerprint,
+                    transition_fingerprint=review.fingerprint,
+                    target_authority_ref=admission.target_authority_ref,
+                    freshness_expires_at=deadline,
+                    authority_not_after=ceiling,
+                    now=consumed.consumed_at,
+                    _signed_max_seconds=admission.attempt_intent.max_seconds,
+                )
+                if (
+                    expected is None
+                    or consume_attempt_intent(
+                        admission.attempt_intent,
+                        expected=expected,
+                        measurement=preparation.measurement,
+                        consumed_at=consumed.consumed_at,
+                        authority_not_after=ceiling,
+                        admission_fingerprint=admission.fingerprint,
+                        transition_receipt_fingerprint=transition.fingerprint,
+                    )
+                    != consumed
+                ):
+                    return False
+            # Both independent one-use markers must exist in the durable ledger.
+            markers = (
+                db.session.execute(
+                    select(AuditEvent)
+                    .where(
+                        AuditEvent.target_type == _CONSUMPTION_TARGET,
+                        AuditEvent.target_id == scope['request_fingerprint'],
+                    )
+                    .limit(2)
+                    .with_for_update(of=AuditEvent)
+                    .execution_options(populate_existing=True)
+                )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
+            if (
+                len(markers) != 1
+                or markers[0].action != _CONSUMPTION_ACTION
+                or markers[0].actor_user_id != scope['checker_id']
+            ):
+                return False
+            marker = markers[0].metadata_json
+            if (
+                not isinstance(marker, dict)
+                or marker.get('consumption_fingerprint') != record.get('transition_consumption_fingerprint')
+                or marker.get('consumption_fingerprint')
+                != payload_fingerprint({k: v for k, v in marker.items() if k != 'consumption_fingerprint'})
+                or marker.get('admission_fingerprint') != transition.fingerprint
+                or marker.get('replacement_fingerprint') != replacement.fingerprint
+                or marker.get('measurement_fingerprint') != preparation.measurement.fingerprint
+                or marker.get('transition_fingerprint') != review.fingerprint
+                or any(
+                    marker.get(k) is not False
+                    for k in ('runtime_activation_authorized', 'execution_authorized', 'mutation_authorized')
+                )
+                or _consume_fingerprint(scope, admission) is None
+            ):
+                return False
+            job = _lock_job(job_public_id)
+            authority = _AttemptAuthority(admission, preparation, source)
+            if (
+                job is None
+                or (
+                    job.status not in ('queued', 'running')
+                    if expected_terminal_result is None
+                    else job.status != 'partially_succeeded'
+                    or not isinstance(job.result_summary_json, dict)
+                    or job.result_summary_json.get('result_fingerprint') != expected_terminal_result
+                    or job.result_summary_json.get('full_preflight_verified') is not False
+                    or job.result_summary_json.get('execution_authorized') is not False
+                    or job.result_summary_json.get('mutation_authorized') is not False
+                )
+                or job.parameter_fingerprint != record.get('attempt_parameter_fingerprint')
+                or _attempt_from_ledger(job, scope, authority, started=job.status != 'queued') is None
+            ):
+                return False
+            candidate = CurrentPairedRemoteActivation(
+                PairedRemoteActivation(job_public_id, fp, target, expiry), authority, replacement
+            )
+            # Internal read-only consumer may reject this initial exact view.
+            # The receipt reader independently requalifies scope and signed
+            # bytes after the callback; it cannot supply or widen authority.
+            return _validate_current is None or _validate_current(candidate)
+
+        admission = _read_bound_runtime_admission(
+            preparation, scope, current=current, _validate=validate_admission, **historical
         )
-        if (
-            len(markers) != 1
-            or markers[0].action != _CONSUMPTION_ACTION
-            or markers[0].actor_user_id != scope['checker_id']
-        ):
+        if admission is None:
             return None
-        marker = markers[0].metadata_json
-        if (
-            not isinstance(marker, dict)
-            or marker.get('consumption_fingerprint') != record.get('transition_consumption_fingerprint')
-            or marker.get('consumption_fingerprint')
-            != payload_fingerprint({k: v for k, v in marker.items() if k != 'consumption_fingerprint'})
-            or marker.get('admission_fingerprint') != transition.fingerprint
-            or marker.get('replacement_fingerprint') != replacement.fingerprint
-            or marker.get('measurement_fingerprint') != preparation.measurement.fingerprint
-            or marker.get('transition_fingerprint') != review.fingerprint
-            or any(
-                marker.get(k) is not False
-                for k in ('runtime_activation_authorized', 'execution_authorized', 'mutation_authorized')
-            )
-            or _consume_fingerprint(scope, admission) is None
-        ):
-            return None
-        job = _lock_job(job_public_id)
         authority = _AttemptAuthority(admission, preparation, source)
-        if (
-            job is None
-            or (
-                job.status not in ('queued', 'running')
-                if expected_terminal_result is None
-                else job.status != 'partially_succeeded'
-                or not isinstance(job.result_summary_json, dict)
-                or job.result_summary_json.get('result_fingerprint') != expected_terminal_result
-                or job.result_summary_json.get('full_preflight_verified') is not False
-                or job.result_summary_json.get('execution_authorized') is not False
-                or job.result_summary_json.get('mutation_authorized') is not False
-            )
-            or job.parameter_fingerprint != record.get('attempt_parameter_fingerprint')
-            or _attempt_from_ledger(job, scope, authority, started=job.status != 'queued') is None
-            or not current()
-        ):
-            return None
-        return CurrentPairedRemoteActivation(PairedRemoteActivation(job_public_id, fp, target, expiry), authority)
+        return CurrentPairedRemoteActivation(
+            PairedRemoteActivation(job_public_id, fp, target, expiry), authority, replacement
+        )
     except Exception:
         return None

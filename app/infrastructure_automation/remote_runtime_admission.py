@@ -19,6 +19,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement, verify_statement
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_attempt_authority import (
+    ConsumedAttemptAuthority,
+    ReadOnlyAttemptIntent,
+    attempt_intent_wire,
+    consumed_attempt_current,
+    decode_attempt_intent,
+)
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
 from app.infrastructure_automation.remote_runtime_measurement import (
     _AUTHORITY_DIR,
@@ -29,7 +36,8 @@ from app.infrastructure_automation.remote_runtime_measurement import (
 )
 from app.infrastructure_automation.remote_runtime_preparation import (
     RemoteRuntimePreparation,
-    resolve_current_runtime_preparation,
+    _AcknowledgementScope,
+    _read_preparation_pass,
 )
 from app.security.authority_files import read_authority_file
 
@@ -61,6 +69,13 @@ class RemoteRuntimeAdmissionEvidence:
     issuer_id: int | None = None
     source_acceptance_ref: str | None = None
     target_authority_ref: str | None = None
+    attempt_intent: ReadOnlyAttemptIntent | None = None
+    attempt_authority: ConsumedAttemptAuthority | None = None
+
+    @property
+    def attempt_expires_at(self) -> datetime:
+        # expires_at always means fresh receipt, without silent extension.
+        return self.attempt_authority.expires_at if self.attempt_authority is not None else self.expires_at
 
 
 def read_current_remote_runtime_admission(
@@ -97,18 +112,43 @@ def read_current_remote_runtime_admission(
     ):
         return None
     try:
-        prepared = resolve_current_runtime_preparation(**scope)
-        if prepared is None:
-            return None
-        return _read_bound_runtime_admission(
-            prepared, scope, current=lambda: resolve_current_runtime_preparation(**scope) == prepared
-        )
+        context = _read_current_admission_and_preparation(scope)
+        return context[0] if context is not None else None
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None
 
 
+def _read_current_admission_and_preparation(
+    scope: _Scope,
+) -> tuple[RemoteRuntimeAdmissionEvidence, RemoteRuntimePreparation] | None:
+    """Verify receipt within exactly two independently qualified locked passes."""
+    ack_scope: _AcknowledgementScope = {
+        'connection_id': scope['connection_id'],
+        'maker_id': scope['maker_id'],
+        'checker_id': scope['checker_id'],
+        'request_fingerprint': scope['request_fingerprint'],
+    }
+
+    def read():
+        return _read_preparation_pass(
+            ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
+        )
+
+    first = read()
+    if first is None:
+        return None
+    prepared = first[2]
+    evidence = _read_bound_runtime_admission(prepared, scope, current=lambda: read() == first)
+    return (evidence, prepared) if evidence is not None else None
+
+
 def _read_bound_runtime_admission(
-    prepared: RemoteRuntimePreparation, scope: _Scope, *, current: Callable[[], bool]
+    prepared: RemoteRuntimePreparation,
+    scope: _Scope,
+    *,
+    current: Callable[[], bool],
+    _validate: Callable[[RemoteRuntimeAdmissionEvidence], bool] | None = None,
+    _consumed: ConsumedAttemptAuthority | None = None,
 ) -> RemoteRuntimeAdmissionEvidence | None:
     """Verify an exact receipt against previously qualified transaction context.
 
@@ -160,20 +200,25 @@ def _read_bound_runtime_admission(
         ):
             return None
         payload, signature = envelope['payload'], envelope['signature']
+        if type(payload) is not dict:
+            return None
+        v2 = payload.get('schema') == 'kaori.automation.remote_runtime_admission.v2'
         if (
-            type(payload) is not dict
-            or set(payload)
-            != {
-                'schema',
-                'state',
-                'selector',
-                'issuer_id',
-                'source_acceptance_ref',
-                'target_authority_ref',
-                'issued_at',
-                'expires_at',
-            }
-            or payload['schema'] != _SCHEMA
+            set(payload)
+            != (
+                {
+                    'schema',
+                    'state',
+                    'selector',
+                    'issuer_id',
+                    'source_acceptance_ref',
+                    'target_authority_ref',
+                    'issued_at',
+                    'expires_at',
+                }
+                | ({'attempt_intent'} if v2 else set())
+            )
+            or (not v2 and payload['schema'] != _SCHEMA)
             or payload['state'] != 'read_only_activation_approved'
             or canonical_statement({'selector': payload['selector']}) != canonical_statement({'selector': selector})
             or not _actor(payload['issuer_id'])
@@ -184,7 +229,10 @@ def _read_bound_runtime_admission(
         ):
             return None
         issued, expires = (_time(payload[field]) for field in ('issued_at', 'expires_at'))
-        now = datetime.now(UTC)
+        actual = datetime.now(UTC)
+        if _consumed is not None and (not v2 or not consumed_attempt_current(_consumed, now=actual)):
+            return None
+        now = _consumed.consumed_at if _consumed is not None else actual
         if (
             issued is None
             or expires is None
@@ -200,19 +248,50 @@ def _read_bound_runtime_admission(
             )
         ):
             return None
-        if (
-            not current()
-            or any(read_authority_file(_AUTHORITY_DIR, filename) != observed for filename, observed in evidence.items())
-            or expires <= datetime.now(UTC)
+        intent = decode_attempt_intent(canonical_statement(payload['attempt_intent'])) if v2 else None
+        if v2 and (
+            intent is None
+            or (
+                intent.request_fingerprint != scope['request_fingerprint']
+                or intent.measurement_fingerprint != prepared.measurement.fingerprint
+                or intent.preparation_fingerprint != prepared.fingerprint
+                or intent.target_authority_ref != payload['target_authority_ref']
+                or intent.freshness_expires_at != expires
+                or now >= intent.not_after
+            )
         ):
             return None
-        return RemoteRuntimeAdmissionEvidence(
+        if _consumed is not None and (
+            intent is None
+            or sha256(attempt_intent_wire(intent)).hexdigest() != _consumed.intent_fingerprint
+            or _consumed.admission_fingerprint != sha256(raw).hexdigest()
+            or _consumed.measurement_fingerprint != prepared.measurement.fingerprint
+            or _consumed.freshness_expires_at != expires
+        ):
+            return None
+        candidate = RemoteRuntimeAdmissionEvidence(
             sha256(raw).hexdigest(),
             prepared.fingerprint,
             expires,
             issuer_id=payload['issuer_id'],
             source_acceptance_ref=payload['source_acceptance_ref'],
             target_authority_ref=payload['target_authority_ref'],
+            attempt_intent=intent,
+            attempt_authority=_consumed,
         )
+        # The private callback can only reject this verified candidate.
+        # Recheck all scope and exact signed bytes AFTER its locked validation.
+        if (
+            (_validate is not None and not _validate(candidate))
+            or not current()
+            or any(read_authority_file(_AUTHORITY_DIR, filename) != observed for filename, observed in evidence.items())
+            or (
+                not consumed_attempt_current(_consumed, now=datetime.now(UTC))
+                if _consumed is not None
+                else expires <= datetime.now(UTC)
+            )
+        ):
+            return None
+        return candidate
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None

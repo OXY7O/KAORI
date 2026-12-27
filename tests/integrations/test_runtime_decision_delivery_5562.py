@@ -141,7 +141,7 @@ def test_both_new_receipts_match_existing_canonical_readers(authorized_pair, mon
         'runtime-admission-root.pub': pins.admission_root.hex().encode(),
         'transition-root.pub': pins.transition_root.hex().encode(),
     }
-    monkeypatch.setattr(admission_reader, 'resolve_current_runtime_preparation', lambda **kw: prep)
+    monkeypatch.setattr(admission_reader, '_read_preparation_pass', lambda *a, **kw: (None, None, prep))
     monkeypatch.setattr(admission_reader, 'read_authority_file', lambda d, n: roots.get(n, records.get(n)))
     monkeypatch.setattr(transition_reader, 'read_authority_file', lambda d, n: roots.get(n, records.get(n)))
     scope = {
@@ -283,9 +283,18 @@ def test_locked_decision_reader_authentication_and_rollback(current, monkeypatch
     monkeypatch.setattr(svc, 'db', SimpleNamespace(session=lambda: session))
     monkeypatch.setattr(svc, 'begin_security_review_transaction', lambda: calls.append('begin'))
     monkeypatch.setattr(svc, 'read_protected_appointment', lambda **kw: p)
-    monkeypatch.setattr(svc, 'discover_current_runtime_ledger', lambda **kw: ledger)
-    monkeypatch.setattr(svc, 'resolve_current_runtime_preparation', lambda **kw: prep)
-    monkeypatch.setattr(svc, 'review_remote_credential_transition', lambda **kw: review)
+    monkeypatch.setattr(
+        svc,
+        '_discover_runtime_ledger_scope',
+        lambda **kw: {
+            'connection_id': p.connection_id,
+            'maker_id': ledger.intent.actor_id,
+            'checker_id': ledger.acknowledgement['acknowledged_by'],
+            'request_fingerprint': scope['request_fingerprint'],
+        },
+    )
+    monkeypatch.setattr(svc, '_read_preparation_pass', lambda *a, **kw: (None, ledger, prep))
+    monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: review)
     nonce = '7' * 64
     proof = role_statement(
         p,
@@ -304,7 +313,17 @@ def test_locked_decision_reader_authentication_and_rollback(current, monkeypatch
     calls.clear()
     assert svc.read_bound_decisions(**{**kwargs, 'signature': keys['observer'].sign(proof)}) is None
     assert calls == []
-    monkeypatch.setattr(svc, 'review_remote_credential_transition', lambda **kw: None)
+    monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: None)
+    assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
+    calls.clear()
+    monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: review)
+    passes = iter(((None, ledger, prep), (None, ledger, replace(prep, fingerprint='9' * 64))))
+    monkeypatch.setattr(svc, '_read_preparation_pass', lambda *a, **kw: next(passes))
+    assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
+    calls.clear()
+    monkeypatch.setattr(svc, '_read_preparation_pass', lambda *a, **kw: (None, ledger, prep))
+    replacements = iter((review, replace(review, fingerprint='8' * 64)))
+    monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: next(replacements))
     assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
 
 
@@ -338,3 +357,35 @@ def test_live_decision_projection_refusal_reports_specific_fixed_stage(monkeypat
             producer_pool=object(),
         )
     assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=runtime-decision-projection\n'
+
+
+def test_signed_pair_has_identical_bounded_attempt_intent(current):
+    import json
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.bootstrap import runtime_decision_operator as svc
+    from scripts.devcontainer import runtime_decision_delivery as delivery
+    from scripts.devcontainer.runtime_authority_install import RuntimeAuthorityPins
+
+    p, keys, ledger, prep, review, scope, now, h = current
+    review = replace(review, members=tuple(replace(member, expires_at=ledger.expires_at) for member in review.members))
+    projection = svc.project_current_decisions(p, ledger, prep, review, scope, nonce='1' * 64, now=now)
+    assert projection is not None and projection.attempt_intent.not_after > projection.expires_at
+    wire = svc.encode_projection(projection)
+    assert svc.decode_projection(wire, p, scope, nonce='1' * 64, now=now) == projection
+    doc = json.loads(wire)
+    doc['attempt_intent']['max_seconds'] = 61
+    from app.common.credential_version_proof import canonical_statement
+
+    assert svc.decode_projection(canonical_statement(doc), p, scope, nonce='1' * 64, now=now) is None
+    roots = [Ed25519PrivateKey.generate().public_key().public_bytes_raw() for _ in range(2)]
+    pins = RuntimeAuthorityPins(
+        p.project, p.cluster, p.source_revision, 'sha256:' + 'e' * 64, '1' * 64, '2' * 64, *roots, '8' * 64, '9' * 64
+    )
+    candidates = delivery.decision_candidates(p, pins, projection, h.deployment.current.source, issued=now, now=now)
+    assert candidates is not None
+    a, t = (json.loads(c.statement) for c in candidates)
+    assert a['attempt_intent'] == t['attempt_intent'] == json.loads(wire)['attempt_intent']
+    assert a['expires_at'] == t['expires_at'] == projection.expires_at.isoformat()
+    assert 'v2' in a['schema'] and 'v2' in t['schema']

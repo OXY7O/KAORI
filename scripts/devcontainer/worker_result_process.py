@@ -14,6 +14,7 @@ import subprocess
 from datetime import UTC, datetime
 
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
 
 _MAX = 65536
 
@@ -24,7 +25,7 @@ def _deny() -> ValueError:
 
 def _remaining(deadline: datetime) -> float:
     seconds = (deadline - datetime.now(UTC)).total_seconds()
-    if not 0 < seconds <= 60:
+    if not 0 < seconds <= MAX_READ_ONLY_ATTEMPT_SECONDS:
         raise _deny()
     return seconds
 

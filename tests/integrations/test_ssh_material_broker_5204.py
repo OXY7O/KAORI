@@ -99,7 +99,7 @@ def material_plan(monkeypatch):
                 f'policy-{i}',
                 2,
                 'c' * 64,
-                'd' * 64,
+                'sha256:' + 'd' * 64,
                 ctx.expires_at,
             )
         )
@@ -111,7 +111,9 @@ def material_plan(monkeypatch):
     return p, keys, ctx, plan, receipt, now
 
 
-@pytest.mark.parametrize('drift', ['none', 'wrong_host', 'wrong_key', 'duplicate_endpoint', 'expired', 'wrong_context'])
+@pytest.mark.parametrize(
+    'drift', ['none', 'wrong_host', 'wrong_key', 'wrong_trust_format', 'duplicate_endpoint', 'expired', 'wrong_context']
+)
 def test_material_plan_is_exact_and_private(material_plan, drift):
     from app.bootstrap import remote_ssh_material_operator as operator
 
@@ -120,6 +122,8 @@ def test_material_plan_is_exact_and_private(material_plan, drift):
         plan = replace(plan, hosts=(replace(plan.hosts[0], asset_id=str(uuid4())), *plan.hosts[1:]))
     elif drift == 'wrong_key':
         plan = replace(plan, hosts=(replace(plan.hosts[0], host_key_digest='sha256:' + 'f' * 64), *plan.hosts[1:]))
+    elif drift == 'wrong_trust_format':
+        plan = replace(plan, hosts=(replace(plan.hosts[0], trust_evidence_ref='d' * 64), *plan.hosts[1:]))
     elif drift == 'duplicate_endpoint':
         plan = replace(plan, hosts=(replace(plan.hosts[0], address=plan.hosts[1].address), *plan.hosts[1:]))
     elif drift == 'expired':

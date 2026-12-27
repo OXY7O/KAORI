@@ -20,6 +20,7 @@ from app.infrastructure_automation.credential_evidence import resolve_source_onl
 from app.infrastructure_automation.credential_grants import _latest_revision
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_attempt_authority import ConsumedAttemptAuthority, consumed_attempt_current
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _identity,
@@ -28,8 +29,23 @@ from app.infrastructure_automation.remote_credential_transition import (
     _ReplacementMember,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence
 from app.infrastructure_automation.ssh_trust_lifecycle import review_source_only_console_trust
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.secrets_pki.issuer_authority import TypedCredentialEvidence
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ReplacementMemberSelection:
+    """Exact public evidence from this one fully qualified locked pass."""
+
+    assignment_id: int
+    asset_id: str
+    local_policy_id: str
+    remote_policy_id: str
+    remote_active_revision: int
+    proof: TypedCredentialEvidence
+    trust: ConsoleEvidence
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -38,6 +54,7 @@ class _ReplacementReadback:
     expires_at: datetime
     execution_authorized: bool = False
     mutation_authorized: bool = False
+    members: tuple[_ReplacementMemberSelection, ...] = ()
 
 
 def _revision(policy_id: str, revision_number: int) -> ScopeAccessPolicyRevision | None:
@@ -221,11 +238,24 @@ def _review_replaced_member(
             }
         )
     ).hexdigest()
-    return _ReplacementReadback(fingerprint, expires)
+    return _ReplacementReadback(
+        fingerprint,
+        expires,
+        members=(
+            _ReplacementMemberSelection(
+                member.assignment_id, member.asset_id, local.id, remote.id, active.revision_number, proof, trust
+            ),
+        ),
+    )
 
 
 def _replacement_scope_current(
-    review: RemoteCredentialTransitionReview, actor_id: int, checker_id: int, connection_id: int, now: datetime
+    review: RemoteCredentialTransitionReview,
+    actor_id: int,
+    checker_id: int,
+    connection_id: int,
+    now: datetime,
+    _consumed: ConsumedAttemptAuthority | None = None,
 ) -> bool:
     return not (
         type(review) is not RemoteCredentialTransitionReview
@@ -238,7 +268,7 @@ def _replacement_scope_current(
             {identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)}
         )
         != 6
-        or review.expires_at <= now
+        or (review.expires_at <= now if _consumed is None else not consumed_attempt_current(_consumed, now=now))
         or any(type(value) is not int or value <= 0 for value in (actor_id, checker_id, connection_id))
         or actor_id == checker_id
     )
@@ -250,6 +280,7 @@ def _review_replacement_readback(
     actor_id: int,
     checker_id: int,
     connection_id: int,
+    _consumed: ConsumedAttemptAuthority | None = None,
 ) -> _ReplacementReadback | None:
     """Verify an initial replacement inside its caller-owned transaction.
 
@@ -261,7 +292,7 @@ def _review_replacement_readback(
         session = db.session()
         now = datetime.now(UTC)
         if (
-            not _replacement_scope_current(review, actor_id, checker_id, connection_id, now)
+            not _replacement_scope_current(review, actor_id, checker_id, connection_id, now, _consumed)
             or not session.in_transaction()
             or session.new
             or session.dirty
@@ -283,11 +314,15 @@ def _review_replacement_readback(
                 connection_id=connection_id,
                 now=datetime.now(UTC),
             )
-            if result is None:
+            if result is None or (_consumed is not None and _consumed.expires_at > result.expires_at):
                 return None
             results.append(result)
         expires = min(review.expires_at, *(result.expires_at for result in results))
-        if expires <= datetime.now(UTC):
+        if (
+            expires <= datetime.now(UTC)
+            if _consumed is None
+            else not consumed_attempt_current(_consumed, now=datetime.now(UTC))
+        ):
             return None
         fingerprint = sha256(
             canonical_statement(
@@ -299,6 +334,8 @@ def _review_replacement_readback(
                 }
             )
         ).hexdigest()
-        return _ReplacementReadback(fingerprint, expires)
+        return _ReplacementReadback(
+            fingerprint, expires, members=tuple(member for result in results for member in result.members)
+        )
     except Exception:
         return None

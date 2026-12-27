@@ -10,7 +10,8 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
@@ -148,6 +149,39 @@ def producer_job(
         str(connection_id),
         nonce,
     ]
+
+
+def _read_guarded_inputs[Ledger, Observation](
+    current: Callable[[], object],
+    read_ledger: Callable[[], Ledger],
+    capture_observer: Callable[[], Observation],
+    deadline: datetime,
+) -> tuple[Ledger, Observation]:
+    """Overlap only independent fresh DB and Docker read ports, never proofs.
+
+    One challenge starts both new reads after the existing precheck. Neither
+    result is returned without the other and the exact final currentness check
+    under the original signed deadline. No caching and no retry.
+    """
+
+    def remaining() -> float:
+        seconds = (deadline - datetime.now(UTC)).total_seconds()
+        require(0 < seconds <= 60, 'Guarded input deadline elapsed')
+        return seconds
+
+    remaining()
+    require(current() is not False, 'Guarded input context changed')
+    remaining()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ledger = pool.submit(read_ledger)
+        observation = pool.submit(capture_observer)
+        try:
+            values = (ledger.result(timeout=remaining()), observation.result(timeout=remaining()))
+        except TimeoutError as exc:
+            raise ValueError('Guarded input deadline elapsed') from exc
+    require(current() is not False, 'Guarded input context changed')
+    remaining()
+    return values
 
 
 def guarded_writer_process(
@@ -575,17 +609,23 @@ def main(
                 )
 
                 def refresh():
-                    current()
-                    fresh = read_ledger()
-                    require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
-                    newer = json.loads(bytes.fromhex(fresh['wire']))
-                    require(
-                        {k: v for k, v in newer.items() if k != 'nonce'}
-                        == {k: v for k, v in ledger.items() if k != 'nonce'},
-                        'Current ledger changed before guarded write',
+                    def checked_ledger():
+                        fresh = read_ledger()
+                        require(fresh['state'] == 'current', 'Current ledger expired before guarded write')
+                        newer = json.loads(bytes.fromhex(fresh['wire']))
+                        require(
+                            {k: v for k, v in newer.items() if k != 'nonce'}
+                            == {k: v for k, v in ledger.items() if k != 'nonce'},
+                            'Current ledger changed before guarded write',
+                        )
+                        return fresh
+
+                    fresh, snapshot = _read_guarded_inputs(
+                        current,
+                        checked_ledger,
+                        lambda: obs.capture_paired_observer(project, release, ee, scope=scope),
+                        measurement_deadline,
                     )
-                    snapshot = obs.capture_paired_observer(project, release, ee, scope=scope)
-                    current()
                     return {'wire': fresh['wire'], 'ledger_nonce': fresh['nonce'], 'capture': snapshot}
 
                 with phase(RefusalStage.MEASUREMENT_WRITER):

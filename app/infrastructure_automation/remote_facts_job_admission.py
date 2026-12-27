@@ -11,6 +11,7 @@ from typing import Any, Unpack
 
 from app.common.job_execution_contract import REMOTE_PREFLIGHT_FACTS_OPERATION
 from app.extensions.db import db
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_runtime_admission import (
     RemoteRuntimeAdmissionEvidence,
     _Scope,
@@ -43,7 +44,9 @@ def _staged_parameters(scope: _Scope, evidence: RemoteRuntimeAdmissionEvidence, 
     }
 
 
-def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | None:
+def _stage_remote_facts_job(
+    *, _bound: _BoundFactsPreparation | None = None, **scope: Unpack[_Scope]
+) -> StagedRemoteFactsJob | None:
     """Require fresh independent evidence and stage exactly one inert job.
 
     Caller owns the transaction. The savepoint prevents a partially
@@ -51,10 +54,11 @@ def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | N
     reserved operation remains blocked in generic job lifecycle paths.
     """
     try:
+        admission_reader = _bound.read_admission if _bound is not None else read_current_remote_runtime_admission
         session = db.session()
         if not session.in_transaction() or session.new or session.dirty or session.deleted:
             return None
-        evidence = read_current_remote_runtime_admission(**scope)
+        evidence = admission_reader(**scope)
         if evidence is None or datetime.now(UTC) >= evidence.expires_at:
             return None
         if evidence.runtime_activation_authorized or evidence.execution_authorized or evidence.mutation_authorized:
@@ -62,7 +66,9 @@ def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | N
         connection_id = scope['connection_id']
         resource_group = f'kubespray:remote-preflight-facts:{connection_id}'
         with session.begin_nested():
-            consumption = _stage_runtime_admission_use(expected_evidence=evidence, **scope)
+            consumption = _stage_runtime_admission_use(
+                expected_evidence=evidence, **({'_bound': _bound} if _bound is not None else {}), **scope
+            )
             if consumption is None:
                 raise AutomationPilotDenied('Runtime admission could not be consumed')
             parameters = _staged_parameters(scope, evidence, consumption)
@@ -88,12 +94,12 @@ def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | N
             # The generic staging helper allocates an ID, but no task may
             # be associated with this inert record before a separate claim.
             job.celery_task_id = None
-            job.expires_at = evidence.expires_at
+            job.expires_at = evidence.attempt_expires_at
             job.progress_message = 'Awaiting independent worker claim; not dispatched'
             session.flush()
-            final_evidence = read_current_remote_runtime_admission(**scope)
+            final_evidence = admission_reader(**scope)
             if final_evidence != evidence or datetime.now(UTC) >= evidence.expires_at:
                 raise AutomationPilotDenied('Runtime admission changed before job staging completed')
-        return StagedRemoteFactsJob(job.public_id, evidence.expires_at)
+        return StagedRemoteFactsJob(job.public_id, evidence.attempt_expires_at)
     except Exception:
         return None

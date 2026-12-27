@@ -30,6 +30,7 @@ from app.bootstrap.result_transaction_operator import (
     run_owner_request,
 )
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
 from scripts.devcontainer.worker_authority_principals import (
     PrincipalAppointment,
     RoleProof,
@@ -291,7 +292,15 @@ def call_owner_transport(
 
         def remaining():
             value = (deadline - clock()).total_seconds()
-            if not 0 < value <= 60:
+            if (
+                not 0
+                < value
+                <= (
+                    MAX_READ_ONLY_ATTEMPT_SECONDS
+                    if type(evidence) is ResultKeyContext and evidence.attempt_authority is not None
+                    else 60
+                )
+            ):
                 raise ValueError('Protected owner deadline refused')
             return value
 

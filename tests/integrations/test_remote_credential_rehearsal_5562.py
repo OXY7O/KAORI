@@ -501,13 +501,21 @@ def test_paired_owner_stages_all_six_real_revisions_with_inert_job(
         deadline,
     )
     source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '3' * 64)
-    for module in (paired, state, binding, jobs, claim, consumption):
+    for module in (binding, jobs, claim, consumption):
         monkeypatch.setattr(module, 'read_current_remote_runtime_admission', lambda **_: evidence)
-    for module in (paired, state, binding):
+    for module in (binding,):
         monkeypatch.setattr(module, 'resolve_current_runtime_preparation', lambda **_: prep)
         monkeypatch.setattr(module, 'review_remote_source_candidate', lambda _: source)
-    monkeypatch.setattr(paired, 'review_remote_credential_transition', lambda **_: review)
-    monkeypatch.setattr(paired, '_capture_transition_measurement', lambda *_, **__: snapshot)
+    monkeypatch.setattr(state, '_read_current_admission_and_preparation', lambda _: (evidence, prep))
+    monkeypatch.setattr(state, 'review_remote_source_candidate', lambda _: source)
+    monkeypatch.setattr(paired, 'review_remote_source_candidate', lambda _: source)
+    monkeypatch.setattr(
+        paired,
+        '_read_paired_predecessors',
+        lambda _: paired._PairedPredecessors(
+            None, prep, review, evidence, paired.read_transition_admission(review, **scope, now=now), snapshot
+        ),
+    )
     monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
     readback = SimpleNamespace(
         fingerprint='f' * 64, expires_at=deadline, execution_authorized=False, mutation_authorized=False
@@ -525,7 +533,14 @@ def test_paired_owner_stages_all_six_real_revisions_with_inert_job(
     monkeypatch.setattr(paired, '_review_replacement_readback', readback_revisions)
     monkeypatch.setattr(paired, '_review_replaced_target', lambda **_: '7' * 64)
     monkeypatch.setattr(
-        paired, '_read_bound_runtime_admission', lambda *_, **__: None if failure == 'late_receipt' else evidence
+        paired,
+        '_read_bound_runtime_admission',
+        lambda *_, **kw: (
+            None
+            if failure == 'late_receipt'
+            or ((kw.get('_validate') is not None and not kw['_validate'](evidence)) or not kw['current']())
+            else evidence
+        ),
     )
     tx = session.begin()
     checkpoint = paired._stage_paired_runtime_activation(source_path='/synthetic', **scope)

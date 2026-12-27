@@ -82,6 +82,27 @@ def prepared_use(monkeypatch):
     return app, scope, evidence
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_attempt_authority_boundary(monkeypatch):
+    from app.infrastructure_automation import remote_facts_attempt_state as state_service
+    from app.infrastructure_automation.remote_runtime_admission import read_current_remote_runtime_admission
+    from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
+
+    monkeypatch.setattr(
+        state_service, 'read_current_remote_runtime_admission', read_current_remote_runtime_admission, raising=False
+    )
+    monkeypatch.setattr(
+        state_service, 'resolve_current_runtime_preparation', resolve_current_runtime_preparation, raising=False
+    )
+
+    def read(scope):
+        evidence = state_service.read_current_remote_runtime_admission(**scope)
+        preparation = state_service.resolve_current_runtime_preparation(**scope)
+        return (evidence, preparation) if evidence is not None and preparation is not None else None
+
+    monkeypatch.setattr(state_service, '_read_current_admission_and_preparation', read)
+
+
 def _audit(scope):
     return list(
         db.session.execute(
@@ -666,7 +687,7 @@ def test_atomic_preparation_rolls_back_all_records(atomic_preparation_context, m
         def authority(received, source_path):
             nonlocal calls
             calls += 1
-            return original(received, source_path) if calls < 3 else None
+            return original(received, source_path) if calls == 1 else None
 
         monkeypatch.setattr(state_service, '_authority', authority)
     with app.app_context(), db.session.begin():
@@ -917,10 +938,15 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
 
     monkeypatch.setattr(paired, 'review_remote_source_candidate', source_reader)
     readback = _ReplacementReadback('f' * 64, expiry)
-    monkeypatch.setattr(paired, 'resolve_current_runtime_preparation', lambda **_: prep)
-    monkeypatch.setattr(paired, 'read_current_remote_runtime_admission', lambda **_: evidence)
-    monkeypatch.setattr(paired, 'review_remote_credential_transition', lambda **_: review)
-    monkeypatch.setattr(paired, '_capture_transition_measurement', lambda *_, **__: snapshot)
+    monkeypatch.setattr(
+        paired,
+        '_read_paired_predecessors',
+        lambda _: (
+            None
+            if failure == 'missing_transition'
+            else paired._PairedPredecessors(None, prep, review, evidence, transition, snapshot)
+        ),
+    )
     monkeypatch.setattr(paired, '_transition_measurement_current', lambda _: True)
     monkeypatch.setattr(paired, 'lock_explicit_permissions', lambda *_: True)
     monkeypatch.setattr(activation, '_runtime_super_checker', lambda _: True)
@@ -932,7 +958,14 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
         paired, '_review_replaced_target', lambda **_: None if failure == 'target_changed' else '9' * 64
     )
     monkeypatch.setattr(
-        paired, '_read_bound_runtime_admission', lambda *_, **__: None if failure == 'late_admission' else evidence
+        paired,
+        '_read_bound_runtime_admission',
+        lambda *_, **kw: (
+            None
+            if failure == 'late_admission'
+            or ((kw.get('_validate') is not None and not kw['_validate'](evidence)) or not kw['current']())
+            else evidence
+        ),
     )
 
     # Simulate replacement writes with a real transactional audit row; the
@@ -1088,10 +1121,14 @@ def test_paired_receipt_consumption_keeps_job_and_replacement_atomic(atomic_prep
                     )
                     count = 0
 
-                    def resolve(*_):
+                    def resolve(*_, **kw):
                         nonlocal count
                         count += 1
-                        return None if failure == 'late_material' and count > 1 else candidate
+                        if failure == 'late_material' and count > 1:
+                            return None
+                        return (
+                            candidate if kw.get('_validate_plan') is None or kw['_validate_plan'](candidate) else None
+                        )
 
                     monkeypatch.setattr(material, '_resolve_plan', resolve)
                     use = material.stage_material_use(p, running_context, source_path='/synthetic')
@@ -1222,13 +1259,32 @@ def _exercise_transaction_owner(
     assert projection is not None
     evidence = replace(evidence, target_authority_ref=projection.target_authority_ref)
     transition = replace(transition, target_authority_ref=projection.target_authority_ref)
-    for module in (service, job_service, claim_service, binding_service, state_service, paired, owner):
+    original_predecessors = paired._read_paired_predecessors(scope)
+    assert original_predecessors is not None
+    monkeypatch.setattr(
+        paired,
+        '_read_paired_predecessors',
+        lambda _: paired._PairedPredecessors(
+            ledger, prep, review, evidence, transition, original_predecessors.snapshot
+        ),
+    )
+    for module in (service, job_service, claim_service, binding_service, state_service):
         monkeypatch.setattr(module, 'read_current_remote_runtime_admission', lambda **_: evidence)
     monkeypatch.setattr(paired, 'read_transition_admission', lambda *_, **__: transition)
-    monkeypatch.setattr(paired, '_read_bound_runtime_admission', lambda *_, **__: evidence)
-    monkeypatch.setattr(owner, 'discover_current_runtime_ledger', lambda **_: ledger)
-    monkeypatch.setattr(owner, 'resolve_current_runtime_preparation', lambda **_: prep)
-    monkeypatch.setattr(owner, 'review_remote_credential_transition', lambda **_: review)
+    monkeypatch.setattr(
+        paired,
+        '_read_bound_runtime_admission',
+        lambda *_, **kw: (
+            None
+            if kw.get('_validate') is not None and (not kw['_validate'](evidence) or not kw['current']())
+            else evidence
+        ),
+    )
+    monkeypatch.setattr(
+        owner,
+        '_discover_runtime_ledger_scope',
+        lambda **_: {k: scope[k] for k in ('connection_id', 'maker_id', 'checker_id', 'request_fingerprint')},
+    )
     monkeypatch.setattr(owner, 'read_protected_appointment', lambda **_: p)
     monkeypatch.setattr(failure_service, 'read_protected_appointment', lambda **_: p)
     monkeypatch.setenv('APP_ENV', 'development')
@@ -1278,9 +1334,18 @@ def _exercise_transaction_owner(
         monkeypatch.setattr(worker_authority_ledger_operator, 'read_protected_appointment', lambda **_: p)
         monkeypatch.setattr(worker_authority_ledger_operator, 'discover_current_runtime_ledger', lambda **_: ledger)
         monkeypatch.setattr(runtime_decision_operator, 'read_protected_appointment', lambda **_: p)
-        monkeypatch.setattr(runtime_decision_operator, 'discover_current_runtime_ledger', lambda **_: ledger)
-        monkeypatch.setattr(runtime_decision_operator, 'resolve_current_runtime_preparation', lambda **_: prep)
-        monkeypatch.setattr(runtime_decision_operator, 'review_remote_credential_transition', lambda **_: review)
+        monkeypatch.setattr(
+            runtime_decision_operator,
+            '_discover_runtime_ledger_scope',
+            lambda **_: {
+                'connection_id': scope['connection_id'],
+                'maker_id': scope['maker_id'],
+                'checker_id': scope['checker_id'],
+                'request_fingerprint': scope['request_fingerprint'],
+            },
+        )
+        monkeypatch.setattr(runtime_decision_operator, '_read_preparation_pass', lambda *a, **_: (None, ledger, prep))
+        monkeypatch.setattr(runtime_decision_operator, '_review_prepared_replacement_pass', lambda *a, **_: review)
         previous_nonce = uuid4().hex * 2
         previous_wire = ledger_wire(ledger, p, previous_nonce)
         for role_session in (sign_role, db_role):
@@ -1500,7 +1565,18 @@ def _exercise_transaction_owner(
         candidate = replace(
             candidate, context_sha256=sha256(context_wire(running)).hexdigest(), expires_at=running.expires_at
         )
-        monkeypatch.setattr(material, '_resolve_plan', lambda *_: candidate)
+
+        def resolve_fixture_plan(p, context, source_path, **kw):
+            if kw.get('_validate_plan') is not None and not kw['_validate_plan'](candidate):
+                return None
+            if (
+                kw.get('_capture_owner') is not None
+                and material._project(p, context.scope, source_path, _capture_owner=kw['_capture_owner']) != context
+            ):
+                return None
+            return candidate
+
+        monkeypatch.setattr(material, '_resolve_plan', resolve_fixture_plan)
         use = owner.OwnerRequest('material', launch, running.scope, context_wire(running))
         assert invoke(replace(use, operation='read-material')).status == 'refused'
         marked = positive(use)
@@ -1624,3 +1700,50 @@ def test_replaced_target_keeps_exact_inventory_and_membership(atomic_preparation
             assert observed is not None and len(observed) == 64 and observed != prep.fingerprint
         else:
             assert observed is None
+
+
+def test_bound_facts_preparation_cannot_cross_selector_or_savepoint(atomic_preparation_context):
+    from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
+
+    app, scope, _ = atomic_preparation_context
+    with app.app_context(), db.session.begin():
+        initial = state_service._authority(scope, '/synthetic')
+        assert initial is not None
+        with db.session.begin_nested():
+            bound = _BoundFactsPreparation._from_locked(
+                scope, '/synthetic', initial.evidence, initial.preparation, initial.source
+            )
+            assert bound.read_admission(**scope) == initial.evidence
+            assert bound.read_preparation(**scope) == initial.preparation
+            assert bound.read_source('/synthetic', **scope) == initial.source
+            assert bound.read_admission(**{**scope, 'worker_identity': 'automation@different'}) is None
+            assert bound.read_preparation(**{**scope, 'connection_id': scope['connection_id'] + 100}) is None
+            assert bound.read_source('/different', **scope) is None
+            with db.session.begin_nested():
+                assert bound.read_admission(**scope) == initial.evidence
+        assert bound.read_admission(**scope) is None
+    with app.app_context(), db.session.begin():
+        assert bound.read_admission(**scope) is None
+
+
+def test_bound_owner_attempt_is_exact_single_use_and_transaction_local(atomic_preparation_context):
+    app, scope, _ = atomic_preparation_context
+    job_id = str(uuid4())
+    with app.app_context(), db.session.begin():
+        initial = state_service._authority(scope, '/synthetic')
+        assert initial is not None
+        bound = state_service._BoundOwnerAttempt._from_locked(scope, '/synthetic', job_id, initial)
+        assert (
+            bound.take({**scope, 'worker_identity': 'automation@different'}, '/synthetic', job_id, require_paired=True)
+            is None
+        )
+        assert bound.take(scope, '/different', job_id, require_paired=True) is None
+        assert bound.take(scope, '/synthetic', str(uuid4()), require_paired=True) is None
+        assert bound.take(scope, '/synthetic', job_id, require_paired=False) is None
+        with db.session.begin_nested():
+            assert bound.take(scope, '/synthetic', job_id, require_paired=True) is None
+        assert bound.take(scope, '/synthetic', job_id, require_paired=True) == initial
+        assert bound.take(scope, '/synthetic', job_id, require_paired=True) is None
+        late = state_service._BoundOwnerAttempt._from_locked(scope, '/synthetic', job_id, initial)
+    with app.app_context(), db.session.begin():
+        assert late.take(scope, '/synthetic', job_id, require_paired=True) is None

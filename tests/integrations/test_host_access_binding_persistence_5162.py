@@ -55,6 +55,7 @@ from app.infrastructure_automation.remote_access_evidence import (
     review_source_only_access_preparation,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.models.audit import AuditEvent
 from app.models.automation import (
     AutomationHostAccessBinding,
     AutomationHostAsset,
@@ -63,6 +64,7 @@ from app.models.automation import (
 )
 from app.models.identity import ExternalIdentityLink, IdentityProvider
 from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution, JobExecutionSubscriber
 from app.models.notification import Notification
 from app.models.openbao import OpenBaoInstance
 from app.models.rbac import Permission, Role, RolePermission
@@ -228,6 +230,9 @@ def _binding_fixture(database_url='sqlite://', engine_options=None):
         AutomationHostAccessBinding.__table__,
         AutomationHostTrustRevision.__table__,
         Notification.__table__,
+        AuditEvent.__table__,
+        JobExecution.__table__,
+        JobExecutionSubscriber.__table__,
     ]
     with app.app_context():
         db.Model.metadata.create_all(bind=db.engine, tables=tables)
@@ -235,7 +240,19 @@ def _binding_fixture(database_url='sqlite://', engine_options=None):
         actor, checker = _actor_records()
         connection, provider = _source_records()
         identity = _secret_records(provider, now)
-        host = AutomationHostAsset(name='node-one', environment='laboratory', address='10.0.0.1')
+        native_hosts = __import__('json').loads(os.environ.get('KAORI_QA_NATIVE_PUBLIC_HOSTS', '[]'))
+        if os.environ.get('KAORI_QA_REAL_PARENT_PIPE') == '1':
+            assert len(native_hosts) == 3 and native_hosts[0]['alias'] == 'kaori-1'
+            first_host = native_hosts[0]
+            host = AutomationHostAsset(
+                id=first_host['asset_id'],
+                name='node-one',
+                environment='laboratory',
+                address=first_host['address'],
+                ssh_port=2222,
+            )
+        else:
+            host = AutomationHostAsset(name='node-one', environment='laboratory', address='10.0.0.1')
         assignment = AutomationInventoryAssignment(
             integration_instance_id=connection.id, host=host, role='control_plane', enabled=True
         )
@@ -292,7 +309,11 @@ def binding_store():
 def activation_store(monkeypatch):
     # Match the existing isolated CI PostgreSQL fixture contract; never use
     # arbitrary operator or production DSNs.
-    dsn = 'postgresql://postgres:postgres@postgres:5432/kaori_test'
+    dsn = (
+        'postgresql://postgres:fixture-owner-test@127.0.0.1:55447/kaori_test'
+        if os.environ.get('KAORI_QA_REAL_PARENT_PIPE') == '1'
+        else 'postgresql://postgres:postgres@postgres:5432/kaori_test'
+    )
     if (
         os.environ.get('APP_ENV') != 'testing'
         or os.environ.get('TEST_DATABASE_URL') != dsn
@@ -1720,3 +1741,538 @@ def test_expired_console_renewal_checker_fallback_and_http_guards(activation_sto
         )
     ]
     assert AutomationHostTrustRevision.query.count() == 1
+
+
+def test_native_projection_three_persisted_hosts_benchmark(activation_store, monkeypatch):
+    # Disposable PostgreSQL schema only. Real three member access/grant/trust and
+    # request/ack/preparation/transition/decision reader. External inventory and
+    # typed evidence are fixed test fixtures; public signed receipts use fixture keys.
+    import time
+
+    from app.bootstrap import runtime_decision_operator as decision
+    from app.infrastructure_automation import remote_activation_request as activation
+    from app.infrastructure_automation import remote_runtime_measurement as measurement
+    from app.models.audit import AuditEvent
+    from scripts.devcontainer.worker_authority_principals import authority_policy, role_statement
+    from tests.unit.test_worker_authority_principals_6460 import fixture
+
+    actor, requester, intent = activation_store
+    AuditEvent.__table__.create(db.engine, checkfirst=True)
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '1')
+    native_hosts = __import__('json').loads(os.environ.get('KAORI_QA_NATIVE_PUBLIC_HOSTS', '[]'))
+    native_parent = os.environ.get('KAORI_QA_REAL_PARENT_PIPE') == '1'
+    if native_parent:
+        assert len(native_hosts) == 3
+        host_keys = [row['host_key'] for row in native_hosts]
+    else:
+        host_keys = [
+            Ed25519PrivateKey.generate()
+            .public_key()
+            .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+            .decode('ascii')
+            for _ in range(3)
+        ]
+
+    def digest(k):
+        return 'sha256:' + sha256(base64.b64decode(k.split(' ')[1])).hexdigest()
+
+    actor, requester, first, validity = _credential_request(
+        (actor, requester, replace(intent, host_key_digest=digest(host_keys[0])))
+    )
+    reqs = [first]
+    for i, key in enumerate(host_keys[1:], 2):
+        if native_parent:
+            row = native_hosts[i - 1]
+            assert row['alias'] == f'kaori-{i}' and row['role'] == 'worker'
+            host = AutomationHostAsset(
+                id=row['asset_id'], name=f'node-{i}', environment='laboratory', address=row['address'], ssh_port=2222
+            )
+        else:
+            host = AutomationHostAsset(name=f'node-{i}', environment='laboratory', address=f'10.0.0.{i}')
+        assignment = AutomationInventoryAssignment(
+            integration_instance_id=intent.connection_id, host=host, role='worker', enabled=True
+        )
+        db.session.add(assignment)
+        db.session.commit()
+        service.record_host_access_reference(
+            actor_id=actor,
+            intent=replace(
+                intent, host_id=host.id, expected_host_revision=host_revision(assignment), host_key_digest=digest(key)
+            ),
+        )
+        assignment_id, host_id = assignment.id, assignment.host_id
+        db.session.remove()
+        binding = AutomationHostAccessBinding.query.filter_by(assignment_id=assignment_id).one()
+        reqs.append(
+            credential_grants.CredentialGrantIntent(
+                connection_id=intent.connection_id,
+                host_id=host_id,
+                expected_host_revision=binding.host_revision,
+                expected_reference_fingerprint=binding.reference_fingerprint,
+            )
+        )
+        db.session.remove()
+    role = db.session.get(User, actor).role_record
+    checker = User(
+        username='projection-checker', email='projection-checker@test.invalid', role_id=role.id, is_super_admin=True
+    )
+    db.session.add(checker)
+    db.session.flush()
+    checker_id = checker.id
+    db.session.commit()
+    db.session.remove()
+    local_ids = []
+    for req in reqs:
+        local_ids.append(
+            credential_grants.request_automation_credential_grant(
+                actor_user_id=requester,
+                principal_user_id=actor,
+                intent=req,
+                validity=validity,
+                reason_code='operational_access',
+            ).id
+        )
+        db.session.remove()
+    _disable_preparation_connection(local_ids[0])
+    proof = TypedCredentialEvidence('a' * 64, datetime.now(UTC) - timedelta(seconds=1), validity.effective_until)
+    monkeypatch.setattr(credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof)
+    root = Ed25519PrivateKey.generate()
+    files = {'root.pub': root.public_key().public_bytes_raw().hex().encode('ascii')}
+    for pid, key, req in zip(local_ids, host_keys, reqs, strict=True):
+        target = db.session.get(AutomationCredentialScopeTarget, pid)
+        assignment = db.session.get(AutomationInventoryAssignment, target.assignment_id)
+        binding = db.session.get(AutomationHostAccessBinding, assignment.id)
+        selected = ssh_trust_authority.console_target(
+            assignment, binding, revision_number=1, requester_id=requester, verifier_id=checker_id
+        )
+        assert selected is not None
+        now = datetime.now(UTC)
+        payload = {
+            'schema': 'kaori.automation.ssh_console_evidence.v1',
+            'state': 'active',
+            'target': asdict(selected),
+            'source_kind': 'independent_console',
+            'console_asset_ref': 'c' * 64,
+            'public_key': key,
+            'verified_at': now.isoformat(),
+            'expires_at': validity.effective_until.isoformat(),
+        }
+        files[ssh_trust_authority.console_evidence_name(selected)] = canonical_statement(
+            {'payload': payload, 'signature': root.sign(canonical_statement(payload)).hex()}
+        )
+        db.session.remove()
+        monkeypatch.setattr(ssh_trust_authority, '_read_console_file', files.get)
+        assert (
+            ssh_trust_lifecycle.record_source_only_console_trust(
+                policy_id=pid, requester_id=requester, verifier_id=checker_id, expected_revision=0
+            )
+            == 1
+        )
+        db.session.remove()
+        credential_grants.request_remote_credential_grant_draft(
+            actor_user_id=requester,
+            principal_user_id=actor,
+            intent=req,
+            validity=validity,
+            reason_code='operational_access',
+            allow_source_only_preparation=True,
+        )
+        db.session.remove()
+        assert (
+            credential_grants.approve_source_only_credential_grant(
+                policy_id=pid, approver_user_id=checker_id, expected_revision=1
+            )
+            == 2
+        )
+        db.session.remove()
+    receipt = InventoryReceiptReview(
+        'historical_aligned', 'Fixture historical evidence', fingerprint='a' * 64, parser_verified=True
+    )
+    monkeypatch.setattr(remote_preflight_target, 'committed_inventory_receipt_review', lambda connection: receipt)
+    with db.session.begin():
+        for target in AutomationInventoryAssignment.query.filter_by(integration_instance_id=intent.connection_id).all():
+            assert (
+                review_source_only_access_preparation(
+                    actor_user_id=actor,
+                    connection_id=intent.connection_id,
+                    assignment_id=target.id,
+                    now=datetime.now(UTC),
+                )
+                is not None
+            )
+    db.session.remove()
+    req = activation.request_remote_runtime_activation(connection_id=intent.connection_id, actor_id=actor)
+    db.session.remove()
+    ack = activation.acknowledge_remote_activation_request(
+        connection_id=intent.connection_id,
+        maker_id=actor,
+        checker_id=checker_id,
+        request_fingerprint=req['request_fingerprint'],
+    )
+    db.session.remove()
+    p, keys = fixture()
+    native_metadata = __import__('json').loads(os.environ.get('KAORI_QA_NATIVE_UPSTREAM', 'null'))
+    bridge = None
+    if native_metadata is not None:
+        from tests.integrations.native_persisted_authority_parent_5562 import NativeParentBridge
+
+        assert native_parent
+        mkey = None
+        p = replace(
+            p,
+            connection_id=intent.connection_id,
+            project=native_metadata['project'],
+            cluster=native_metadata['cluster'],
+            review_root=bytes.fromhex(native_metadata['pins']['review']),
+            runtime_root=bytes.fromhex(native_metadata['pins']['measurement']),
+            review_identity_ref=native_metadata['workload_pins']['review'],
+            measurement_identity_ref=native_metadata['workload_pins']['measurement'],
+        )
+        bridge = NativeParentBridge(p, keys, native_metadata, monkeypatch)
+    else:
+        mkey = Ed25519PrivateKey.generate()
+        p = replace(p, connection_id=intent.connection_id, runtime_root=mkey.public_key().public_bytes_raw())
+    monkeypatch.setattr(decision, 'read_protected_appointment', lambda **kw: p)
+    args = {
+        'connection_id': intent.connection_id,
+        'maker_id': actor,
+        'checker_id': checker_id,
+        'request_fingerprint': req['request_fingerprint'],
+        'worker_identity': 'automation@fixture',
+        'runtime_identity': 'd' * 64,
+    }
+    selector = measurement._selector(req, ack, **args)
+    assert selector is not None
+    if os.environ.get('KAORI_QA_DEFERRED_GATE') == '1':
+        import sys
+
+        print('FIXTURE_GATE_PREPARE', flush=True)
+        assert sys.stdin.readline().strip() == 'FIXTURE_GATE_PREPARED'
+    measured = datetime.now(UTC)
+    expires = min(measured + timedelta(seconds=60), datetime.fromisoformat(ack['expires_at']))
+    payload = {
+        'schema': measurement._SCHEMA,
+        'state': 'active',
+        'selector': selector,
+        'measured_image_digest': selector['execution_environment_digest'],
+        'measurement_evidence_ref': '1' * 64,
+        'provenance_evidence_ref': '2' * 64,
+        'target_authority_ref': '3' * 64,
+        'measurer_id': authority_policy(p).observer_id,
+        'measured_at': measured.isoformat(),
+        'issued_at': measured.isoformat(),
+        'expires_at': expires.isoformat(),
+    }
+    if bridge is not None:
+        name, wire = bridge.measurement(payload)
+        assert measurement._read_measurement_file(name) == wire
+    else:
+        wire = canonical_statement({'payload': payload, 'signature': mkey.sign(canonical_statement(payload)).hex()})
+        mfiles = {
+            'runtime-root.pub': p.runtime_root.hex().encode('ascii'),
+            'measurement-' + sha256(canonical_statement(selector)).hexdigest() + '.json': wire,
+        }
+        monkeypatch.setattr(measurement, '_read_measurement_file', mfiles.get)
+    if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1':
+        assert native_parent
+        # Real wall clock, no reset/refresh: deliberately spend 30 seconds
+        # of this exact original signed measurement before projection.
+        age_seconds = int(os.environ.get('KAORI_QA_AGED_SECONDS', '30'))
+        assert 15 <= age_seconds <= 30
+        time.sleep(age_seconds)
+        assert datetime.now(UTC) < expires
+    scope = {k: args[k] for k in ('worker_identity', 'runtime_identity', 'request_fingerprint')}
+    scope['measurement_fingerprint'] = sha256(wire).hexdigest()
+    nonce = '7' * 64
+    now = datetime.now(UTC)
+    statement = role_statement(
+        p,
+        role='reviewer',
+        operation='read-decisions',
+        content_ref=decision.decision_read_ref(p, scope),
+        nonce=nonce,
+        issued_at=now,
+        expires_at=now + timedelta(seconds=30),
+    )
+    native = (p.review_identity_ref, p.measurement_identity_ref, p.review_root, p.runtime_root)
+    spans = {}
+    for name in ('_read_preparation_pass', '_review_prepared_replacement_pass'):
+        original = getattr(decision, name)
+
+        def wrap(original=original, name=name):
+            def traced(*a, **kw):
+                start = time.monotonic()
+                result = original(*a, **kw)
+                spans.setdefault(name, []).append((time.monotonic() - start, result is not None))
+                return result
+
+            return traced
+
+        monkeypatch.setattr(decision, name, wrap())
+    evaluations = []
+    scope_snapshots = []
+    original_scope = activation._review_source_only_runtime_scope
+
+    def observe_scope(*a, **kw):
+        value = original_scope(*a, **kw)
+        evaluations.append(value is not None)
+        scope_snapshots.append(value)
+        return value
+
+    monkeypatch.setattr(activation, '_review_source_only_runtime_scope', observe_scope)
+    from app.infrastructure_automation import credential_grants as grants_module
+
+    evidence_calls = []
+    original_evidence = grants_module.resolve_source_only_credential_evidence
+
+    def counted_evidence(*a, **kw):
+        evidence_calls.append(kw['remote_candidate'])
+        return original_evidence(*a, **kw)
+
+    monkeypatch.setattr(grants_module, 'resolve_source_only_credential_evidence', counted_evidence)
+    start = time.monotonic()
+    raw = decision.read_bound_decisions(
+        p=p,
+        verified_native=native,
+        scope=scope,
+        nonce=nonce,
+        statement=statement,
+        signature=keys['reviewer'].sign(statement),
+    )
+    elapsed = time.monotonic() - start
+    print(
+        'PERSISTED_REAL_PROJECTION',
+        round(elapsed, 3),
+        spans,
+        'remaining',
+        round((expires - datetime.now(UTC)).total_seconds(), 3),
+        flush=True,
+    )
+    assert raw is not None
+    assert decision.decode_projection(raw, p, scope, nonce=nonce, now=datetime.now(UTC)) is not None
+    print('FULL_LOCKED_SCOPE_EVALUATIONS', len(evaluations), flush=True)
+    assert evaluations == [True, True], 'two independent complete locked passes, no nested duplicates'
+    print('PROJECTION_EXACT_CREDENTIAL_PROOF_EVALUATIONS', len(evidence_calls), flush=True)
+    assert len(evidence_calls) == 12, (
+        'one exact local and remote proof for each of three hosts in each independent pass'
+    )
+    assert not db.session().in_transaction()
+    with db.session.begin():
+        assert not scope_snapshots[-1]._same_transaction(), 'prior rolled-back transaction must not convey access'
+        assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
+
+    if os.getenv('KAORI_QA_COMPOSE_REAL_TRANSITION') == '1':
+        from app.infrastructure_automation import remote_credential_admission as transition
+        from app.infrastructure_automation import remote_facts_attempt_state as state_service
+        from app.infrastructure_automation import remote_paired_activation as paired
+        from app.infrastructure_automation import remote_runtime_admission as admission
+        from app.infrastructure_automation.remote_preflight_source import review_remote_source_candidate
+        from app.infrastructure_automation.security_review import begin_security_review_transaction
+        from scripts.devcontainer.runtime_authority_install import RuntimeAuthorityPins
+        from scripts.devcontainer.runtime_decision_delivery import decision_candidates
+
+        # Compose actual projection into independent, signed test-only admission
+        # and transition envelopes. Both canonical readers and the paired DB
+        # transaction remain real. Only reviewed external source and fixture key
+        # material are substituted; no host, OpenBao or live application access.
+        projection = decision.decode_projection(raw, p, scope, nonce=nonce, now=datetime.now(UTC))
+        assert projection is not None
+        if bridge is not None:
+            pins = RuntimeAuthorityPins(
+                p.project,
+                p.cluster,
+                p.source_revision,
+                'sha256:' + 'e' * 64,
+                '1' * 64,
+                '2' * 64,
+                bytes.fromhex(native_metadata['pins']['admission']),
+                bytes.fromhex(native_metadata['pins']['transition']),
+                native_metadata['workload_pins']['admission'],
+                native_metadata['workload_pins']['transition'],
+            )
+        else:
+            akey, tkey = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+            pins = RuntimeAuthorityPins(
+                p.project,
+                p.cluster,
+                p.source_revision,
+                'sha256:' + 'e' * 64,
+                '1' * 64,
+                '2' * 64,
+                akey.public_key().public_bytes_raw(),
+                tkey.public_key().public_bytes_raw(),
+                '8' * 64,
+                '9' * 64,
+            )
+        source = review_remote_source_candidate('/fixture-source')
+        assert source.revision == REMOTE_CANDIDATE_SHA and not source.execution_authorized
+        candidates = decision_candidates(p, pins, projection, source, issued=datetime.now(UTC), now=datetime.now(UTC))
+        assert candidates is not None
+        if bridge is not None:
+            signatures = bridge.decisions(projection, candidates)
+            for candidate, signature in zip(candidates, signatures, strict=True):
+                expected = canonical_statement(
+                    {'payload': __import__('json').loads(candidate.statement), 'signature': signature.hex()}
+                )
+                assert admission.read_authority_file(admission._AUTHORITY_DIR, candidate.name) == expected
+        else:
+            roots = {
+                'runtime-root.pub': p.runtime_root.hex().encode('ascii'),
+                'runtime-admission-root.pub': pins.admission_root.hex().encode('ascii'),
+                'transition-root.pub': pins.transition_root.hex().encode('ascii'),
+            }
+            for candidate, key in zip(candidates, (akey, tkey), strict=True):
+                roots[candidate.name] = canonical_statement(
+                    {
+                        'payload': __import__('json').loads(candidate.statement),
+                        'signature': key.sign(candidate.statement).hex(),
+                    }
+                )
+            monkeypatch.setattr(admission, 'read_authority_file', lambda _dir, name: roots.get(name))
+            monkeypatch.setattr(transition, 'read_authority_file', lambda _dir, name: roots.get(name))
+        monkeypatch.setattr(paired, 'committed_inventory_receipt_review', lambda connection: receipt)
+        if native_parent:
+            # Actual protected owner and canonical DB context, not synthetic
+            # replacement/attempt/currentness. External typed inventory/provider
+            # proof, appointment and role secrets remain fixture-only.
+            from tests.integrations.result_parent_postgres_fixture_5562 import exercise_real_persisted_parent
+
+            exercise_real_persisted_parent(
+                p, keys, mkey, projection, args, native, native_hosts, expires, monkeypatch, native_bridge=bridge
+            )
+            return
+        before = len(evaluations)
+        with db.session.begin():
+            checked = admission.read_current_remote_runtime_admission(**args)
+            assert checked is not None
+        used = len(evaluations) - before
+        print('ADMISSION_FULL_LOCKED_SCOPE_EVALS', used, flush=True)
+        assert used == 2, 'admission must independently evaluate two complete passes, not nested duplicate pairs'
+        from app.infrastructure_automation import remote_facts_job_admission as job_stage
+
+        phases = {}
+        for mod, names in [
+            (
+                paired,
+                (
+                    '_stage_remote_facts_preparation',
+                    '_read_paired_predecessors',
+                    '_stage_replacement_revisions_and_audit',
+                    '_review_replacement_readback',
+                    '_review_replaced_target',
+                ),
+            ),
+            (
+                state_service,
+                (
+                    '_authority',
+                    '_stage_remote_facts_job',
+                    '_stage_remote_facts_worker_claim',
+                    '_stage_remote_facts_attempt',
+                ),
+            ),
+            (job_stage, ('_stage_runtime_admission_use', 'stage_job_execution')),
+        ]:
+            for name in names:
+                original = getattr(mod, name)
+
+                def trace(original=original, name=name):
+                    def wrapped(*a, **kw):
+                        start = time.monotonic()
+                        try:
+                            value = original(*a, **kw)
+                            phases.setdefault(name, []).append((round(time.monotonic() - start, 3), value is not None))
+                            return value
+                        except Exception:
+                            phases.setdefault(name, []).append((round(time.monotonic() - start, 3), False))
+                            raise
+
+                    return wrapped
+
+                monkeypatch.setattr(mod, name, trace())
+        db.session.remove()
+        begin_security_review_transaction()
+        try:
+            start = time.monotonic()
+            before_paired = len(evaluations)
+
+            # A real signed decision projection is matched inside the same
+            # paired transaction (the production owner uses this same check).
+            def validate(predecessors):
+                return (
+                    predecessors.admission.target_authority_ref == projection.target_authority_ref
+                    and decision.project_current_decisions(
+                        p,
+                        predecessors.ledger,
+                        predecessors.preparation,
+                        predecessors.review,
+                        scope,
+                        nonce=projection.nonce,
+                        now=datetime.now(UTC),
+                    )
+                    == projection
+                )
+
+            staged = paired._stage_paired_runtime_activation(
+                source_path='/fixture-source', _validate_predecessors=validate, **args
+            )
+            print(
+                'REAL_PAIRED_ACTIVATION',
+                round(time.monotonic() - start, 3),
+                'success',
+                staged is not None,
+                'remaining',
+                round((expires - datetime.now(UTC)).total_seconds(), 3),
+                'phases',
+                phases,
+                flush=True,
+            )
+            assert staged is not None
+            print('PAIRED_FULL_LOCKED_SCOPE_EVALS', len(evaluations) - before_paired, flush=True)
+            assert len(evaluations) - before_paired <= 8, 'paired predecessors must share complete independent passes'
+            assert db.session.query(JobExecution).count() == 1
+            job = db.session.query(JobExecution).one()
+            record = (
+                db.session.query(AuditEvent)
+                .filter_by(target_type=paired._TARGET, target_id=req['request_fingerprint'])
+                .one()
+                .metadata_json
+            )
+            assert job.expires_at == staged.expires_at
+            lease = record['attempt_authority']
+            assert datetime.fromisoformat(lease['freshness_expires_at']) == expires
+            assert measured <= datetime.fromisoformat(lease['consumed_at']) < expires
+            assert datetime.fromisoformat(lease['expires_at']) == job.expires_at
+            assert expires < job.expires_at <= expires + timedelta(seconds=90)
+            assert job.expires_at <= datetime.fromisoformat(lease['consumed_at']) + timedelta(seconds=90)
+            assert lease['execution_authorized'] is False and lease['mutation_authorized'] is False
+            print('SEPARATE_ATTEMPT_STAGED', round((job.expires_at - expires).total_seconds(), 3), flush=True)
+            assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
+            assert staged.execution_authorized is False
+        finally:
+            db.session.rollback()
+        with db.session.begin():
+            assert db.session.query(JobExecution).count() == 0
+
+        with db.session.begin():
+            assert (
+                paired._stage_paired_runtime_activation(
+                    source_path='/fixture-source', _validate_predecessors=lambda _: False, **args
+                )
+                is None
+            )
+            assert db.session.query(JobExecution).count() == 0
+        original_read = paired._read_preparation_pass
+        passes = 0
+
+        def drift(*a, **kw):
+            nonlocal passes
+            passes += 1
+            result = original_read(*a, **kw)
+            return result if passes == 1 else None
+
+        monkeypatch.setattr(paired, '_read_preparation_pass', drift)
+        with db.session.begin():
+            assert paired._stage_paired_runtime_activation(source_path='/fixture-source', **args) is None
+            assert passes == 2 and db.session.query(JobExecution).count() == 0
+        print('PAIRED_PROJECTION_AND_SECOND_PASS_DENIAL=PASS', flush=True)

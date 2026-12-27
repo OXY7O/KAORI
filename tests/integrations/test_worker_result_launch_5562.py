@@ -314,7 +314,13 @@ def test_independent_observer_only_signs_exact_closed_launch(current, fault):  #
         'Id': 'c' * 64,
         'Image': gate.image,
         'State': {'Running': True},
-        'Config': {'Labels': {'kaori.result.egress-nonce': spec.launch_nonce}, 'User': '0:0'},
+        'Config': {
+            'Labels': {'kaori.result.egress-nonce': spec.launch_nonce},
+            'User': '0:0',
+            'Entrypoint': ['/bin/sh'],
+            'Cmd': ['-c', 'exec sleep 210'],
+            'Env': ['TZ=UTC'],
+        },
         'HostConfig': {
             'Privileged': False,
             'ReadonlyRootfs': True,
@@ -353,7 +359,9 @@ def test_independent_observer_only_signs_exact_closed_launch(current, fault):  #
         worker['HostConfig']['ReadonlyRootfs'] = False
     elif fault == 'gate_open':
         packed['rules'] = expected_readback(
-            (('172.30.0.2', 8200), ('192.168.1.2', 22), ('192.168.1.3', 22), ('192.168.1.4', 22))
+            (('172.30.0.2', 8200), ('192.168.1.2', 22), ('192.168.1.3', 22), ('192.168.1.4', 22)),
+            cutoff=(now + timedelta(seconds=30)).replace(microsecond=0),
+            timeout_seconds=29,
         )
     elif fault == 'gate_drift':
         gate_row['HostConfig']['CapAdd'] = ['CAP_SYS_ADMIN']
@@ -420,7 +428,13 @@ def test_observer_failure_only_after_exact_fresh_local_absence(context, fault): 
         'Id': 'c' * 64,
         'Image': gate.image,
         'State': {'Running': True},
-        'Config': {'Labels': {'kaori.result.egress-nonce': spec.launch_nonce}, 'User': '0:0'},
+        'Config': {
+            'Labels': {'kaori.result.egress-nonce': spec.launch_nonce},
+            'User': '0:0',
+            'Entrypoint': ['/bin/sh'],
+            'Cmd': ['-c', 'exec sleep 210'],
+            'Env': ['TZ=UTC'],
+        },
         'HostConfig': {
             'Privileged': False,
             'ReadonlyRootfs': True,

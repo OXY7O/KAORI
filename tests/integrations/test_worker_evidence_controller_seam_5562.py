@@ -76,3 +76,45 @@ def test_receipt_only_cli_cannot_prepare_attempt(measurement, deliver, decisions
 
     with pytest.raises(ValueError, match='requires paired delivery'):
         main('fixture', 1, measurement=measurement, deliver=deliver, decisions=decisions, prepare_result=no_factory)
+
+
+def test_guarded_input_reads_are_independent_and_exact_deadline():
+    from datetime import UTC, datetime, timedelta
+    from threading import Event
+
+    from scripts.devcontainer.worker_evidence_launcher import _read_guarded_inputs
+
+    ledger_started, observer_started = Event(), Event()
+    events = []
+
+    def check_current():
+        events.append('current')
+
+    def ledger():
+        ledger_started.set()
+        assert observer_started.wait(2), 'observer must be independently concurrent'
+        return b'fresh-ledger'
+
+    def observer():
+        observer_started.set()
+        assert ledger_started.wait(2), 'ledger must be independently concurrent'
+        return b'fresh-observer'
+
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    assert _read_guarded_inputs(check_current, ledger, observer, deadline) == (b'fresh-ledger', b'fresh-observer')
+    assert events == ['current', 'current']
+    with pytest.raises(ValueError):
+        _read_guarded_inputs(check_current, ledger, observer, datetime.now(UTC) - timedelta(seconds=1))
+    assert events == ['current', 'current']
+
+
+def test_guarded_input_fault_never_yields_partial_proof():
+    from datetime import UTC, datetime, timedelta
+
+    from scripts.devcontainer.worker_evidence_launcher import _read_guarded_inputs
+
+    def deny():
+        raise ValueError('fresh proof refused')
+
+    with pytest.raises(ValueError):
+        _read_guarded_inputs(lambda: None, deny, lambda: b'observer', datetime.now(UTC) + timedelta(seconds=5))
