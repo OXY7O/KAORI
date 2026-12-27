@@ -87,3 +87,80 @@ def test_live_factory_runs_only_after_delivery_callback_and_closes(monkeypatch, 
         assert trace == ['qualified', 'registry-ready', 'gate-open', 'attempt', 'gate-close']
     else:
         assert trace == ['qualified', 'registry-ready']
+
+
+@pytest.mark.parametrize('wrong_name', [False, True])
+def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, deployment, wrong_name):
+    import json
+    from hashlib import sha256
+
+    from scripts.devcontainer import result_controller_tooling, result_gate_artifact, worker_result_network
+
+    deployment = replace(deployment, package_inventory_sha256=sha256(b'').hexdigest())
+    workspace = 'sha256:' + '9' * 64
+    name = 'kaori-portable-operator-' + deployment.project.rsplit('-', 1)[1]
+    container_id = '8' * 64
+
+    def inspect_image(ref):
+        return {
+            'Id': {
+                'gate': deployment.gate_image,
+                deployment.gate_image: deployment.gate_image,
+                deployment.controller_image: deployment.controller_image,
+                deployment.project + '-workspace:latest': workspace,
+            }.get(ref, 'sha256:' + '7' * 64)
+        }
+
+    def docker(*args):
+        if args == ('container', 'inspect', '--format', '{{.Id}}', name):
+            return container_id
+        assert args == ('container', 'inspect', container_id)
+        return json.dumps(
+            [
+                {
+                    'Id': container_id,
+                    'Name': '/' + ('other' if wrong_name else name),
+                    'Image': deployment.controller_image,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(result_gate_artifact, '_inspect', inspect_image)
+    monkeypatch.setattr(result_gate_artifact, 'qualify_gate_image', lambda *_: True)
+    monkeypatch.setattr(result_controller_tooling, 'qualify_image', lambda *_: True)
+    monkeypatch.setattr(live.subprocess, 'check_output', lambda *_, **__: b'')
+    monkeypatch.setattr(worker_result_network, '_docker', docker)
+    if wrong_name:
+        with pytest.raises(ValueError):
+            live.qualify_artifacts(deployment, SimpleNamespace(image=workspace))
+    else:
+        live.qualify_artifacts(deployment, SimpleNamespace(image=workspace))
+
+
+@pytest.mark.parametrize('wrong_name', [False, True])
+def test_exact_gate_resolves_network_id_before_inspection(monkeypatch, deployment, wrong_name):
+    import json
+
+    from scripts.devcontainer import worker_result_network
+
+    name = deployment.project + '_default'
+    network_id, provider_id = '9' * 64, '8' * 64
+
+    def docker(*args):
+        if args[0] == 'ps':
+            return provider_id
+        if args == ('network', 'inspect', '--format', '{{.Id}}', name):
+            return network_id
+        if args == ('network', 'inspect', network_id):
+            return json.dumps([{'Id': network_id, 'Name': 'other' if wrong_name else name}])
+        assert args == ('container', 'inspect', provider_id)
+        return json.dumps([{'Id': provider_id, 'NetworkSettings': {'Networks': {name: {'IPAddress': '172.18.0.2'}}}}])
+
+    monkeypatch.setattr(worker_result_network, '_docker', docker)
+    monkeypatch.setattr(worker_result_network.GateBinding, 'verify_provider', lambda self: self.validate())
+    if wrong_name:
+        with pytest.raises(ValueError):
+            live.exact_gate_binding(deployment)
+    else:
+        binding = live.exact_gate_binding(deployment)
+        assert binding.network_id == network_id and binding.provider_id == provider_id
