@@ -136,16 +136,16 @@
                                         <div data-kaori-issuer-grant-actions class="mt-auto space-y-2 border-t border-outline-subtle pt-3">
                                             {% for grant in pending %}
                                                 {% if grant.display_state|default(grant.state) == 'draft' %}
-                                                    {% if fresh and grant.approve %}
+                                                    {% if fresh and (grant.approve or (secure and grant.cancel)) %}
                                                         <form method="post"
                                                               action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
                                                             {{ form.csrf_token }}
                                                             <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                                                            <input type="hidden" name="operation" value="grant_approve">
+                                                            <input type="hidden" name="operation" value="{{ 'grant_approve' if grant.approve else 'grant_cancel' }}">
                                                             <input type="hidden" name="policy_id" value="{{ grant.id }}">
                                                             <input type="hidden" name="revision" value="{{ grant.revision }}">
                                                             {% if pending|length > 1 %}<p class="mb-1 text-xs text-content-muted">{{ grant.principal_label }} · Revision {{ grant.revision }}</p>{% endif %}
-                                                            <button type="submit" class="{{ action_button.classes('secondary') }} w-full justify-center">Approve Scoped Grant</button>
+                                                            <button type="submit" class="{{ action_button.classes('secondary') }} w-full justify-center">{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
                                                         </form>
                                                     {% else %}
                                                         <p class="text-xs text-content-muted">Awaiting independent approval</p>

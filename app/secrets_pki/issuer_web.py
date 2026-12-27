@@ -31,7 +31,12 @@ from app.secrets_pki.issuer_authority import (
     resolve_deployment_authority,
     resolve_deployment_reference,
 )
-from app.secrets_pki.issuer_grants import IssuerGrantIntent, approve_issuer_grant, request_issuer_grant
+from app.secrets_pki.issuer_grants import (
+    IssuerGrantIntent,
+    approve_issuer_grant,
+    cancel_issuer_grant_draft,
+    request_issuer_grant,
+)
 from app.secrets_pki.issuer_lifecycle import (
     IssuerApprovalIntent,
     IssuerEnrollmentIntent,
@@ -57,7 +62,7 @@ class IssuerPreparationForm(FlaskForm):
     operation = HiddenField(
         validators=[
             InputRequired(),
-            AnyOf(('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'enroll', 'approve', 'revoke')),
+            AnyOf(('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel', 'enroll', 'approve', 'revoke')),
         ]
     )
     policy_id = HiddenField(validators=[Optional(), Regexp(r'[a-f0-9-]{36}\Z')])
@@ -145,6 +150,10 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                 and rev.lifecycle_status == 'draft'
                 and rev.effective_until > now
                 and actor_id not in (policy.principal_user_id, rev.requested_by_user_id),
+                'cancel': admin
+                and rev.lifecycle_status == 'draft'
+                and rev.effective_until > now
+                and actor_id == rev.requested_by_user_id,
             }
         )
     latest = db.session.scalar(
@@ -413,10 +422,10 @@ def issuer_preparation_response() -> ResponseReturnValue:
     if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
         abort(403)
     operation = form.operation.data
-    if operation in ('enroll', 'approve') and not request.is_secure:
+    if operation in ('enroll', 'approve', 'grant_cancel') and not request.is_secure:
         abort(403)
     # Current user and signed authority, never submitted subject IDs.
-    if operation in ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve') and not projection['admin']:
+    if operation in ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel') and not projection['admin']:
         abort(403)
     if operation == 'enroll' and not projection['owner']:
         abort(403)
@@ -428,11 +437,13 @@ def issuer_preparation_response() -> ResponseReturnValue:
         abort(400)
     if operation == 'approve' and not form.signature.data:
         abort(400)
-    if operation == 'grant_approve' and not any(
-        row['id'] == form.policy_id.data and row['revision'] == form.revision.data and row['approve']
-        for row in projection['grants']
-    ):
-        abort(409)
+    if operation in ('grant_approve', 'grant_cancel'):
+        action = 'approve' if operation == 'grant_approve' else 'cancel'
+        if not any(
+            row['id'] == form.policy_id.data and row['revision'] == form.revision.data and row.get(action)
+            for row in projection['grants']
+        ):
+            abort(409)
     if operation in ('enroll', 'approve', 'revoke') and (
         form.revision.data is None or form.revision.data != projection['revision']
     ):
@@ -469,6 +480,15 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 policy_id=str(form.policy_id.data),
                 expected_revision=int(form.revision.data),
                 local_preparation=True,
+            )
+        elif operation == 'grant_cancel':
+            if form.revision.data is None:
+                abort(400)
+            cancel_issuer_grant_draft(
+                actor_user_id=actor_id,
+                policy_id=str(form.policy_id.data),
+                expected_revision=int(form.revision.data),
+                scope=authority.scope,
             )
         elif operation == 'enroll':
             if form.revision.data is None:
@@ -523,6 +543,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
         'grant_checker': ('Checker grant requested', 'Draft recorded. Independent approval is required.'),
         'grant_revoker': ('Revoker grant requested', 'Draft recorded. Independent approval is required.'),
         'grant_approve': ('Scoped grant approved', 'The selected issuer grant is now active.'),
+        'grant_cancel': ('Scoped grant draft cancelled', 'The draft was withdrawn. Existing active grants are unchanged.'),
         'enroll': (
             'Enrollment challenge requested',
             'Challenge recorded. Independent custody verification is required.',

@@ -239,10 +239,30 @@ def approve_issuer_grant(
 
 def revoke_issuer_grant(*, actor_user_id: int, policy_id: str, expected_revision: int) -> None:
     """Immediate scoped grant withdrawal; no provider availability prerequisite."""
+    _withdraw_issuer_grant(actor_user_id=actor_user_id, policy_id=policy_id, expected_revision=expected_revision)
+
+
+def cancel_issuer_grant_draft(
+    *, actor_user_id: int, policy_id: str, expected_revision: int, scope: CredentialIssuerScope
+) -> None:
+    """Withdraw only the requester's exact local, unapproved draft without deleting history."""
+    if not isinstance(scope, CredentialIssuerScope):
+        raise _deny()
+    _withdraw_issuer_grant(
+        actor_user_id=actor_user_id, policy_id=policy_id, expected_revision=expected_revision, draft_scope=scope
+    )
+
+
+def _withdraw_issuer_grant(
+    *, actor_user_id: int, policy_id: str, expected_revision: int, draft_scope: CredentialIssuerScope | None = None
+) -> None:
     committed = False
     try:
         begin_issuer_transaction()
-        if not lock_explicit_permissions(actor_user_id, {'roles.manage', 'users.manage'}):
+        permissions = {'roles.manage', 'users.manage'}
+        if draft_scope is not None:
+            permissions.add('secrets_pki.view')
+        if not lock_explicit_permissions(actor_user_id, permissions):
             raise _deny()
         policy, current = _locked_policy(policy_id)
         if (
@@ -251,6 +271,16 @@ def revoke_issuer_grant(*, actor_user_id: int, policy_id: str, expected_revision
             or current.lifecycle_status not in ('draft', 'active')
         ):
             raise _deny()
+        if draft_scope is not None:
+            if (
+                current.lifecycle_status != 'draft'
+                or current.requested_by_user_id != actor_user_id
+                or current.effective_until.utcoffset() is None
+                or current.effective_until <= datetime.now(UTC)
+                or _policy_scope(policy) != draft_scope
+            ):
+                raise _deny()
+            require_local_issuer_preparation(draft_scope)
         revision = ScopeAccessPolicyRevision()
         revision.policy_id = policy.id
         revision.revision_number = expected_revision + 1

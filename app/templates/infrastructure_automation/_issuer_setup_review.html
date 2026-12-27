@@ -115,19 +115,27 @@
                     <span id="automation-issuer-review-wait"
                           class="htmx-indicator sr-only"
                           role="status">Sending request…</span>
-                    <p data-kaori-issuer-review-error
-                       role="alert"
-                       class="mt-2 text-sm text-status-warning-text"
-                       hidden></p>
-                    {% if action != 'request' %}
-                        <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
-                           data-kaori-issuer-confirmation
-                           class="{{ action_button.classes('secondary') }} mt-2"
-                           hidden>Confirm Identity</a>
-                    {% endif %}
                 </form>
             {% endif %}
         </div>
+    {% endif %}
+    {% if not can_continue and not (setup.recent_sign_in_required and (setup.can_approve or setup.can_verify)) and (setup.can_request or setup.can_approve or setup.can_verify) %}
+        {# Async feedback must be a full-width sibling of the compact action row. #}
+        {% set async_message %}<span data-kaori-issuer-review-error class="block min-w-0 break-words"></span>{% endset %}
+        <div data-kaori-issuer-review-error-panel
+             class="mt-3 w-full min-w-0"
+             role="alert"
+             hidden>
+            {{ operational_callout.render('Review Update Required', async_message, icon='alert-circle', tone='warning', variant='semantic', compact_message=true) }}
+        </div>
+        {% if not setup.can_request %}
+            <div data-kaori-issuer-confirmation
+                 class="mt-3 w-full min-w-0"
+                 role="alert"
+                 hidden>
+                {{ operational_callout.render('Confirm Identity Required', 'The 5-minute decision window ended. Confirm your identity without signing out. Nothing was changed.', icon='shield-check', tone='warning', variant='semantic', compact_message=true, action_href=url_for('auth.login', confirm_issuer=connection_id), action_label='Confirm Identity', action_icon='shield-check') }}
+            </div>
+        {% endif %}
     {% endif %}
     {% if setup.recent_sign_in_required and (setup.can_approve or setup.can_verify) %}
         <div data-kaori-issuer-review-confirmation class="mt-3" role="status">

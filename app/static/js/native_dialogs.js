@@ -83,35 +83,46 @@
         if (!(initiator instanceof HTMLElement)) return null
         return initiator.closest('form[data-kaori-issuer-review-form]')
     }
+    const issuerReviewSection = (event) => issuerReviewForm(event)?.closest('#automation-issuer-setup-review')
     document.addEventListener('htmx:beforeRequest', (event) => {
-        const alert = issuerReviewForm(event)?.querySelector('[data-kaori-issuer-review-error]')
-        if (alert instanceof HTMLElement) {
-            alert.textContent = ''
-            alert.hidden = true
-        }
+        const section = issuerReviewSection(event)
+        const alert = section?.querySelector('[data-kaori-issuer-review-error]')
+        const panel = section?.querySelector('[data-kaori-issuer-review-error-panel]')
+        const confirmation = section?.querySelector('[data-kaori-issuer-confirmation]')
+        if (alert instanceof HTMLElement) alert.textContent = ''
+        if (panel instanceof HTMLElement) panel.hidden = true
+        if (confirmation instanceof HTMLElement) confirmation.hidden = true
     })
     for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
         document.addEventListener(type, (event) => {
-            const form = issuerReviewForm(event)
-            const alert = form?.querySelector('[data-kaori-issuer-review-error]')
-            if (!(alert instanceof HTMLElement)) return
+            const section = issuerReviewSection(event)
+            const alert = section?.querySelector('[data-kaori-issuer-review-error]')
+            const panel = section?.querySelector('[data-kaori-issuer-review-error-panel]')
+            if (!(alert instanceof HTMLElement) || !(panel instanceof HTMLElement)) return
             const status = event.detail?.xhr?.status
             const needsRecentSignIn =
                 event.detail?.xhr?.getResponseHeader?.('X-Kaori-Issuer-Review') === 'recent-sign-in-required'
-            alert.textContent =
-                status === 403 && needsRecentSignIn
-                    ? 'You are still signed in, but the 5-minute window for this decision ended. Select Confirm Identity to continue without signing out. Nothing was changed.'
-                    : status === 403
-                      ? 'This account cannot complete the action. Check that you are using the assigned account.'
-                      : status === 400 || status === 409
-                        ? 'The request did not go through. Reload the workspace to get the current setup before trying again.'
-                        : 'KAORI could not confirm this submission. Reload the workspace and check the status before trying again.'
-            alert.hidden = false
-            const confirmation = form.querySelector('[data-kaori-issuer-confirmation]')
-            if (status === 403 && needsRecentSignIn && confirmation instanceof HTMLAnchorElement) {
+            const confirmation = section.querySelector('[data-kaori-issuer-confirmation]')
+            const confirmAction = confirmation?.querySelector('a')
+            if (
+                status === 403 &&
+                needsRecentSignIn &&
+                confirmation instanceof HTMLElement &&
+                confirmAction instanceof HTMLAnchorElement
+            ) {
+                panel.hidden = true
                 confirmation.hidden = false
-                confirmation.focus()
+                confirmAction.focus()
+                return
             }
+            if (confirmation instanceof HTMLElement) confirmation.hidden = true
+            alert.textContent =
+                status === 403
+                    ? 'This account cannot complete the action. Check that you are using the assigned account.'
+                    : status === 400 || status === 409
+                      ? 'Reload the workspace to check the current setup before trying again.'
+                      : 'KAORI could not confirm this submission. Reload the workspace and check the status.'
+            panel.hidden = false
         })
     }
 

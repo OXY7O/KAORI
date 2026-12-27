@@ -877,7 +877,8 @@ def test_issuer_review_explains_the_out_of_band_deployment_step():
     assert 'Verify Receipt and Notify Requester' in source
     assert 'components/action_button.html' in source
     assert "action_button.classes('primary')" in source
-    assert "action_button.classes('secondary')" in source
+    assert "action_label='Confirm Identity'" in source
+    assert "operational_callout.render('Confirm Identity Required'" in source
 
 
 def test_pending_issuer_review_keeps_expiry_in_status_column():
@@ -1692,7 +1693,8 @@ def test_pilot_access_registry_uses_canonical_filter_page_and_manage_column():
     assert 'data-kaori-dialog-open' in source
 
 
-def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_requests():
+@pytest.mark.parametrize("can_cancel", (False, True))
+def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_requests(can_cancel):
     from types import SimpleNamespace
 
     from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
@@ -1723,6 +1725,7 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
         },
         {
             'id': 'y',
+            'cancel': can_cancel,
             'principal': 2,
             'principal_label': 'checker-fixture',
             'permission': 'Checker',
@@ -1731,7 +1734,7 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
             'blocks_request': True,
             'revision': 1,
             'expires_label': '26 Dec 2026 10:14 UTC',
-            'approve': True,
+            'approve': not can_cancel,
         },
     ]
     # A prior expired record must appear below the current role record regardless of storage order.
@@ -1756,7 +1759,9 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
     assert 'Request Owner Grant' not in html
     assert 'Request Checker Grant' not in html
     assert 'Request Revoker Grant' in html
-    assert html.count('Approve Scoped Grant') == 1
+    assert html.count('Approve Scoped Grant') == (0 if can_cancel else 1)
+    assert html.count('Cancel Draft') == (1 if can_cancel else 0)
+    assert ('name="operation" value="grant_cancel"' in html) is can_cancel
     assert 'owner-fixture' in html and 'checker-fixture' in html
     assert html.index('owner-fixture') < html.index('owner-history-fixture')
     assert 'data-kaori-issuer-grant-actions' in html
@@ -1970,3 +1975,31 @@ def test_issuer_private_key_custody_uses_title_case_and_two_source_rows():
     assert 'Separate custody' in custody
     assert 'Automatic Verification' in source
 
+
+
+def test_issuer_async_feedback_is_full_width_and_separate_from_action_form():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    setup = {
+        'state': 'approved',
+        'receipt_verified': True,
+        'can_verify': True,
+        'deployment_ref': 'a' * 64,
+        'revision': 2,
+    }
+    with app.test_request_context():
+        html = render_template(template, setup=setup, connection_id=2)
+        form, feedback = html.split('</form>', 1)
+        assert 'data-kaori-issuer-review-error' not in form
+        assert 'data-kaori-issuer-confirmation' not in form
+        assert 'data-kaori-issuer-review-error-panel' in feedback
+        assert 'data-kaori-issuer-confirmation' in feedback
+        assert 'bg-status-warning-soft' in feedback
+        assert 'Confirm Identity' in feedback
+        assert 'w-full' in feedback and 'min-w-0' in feedback
+        assert 'hidden' in feedback and 'role="alert"' in feedback
+        assert 'name="action" value="verify"' in form
+        assert 'Nothing was changed.' in feedback
+        request = render_template(template, setup={'state': None, 'can_request': True}, connection_id=2)
+        assert 'data-kaori-issuer-review-error-panel' in request
+        assert 'data-kaori-issuer-confirmation' not in request
