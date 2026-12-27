@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -22,6 +23,14 @@ _SCOPE = {
     'worker_identity': 'automation@fixture',
     'runtime_identity': 'container:fixture',
 }
+
+
+def _snapshot(state, *, scope_override: Any = ..., ack_override: Any = ...):
+    scope = state.scope if scope_override is ... else scope_override
+    ack = state.ack if ack_override is ... else ack_override
+    if scope is None or state.request is None or ack is None:
+        return None
+    return scope, state.request, ack
 
 
 @pytest.fixture
@@ -68,9 +77,7 @@ def preparation(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: state.ack)
-    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: state.scope)
+    monkeypatch.setattr(service, 'review_current_activation_snapshot', lambda **kwargs: _snapshot(state))
     monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: state.measurement)
     return state
 
@@ -107,13 +114,21 @@ def test_missing_target_denies(preparation):
 def test_changed_target_during_final_readback_denies(preparation, monkeypatch):
     changed = replace(_TARGETS[0], asset_id='00000000-0000-4000-8000-000000000099')
     replies = iter((preparation.scope, replace(preparation.scope, targets=(changed, *_TARGETS[1:]))))
-    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, scope_override=next(replies)),
+    )
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
 
 
 def test_revoked_ack_during_final_readback_denies(preparation, monkeypatch):
     replies = iter((preparation.ack, None))
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, ack_override=next(replies)),
+    )
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
 
 
@@ -172,7 +187,11 @@ def test_deployment_ledger_uses_committed_window_when_sliding_scope_expiry_moves
     )
     second = replace(first, intent=replace(first.intent, expires_at=first.intent.expires_at + timedelta(seconds=4)))
     replies = iter((first, second))
-    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, scope_override=next(replies)),
+    )
 
     result = service.resolve_current_runtime_ledger(**_ledger_scope())
 
@@ -188,7 +207,11 @@ def test_deployment_ledger_refuses_shortening_below_committed_window(preparation
     first = preparation.scope
     second = replace(first, intent=replace(first.intent, expires_at=deadline - timedelta(seconds=5)))
     replies = iter((first, second))
-    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, scope_override=next(replies)),
+    )
 
     assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
 
@@ -209,7 +232,11 @@ def test_deployment_ledger_refuses_expired_ack(preparation):
 def test_deployment_ledger_refuses_changed_check_after_readback(preparation, monkeypatch):
     _complete_ack(preparation)
     replies = iter((preparation.ack, {**preparation.ack, 'acknowledgement_fingerprint': '8' * 64}))
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, ack_override=next(replies)),
+    )
     assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
 
 
@@ -217,7 +244,11 @@ def test_deployment_ledger_refuses_changed_target_after_readback(preparation, mo
     _complete_ack(preparation)
     changed = replace(_TARGETS[0], asset_id='00000000-0000-4000-8000-000000000099')
     replies = iter((preparation.scope, replace(preparation.scope, targets=(changed, *_TARGETS[1:]))))
-    monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: _snapshot(preparation, scope_override=next(replies)),
+    )
     assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
 
 
@@ -300,7 +331,7 @@ def test_deployment_ledger_real_postgresql_current_and_revoked(monkeypatch):
         monkeypatch.setattr(activation, '_runtime_super_checker', lambda actor: actor == checker_id)
         monkeypatch.setattr(activation, 'review_source_only_activation_intent', lambda **kwargs: intent)
         monkeypatch.setattr(
-            service, '_review_source_only_runtime_scope', lambda **kwargs: _SourceOnlyRuntimeScope(intent, _TARGETS)
+            activation, '_review_source_only_runtime_scope', lambda **kwargs: _SourceOnlyRuntimeScope(intent, _TARGETS)
         )
         args: service._AcknowledgementScope = {
             'connection_id': conn,

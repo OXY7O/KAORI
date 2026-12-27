@@ -18,6 +18,7 @@ from scripts.devcontainer.portable_worker_custody_setup import (
     _mount,
     require,
 )
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage
 
 _MAX = 262144
 
@@ -150,7 +151,8 @@ def deliver_runtime_decisions(
         require(result['state'] == 'current', 'Current measured predecessor not qualified')
         return {'wire': result['wire'], 'nonce': result['nonce']}
 
-    first = fresh()
+    with refusal_stage(RefusalStage.RUNTIME_DECISION_PROJECTION, enabled=producer_pool is not None):
+        first = fresh()
     from scripts.devcontainer.portable_docker import PARENT
     from scripts.devcontainer.portable_worker_custody_setup import _read_private
 
@@ -205,16 +207,19 @@ def deliver_runtime_decisions(
         for purpose in ('admission', 'transition')
     }
     body = {**first, 'scope': scope, 'measurement_selector': selector, 'authorization_nonces': nonces}
-    body.update(run('reviewer', body))
+    with refusal_stage(RefusalStage.RUNTIME_DECISION_REVIEWER, enabled=producer_pool is not None):
+        body.update(run('reviewer', body))
     # Distinct native provider roles can run concurrently; no shared key,
     # transaction or writer access. Preserve the original bounded deadline.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        a = pool.submit(run, 'admission', body)
-        t = pool.submit(run, 'transition', body)
-        signed = (a.result(), t.result())
-    require(
-        [s['purpose'] for s in signed] == ['admission', 'transition'], 'Exact signed runtime decision purposes required'
-    )
+    with refusal_stage(RefusalStage.RUNTIME_DECISION_SIGNERS, enabled=producer_pool is not None):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(run, 'admission', body)
+            t = pool.submit(run, 'transition', body)
+            signed = (a.result(), t.result())
+        require(
+            [s['purpose'] for s in signed] == ['admission', 'transition'],
+            'Exact signed runtime decision purposes required',
+        )
     body['signatures'] = {s['purpose']: s['signature'] for s in signed}
     context()
 
@@ -225,11 +230,12 @@ def deliver_runtime_decisions(
         return result
 
     success = b'CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority'
-    if producer_pool is not None:
-        require(deadline is not None, 'Exact prepared decision deadline required')
-        producer_pool.writer('decision-writer', encode(body), refresh, deadline, success=success)
-    else:
-        guarded_writer(args('writer'), encode(body), refresh, success=success)
+    with refusal_stage(RefusalStage.RUNTIME_DECISION_WRITER, enabled=producer_pool is not None):
+        if producer_pool is not None:
+            require(deadline is not None, 'Exact prepared decision deadline required')
+            producer_pool.writer('decision-writer', encode(body), refresh, deadline, success=success)
+        else:
+            guarded_writer(args('writer'), encode(body), refresh, success=success)
     context()
     print('CURRENT_RUNTIME_DECISION_DELIVERY=PASS; signed evidence only; no runtime or execution authority', flush=True)
     return scope  # derived exclusively from the exact signed measurement, not a new selector

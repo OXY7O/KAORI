@@ -411,3 +411,36 @@ def test_runtime_stale_maker_request_reports_bounded_retry_window(store, ack_sto
     assert posture['retry_after'] == ack_store.request['expires_at']
     assert posture['selection'] is None
     assert posture['execution_authorized'] is False
+
+
+@pytest.mark.parametrize('fault', ['none', 'target', 'request', 'ack', 'checker', 'expired'])
+def test_locked_activation_snapshot_reuses_one_exact_scope_per_pass(store, ack_store, monkeypatch, fault):
+    from app.infrastructure_automation.remote_preflight_target import _SourceOnlyRuntimeScope
+    from tests.integrations.test_remote_result_handoff_5555 import _TARGETS
+
+    ack = _ack(ack_store)
+    scope = _SourceOnlyRuntimeScope(store.intent, _TARGETS)
+    calls = []
+
+    def source(**kwargs):
+        calls.append(kwargs)
+        return None if fault == 'target' else scope
+
+    monkeypatch.setattr(service, '_review_source_only_runtime_scope', source, raising=False)
+    if fault == 'request':
+        store.row.metadata_json = {**store.row.metadata_json, 'execution_authorized': True}
+    if fault == 'ack':
+        ack_store.row.metadata_json = {**ack, 'mutation_authorized': True}
+    now = store.intent.expires_at if fault == 'expired' else datetime.now(UTC)
+    result = service.review_current_activation_snapshot(
+        connection_id=31,
+        maker_id=7,
+        checker_id=10 if fault == 'checker' else 9,
+        request_fingerprint=ack_store.request['request_fingerprint'],
+        now=now,
+    )
+    if fault == 'none':
+        assert result == (scope, ack_store.request, ack)
+    else:
+        assert result is None
+    assert len(calls) == (0 if fault == 'checker' else 1)

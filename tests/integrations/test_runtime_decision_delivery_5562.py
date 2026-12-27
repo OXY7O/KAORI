@@ -306,3 +306,35 @@ def test_locked_decision_reader_authentication_and_rollback(current, monkeypatch
     assert calls == []
     monkeypatch.setattr(svc, 'review_remote_credential_transition', lambda **kw: None)
     assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
+
+
+def test_live_decision_projection_refusal_reports_specific_fixed_stage(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import runtime_decision_launcher as launcher
+    from scripts.devcontainer import worker_authority_observation as obs
+
+    selector = {
+        'worker_identity': 'automation@fixture',
+        'runtime_identity': 'a' * 64,
+        'request_fingerprint': 'b' * 64,
+        'execution_environment_digest': 'sha256:' + 'c' * 64,
+    }
+    monkeypatch.setattr(obs, 'read_worker_release', lambda *_: object())
+    monkeypatch.setattr(
+        obs, 'selected_ee_release', lambda: SimpleNamespace(manifest_digest=selector['execution_environment_digest'])
+    )
+    monkeypatch.setattr(obs, 'observe_local_worker', lambda *_: None)
+    with pytest.raises(ValueError):
+        launcher.deliver_runtime_decisions(
+            project='fixture',
+            cluster='fixture',
+            head='d' * 40,
+            image='sha256:' + 'e' * 64,
+            connection_id=1,
+            measurement={'statement': json.dumps({'selector': selector}).encode().hex(), 'signature': 'f' * 128},
+            current=lambda: True,
+            producer_pool=object(),
+        )
+    assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=runtime-decision-projection\n'
