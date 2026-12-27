@@ -93,6 +93,7 @@ def test_live_factory_runs_only_after_delivery_callback_and_closes(monkeypatch, 
 def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, deployment, wrong_name):
     import json
     from hashlib import sha256
+
     from scripts.devcontainer import result_controller_tooling, result_gate_artifact, worker_result_network
 
     deployment = replace(deployment, package_inventory_sha256=sha256(b'').hexdigest())
@@ -101,17 +102,28 @@ def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, dep
     container_id = '8' * 64
 
     def inspect_image(ref):
-        return {'Id': {'gate': deployment.gate_image,
-                       deployment.gate_image: deployment.gate_image,
-                       deployment.controller_image: deployment.controller_image,
-                       deployment.project + '-workspace:latest': workspace}.get(ref, 'sha256:' + '7' * 64)}
+        return {
+            'Id': {
+                'gate': deployment.gate_image,
+                deployment.gate_image: deployment.gate_image,
+                deployment.controller_image: deployment.controller_image,
+                deployment.project + '-workspace:latest': workspace,
+            }.get(ref, 'sha256:' + '7' * 64)
+        }
 
     def docker(*args):
         if args == ('container', 'inspect', '--format', '{{.Id}}', name):
             return container_id
         assert args == ('container', 'inspect', container_id)
-        return json.dumps([{'Id': container_id, 'Name': '/' + ('other' if wrong_name else name),
-                            'Image': deployment.controller_image}])
+        return json.dumps(
+            [
+                {
+                    'Id': container_id,
+                    'Name': '/' + ('other' if wrong_name else name),
+                    'Image': deployment.controller_image,
+                }
+            ]
+        )
 
     monkeypatch.setattr(result_gate_artifact, '_inspect', inspect_image)
     monkeypatch.setattr(result_gate_artifact, 'qualify_gate_image', lambda *_: True)
@@ -128,6 +140,7 @@ def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, dep
 @pytest.mark.parametrize('wrong_name', [False, True])
 def test_exact_gate_resolves_network_id_before_inspection(monkeypatch, deployment, wrong_name):
     import json
+
     from scripts.devcontainer import worker_result_network
 
     name = deployment.project + '_default'
