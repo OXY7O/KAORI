@@ -27,8 +27,7 @@ from app.infrastructure_automation.kubernetes.source_policy import (
     SOURCE_CANDIDATE_SHA,
 )
 from app.infrastructure_automation.remote_activation_request import (
-    review_current_activation_acknowledgement,
-    review_current_activation_request,
+    review_current_activation_snapshot,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
 from app.security.authority_files import read_authority_file
@@ -235,16 +234,16 @@ def resolve_remote_runtime_measurement(
         )
     ):
         return None
-    ack = review_current_activation_acknowledgement(
+    snapshot = review_current_activation_snapshot(
         connection_id=connection_id,
         maker_id=maker_id,
         checker_id=checker_id,
         request_fingerprint=request_fingerprint,
         now=now,
     )
-    request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
-    if ack is None or request is None:
+    if snapshot is None:
         return None
+    _, request, ack = snapshot
     selector = _selector(
         request,
         ack,
@@ -262,15 +261,14 @@ def resolve_remote_runtime_measurement(
     if evidence is None:
         return None
     # No cached measurement or request can survive a changed/revoked ledger.
-    final_ack = review_current_activation_acknowledgement(
+    final_snapshot = review_current_activation_snapshot(
         connection_id=connection_id,
         maker_id=maker_id,
         checker_id=checker_id,
         request_fingerprint=request_fingerprint,
         now=now,
     )
-    final_request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
-    if final_ack != ack or final_request != request:
+    if final_snapshot != snapshot:
         return None
     final_evidence = _verify_receipt(selector, acknowledged_at=acknowledged_at, deadline=deadline, now=now)
     return evidence if final_evidence == evidence else None

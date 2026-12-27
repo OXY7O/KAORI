@@ -18,6 +18,8 @@ from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_preflight_target import (
     SourceOnlyActivationIntent,
+    _review_source_only_runtime_scope,
+    _SourceOnlyRuntimeScope,
     review_source_only_activation_intent,
 )
 from app.infrastructure_automation.security_review import begin_security_review_transaction, is_local_super_checker
@@ -112,8 +114,9 @@ def _record(intent: SourceOnlyActivationIntent, *, issued_at: datetime, expires_
     return {**record, 'request_fingerprint': payload_fingerprint(record)}
 
 
-def _current_intent(*, connection_id: int, actor_id: int, now: datetime) -> SourceOnlyActivationIntent:
-    intent = review_source_only_activation_intent(connection_id=connection_id, actor_id=actor_id, now=now)
+def _validate_intent(
+    intent: SourceOnlyActivationIntent | None, *, connection_id: int, actor_id: int, now: datetime
+) -> SourceOnlyActivationIntent:
     if (
         type(intent) is not SourceOnlyActivationIntent
         or intent.connection_id != connection_id
@@ -124,6 +127,15 @@ def _current_intent(*, connection_id: int, actor_id: int, now: datetime) -> Sour
     if intent.expires_at <= now:
         raise _deny()
     return intent
+
+
+def _current_intent(*, connection_id: int, actor_id: int, now: datetime) -> SourceOnlyActivationIntent:
+    return _validate_intent(
+        review_source_only_activation_intent(connection_id=connection_id, actor_id=actor_id, now=now),
+        connection_id=connection_id,
+        actor_id=actor_id,
+        now=now,
+    )
 
 
 def request_remote_runtime_activation(
@@ -205,6 +217,16 @@ def review_current_activation_request(*, connection_id: int, actor_id: int, now:
         return None
     try:
         intent = _current_intent(connection_id=connection_id, actor_id=actor_id, now=now)
+        return _read_request_record(intent, connection_id=connection_id, actor_id=actor_id, now=now)
+    except RemoteActivationRequestDenied:
+        return None
+
+
+def _read_request_record(
+    intent: SourceOnlyActivationIntent, *, connection_id: int, actor_id: int, now: datetime
+) -> dict[str, Any] | None:
+    try:
+        _validate_intent(intent, connection_id=connection_id, actor_id=actor_id, now=now)
         row = _latest_request(connection_id)
         if row is None or row.action != _ACTION or row.actor_user_id != actor_id:
             return None
@@ -431,13 +453,9 @@ def acknowledge_remote_activation_request(
             db.session.rollback()
 
 
-def review_current_activation_acknowledgement(
+def _locked_acknowledgement_actors(
     *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str, now: datetime
-) -> dict[str, Any] | None:
-    """Requalify both actors and exact current acknowledgement in caller-owned locks.
-
-    No activation, external admission or execution authority is returned.
-    """
+) -> bool:
     if (
         not review_enabled()
         or not all(_actor(value) for value in (connection_id, maker_id, checker_id))
@@ -447,16 +465,19 @@ def review_current_activation_acknowledgement(
         or not isinstance(now, datetime)
         or now.utcoffset() is None
     ):
+        return False
+    for actor_id in sorted((maker_id, checker_id)):
+        if not lock_explicit_permissions(actor_id, _PERMISSIONS):
+            return False
+    return _runtime_super_checker(checker_id)
+
+
+def _read_ack_record(
+    request: dict[str, Any], *, connection_id: int, checker_id: int, request_fingerprint: str, now: datetime
+) -> dict[str, Any] | None:
+    if request.get('request_fingerprint') != request_fingerprint:
         return None
     try:
-        for actor_id in sorted((maker_id, checker_id)):
-            if not lock_explicit_permissions(actor_id, _PERMISSIONS):
-                return None
-        if not _runtime_super_checker(checker_id):
-            return None
-        request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
-        if request is None or request.get('request_fingerprint') != request_fingerprint:
-            return None
         row = _latest_ack(connection_id)
         if row is None or row.action != _ACK_ACTION or row.actor_user_id != checker_id:
             return None
@@ -470,6 +491,77 @@ def review_current_activation_acknowledgement(
         if payload_fingerprint(record) != payload_fingerprint(expected):
             return None
         return dict(expected)
+    except RemoteActivationRequestDenied:
+        return None
+
+
+def review_current_activation_acknowledgement(
+    *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str, now: datetime
+) -> dict[str, Any] | None:
+    """Requalify both actors and exact current acknowledgement in caller-owned locks."""
+    try:
+        if not _locked_acknowledgement_actors(
+            connection_id=connection_id,
+            maker_id=maker_id,
+            checker_id=checker_id,
+            request_fingerprint=request_fingerprint,
+            now=now,
+        ):
+            return None
+        request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
+        if request is None:
+            return None
+        return _read_ack_record(
+            request,
+            connection_id=connection_id,
+            checker_id=checker_id,
+            request_fingerprint=request_fingerprint,
+            now=now,
+        )
+    except RemoteActivationRequestDenied:
+        return None
+
+
+def review_current_activation_snapshot(
+    *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str, now: datetime
+) -> tuple[_SourceOnlyRuntimeScope, dict[str, Any], dict[str, Any]] | None:
+    """One coherent locked read of target scope, request and acknowledgement.
+
+    Internal read-only composition. All existing actor, request and
+    acknowledgement checks run on the same exact independently rederived
+    scope. Callers must still perform a distinct final currentness read.
+    No snapshot is retained across transactions or accepted from a caller.
+    """
+    try:
+        if not _locked_acknowledgement_actors(
+            connection_id=connection_id,
+            maker_id=maker_id,
+            checker_id=checker_id,
+            request_fingerprint=request_fingerprint,
+            now=now,
+        ) or not lock_explicit_permissions(maker_id, _PERMISSIONS):
+            return None
+        scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=now)
+        if type(scope) is not _SourceOnlyRuntimeScope:
+            return None
+        request = _read_request_record(
+            scope.intent,
+            connection_id=connection_id,
+            actor_id=maker_id,
+            now=now,
+        )
+        if request is None:
+            return None
+        acknowledgement = _read_ack_record(
+            request,
+            connection_id=connection_id,
+            checker_id=checker_id,
+            request_fingerprint=request_fingerprint,
+            now=now,
+        )
+        if acknowledgement is None:
+            return None
+        return scope, request, acknowledgement
     except RemoteActivationRequestDenied:
         return None
 

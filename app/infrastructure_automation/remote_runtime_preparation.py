@@ -19,13 +19,11 @@ from app.infrastructure_automation import remote_activation_request as activatio
 from app.infrastructure_automation.remote_activation_request import (
     _selector,
     _time,
-    review_current_activation_acknowledgement,
-    review_current_activation_request,
+    review_current_activation_snapshot,
 )
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_target import (
     SourceOnlyActivationIntent,
-    _review_source_only_runtime_scope,
     _SourceOnlyRuntimeScope,
 )
 from app.infrastructure_automation.remote_runtime_measurement import (
@@ -92,12 +90,12 @@ def _read_current_ledger(
         ack_scope['checker_id'],
         ack_scope['request_fingerprint'],
     )
-    # The acknowledgement reader owns the existing actor locking order.
-    ack = review_current_activation_acknowledgement(**ack_scope, now=now)
-    request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
-    scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=now)
-    if ack is None or request is None or scope is None:
+    # The composite reader owns the existing actor locking order and
+    # derives the same complete scope exactly once per locked pass.
+    snapshot = review_current_activation_snapshot(**ack_scope, now=now)
+    if snapshot is None:
         return None
+    scope, request, ack = snapshot
     if (
         request.get('request_fingerprint') != request_fingerprint
         or ack.get('request_fingerprint') != request_fingerprint

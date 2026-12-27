@@ -415,10 +415,16 @@ def test_source_only_controller_output_reaches_existing_runtime_preparation(monk
             )
         ),
     )
-    for service in (reader, preparation):
-        monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
-        monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: state.ack)
-    monkeypatch.setattr(preparation, '_review_source_only_runtime_scope', lambda **kwargs: scope)
+    monkeypatch.setattr(
+        reader,
+        'review_current_activation_snapshot',
+        lambda **kwargs: (scope, state.request, state.ack) if state.request and state.ack else None,
+    )
+    monkeypatch.setattr(
+        preparation,
+        'review_current_activation_snapshot',
+        lambda **kwargs: (scope, state.request, state.ack) if state.request and state.ack else None,
+    )
     monkeypatch.setattr(reader, '_read_measurement_file', files.get)
     args = {
         'connection_id': current.target.connection_id,

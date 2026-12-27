@@ -82,8 +82,11 @@ def store(monkeypatch):
     files = {'runtime-root.pub': key.public_key().public_bytes_raw().hex().encode('ascii'), name: sign(payload)}
     state = SimpleNamespace(request=request, ack=ack, payload=payload, sign=sign, files=files, name=name)
     monkeypatch.setattr(service, '_read_measurement_file', files.get)
-    monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: state.ack)
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: (None, state.request, state.ack) if state.request and state.ack else None,
+    )
     return state
 
 
@@ -163,7 +166,11 @@ def test_revoked_or_changed_acknowledgement_denies(store, monkeypatch):
     store.ack = ack | {'acknowledgement_fingerprint': '0' * 64}
     assert _resolve() is None
     replies = iter((ack, None))
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', lambda **kwargs: next(replies))
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: (None, store.request, value) if (value := next(replies)) is not None else None,
+    )
     assert _resolve() is None
 
 
@@ -186,5 +193,28 @@ def test_receipt_revoked_during_ledger_readback_denies(store, monkeypatch):
         read_ack.called = True
         return ack
 
-    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', read_ack)
+    monkeypatch.setattr(
+        service,
+        'review_current_activation_snapshot',
+        lambda **kwargs: (None, store.request, value) if (value := read_ack(**kwargs)) is not None else None,
+    )
     assert _resolve() is None
+
+
+def test_measurement_independently_reloads_locked_snapshot_twice(store, monkeypatch):
+    calls = []
+
+    def snapshot(**kwargs):
+        calls.append(kwargs)
+        return None, dict(store.request), dict(store.ack)
+
+    def obsolete(**kwargs):
+        pytest.fail('nested duplicate source qualification')
+
+    monkeypatch.setattr(service, 'review_current_activation_snapshot', snapshot, raising=False)
+    monkeypatch.setattr(service, 'review_current_activation_request', obsolete, raising=False)
+    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', obsolete, raising=False)
+    result = _resolve()
+    assert result is not None
+    assert result.expires_at == _NOW + timedelta(seconds=50)
+    assert len(calls) == 2
