@@ -14,7 +14,7 @@ import select
 import subprocess
 import time
 from collections.abc import Callable
-from typing import BinaryIO, Self
+from typing import BinaryIO, Protocol, Self
 
 READY = b'REGISTRY_PROVENANCE_READY\n'
 ISSUE = b'{"kind":"issue-registry-proofs"}\n'
@@ -26,7 +26,13 @@ def _deny() -> ValueError:
     return ValueError('Deferred registry proof epoch refused; preserve target')
 
 
-def serve_deferred_registry(reader: BinaryIO, writer: BinaryIO, issue: Callable[[], bytes]) -> None:
+class RegistryReader(Protocol):
+    def readline(self, size: int, /) -> bytes: ...
+
+    def read(self, size: int, /) -> bytes: ...
+
+
+def serve_deferred_registry(reader: RegistryReader, writer: BinaryIO, issue: Callable[[], bytes]) -> None:
     """Serve exactly one challenge after independently verifying both artifacts."""
     writer.write(READY)
     writer.flush()
