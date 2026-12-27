@@ -66,6 +66,15 @@ def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, 
     assert 'data-kaori-hero-header-accessory' in html
     assert 'data-kaori-runtime-preparation-content' in html
     assert 'data-kaori-runtime-review-panel' in html
+    assert html.count('data-kaori-runtime-summary') == 1
+    has_timing = bool(request) or state in {'acknowledgement_not_current', 'stale_request_window'}
+    has_actions = fresh and operation is not None
+    assert ('data-kaori-runtime-review-controls' in html) is (has_timing or has_actions)
+    assert ('data-kaori-runtime-review-timing' in html) is has_timing
+    assert ('data-kaori-runtime-review-actions' in html) is has_actions
+    if has_timing and has_actions:
+        assert html.index('data-kaori-runtime-review-controls') < html.index('data-kaori-runtime-review-timing')
+        assert html.index('data-kaori-runtime-review-timing') < html.index('data-kaori-runtime-review-actions')
     assert 'Runtime Review' in html and 'Execution Not Admitted' in html
     assert 'runtime-preparation-guide-tooltip' in html
     assert 'Independent Runtime Review' in html and 'Runtime Activation Request' in html
