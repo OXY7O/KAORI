@@ -60,6 +60,10 @@ def test_invalid_challenge_digest_denied_before_provider(sqlite_app, monkeypatch
         ('approve', 'wrong_challenge', 409),
         ('grant_owner', 'wrong_actor', 403),
         ('grant_approve', 'stale', 409),
+        ('grant_cancel', 'stale', 409),
+        ('grant_cancel', 'wrong_actor', 403),
+        ('grant_cancel', 'expired_session', 403),
+        ('grant_cancel', 'http', 403),
         ('revoke', 'wrong_actor', 403),
     ],
 )
@@ -105,6 +109,7 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
     for writer in (
         'request_issuer_grant',
         'approve_issuer_grant',
+        'cancel_issuer_grant_draft',
         'request_issuer_enrollment',
         'approve_issuer_enrollment',
         'revoke_issuer_enrollment',
@@ -568,7 +573,7 @@ def test_issuer_receipt_check_reloads_only_the_configured_deployment(sqlite_app,
         assert ('Waiting for signed deployment receipt' in text) is not entry['receipt_verified']
 
 
-@pytest.mark.parametrize('operation', ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve'))
+@pytest.mark.parametrize('operation', ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel'))
 @pytest.mark.parametrize('denied', (False, True))
 def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkeypatch, operation, denied):
     from types import SimpleNamespace
@@ -591,7 +596,7 @@ def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkey
         'owner': True,
         'checker': False,
         'revoker': False,
-        'grants': [{'id': policy_id, 'revision': 1, 'approve': True}],
+        'grants': [{'id': policy_id, 'revision': 1, 'approve': operation != 'grant_cancel', 'cancel': operation == 'grant_cancel'}],
         'state': 'not_recorded',
         'revision': 0,
         'challenge': None,
@@ -615,11 +620,15 @@ def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkey
 
     monkeypatch.setattr(issuer_web, 'request_issuer_grant', writer)
     monkeypatch.setattr(issuer_web, 'approve_issuer_grant', writer)
+    if operation == 'grant_cancel':
+        monkeypatch.setattr(issuer_web, 'cancel_issuer_grant_draft', writer)
     data = {'deployment_ref': _SCOPE.deployment_ref, 'operation': operation, 'policy_id': policy_id, 'revision': '1'}
     with app.test_request_context('/issuer-preparation', method='POST', data=data, base_url='https://localhost'):
         response = issuer_web.issuer_preparation_response()
         assert (response[1] if denied else response.status_code) == (409 if denied else 302)
     assert len(calls) == 1
+    if operation == 'grant_cancel':
+        assert calls[0] == {'actor_user_id': 1, 'policy_id': policy_id, 'expected_revision': 1, 'scope': _SCOPE}
     assert len(feedback) == 1
     assert feedback[0]['status'] == ('warning' if denied else 'success')
     assert 'fixture denial' not in str(feedback)

@@ -569,3 +569,56 @@ def test_expired_issuer_local_renewal_appends_independent_generation(issuer_stor
     assert final[2][1] == 'draft' and final[3][1] == 'active'
     assert {r[3] for r in final} == {_KEY}
     assert _state(engine)[:2] == (['draft', 'active', 'draft', 'active'], ['consumed', 'consumed'])
+
+
+@pytest.mark.parametrize('permission', [_APPROVE, _REVOKE])
+def test_requester_can_cancel_blocked_issuer_draft_and_reopen_two_account_flow(issuer_store, monkeypatch, permission):
+    # Only test identities receive synthetic persisted admin permissions.
+    # The production writer still locks and validates real database roles.
+    app, engine, scope, _ = issuer_store
+    with engine.begin() as connection:
+        for permission_id in (5, 6):
+            connection.execute(RolePermission.__table__.insert().values(role_id=1, permission_id=permission_id))
+    monkeypatch.setattr(issuer_grants, 'require_local_issuer_preparation', lambda value: value == scope)
+    now = datetime.now(UTC)
+    intent = issuer_grants.IssuerGrantIntent(
+        scope, 2, permission, ScopeGrantValidity(now, now + timedelta(minutes=30)), 'operational_access'
+    )
+    policy_id = issuer_grants.request_issuer_grant(actor_user_id=1, intent=intent, local_preparation=True)
+    for actor in (1, 2):
+        with pytest.raises(ScopedGrantRejected):
+            issuer_grants.approve_issuer_grant(actor_user_id=actor, policy_id=policy_id, expected_revision=1)
+    for actor, revision, candidate_scope in (
+        (2, 1, scope),
+        (1, 2, scope),
+        (1, 1, replace(scope, deployment_ref='b' * 64)),
+    ):
+        with pytest.raises(ScopedGrantRejected):
+            issuer_grants.cancel_issuer_grant_draft(
+                actor_user_id=actor, policy_id=policy_id, expected_revision=revision, scope=candidate_scope
+            )
+    issuer_grants.cancel_issuer_grant_draft(
+        actor_user_id=1, policy_id=policy_id, expected_revision=1, scope=scope
+    )
+    with pytest.raises(ScopedGrantRejected):
+        issuer_grants.cancel_issuer_grant_draft(
+            actor_user_id=1, policy_id=policy_id, expected_revision=1, scope=scope
+        )
+    new_policy = issuer_grants.request_issuer_grant(actor_user_id=2, intent=intent, local_preparation=True)
+    issuer_grants.approve_issuer_grant(actor_user_id=1, policy_id=new_policy, expected_revision=1)
+    # Cancellation must never withdraw an active grant even for its requester.
+    with pytest.raises(ScopedGrantRejected):
+        issuer_grants.cancel_issuer_grant_draft(
+            actor_user_id=2, policy_id=new_policy, expected_revision=2, scope=scope
+        )
+    with Session(engine) as reader:
+        for selected, expected in ((policy_id, ['draft', 'revoked']), (new_policy, ['draft', 'active'])):
+            statuses = reader.scalars(select(ScopeAccessPolicyRevision.lifecycle_status)
+                .where(ScopeAccessPolicyRevision.policy_id == selected)
+                .order_by(ScopeAccessPolicyRevision.revision_number)).all()
+            assert statuses == expected
+        assert reader.get(ScopeAccessPolicy, policy_id).current_revision == 2
+        assert reader.get(ScopeAccessPolicy, new_policy).current_revision == 2
+        events = reader.scalars(select(Notification.event_type).order_by(Notification.id)).all()
+        assert events[-4:] == ['access_scope_grant_requested', 'access_scope_grant_revoked',
+                              'access_scope_grant_requested', 'access_scope_grant_approved']
