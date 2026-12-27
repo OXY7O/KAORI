@@ -1,4 +1,5 @@
 """One deferred registry proof epoch: real pipe, one issuance, no early proof."""
+
 import io
 import subprocess
 import sys
@@ -44,7 +45,8 @@ def test_wrong_challenge_does_not_mint_proof():
 @pytest.mark.parametrize('mode', ['valid', 'wrong-ready', 'extra-output', 'nonzero'])
 def test_deferred_registry_supervisor_real_pipe(mode):
     body = b'{"public":"fixture"}'
-    child = """
+    child = (
+        """
 import sys
 data=sys.stdin.buffer.readline()
 assert data==BODY+b'\\n'
@@ -54,7 +56,11 @@ assert sys.stdin.buffer.readline()==ISSUE
 sys.stdout.buffer.write(b'{"ee":"bb","worker":"aa"}'+(b'garbage' if MODE=='extra-output' else b''))
 sys.stdout.buffer.flush()
 raise SystemExit(1 if MODE=='nonzero' else 0)
-""".replace('BODY', repr(body)).replace('READY', repr(epoch.READY)).replace('ISSUE', repr(epoch.ISSUE)).replace('MODE', repr(mode))
+""".replace('BODY', repr(body))
+        .replace('READY', repr(epoch.READY))
+        .replace('ISSUE', repr(epoch.ISSUE))
+        .replace('MODE', repr(mode))
+    )
     process = subprocess.Popen(
         [sys.executable, '-B', '-c', child],
         stdin=subprocess.PIPE,
