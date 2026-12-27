@@ -333,6 +333,7 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
             require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
             raw = read_plan(bound, nonce)
             if checkpoint is not None:
+                require(_read_private(folder / 'resume-attempted', 4096) == checkpoint, 'Resume marker drift')
                 require(
                     all(_read_private(folder / name, 128) == value for name, value in prior.items()),
                     'Prior marker drift',
@@ -392,6 +393,12 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
                 _exclusive_file(folder / marker, bound.source.encode('ascii') + b'\n')
             result = subprocess.run(['docker', *recovery_job(bound, reconcile=reconcile)], check=False)
             require(result.returncode == 0, 'Native broker enrollment incomplete; preserve target, no automatic retry')
+            if checkpoint is not None:
+                require(_read_private(folder / 'resume-attempted', 4096) == checkpoint, 'Resume marker drift')
+                require(
+                    all(_read_private(folder / name, 128) == value for name, value in prior.items()),
+                    'Prior marker drift',
+                )
             bound.require_current()
             protected_file(folder / 'identity.pem')
             require(_read_private(folder / 'public.pem', 4096) == pub, 'Public key drift')
