@@ -338,3 +338,31 @@ def test_reconcile_enrollment_never_replays_existing_provider_state(prepared, mo
     else:
         obj.enroll(None, 'synthetic')  # type: ignore[arg-type]
         assert obj.installed and installs == ([True] if state == 'absent' else [])
+
+
+@pytest.mark.parametrize('qualified', [True, False])
+def test_broker_reader_uses_same_final_locked_snapshot(prepared, monkeypatch, qualified):
+    from types import SimpleNamespace
+
+    p, selected, key, intent, _ = prepared
+    scope = dict(connection_id=p.connection_id, maker_id=7, checker_id=9, request_fingerprint=intent.request_fingerprint)
+    ledger = object()
+    calls = []
+    session = SimpleNamespace(in_transaction=lambda: False, new=set(), dirty=set(), deleted=set(),
+                              rollback=lambda: calls.append('rollback'))
+    monkeypatch.setattr(wire, 'db', SimpleNamespace(session=lambda: session))
+    monkeypatch.setattr(wire, 'verify_role_proof', lambda *a, **k: True)
+    monkeypatch.setattr(wire, 'begin_security_review_transaction', lambda: calls.append('begin'))
+    monkeypatch.setattr(wire, '_discover_runtime_ledger_scope', lambda **kw: scope)
+    monkeypatch.setattr(wire, '_prepare_material_broker_snapshot',
+                        lambda **kw: (selected, intent, ledger) if qualified else None)
+    monkeypatch.setattr(wire, '_wire', lambda actual, *a: calls.append(actual) or b'final-ledger')
+    monkeypatch.setattr(wire, 'decode_bound_ledger', lambda *a, **kw: ledger)
+    monkeypatch.setattr(wire, 'read_protected_appointment', lambda **kw: p)
+    nonce = '1' * 64
+    proof = wire.RoleProof(b'proof', b'signature', nonce)
+
+    result = wire.read_current(p, (), nonce, key, proof)
+
+    assert result == (wire.encode_plan(p, nonce, selected, intent) if qualified else None)
+    assert calls == (['begin', ledger, 'rollback'] if qualified else ['begin', 'rollback'])
