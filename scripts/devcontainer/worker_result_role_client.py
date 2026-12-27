@@ -15,10 +15,16 @@ from app.bootstrap.runtime_decision_operator import decision_read_ref, decode_pr
 from app.bootstrap.worker_authority_ledger_operator import decode_bound_ledger, ledger_read_ref
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimeLedger
+from scripts.devcontainer.preflight_refusal_stage import (
+    ProjectionOwnerStage,
+    RefusalStage,
+    refusal_stage,
+    report_refusal,
+)
 from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, verify_role_proof
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof
-from scripts.devcontainer.worker_result_ledger_session import Role, session_request, session_response
+from scripts.devcontainer.worker_result_ledger_session import Role, session_refusal, session_request, session_response
 from scripts.devcontainer.worker_result_process import ResultPipe
 from scripts.devcontainer.worker_result_transaction_transport import OwnerTransportBinding
 
@@ -141,6 +147,15 @@ class RoleClient:
         try:
             self.pipe.send(json.loads(session_request(operation, nonce, raw)), deadline)
             reply = self.pipe.receive(deadline)
+            if reply.get('schema') == 'kaori.automation.result_role_refusal.v1':
+                if self.role == 'owner' and operation == 'decision-read':
+                    try:
+                        stage = ProjectionOwnerStage(reply.get('stage'))
+                        if json.loads(session_refusal(operation, nonce, raw, stage)) == reply:
+                            report_refusal(stage)
+                    except (TypeError, ValueError):
+                        pass
+                raise _deny()
             result = bytes.fromhex(reply['wire'])
             if not result or json.loads(session_response(operation, nonce, raw, result)) != reply:
                 raise _deny()
@@ -361,41 +376,46 @@ class PrewarmedLedger:
             )
             schema = 'kaori.automation.runtime_decision_transport_result.v1'
         nonce = secrets.token_hex(32)
-        raw = self.clients['reviewer'].call(prove, nonce, canonical_statement(item), deadline)
-        proof = decode_read_proof(raw, expected_nonce=nonce)
-        if (
-            proof is None
-            or not verify_role_proof(
-                p,
-                proof.statement,
-                proof.signature,
-                role='reviewer',
-                operation=action,
-                content_ref=ref,
-                nonce=nonce,
-                now=datetime.now(UTC),
-            )
-            or not self.current()
-        ):
-            raise _deny()
-        output = self.clients['owner'].call(read, nonce, canonical_statement({**item, 'proof': raw.hex()}), deadline)
-        value = json.loads(output)
-        if (
-            set(value) != {'schema', 'nonce', 'state', 'wire'}
-            or value['schema'] != schema
-            or value['nonce'] != nonce
-            or value['state'] != 'current'
-            or canonical_statement(value) != output
-        ):
-            raise _deny()
-        wire = bytes.fromhex(value['wire'])
-        if wire.hex() != value['wire'] or not self.current():
-            raise _deny()
-        if decision is None:
-            if decode_bound_ledger(wire, appointment=p, nonce=nonce, now=datetime.now(UTC)) != ledger:
+        with refusal_stage(RefusalStage.PROJECTION_ROLE_PROOF, enabled=decision is not None):
+            raw = self.clients['reviewer'].call(prove, nonce, canonical_statement(item), deadline)
+            proof = decode_read_proof(raw, expected_nonce=nonce)
+            if (
+                proof is None
+                or not verify_role_proof(
+                    p,
+                    proof.statement,
+                    proof.signature,
+                    role='reviewer',
+                    operation=action,
+                    content_ref=ref,
+                    nonce=nonce,
+                    now=datetime.now(UTC),
+                )
+                or not self.current()
+            ):
                 raise _deny()
-        elif decode_projection(wire, p, decision, nonce=nonce, now=datetime.now(UTC)) is None:
-            raise _deny()
+        with refusal_stage(RefusalStage.PROJECTION_ROLE_OWNER, enabled=decision is not None):
+            output = self.clients['owner'].call(
+                read, nonce, canonical_statement({**item, 'proof': raw.hex()}), deadline
+            )
+        with refusal_stage(RefusalStage.PROJECTION_ROLE_DECODE, enabled=decision is not None):
+            value = json.loads(output)
+            if (
+                set(value) != {'schema', 'nonce', 'state', 'wire'}
+                or value['schema'] != schema
+                or value['nonce'] != nonce
+                or value['state'] != 'current'
+                or canonical_statement(value) != output
+            ):
+                raise _deny()
+            wire = bytes.fromhex(value['wire'])
+            if wire.hex() != value['wire'] or not self.current():
+                raise _deny()
+            if decision is None:
+                if decode_bound_ledger(wire, appointment=p, nonce=nonce, now=datetime.now(UTC)) != ledger:
+                    raise _deny()
+            elif decode_projection(wire, p, decision, nonce=nonce, now=datetime.now(UTC)) is None:
+                raise _deny()
         return value
 
     def bind(self, raw: bytes, deadline: datetime) -> None:

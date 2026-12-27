@@ -1743,7 +1743,63 @@ def test_expired_console_renewal_checker_fallback_and_http_guards(activation_sto
     assert AutomationHostTrustRevision.query.count() == 1
 
 
+def _seed_expired_credential_history(connection_id, count, *, defect=None):
+    """Synthetic append-only history; never copy real credentials or mutate a live database."""
+    now = datetime.now(UTC)
+    old_end = now - timedelta(days=2)
+
+    def columns(row, excluded):
+        return {c.name: getattr(row, c.name) for c in row.__table__.columns if c.name not in excluded}
+
+    originals = AutomationCredentialScopeTarget.query.filter_by(ansible_connection_id=connection_id).all()
+    assert len(originals) == 6
+    poisoned = False
+    for target in originals:
+        policy = db.session.get(ScopeAccessPolicy, target.policy_id)
+        revision = ScopeAccessPolicyRevision.query.filter_by(
+            policy_id=policy.id, revision_number=policy.current_revision
+        ).one()
+        for _ in range(count):
+            historical = ScopeAccessPolicy(**columns(policy, {'id', 'created_at', 'updated_at'}))
+            db.session.add(historical)
+            db.session.flush()
+            db.session.add(AutomationCredentialScopeTarget(policy_id=historical.id, **columns(target, {'policy_id'})))
+            fields = columns(
+                revision, {'id', 'policy_id', 'effective_from', 'effective_until', 'created_at', 'approved_at'}
+            )
+            start, end = old_end - timedelta(hours=1), old_end
+            if not poisoned and revision.lifecycle_status == 'active':
+                if defect == 'pointer':
+                    historical.current_revision += 1
+                    poisoned = True
+                elif defect == 'overlap':
+                    start, end = now - timedelta(seconds=1), now + timedelta(minutes=1)
+                    poisoned = True
+            db.session.add(
+                ScopeAccessPolicyRevision(
+                    policy_id=historical.id,
+                    effective_from=start,
+                    effective_until=end,
+                    approved_at=start if revision.approved_at else None,
+                    **fields,
+                )
+            )
+    assert poisoned == (defect is not None)
+    db.session.commit()
+    db.session.remove()
+
+
 def test_native_projection_three_persisted_hosts_benchmark(activation_store, monkeypatch):
+    history = 16 if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1' else 0
+    _persisted_projection_benchmark(activation_store, monkeypatch, history, None)
+
+
+@pytest.mark.parametrize('historical_count,history_defect', [(16, None), (32, None), (16, 'pointer'), (16, 'overlap')])
+def test_historical_credential_cohort_projection(activation_store, monkeypatch, historical_count, history_defect):
+    _persisted_projection_benchmark(activation_store, monkeypatch, historical_count, history_defect)
+
+
+def _persisted_projection_benchmark(activation_store, monkeypatch, historical_count, history_defect):
     # Disposable PostgreSQL schema only. Real three member access/grant/trust and
     # request/ack/preparation/transition/decision reader. External inventory and
     # typed evidence are fixed test fixtures; public signed receipts use fixture keys.
@@ -1885,10 +1941,30 @@ def test_native_projection_three_persisted_hosts_benchmark(activation_store, mon
             == 2
         )
         db.session.remove()
+    # The native full-chain harness uses its original zero-history case;
+    # expanded history runs are read-only projection qualification only.
+    if native_parent and historical_count and os.environ.get('KAORI_QA_RENEWAL_STRESS') != '1':
+        pytest.skip('Expanded cohort scenarios do not start native fixture hosts.')
+    _seed_expired_credential_history(intent.connection_id, historical_count, defect=history_defect)
     receipt = InventoryReceiptReview(
         'historical_aligned', 'Fixture historical evidence', fingerprint='a' * 64, parser_verified=True
     )
     monkeypatch.setattr(remote_preflight_target, 'committed_inventory_receipt_review', lambda connection: receipt)
+    if history_defect is not None:
+        with db.session.begin():
+            assert any(
+                review_source_only_access_preparation(
+                    actor_user_id=actor,
+                    connection_id=intent.connection_id,
+                    assignment_id=target.id,
+                    now=datetime.now(UTC),
+                )
+                is None
+                for target in AutomationInventoryAssignment.query.filter_by(
+                    integration_instance_id=intent.connection_id
+                ).all()
+            )
+        return
     with db.session.begin():
         for target in AutomationInventoryAssignment.query.filter_by(integration_instance_id=intent.connection_id).all():
             assert (
@@ -1973,6 +2049,18 @@ def test_native_projection_three_persisted_hosts_benchmark(activation_store, mon
             'measurement-' + sha256(canonical_statement(selector)).hexdigest() + '.json': wire,
         }
         monkeypatch.setattr(measurement, '_read_measurement_file', mfiles.get)
+    if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
+        assert native_parent and bridge is not None and historical_count == 16
+        # Match the failed live receipt's actual remaining original freshness,
+        # after actual native measurement write. Never extend it.
+        remaining = (expires - datetime.now(UTC)).total_seconds()
+        assert remaining > 0
+        time.sleep(max(0, remaining - 27.721))
+        print(
+            'RENEWAL_STRESS_HISTORY_PER_HOST=34; freshness_remaining='
+            + str(round((expires - datetime.now(UTC)).total_seconds(), 3)),
+            flush=True,
+        )
     if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1':
         assert native_parent
         # Real wall clock, no reset/refresh: deliberately spend 30 seconds

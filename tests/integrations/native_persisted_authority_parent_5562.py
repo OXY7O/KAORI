@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.bootstrap import runtime_decision_operator as decisions
 from app.bootstrap import worker_authority_ledger_operator as ledger_operator
@@ -115,7 +118,15 @@ class NativeParentBridge:
                 seen.add(challenge)
                 response = {'wire': result_current(challenge).hex()}
             else:
-                assert kind in ('signed', 'written') and seen
+                typed_signer = role in ('admission-sign', 'transition-sign') and 'projection' in request
+                assert kind in ('signed', 'written') and (seen or typed_signer)
+                if typed_signer:
+                    assert kind == 'signed' and set(packet) == {'kind', 'signature'}
+                    purpose = role.removesuffix('-sign')
+                    assert len(request['candidates']) == 1
+                    Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.metadata['pins'][purpose])).verify(
+                        bytes.fromhex(packet['signature']), bytes.fromhex(request['candidates'][0]['statement'])
+                    )
                 return packet
             print('FIXTURE_AUTHORITY_PROOF=' + json.dumps(response, sort_keys=True, separators=(',', ':')), flush=True)
 
@@ -157,9 +168,17 @@ class NativeParentBridge:
                     self.p, self.keys['reviewer'], candidate, statement_nonce=nonce(), delivery_nonce=nonce(), now=now()
                 ),
             }
+            request = {'candidates': [base], **self.measurement_ref}
+            if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
+                # The live native signers independently rederive their exact
+                # candidate from the same fresh reviewer projection and source.
+                # They do not cold-read the DB again per signer. Test this live
+                # contract, while retaining the extra guarded DB read for the
+                # ordinary (stronger-than-live) disposable fixture.
+                request['projection'] = decisions.encode_projection(projection).hex()
             signed = self.call(
                 candidate.purpose + '-sign',
-                {'candidates': [base], **self.measurement_ref},
+                request,
                 deadline=projection.expires_at,
                 refs=(sha256(candidate.statement).hexdigest(),),
                 verify=lambda: self.current_projection(projection),

@@ -8,6 +8,7 @@ import select
 import subprocess
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 ROLES = (
     'measurement-sign',
@@ -45,7 +46,7 @@ def line(process, deadline):
 
 
 class NativeFixtureRoles:
-    def __init__(self, *, common, tool, tls, identities, network, metadata):
+    def __init__(self, *, common, tool, tls, identities, network, metadata, remote_source=None):
         self.project = metadata['project']
         self.metadata = metadata
         require(re.fullmatch(r'kaori-dev-fresh-vscode-[0-9a-f]{16}', self.project) is not None)
@@ -57,6 +58,7 @@ class NativeFixtureRoles:
         self.tls = tls
         self.identities = identities
         self.network = network
+        self.remote_source = Path(remote_source).resolve(strict=True) if remote_source is not None else None
         self.children = {}
         self.used = set()
 
@@ -147,6 +149,10 @@ for name,key in obj.items():
                     '-e',
                     'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
                 ]
+            if self.remote_source is not None and role in ('admission-sign', 'transition-sign'):
+                # Existing reviewed disposable source, no provider or live data.
+                require(self.remote_source.is_dir())
+                cmd += ['--mount', f'type=bind,src={self.remote_source},dst=/fixture-source,readonly']
             cmd += [self.tool, '-B', '-m', MODULE, role]
             self.children[role] = (
                 name,

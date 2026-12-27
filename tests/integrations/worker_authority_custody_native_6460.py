@@ -1343,6 +1343,8 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
             )
             if os.environ.get('KAORI_QA_REAL_MATERIAL_PLAN') == '1':
                 env['KAORI_QA_REAL_MATERIAL_PLAN'] = '1'
+            if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1':
+                env['KAORI_QA_RENEWAL_STRESS'] = '1'
             if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1':
                 env['KAORI_QA_AGED_MEASUREMENT'] = '1'
                 env['KAORI_QA_AGED_SECONDS'] = os.environ.get('KAORI_QA_AGED_SECONDS', '30')
@@ -1461,6 +1463,7 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, pr
                     print(message, flush=True)
                 elif real_parent and message.startswith(
                     (
+                        'RENEWAL_STRESS_HISTORY_PER_HOST',
                         'REAL_OWNER_STAGE',
                         'PERSISTED_REAL_PROJECTION',
                         'FULL_LOCKED_SCOPE_EVALUATIONS',
@@ -2278,6 +2281,9 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                         identities=identities,
                         network=network,
                         metadata=metadata,
+                        remote_source=gated['remote_source']
+                        if os.environ.get('KAORI_QA_RENEWAL_STRESS') == '1'
+                        else None,
                     )
                     native_roles.seed_pins()
                 stage = 'GATED_NATIVE_BROKER_FACTS'

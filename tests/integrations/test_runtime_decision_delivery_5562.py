@@ -308,18 +308,27 @@ def test_locked_decision_reader_authentication_and_rollback(current, monkeypatch
     kwargs: dict[str, Any] = dict(
         p=p, verified_native=native, scope=scope, nonce=nonce, statement=proof, signature=keys['reviewer'].sign(proof)
     )
+    failures = []
+    kwargs['on_refusal'] = failures.append
     raw = svc.read_bound_decisions(**kwargs)
     assert raw is not None and calls == ['begin', 'rollback']
+    assert not failures
     calls.clear()
     assert svc.read_bound_decisions(**{**kwargs, 'signature': keys['observer'].sign(proof)}) is None
     assert calls == []
+    assert [str(stage) for stage in failures] == ['projection-owner-proof']
+    failures.clear()
     monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: None)
     assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
+    assert [str(stage) for stage in failures] == ['projection-owner-replacement']
+    failures.clear()
     calls.clear()
     monkeypatch.setattr(svc, '_review_prepared_replacement_pass', lambda *a, **kw: review)
     passes = iter(((None, ledger, prep), (None, ledger, replace(prep, fingerprint='9' * 64))))
     monkeypatch.setattr(svc, '_read_preparation_pass', lambda *a, **kw: next(passes))
     assert svc.read_bound_decisions(**kwargs) is None and calls == ['begin', 'rollback']
+    assert [str(stage) for stage in failures] == ['projection-owner-readback']
+    failures.clear()
     calls.clear()
     monkeypatch.setattr(svc, '_read_preparation_pass', lambda *a, **kw: (None, ledger, prep))
     replacements = iter((review, replace(review, fingerprint='8' * 64)))
@@ -389,3 +398,41 @@ def test_signed_pair_has_identical_bounded_attempt_intent(current):
     assert a['attempt_intent'] == t['attempt_intent'] == json.loads(wire)['attempt_intent']
     assert a['expires_at'] == t['expires_at'] == projection.expires_at.isoformat()
     assert 'v2' in a['schema'] and 'v2' in t['schema']
+
+
+@pytest.mark.parametrize(
+    'fault', ['none', 'changed-preparation', 'changed-transition', 'changed-measurement', 'missing-admission']
+)
+def test_nested_paired_recheck_reads_one_complete_independent_snapshot(current, monkeypatch, fault):
+    from app.infrastructure_automation import remote_paired_activation as paired
+
+    p, _, ledger, prep, review, scope, _, _ = current
+    full_scope = {
+        **{k: scope[k] for k in ('worker_identity', 'runtime_identity', 'request_fingerprint')},
+        'connection_id': p.connection_id,
+        'maker_id': ledger.intent.actor_id,
+        'checker_id': ledger.acknowledgement['acknowledged_by'],
+    }
+    admission, transition, snapshot = object(), object(), object()
+    expected = paired._PairedPredecessors(ledger, prep, review, admission, transition, snapshot)
+    calls = []
+    replacement = replace(prep, fingerprint='9' * 64) if fault == 'changed-preparation' else prep
+    monkeypatch.setattr(
+        paired,
+        '_read_preparation_pass',
+        lambda *a, **kw: calls.append('fresh-preparation') or (None, ledger, replacement),
+    )
+    monkeypatch.setattr(
+        paired, '_review_prepared_replacement_pass', lambda *a, **kw: calls.append('fresh-replacement') or review
+    )
+    monkeypatch.setattr(
+        paired, 'read_transition_admission', lambda *a, **kw: object() if fault == 'changed-transition' else transition
+    )
+    monkeypatch.setattr(paired, '_transition_measurement_current', lambda *_: fault != 'changed-measurement')
+    monkeypatch.setattr(
+        paired,
+        '_read_bound_runtime_admission',
+        lambda *a, **kw: admission if kw['current']() and fault != 'missing-admission' else None,
+    )
+    assert paired._recheck_paired_predecessors(full_scope, expected) is (fault == 'none')
+    assert calls == ['fresh-preparation', 'fresh-replacement']

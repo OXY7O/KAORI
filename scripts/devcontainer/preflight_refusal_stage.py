@@ -29,9 +29,29 @@ class RefusalStage(StrEnum):
     PROJECTION_READ = 'projection-read'
     PRODUCER_TEARDOWN = 'producer-teardown'
     CONNECTED_ACTIVATION = 'connected-activation'
+    PROJECTION_ROLE_PROOF = 'projection-role-proof'
+    PROJECTION_ROLE_OWNER = 'projection-role-owner'
+    PROJECTION_ROLE_DECODE = 'projection-role-decode'
 
 
-def report_refusal(stage: RefusalStage) -> None:
+class ProjectionOwnerStage(StrEnum):
+    """No arbitrary exception, receipt, identity or wire may cross this boundary."""
+
+    PROOF = 'projection-owner-proof'
+    TRANSACTION = 'projection-owner-transaction'
+    REQUEST = 'projection-owner-request'
+    PREPARATION = 'projection-owner-preparation'
+    LEDGER = 'projection-owner-ledger'
+    MEASUREMENT = 'projection-owner-measurement'
+    FRESHNESS = 'projection-owner-freshness'
+    PREDECESSOR = 'projection-owner-predecessor'
+    REPLACEMENT = 'projection-owner-replacement'
+    READBACK = 'projection-owner-readback'
+    FINAL = 'projection-owner-final'
+    UNEXPECTED = 'projection-owner-unexpected'
+
+
+def report_refusal(stage: RefusalStage | ProjectionOwnerStage) -> None:
     # Only a fixed source-owned label is emitted. Never report exception text,
     # argument values, wire bytes, credential material, or native stderr.
     try:

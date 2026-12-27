@@ -354,3 +354,45 @@ def test_failed_activation_permanently_retires_owner_session(bound, monkeypatch,
     assert state.closed
     with pytest.raises(ValueError):
         state.accept(session.session_request('result-read', 'c' * 64, b'invalid'))
+
+
+@pytest.mark.parametrize('fault', ['none', 'wrong_nonce', 'untrusted_stage'])
+def test_projection_refusal_is_correlated_closed_and_redacted(bound, fault, capsys):
+    import json
+    import subprocess
+    import sys
+    from dataclasses import asdict
+    from datetime import UTC, datetime, timedelta
+
+    from scripts.devcontainer.worker_result_role_client import RoleClient
+
+    _, _, _, launch, _, _ = bound
+    deadline = datetime.now(UTC) + timedelta(seconds=15)
+    ready = {'schema': 'kaori.automation.result_role_ready.v1', 'role': 'owner', 'launch': asdict(launch)}
+    code = r"""
+import sys,json,hashlib
+from app.common.credential_version_proof import canonical_statement
+def send(obj):sys.stdout.buffer.write(canonical_statement(obj)+b'\n');sys.stdout.buffer.flush()
+send(json.loads(sys.argv[1]))
+p=json.loads(sys.stdin.buffer.readline())
+send({'predecessor_bound':hashlib.sha256(bytes.fromhex(p['predecessor'])).hexdigest()})
+r=json.loads(sys.stdin.buffer.readline())
+send({'schema':'kaori.automation.result_role_refusal.v1','operation':r['operation'],'nonce':('0'*64 if sys.argv[2]=='wrong_nonce' else r['nonce']),'request_ref':hashlib.sha256(bytes.fromhex(r['wire'])).hexdigest(),'stage':('untrusted secret bytes' if sys.argv[2]=='untrusted_stage' else 'projection-owner-replacement')})
+"""
+    with subprocess.Popen(
+        [sys.executable, '-B', '-c', code, json.dumps(ready), fault],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        client = RoleClient(proc, launch, 'owner')
+        client.ready(deadline)
+        client.bind_predecessor(b'fixture-ledger', '1' * 64, deadline)
+        with pytest.raises(ValueError):
+            client.call('decision-read', '2' * 64, b'fixture-decision', deadline)
+        assert client.dead
+        with pytest.raises(ValueError):
+            client.call('decision-read', '3' * 64, b'fixture-decision', deadline)
+    out = capsys.readouterr().out
+    assert 'untrusted secret bytes' not in out
+    assert ('REMOTE_PREFLIGHT_STAGE_REFUSED=projection-owner-replacement' in out) == (fault == 'none')

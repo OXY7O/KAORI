@@ -6,6 +6,7 @@ No source acceptance, enablement, provider access, dispatch or mutation.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -31,6 +32,7 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     _read_locked_measurement,
 )
 from app.models.audit import AuditEvent
+from scripts.devcontainer.preflight_refusal_stage import ProjectionOwnerStage
 
 
 class _AcknowledgementScope(TypedDict):
@@ -217,13 +219,20 @@ def _read_preparation_pass(
     *,
     worker_identity: str,
     runtime_identity: str,
+    on_refusal: Callable[[ProjectionOwnerStage], None] | None = None,
 ) -> tuple[_SourceOnlyRuntimeScope, RemoteRuntimeLedger, RemoteRuntimePreparation] | None:
     """One complete locked pass; never expose this result as a current permit."""
-    if not _qualified_transaction():
+
+    def refuse(stage: ProjectionOwnerStage) -> None:
+        if on_refusal is not None:
+            on_refusal(stage)
         return None
+
+    if not _qualified_transaction():
+        return refuse(ProjectionOwnerStage.TRANSACTION)
     current = _read_current_ledger(ack_scope, now=datetime.now(UTC))
     if current is None:
-        return None
+        return refuse(ProjectionOwnerStage.LEDGER)
     scope, ledger = current
     targets_by_alias = _qualified_targets(scope.targets)
     targets = tuple(targets_by_alias[alias] for alias in sorted(targets_by_alias))
@@ -236,10 +245,10 @@ def _read_preparation_pass(
         now=datetime.now(UTC),
     )
     if measurement is None:
-        return None
+        return refuse(ProjectionOwnerStage.MEASUREMENT)
     expires = min(ledger.expires_at, measurement.expires_at)
     if expires <= datetime.now(UTC):
-        return None
+        return refuse(ProjectionOwnerStage.FRESHNESS)
     fingerprint = sha256(
         canonical_statement(
             {

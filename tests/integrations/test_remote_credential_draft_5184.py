@@ -64,7 +64,9 @@ def test_remote_draft_qualifies_latest_exact_draft_only(monkeypatch, failure):
         revision.revision_number = 2
     monkeypatch.setattr(credential_grants, 'local_security_review_enabled', lambda: True)
     monkeypatch.setattr(credential_grants, 'lock_explicit_permissions', lambda *args: True)
-    monkeypatch.setattr(credential_grants, '_latest_revision', lambda identity: revision)
+    monkeypatch.setattr(
+        credential_grants, 'locked_credential_policy_history', lambda **kwargs: [(p, revision) for p in policies]
+    )
     monkeypatch.setattr(
         credential_grants,
         'db',
@@ -215,13 +217,21 @@ def test_source_only_proof_reader_preserves_explicit_selector(monkeypatch, remot
         lambda *args, **kwargs: kwargs['remote_candidate'] is remote,
     )
     monkeypatch.setattr(
-        credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: calls.append(1) or 'proof'
+        credential_evidence,
+        '_resolve_qualified_credential_evidence',
+        lambda *args, **kwargs: calls.append(1) or 'proof',
     )
     now = datetime.now(UTC)
-    assert credential_evidence.resolve_source_only_credential_evidence(
-        object(), object(), now=now, remote_candidate=remote
-    ) == 'proof'
-    assert credential_evidence.resolve_source_only_credential_evidence(
-        object(), object(), now=now, remote_candidate=not remote
-    ) is None
+    assert (
+        credential_evidence.resolve_source_only_credential_evidence(
+            object(), object(), now=now, remote_candidate=remote
+        )
+        == 'proof'
+    )
+    assert (
+        credential_evidence.resolve_source_only_credential_evidence(
+            object(), object(), now=now, remote_candidate=not remote
+        )
+        is None
+    )
     assert calls == [1]

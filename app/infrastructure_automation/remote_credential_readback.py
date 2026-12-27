@@ -17,7 +17,7 @@ from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import resolve_source_only_credential_evidence
-from app.infrastructure_automation.credential_grants import _latest_revision
+from app.infrastructure_automation.credential_policy_history import locked_credential_policy_history
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_attempt_authority import ConsumedAttemptAuthority, consumed_attempt_current
@@ -146,29 +146,14 @@ def _review_replaced_member(
     connection_id: int,
     now: datetime,
 ) -> _ReplacementReadback | None:
-    policies = (
-        db.session.execute(
-            select(ScopeAccessPolicy)
-            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-            .where(
-                ScopeAccessPolicy.principal_user_id == actor_id,
-                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-                ScopeAccessPolicy.scope_level == 'automation_credential',
-                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
-                AutomationCredentialScopeTarget.assignment_id == member.assignment_id,
-            )
-            .order_by(ScopeAccessPolicy.id)
-            .limit(33)
-            .with_for_update(of=ScopeAccessPolicy)
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
+    cohort = locked_credential_policy_history(
+        actor_id=actor_id, connection_id=connection_id, assignment_id=member.assignment_id, relevant_at=now
     )
-    by_id = {policy.id: policy for policy in policies}
+    if cohort is None:
+        return None
+    by_id = {policy.id: policy for policy, _ in cohort}
     if (
-        len(policies) > 32
-        or member.local_policy_id == member.remote_policy_id
+        member.local_policy_id == member.remote_policy_id
         or member.local_policy_id not in by_id
         or member.remote_policy_id not in by_id
     ):
@@ -187,7 +172,7 @@ def _review_replaced_member(
 
     old_local = _revision(local.id, member.local_revision)
     old_remote = _revision(remote.id, member.remote_revision)
-    latest = {policy.id: _latest_revision(policy.id) for policy in policies}
+    latest = {policy.id: revision for policy, revision in cohort}
     if not _replacement_revisions_current(latest, by_id):
         return None
     revoked, active = latest[local.id], latest[remote.id]

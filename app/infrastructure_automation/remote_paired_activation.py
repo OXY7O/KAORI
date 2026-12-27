@@ -166,10 +166,11 @@ class _PairedPredecessors:
     admission: RemoteRuntimeAdmissionEvidence
     transition: TransitionAdmissionReceipt
     snapshot: _TransitionMeasurementSnapshot
+    locked_scope: object | None = None
 
 
-def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
-    """Two independent complete locked passes plus exact signed receipt readback."""
+def _read_paired_snapshot(scope: _Scope):
+    """One complete locked preparation and replacement pass, not a permit."""
     ack_scope: _AcknowledgementScope = {
         'connection_id': scope['connection_id'],
         'maker_id': scope['maker_id'],
@@ -177,25 +178,27 @@ def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
         'request_fingerprint': scope['request_fingerprint'],
     }
 
-    def read():
-        prepared = _read_preparation_pass(
-            ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
-        )
-        if prepared is None:
-            return None
-        review = _review_prepared_replacement_pass(
-            prepared[2],
-            maker_id=scope['maker_id'],
-            checker_id=scope['checker_id'],
-            connection_id=scope['connection_id'],
-            _scope=prepared[0],
-        )
-        return (prepared, review) if review is not None else None
+    prepared = _read_preparation_pass(
+        ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
+    )
+    if prepared is None:
+        return None
+    review = _review_prepared_replacement_pass(
+        prepared[2],
+        maker_id=scope['maker_id'],
+        checker_id=scope['checker_id'],
+        connection_id=scope['connection_id'],
+        _scope=prepared[0],
+    )
+    return (prepared, review) if review is not None else None
 
-    first = read()
+
+def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
+    """Two independent complete locked passes plus exact signed receipt readback."""
+    first = _read_paired_snapshot(scope)
     if first is None:
         return None
-    (_, ledger, preparation), review = first
+    (locked_scope, ledger, preparation), review = first
     transition = read_transition_admission(review, **scope, now=datetime.now(UTC))
     if transition is None:
         return None
@@ -220,7 +223,7 @@ def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
 
     def current() -> bool:
         return (
-            read() == first
+            _read_paired_snapshot(scope) == first
             and read_transition_admission(review, **scope, now=datetime.now(UTC)) == transition
             and _transition_measurement_current(snapshot)
         )
@@ -228,7 +231,27 @@ def _read_paired_predecessors(scope: _Scope) -> _PairedPredecessors | None:
     admission = _read_bound_runtime_admission(preparation, scope, current=current)
     if admission is None or datetime.now(UTC) >= min(admission.expires_at, transition.expires_at, snapshot.deadline):
         return None
-    return _PairedPredecessors(ledger, preparation, review, admission, transition, snapshot)
+    return _PairedPredecessors(ledger, preparation, review, admission, transition, snapshot, locked_scope)
+
+
+def _recheck_paired_predecessors(scope: _Scope, expected: _PairedPredecessors) -> bool:
+    """Independent complete nested recheck against its owner's locked baseline.
+
+    The initial reader already performed two independent complete passes in
+    this transaction. The nested savepoint must compare one *new* full pass
+    and every signed receipt, not repeat the initial two-pass ceremony.
+    This is private composition, not a caller-supplied approval.
+    """
+
+    def current() -> bool:
+        fresh = _read_paired_snapshot(scope)
+        return (
+            fresh == ((expected.locked_scope, expected.ledger, expected.preparation), expected.review)
+            and read_transition_admission(expected.review, **scope, now=datetime.now(UTC)) == expected.transition
+            and _transition_measurement_current(expected.snapshot)
+        )
+
+    return _read_bound_runtime_admission(expected.preparation, scope, current=current) == expected.admission
 
 
 def _stage_paired_runtime_activation(
@@ -336,7 +359,7 @@ def _stage_paired_runtime_activation(
             def recheck(initial: _AttemptAuthority) -> bool:
                 return (
                     initial == _AttemptAuthority(allocated, preparation, source)
-                    and _read_paired_predecessors(scope) == predecessors
+                    and _recheck_paired_predecessors(scope, predecessors)
                     and review_remote_source_candidate(source_path) == source
                 )
 
@@ -376,12 +399,17 @@ def _stage_paired_runtime_activation(
             if target is None:
                 raise deny()
 
-            def current() -> bool:
+            def signed_current() -> bool:
                 return (
                     datetime.now(UTC) < min(deadline, replacement.expires_at)
                     and review_remote_source_candidate(source_path) == source
                     and _transition_measurement_current(snapshot)
                     and read_transition_admission(review, **scope, now=datetime.now(UTC)) == transition
+                )
+
+            def current() -> bool:
+                return (
+                    signed_current()
                     and readback() == replacement
                     and _review_replaced_target(
                         scope=scope, preparation=preparation, review=review, snapshot=snapshot, replacement=replacement
@@ -389,7 +417,11 @@ def _stage_paired_runtime_activation(
                     == target
                 )
 
-            if _read_bound_runtime_admission(preparation, scope, current=current) != admission:
+            # Replacement and target were independently read just above under
+            # the same locks. Reverify both signed receipts before staging the
+            # inert consumption marker; the full independent replacement/target
+            # readback still occurs after staging and before any commit.
+            if _read_bound_runtime_admission(preparation, scope, current=signed_current) != admission:
                 raise deny()
             consumption = _stage_transition_consumption(
                 snapshot=snapshot,

@@ -222,12 +222,36 @@ def run(role):
             if role == 'decision-write'
             else sha256(candidates[0].statement).hexdigest()
         )
-        if role != 'decision-write':
+        typed_signer = role in ('admission-sign', 'transition-sign') and 'projection' in request
+
+        def current_projection():
+            from app.bootstrap.runtime_decision_operator import decode_projection
+            from app.infrastructure_automation.remote_preflight_source import review_remote_source_candidate
+            from scripts.devcontainer.runtime_decision_delivery import decision_candidates
+
+            require(typed_signer and os.statvfs('/fixture-source').f_flag & os.ST_RDONLY)
+            raw = bytes.fromhex(request['projection'])
+            value = json.loads(raw)
+            fresh = decode_projection(raw, p, value['scope'], nonce=value['nonce'], now=now())
+            require(fresh is not None and fresh.expires_at == deadline)
+            require(fresh.scope['measurement_fingerprint'] == measurement_hash)
+            source = review_remote_source_candidate('/fixture-source')
+            issued = _time(json.loads(candidates[0].statement)['issued_at'])
+            require(issued is not None)
+            derived = decision_candidates(p, pins, fresh, source, issued=issued, now=now())
+            require(
+                derived is not None and tuple(c for c in derived if c.purpose == candidates[0].purpose) == candidates
+            )
+            return True
+
+        if role != 'decision-write' and not typed_signer:
             checked(ref)
 
         def current():
             if role == 'decision-write':
                 checked(ref)
+            if typed_signer:
+                require(current_projection())
             require(pins_current() and measurement_current())
             for item, candidate in zip(material, candidates, strict=True):
                 proof = item['authorization']
