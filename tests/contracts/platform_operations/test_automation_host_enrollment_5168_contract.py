@@ -663,6 +663,16 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     ):
         response = handler(17)
     assert response.status_code == 302
+    assert 'tab=plans' in response.location and 'runtime_review=1' in response.location
+    monkeypatch.setattr(host_routes, 'render_template', lambda *args, **kwargs: 'runtime-fragment')
+    with app.test_request_context('/runtime-preparation'):
+        direct = handler(17)
+        assert direct.status_code == 302
+        assert 'tab=plans' in direct.location and 'runtime_review=1' in direct.location
+    with app.test_request_context(
+        '/runtime-preparation', headers={'HX-Request': 'true', 'HX-Target': 'automation-runtime-preparation-slot'}
+    ):
+        assert handler(17) == ('runtime-fragment', 200, {'Cache-Control': 'no-store'})
     assert feedback[-1]['status'] == 'success'
     assert feedback[-1]['message'] == 'Decision recorded.'
     assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]
