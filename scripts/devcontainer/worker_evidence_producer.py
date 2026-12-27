@@ -504,14 +504,23 @@ def _public_verification(release: obs.WorkerRelease, bundles: dict) -> obs.Verif
         return obs._verify_registry_worker(release, execute=execute, clock=lambda: datetime.now(UTC))
 
 
-def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRelease, nonce: str) -> None:
+def _measurement_job(
+    role: str, p: PrincipalAppointment, release: obs.WorkerRelease, nonce: str, *, defer_registry_proof: bool = False
+) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
+    if defer_registry_proof and role != 'measurement-provenance':
+        raise _deny()
+    maximum = 4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX
     data = (
-        sys.stdin.buffer.readline(4 * _MAX + 1)
+        sys.stdin.buffer.readline(maximum + 1)
+        if defer_registry_proof
+        else sys.stdin.buffer.readline(4 * _MAX + 1)
         if role == 'measurement-writer'
-        else sys.stdin.buffer.read(4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX + 1)
+        else sys.stdin.buffer.read(maximum + 1)
     )
+    if defer_registry_proof and not data.endswith(b'\n'):
+        raise _deny()
     if not 0 < len(data) <= 4 * _MAX_PUBLIC_BUNDLE + 4 * _MAX:
         raise _deny()
     body = json.loads(data)
@@ -532,15 +541,28 @@ def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRele
             worker, selected = a.result(), b.result()
         if worker is None or selected is None:
             raise _deny()
-        now = datetime.now(UTC)
-        if not now < ledger.expires_at or len({nonce, ledger_nonce, body['ee_nonce']}) != 3:
+        if len({nonce, ledger_nonce, body['ee_nonce']}) != 3:
             raise _deny()
-        key = _role_key()
-        wp = prove_qualification(p, key, role='provenance', value=worker, nonce=nonce, now=now)
-        ep = prove_qualification(p, key, role='provenance', value=selected, nonce=body['ee_nonce'], now=now)
-        sys.stdout.buffer.write(
-            _json({'worker': encode_result(wp, worker).hex(), 'ee': encode_result(ep, selected).hex()})
-        )
+
+        def issue_registry_proofs() -> bytes:
+            now = datetime.now(UTC)
+            if decode_bound_ledger(wire, appointment=p, nonce=ledger_nonce, now=now) != ledger:
+                raise _deny()
+            key = _role_key()
+            wp = prove_qualification(p, key, role='provenance', value=worker, nonce=nonce, now=now)
+            ep = prove_qualification(p, key, role='provenance', value=selected, nonce=body['ee_nonce'], now=now)
+            return _json({'worker': encode_result(wp, worker).hex(), 'ee': encode_result(ep, selected).hex()})
+
+        if defer_registry_proof:
+            import signal
+
+            from scripts.devcontainer.worker_registry_epoch import serve_deferred_registry
+
+            # Bounded process lifetime only; no proof expiry has started yet.
+            signal.alarm(120)
+            serve_deferred_registry(sys.stdin.buffer, sys.stdout.buffer, issue_registry_proofs)
+        else:
+            sys.stdout.buffer.write(issue_registry_proofs())
         return
     wp, worker = _decode(bytes.fromhex(body['registry']['worker']), 'provenance')
     ep, selected = _decode(bytes.fromhex(body['registry']['ee']), 'provenance')
@@ -740,9 +762,12 @@ def _measurement_job(role: str, p: PrincipalAppointment, release: obs.WorkerRele
 
 
 def main() -> None:
-    if len(sys.argv) not in (5, 7):
+    if len(sys.argv) not in (5, 6, 7):
         raise _deny()
     role, project, connection, nonce = sys.argv[1:5]
+    deferred = len(sys.argv) == 6
+    if deferred and (role != 'measurement-provenance' or sys.argv[5] != '--defer-registry-proof'):
+        raise _deny()
     launch = None
     if len(sys.argv) == 7:
         launch = sys.argv[6]
@@ -783,7 +808,7 @@ def main() -> None:
         )
         sys.stdout.buffer.flush()
     if role.startswith('measurement-'):
-        _measurement_job(role, p, release, nonce)
+        _measurement_job(role, p, release, nonce, defer_registry_proof=deferred)
     elif role == 'observer':
         data = sys.stdin.buffer.read(2 * _MAX + 1)
         if not 0 < len(data) <= 2 * _MAX:
