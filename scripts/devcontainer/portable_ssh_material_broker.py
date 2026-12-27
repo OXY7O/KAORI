@@ -327,6 +327,20 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
                     check=True,
                     timeout=15,
                 )
+        if resume:
+            subprocess.run(
+                [
+                    'git',
+                    '-C',
+                    str(ROOT),
+                    'merge-base',
+                    '--is-ancestor',
+                    prior['attempted'].decode('ascii').strip(),
+                    prior['reconcile-attempted'].decode('ascii').strip(),
+                ],
+                check=True,
+                timeout=15,
+            )
         checkpoint = None
 
         def refresh(nonce):
