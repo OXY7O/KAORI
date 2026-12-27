@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -206,6 +206,80 @@ def _verify_receipt(
         return None
 
 
+class _ActivationScope(TypedDict):
+    connection_id: int
+    maker_id: int
+    checker_id: int
+    request_fingerprint: str
+
+
+def _valid_measurement_scope(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+    now: datetime,
+) -> bool:
+    return not (
+        not all(_actor(value) for value in (connection_id, maker_id, checker_id))
+        or maker_id == checker_id
+        or not _digest(request_fingerprint)
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
+        or any(
+            not isinstance(value, str) or _IDENTITY.fullmatch(value) is None
+            for value in (worker_identity, runtime_identity)
+        )
+    )
+
+
+def _read_locked_measurement(
+    *,
+    request: dict[str, Any],
+    ack: dict[str, Any],
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+    now: datetime,
+) -> RuntimeMeasurementEvidence | None:
+    """Verify the receipt against one independently qualified canonical locked pass.
+
+    Internal composition only: callers must derive request and acknowledgement
+    from their own current locked ledger read and repeat that read before
+    accepting evidence. This function accepts no external request authority.
+    """
+    if not _valid_measurement_scope(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        now=now,
+    ):
+        return None
+    selector = _selector(
+        request,
+        ack,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        request_fingerprint=request_fingerprint,
+    )
+    acknowledged_at, deadline = (_time(ack.get(key)) for key in ('acknowledged_at', 'expires_at'))
+    if selector is None or acknowledged_at is None or deadline is None or not acknowledged_at <= now < deadline:
+        return None
+    return _verify_receipt(selector, acknowledged_at=acknowledged_at, deadline=deadline, now=now)
+
+
 def resolve_remote_runtime_measurement(
     *,
     connection_id: int,
@@ -222,53 +296,47 @@ def resolve_remote_runtime_measurement(
     request parameters. This service is not a worker entrypoint or live OCI
     attestor. Missing upstream acceptance remains a separate hard blocker.
     """
-    if (
-        not all(_actor(value) for value in (connection_id, maker_id, checker_id))
-        or maker_id == checker_id
-        or not _digest(request_fingerprint)
-        or not isinstance(now, datetime)
-        or now.utcoffset() is None
-        or any(
-            not isinstance(value, str) or _IDENTITY.fullmatch(value) is None
-            for value in (worker_identity, runtime_identity)
-        )
-    ):
-        return None
-    snapshot = review_current_activation_snapshot(
+    if not _valid_measurement_scope(
         connection_id=connection_id,
         maker_id=maker_id,
         checker_id=checker_id,
         request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
         now=now,
-    )
+    ):
+        return None
+    ack_scope: _ActivationScope = {
+        'connection_id': connection_id,
+        'maker_id': maker_id,
+        'checker_id': checker_id,
+        'request_fingerprint': request_fingerprint,
+    }
+    snapshot = review_current_activation_snapshot(**ack_scope, now=now)
     if snapshot is None:
         return None
     _, request, ack = snapshot
-    selector = _selector(
-        request,
-        ack,
-        connection_id=connection_id,
-        maker_id=maker_id,
-        checker_id=checker_id,
+    evidence = _read_locked_measurement(
+        request=request,
+        ack=ack,
+        **ack_scope,
         worker_identity=worker_identity,
         runtime_identity=runtime_identity,
-        request_fingerprint=request_fingerprint,
+        now=now,
     )
-    acknowledged_at, deadline = (_time(ack.get(key)) for key in ('acknowledged_at', 'expires_at'))
-    if selector is None or acknowledged_at is None or deadline is None or not acknowledged_at <= now < deadline:
-        return None
-    evidence = _verify_receipt(selector, acknowledged_at=acknowledged_at, deadline=deadline, now=now)
     if evidence is None:
         return None
     # No cached measurement or request can survive a changed/revoked ledger.
-    final_snapshot = review_current_activation_snapshot(
-        connection_id=connection_id,
-        maker_id=maker_id,
-        checker_id=checker_id,
-        request_fingerprint=request_fingerprint,
+    final_snapshot = review_current_activation_snapshot(**ack_scope, now=now)
+    if final_snapshot != snapshot or final_snapshot is None:
+        return None
+    _, final_request, final_ack = final_snapshot
+    final_evidence = _read_locked_measurement(
+        request=final_request,
+        ack=final_ack,
+        **ack_scope,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
         now=now,
     )
-    if final_snapshot != snapshot:
-        return None
-    final_evidence = _verify_receipt(selector, acknowledged_at=acknowledged_at, deadline=deadline, now=now)
     return evidence if final_evidence == evidence else None

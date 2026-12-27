@@ -28,7 +28,7 @@ from app.infrastructure_automation.remote_preflight_target import (
 )
 from app.infrastructure_automation.remote_runtime_measurement import (
     RuntimeMeasurementEvidence,
-    resolve_remote_runtime_measurement,
+    _read_locked_measurement,
 )
 from app.models.audit import AuditEvent
 
@@ -243,7 +243,12 @@ def resolve_current_runtime_preparation(
         scope, ledger = first
         targets_by_alias = _qualified_targets(scope.targets)
         targets = tuple(targets_by_alias[alias] for alias in sorted(targets_by_alias))
-        measurement = resolve_remote_runtime_measurement(
+        # Each preparation pass already independently qualifies its complete
+        # locked ledger. Verify the signed receipt against that exact pass.
+        # Do not nest another pair of full ledger evaluations inside each pass.
+        measurement = _read_locked_measurement(
+            request=ledger.request,
+            ack=ledger.acknowledgement,
             **ack_scope,
             worker_identity=worker_identity,
             runtime_identity=runtime_identity,
@@ -254,7 +259,10 @@ def resolve_current_runtime_preparation(
         final = _read_current_ledger(ack_scope, now=datetime.now(UTC))
         if final is None or final != first:
             return None
-        final_measurement = resolve_remote_runtime_measurement(
+        _, final_ledger = final
+        final_measurement = _read_locked_measurement(
+            request=final_ledger.request,
+            ack=final_ledger.acknowledgement,
             **ack_scope,
             worker_identity=worker_identity,
             runtime_identity=runtime_identity,
