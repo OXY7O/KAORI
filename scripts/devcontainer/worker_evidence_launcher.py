@@ -477,6 +477,7 @@ def main(
                     else:
                         registry = cold_registry
                     require(type(registry) is dict, 'Exact registry evidence required')
+                    assert isinstance(registry, dict)
                     remote = json.loads(bytes.fromhex(registry['ee']))['value']
                     ee = obs.VerifiedRegistryWorker(
                         ee_release,
