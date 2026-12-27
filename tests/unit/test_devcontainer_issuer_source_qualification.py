@@ -200,7 +200,7 @@ git() {
   case "$3" in
     show)
       [[ "$mode" != missing_policy ]] || return 1
-      baseline=03cb7468fbe6054b26ea0861722206da4763433f
+      baseline=25a17759e88577bc594f47d570575768d9da8322
       [[ "$mode" != wrong_baseline ]] || baseline=$(printf 'b%.0s' {1..40})
       pin=$expected
       [[ "$mode" != wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
