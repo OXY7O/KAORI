@@ -16,7 +16,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import BinaryIO, cast
 
@@ -31,6 +31,7 @@ from app.bootstrap.result_key_operator import (
 )
 from app.bootstrap.result_transaction_operator import LaunchIdentity, _valid_launch
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
 from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
 from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
 from scripts.devcontainer.worker_authority_principals import (
@@ -219,7 +220,7 @@ def confirm_current_context(
             content_ref=sha256(context_wire(context)).hexdigest(),
             nonce=nonce,
             issued_at=now,
-            expires_at=context.expires_at,
+            expires_at=min(context.expires_at, now + timedelta(seconds=60)),
         )
         return RoleProof(statement, key.sign(statement), nonce)
     except Exception:
@@ -553,7 +554,7 @@ def main() -> None:
 
 def _remaining(context: ResultKeyContext) -> float:
     seconds = (context.expires_at - datetime.now(UTC)).total_seconds()
-    if not 0 < seconds <= 60:
+    if not 0 < seconds <= (MAX_READ_ONLY_ATTEMPT_SECONDS if context.attempt_authority is not None else 60):
         raise _deny()
     return seconds
 

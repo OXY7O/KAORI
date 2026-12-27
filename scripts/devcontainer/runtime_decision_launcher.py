@@ -108,7 +108,7 @@ def deliver_runtime_decisions(
     deadline=None,
 ):
     from scripts.devcontainer.worker_authority_ledger_launcher import collect_current_ledger
-    from scripts.devcontainer.worker_evidence_launcher import guarded_writer
+    from scripts.devcontainer.worker_evidence_launcher import _read_guarded_inputs, guarded_writer
 
     def encode(value):
         return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
@@ -132,23 +132,32 @@ def deliver_runtime_decisions(
     )
 
     def fresh():
-        current()
-        observed = obs.observe_local_worker(project, release)
-        require(
-            observed is not None
-            and observed.worker_identity == scope['worker_identity']
-            and observed.runtime_id == scope['runtime_identity'],
-            'Actual measured worker identity changed',
-        )
-        # Cache metadata is checked against the previously independently
-        # qualified immutable EE; no EE execution or image pull.
-        obs._inspect_selected_ee(selected)
-        result = (
-            ledger_reader(scope)
-            if ledger_reader is not None
-            else collect_current_ledger(project, connection_id, decision=scope)
-        )
-        require(result['state'] == 'current', 'Current measured predecessor not qualified')
+        def observe():
+            observed = obs.observe_local_worker(project, release)
+            require(
+                observed is not None
+                and observed.worker_identity == scope['worker_identity']
+                and observed.runtime_id == scope['runtime_identity'],
+                'Actual measured worker identity changed',
+            )
+            # Cache metadata only: no EE execution or image pull.
+            obs._inspect_selected_ee(selected)
+
+        def read():
+            result = (
+                ledger_reader(scope)
+                if ledger_reader is not None
+                else collect_current_ledger(project, connection_id, decision=scope)
+            )
+            require(result['state'] == 'current', 'Current measured predecessor not qualified')
+            return result
+
+        if deadline is not None:
+            result, _ = _read_guarded_inputs(current, read, observe, deadline)
+        else:
+            current()
+            observe()
+            result = read()
         return {'wire': result['wire'], 'nonce': result['nonce']}
 
     with refusal_stage(RefusalStage.RUNTIME_DECISION_PROJECTION, enabled=producer_pool is not None):

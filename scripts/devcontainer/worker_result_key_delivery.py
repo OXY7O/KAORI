@@ -12,16 +12,18 @@ import base64
 import fcntl
 import json
 import os
+import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from app.bootstrap.result_key_operator import ResultKeyContext, context_wire, valid_result_context
 from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.infrastructure_automation.remote_attempt_authority import consumed_attempt_wire
 from app.infrastructure_automation.remote_result_handoff import _binding
 from app.infrastructure_automation.remote_runtime_measurement import _time
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
@@ -99,6 +101,9 @@ def result_key_candidate(
             'issued_at': issued_at.isoformat(),
             'expires_at': context.expires_at.isoformat(),
         }
+        if context.attempt_authority is not None:
+            body['schema'] = 'kaori.automation.remote_result_key.v2'
+            body['attempt_authority_ref'] = sha256(consumed_attempt_wire(context.attempt_authority)).hexdigest()
         return ResultKeyCandidate(
             'result-key-' + sha256(canonical_statement(binding)).hexdigest() + '.json',
             canonical_statement(body),
@@ -160,7 +165,7 @@ def authorize_result_key(
                 content_ref=ref,
                 nonce=nonce,
                 issued_at=now,
-                expires_at=context.expires_at,
+                expires_at=min(context.expires_at, now + timedelta(seconds=60)),
             )
             return RoleProof(statement, key.sign(statement), nonce)
 
@@ -216,13 +221,25 @@ def verify_result_authorization(
 def signed_result_key(candidate: ResultKeyCandidate, signature: bytes, pin: bytes, *, now: datetime) -> bytes:
     payload = json.loads(candidate.statement)
     issued, expires = _time(payload['issued_at']), _time(payload['expires_at'])
+    v2 = payload.get('schema') == 'kaori.automation.remote_result_key.v2'
     if (
         issued is None
         or expires is None
         or expires != candidate.expires_at
         or candidate.name != 'result-key-' + sha256(canonical_statement(payload['binding'])).hexdigest() + '.json'
-        or set(payload) != {'schema', 'state', 'binding', 'public_key', 'issued_at', 'expires_at'}
-        or payload['schema'] != 'kaori.automation.remote_result_key.v1'
+        or set(payload)
+        != (
+            {'schema', 'state', 'binding', 'public_key', 'issued_at', 'expires_at'}
+            | ({'attempt_authority_ref'} if v2 else set())
+        )
+        or (not v2 and payload['schema'] != 'kaori.automation.remote_result_key.v1')
+        or (
+            v2
+            and (
+                not isinstance(payload['attempt_authority_ref'], str)
+                or re.fullmatch(r'[a-f0-9]{64}', payload['attempt_authority_ref']) is None
+            )
+        )
         or payload['state'] != 'active'
         or payload['public_key'] == pin.hex()
         or canonical_statement(payload) != candidate.statement
@@ -408,7 +425,7 @@ def authorize_worker_start(
             content_ref=sha256(context_wire(context)).hexdigest(),
             nonce=nonce,
             issued_at=now,
-            expires_at=context.expires_at,
+            expires_at=min(context.expires_at, now + timedelta(seconds=60)),
         )
         return RoleProof(statement, key.sign(statement), nonce)
     except Exception:

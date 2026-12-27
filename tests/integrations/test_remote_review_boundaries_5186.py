@@ -142,11 +142,23 @@ def target_records(monkeypatch):
     preview = SimpleNamespace(inventory_fingerprint='b' * 64, host_count=3)
     receipt = SimpleNamespace(state='historical_aligned', parser_verified=True, fingerprint='c' * 64)
     access = SimpleNamespace(fingerprint='d' * 64, expires_at=now + timedelta(minutes=5), execution_authorized=False)
+    tx = object()
+
+    class FixtureSession(SimpleNamespace):
+        def __call__(self):
+            return self
+
     monkeypatch.setattr(
         target_service,
         'db',
         SimpleNamespace(
-            session=SimpleNamespace(
+            session=FixtureSession(
+                get_transaction=lambda: tx,
+                get_nested_transaction=lambda: None,
+                in_transaction=lambda: True,
+                new=(),
+                dirty=(),
+                deleted=(),
                 get=lambda *args, **kwargs: connection,
                 execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: assignments)),
                 refresh=lambda *args, **kwargs: None,
@@ -158,6 +170,11 @@ def target_records(monkeypatch):
     monkeypatch.setattr(target_service, 'committed_inventory_receipt_review', lambda *args: receipt)
     monkeypatch.setattr(target_service, 'review_remote_access_evidence', lambda **kwargs: access)
     monkeypatch.setattr(target_service, 'review_source_only_access_preparation', lambda **kwargs: access)
+    monkeypatch.setattr(
+        target_service,
+        '_read_source_only_access_bundle',
+        lambda **kwargs: SimpleNamespace(access=access, assignment_id=kwargs['assignment_id']),
+    )
     return connection, assignments, preview, receipt, access, now
 
 
@@ -299,6 +316,8 @@ def test_private_preparation_scope_preserves_intent_and_member_identity(target_r
     scope = target_service._review_source_only_runtime_scope(**kwargs)
     assert scope is not None
     assert scope.intent == target_service.review_source_only_activation_intent(**kwargs)
+    assert scope._same_transaction()
+    assert tuple(bundle.assignment_id for bundle in scope.access_bundles) == tuple(item.id for item in assignments)
     assert tuple(item.asset_id for item in scope.targets) == tuple(item.host_id for item in assignments)
     assert tuple(item.alias for item in scope.targets) == tuple(f'kaori-{item.id}' for item in assignments)
     assert target_service.review_remote_preflight_target(**kwargs) is None

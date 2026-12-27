@@ -51,7 +51,12 @@ class ResultWorkerSession:
                 or now >= self._context.expires_at
             ):
                 return None
-            receipt = _read_receipt(self._context.binding, self._context.measurement, now=now)
+            receipt = _read_receipt(
+                self._context.binding,
+                self._context.measurement,
+                now=now,
+                _attempt_authority=self._context.attempt_authority,
+            )
             if receipt.result_key != self._offer.public_key or receipt.expires_at != self._context.expires_at:
                 return None
             self._receipt = receipt
@@ -92,7 +97,10 @@ class ResultWorkerSession:
                     nonce=proof.nonce,
                     now=now,
                 )
-                or _read_receipt(context.binding, context.measurement, now=now) != self._receipt
+                or _read_receipt(
+                    context.binding, context.measurement, now=now, _attempt_authority=context.attempt_authority
+                )
+                != self._receipt
             ):
                 return False
             self._start = context
@@ -112,7 +120,9 @@ class ResultWorkerSession:
                 or not start.started_at <= now < start.expires_at
             ):
                 return None
-            receipt = _read_receipt(start.binding, start.measurement, now=now)
+            receipt = _read_receipt(
+                start.binding, start.measurement, now=now, _attempt_authority=start.attempt_authority
+            )
             if receipt != self._receipt:
                 return None
             wire = build_remote_result_handoff(
@@ -124,7 +134,12 @@ class ResultWorkerSession:
                 issued_at=now,
                 expires_at=start.expires_at,
             )
-            return wire if _read_receipt(start.binding, start.measurement, now=now) == receipt else None
+            return (
+                wire
+                if _read_receipt(start.binding, start.measurement, now=now, _attempt_authority=start.attempt_authority)
+                == receipt
+                else None
+            )
         except Exception:
             return None
 
@@ -157,7 +172,12 @@ class ResultWorkerSession:
                     # Only a dedicated disposable worker may replace its ENV.
                     os.environ.clear()
                     os.environ.update(dict(inputs.replacement_environment))
-                    if _read_receipt(start.binding, start.measurement, now=clock()) != self._receipt:
+                    if (
+                        _read_receipt(
+                            start.binding, start.measurement, now=clock(), _attempt_authority=start.attempt_authority
+                        )
+                        != self._receipt
+                    ):
                         return None
                     facts = _collect_supervised_native_facts(
                         root=inputs.private_data_dir,

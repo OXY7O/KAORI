@@ -11,8 +11,14 @@ import os
 import signal
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Never
 
+from app.infrastructure_automation.remote_attempt_authority import (
+    MAX_READ_ONLY_ATTEMPT_SECONDS,
+    ConsumedAttemptAuthority,
+    consumed_attempt_current,
+)
 from app.infrastructure_automation.remote_runner_execution import _owned_children
 from app.infrastructure_automation.source import AutomationPilotDenied
 
@@ -67,14 +73,30 @@ def _run_namespace_child(run: Callable[[], int], *, active: Callable[[], bool]) 
         os._exit(_DENIED)
 
 
-def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MAX_SECONDS) -> Never:
+def _run_isolated_watchdog(
+    run: Callable[[], int],
+    *,
+    timeout_seconds: int = _MAX_SECONDS,
+    _attempt_authority: ConsumedAttemptAuthority | None = None,
+) -> Never:
     """Exit the disposable namespace, never return to a long-lived caller.
 
     The outer runtime must independently enforce private PID namespace,
     per-execution mounts, a deadline and teardown even if this init hangs.
     The callback is internal, not an arbitrary user-supplied operation.
     """
-    if type(timeout_seconds) is not int or not 0 < timeout_seconds <= _MAX_SECONDS:
+    bound = _MAX_SECONDS
+    if _attempt_authority is not None:
+        now = datetime.now(UTC)
+        if not consumed_attempt_current(_attempt_authority, now=now):
+            raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
+        bound = min(MAX_READ_ONLY_ATTEMPT_SECONDS, int((_attempt_authority.expires_at - now).total_seconds()))
+    if type(timeout_seconds) is not int or not 0 < timeout_seconds <= (
+        _MAX_SECONDS if _attempt_authority is None else MAX_READ_ONLY_ATTEMPT_SECONDS
+    ):
+        raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
+    timeout_seconds = min(timeout_seconds, bound)
+    if timeout_seconds <= 0:
         raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
     _require_namespace_init()
     deadline = time.monotonic() + timeout_seconds

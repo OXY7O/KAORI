@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from app.common.job_execution_contract import REMOTE_PREFLIGHT_FACTS_OPERATION
 from app.extensions.db import db
 from app.infrastructure_automation.remote_facts_job_admission import _staged_parameters
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_runtime_admission import (
     RemoteRuntimeAdmissionEvidence,
     _Scope,
@@ -26,6 +27,7 @@ from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
+from app.platform_operations.jobs.serialization import to_json_compatible
 
 _CLAIM_TARGET = 'automation_remote_facts_worker_claim'
 _CLAIM_ACTION = 'automation.remote.facts_worker_claim_staged'
@@ -70,8 +72,8 @@ def _qualify_job(job: JobExecution | None, scope: _Scope, evidence: RemoteRuntim
                 job.result_summary_json,
             )
         )
-        and job.expires_at == evidence.expires_at
-        and job.queued_at <= datetime.now(UTC) < evidence.expires_at
+        and job.expires_at == evidence.attempt_expires_at
+        and job.queued_at <= datetime.now(UTC) < evidence.attempt_expires_at
         and isinstance(job.payload_json, dict)
     )
 
@@ -107,7 +109,9 @@ def _consume_fingerprint(scope: _Scope, evidence: RemoteRuntimeAdmissionEvidence
         or record.get('request_fingerprint') != scope['request_fingerprint']
         or record.get('admission_fingerprint') != evidence.fingerprint
         or record.get('preparation_fingerprint') != evidence.preparation_fingerprint
-        or record.get('expires_at') != evidence.expires_at.isoformat()
+        or record.get('expires_at') != evidence.attempt_expires_at.isoformat()
+        or record.get('attempt_authority')
+        != (to_json_compatible(evidence.attempt_authority) if evidence.attempt_authority is not None else None)
         or any(
             record.get(flag) is not False
             for flag in ('runtime_activation_authorized', 'execution_authorized', 'mutation_authorized')
@@ -118,10 +122,11 @@ def _consume_fingerprint(scope: _Scope, evidence: RemoteRuntimeAdmissionEvidence
 
 
 def _stage_remote_facts_worker_claim(
-    *, job_public_id: str, **scope: Unpack[_Scope]
+    *, job_public_id: str, _bound: _BoundFactsPreparation | None = None, **scope: Unpack[_Scope]
 ) -> StagedRemoteFactsWorkerClaim | None:
     """Stage one claim against the exact job/approval without changing job status."""
     try:
+        admission_reader = _bound.read_admission if _bound is not None else read_current_remote_runtime_admission
         session = db.session()
         if (
             str(UUID(job_public_id)) != job_public_id
@@ -134,7 +139,7 @@ def _stage_remote_facts_worker_claim(
         ):
             return None
         # Canonical request/authority locks precede the job row lock.
-        evidence = read_current_remote_runtime_admission(**scope)
+        evidence = admission_reader(**scope)
         if evidence is None:
             return None
         job = session.execute(
@@ -160,7 +165,7 @@ def _stage_remote_facts_worker_claim(
             is not None
         ):
             return None
-        if read_current_remote_runtime_admission(**scope) != evidence:
+        if admission_reader(**scope) != evidence:
             return None
         now = datetime.now(UTC)
         if now >= evidence.expires_at:
@@ -173,7 +178,7 @@ def _stage_remote_facts_worker_claim(
             'consumption_fingerprint': consumption,
             'parameter_fingerprint': expected,
             'recorded_at': now.isoformat(),
-            'expires_at': evidence.expires_at.isoformat(),
+            'expires_at': evidence.attempt_expires_at.isoformat(),
             'execution_authorized': False,
             'mutation_authorized': False,
         }
@@ -190,8 +195,8 @@ def _stage_remote_facts_worker_claim(
                 )
             )
             session.flush()
-            if read_current_remote_runtime_admission(**scope) != evidence or datetime.now(UTC) >= evidence.expires_at:
+            if admission_reader(**scope) != evidence or datetime.now(UTC) >= evidence.expires_at:
                 raise AutomationPilotDenied('Worker claim evidence is no longer current')
-        return StagedRemoteFactsWorkerClaim(job_public_id, fingerprint, evidence.expires_at)
+        return StagedRemoteFactsWorkerClaim(job_public_id, fingerprint, evidence.attempt_expires_at)
     except Exception:
         return None

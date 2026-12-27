@@ -27,8 +27,14 @@ from app.bootstrap.result_transaction_operator import (
     failure_wire,
     request_wire,
 )
-from app.bootstrap.runtime_decision_operator import DecisionProjection, decode_projection, encode_projection
+from app.bootstrap.runtime_decision_operator import (
+    DecisionProjection,
+    attempt_matches_projection,
+    decode_projection,
+    encode_projection,
+)
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_attempt_authority import MAX_READ_ONLY_ATTEMPT_SECONDS
 from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof, verify_role_proof
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof
@@ -75,7 +81,7 @@ def read_current_result(
 
         def remaining() -> float:
             seconds = (expected.expires_at - clock()).total_seconds()
-            if not 0 < seconds <= 60:
+            if not 0 < seconds <= (MAX_READ_ONLY_ATTEMPT_SECONDS if expected.attempt_authority is not None else 60):
                 raise ValueError('Protected result read deadline refused')
             return seconds
 
@@ -335,10 +341,10 @@ class ConnectedParentPorts:
         # for this exact challenge; reviewer sees only its authenticated wire.
         return self._review(context, 'reviewer-material', challenge_nonce, material=wire)
 
-    def activate(self, hosts: tuple[MaterialHost, ...]) -> bool:
+    def activate(self, hosts: tuple[MaterialHost, ...], *, deadline: datetime) -> bool:
         if not self.current():
             return False
-        self.worker.gate.activate(hosts)
+        self.worker.gate.activate(hosts, deadline=deadline)
         return self.current() and self.worker.gate.verify_active(hosts)
 
     def verify_active(self, hosts: tuple[MaterialHost, ...]) -> bool:
@@ -454,7 +460,9 @@ def _run_connected_attempt(
             )
             or queued.measurement.fingerprint != projection.scope['measurement_fingerprint']
             or queued.measurement.measured_at != projection.measured_at
-            or queued.expires_at > projection.expires_at
+            or not attempt_matches_projection(
+                projection, queued.attempt_authority, expires_at=queued.expires_at, now=clock()
+            )
             or not current()
         ):
             raise ValueError('Protected activation readback refused')

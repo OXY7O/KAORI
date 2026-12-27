@@ -7,7 +7,7 @@ No source acceptance, image admission, secret retrieval or remote dispatch.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
 
@@ -20,6 +20,8 @@ from app.infrastructure_automation.kubernetes.inventory_document import is_sourc
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.remote_access_evidence import (
+    _AccessBundle,
+    _read_source_only_access_bundle,
     review_remote_access_evidence,
     review_source_only_access_preparation,
 )
@@ -65,6 +67,23 @@ class _SourceOnlyRuntimeScope:
 
     intent: SourceOnlyActivationIntent
     targets: tuple[RemoteFactsTarget, ...]
+    access_bundles: tuple[_AccessBundle, ...] = ()
+    _session: object | None = field(default=None, compare=False, repr=False)
+    _transaction: object | None = field(default=None, compare=False, repr=False)
+    _savepoint: object | None = field(default=None, compare=False, repr=False)
+
+    def _same_transaction(self) -> bool:
+        session = db.session()
+        return (
+            self._session is session
+            and self._transaction is not None
+            and session.get_transaction() is self._transaction
+            and session.get_nested_transaction() is self._savepoint
+            and session.in_transaction()
+            and not session.new
+            and not session.dirty
+            and not session.deleted
+        )
 
 
 def review_remote_preflight_target(*, actor_id: int, connection_id: int, now: datetime) -> RemoteTargetReview | None:
@@ -108,6 +127,7 @@ def _review_source_only_runtime_scope(
         connection_id=connection_id,
         now=now,
         allow_source_only_diagnostics=True,
+        _capture_members=True,
     )
     return evidence if isinstance(evidence, _SourceOnlyRuntimeScope) else None
 
@@ -152,7 +172,12 @@ def _lock_remote_target_assignments(connection_id: int) -> list[AutomationInvent
 
 
 def _evaluate_remote_preflight_target(
-    *, actor_id: int, connection_id: int, now: datetime, allow_source_only_diagnostics: bool
+    *,
+    actor_id: int,
+    connection_id: int,
+    now: datetime,
+    allow_source_only_diagnostics: bool,
+    _capture_members: bool = False,
 ) -> tuple[str, RemoteTargetReview | _SourceOnlyRuntimeScope | None]:
     """Evaluate shared locked evidence without granting runtime or execution admission."""
     if not _remote_scope_valid(actor_id, connection_id, now):
@@ -185,13 +210,23 @@ def _evaluate_remote_preflight_target(
     if receipt.state != 'historical_aligned' or not receipt.parser_verified or receipt.fingerprint is None:
         return 'inventory_receipt_unqualified', None
     members = []
+    access_bundles = []
     targets = []
     expiries = [now + timedelta(minutes=15)]
     access_reader = review_source_only_access_preparation if source_only else review_remote_access_evidence
     for assignment in assignments:
-        access = access_reader(
-            actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment.id, now=now
-        )
+        if source_only and _capture_members:
+            bundle = _read_source_only_access_bundle(
+                actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment.id, now=now
+            )
+            if bundle is None:
+                return 'access_review_unqualified', None
+            access_bundles.append(bundle)
+            access = bundle.access
+        else:
+            access = access_reader(
+                actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment.id, now=now
+            )
         if access is None or access.execution_authorized is not False or access.expires_at <= now:
             return 'access_review_unqualified', None
         members.append({'assignment_id': assignment.id, 'fingerprint': access.fingerprint})
@@ -227,6 +262,16 @@ def _evaluate_remote_preflight_target(
             access_fingerprint=fingerprint,
             expires_at=min(expiries),
         )
+        if _capture_members:
+            session = db.session()
+            return 'runtime_activation_required', _SourceOnlyRuntimeScope(
+                intent,
+                tuple(targets),
+                tuple(access_bundles),
+                session,
+                session.get_transaction(),
+                session.get_nested_transaction(),
+            )
         return 'runtime_activation_required', _SourceOnlyRuntimeScope(intent, tuple(targets))
     return 'historical_target_qualified', RemoteTargetReview(
         connection_id=connection_id,

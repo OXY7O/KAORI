@@ -29,6 +29,7 @@ from app.bootstrap.result_key_operator import (
 from app.bootstrap.result_transaction_operator import LaunchIdentity, _evidence, _valid_launch, decode_request
 from app.bootstrap.runtime_decision_operator import (
     DecisionProjection,
+    attempt_matches_projection,
     decision_read_ref,
     decode_projection,
     valid_scope,
@@ -215,7 +216,9 @@ class RoleSession:
         projection = self.projection
         if (
             projection is None
-            or context.expires_at > projection.expires_at
+            or not attempt_matches_projection(
+                projection, context.attempt_authority, expires_at=context.expires_at, now=self.clock()
+            )
             or context.measurement.fingerprint != projection.scope['measurement_fingerprint']
             or context.measurement.measured_at != projection.measured_at
             or (self.expiry is not None and context.expires_at != self.expiry)
@@ -230,7 +233,10 @@ class RoleSession:
                 raise _deny()
             if projection is None:
                 return self._accept_pre(raw)
-            if self.clock() >= (self.expiry or projection.expires_at):
+            ceiling = self.expiry or (
+                projection.attempt_intent.not_after if 'activate' in self.writes else projection.expires_at
+            )
+            if self.clock() >= ceiling:
                 raise _deny()
             item = _frame(raw)
             operation, nonce, body = item['operation'], item['nonce'], bytes.fromhex(item['wire'])
@@ -250,7 +256,7 @@ class RoleSession:
                 if req is None or req.launch != self.launch:
                     raise _deny()
                 if req.operation == 'activate':
-                    if self.activation != content or self.writes:
+                    if self.clock() >= projection.expires_at or self.activation != content or self.writes:
                         raise _deny()
                 else:
                     if 'activate' not in self.writes:
@@ -334,7 +340,9 @@ def reviewer_response(
             raise _deny()
         return encode_read_proof(proof)
     if operation == 'result-prove':
-        exp = session.expiry or (session.projection.expires_at if session.projection else now)
+        exp = session.expiry or (
+            session.projection.attempt_intent.not_after if session.projection and 'activate' in session.writes else now
+        )
         if not now < exp:
             raise _deny()
         statement = role_statement(
@@ -419,12 +427,16 @@ def owner_response(
         return canonical_statement({'schema': schema, 'nonce': nonce, 'state': 'current', 'wire': body.hex()})
     if operation == 'owner-run':
         outcome = execute_owner_packet(p, native, operation, nonce, raw, source_path=source_path)
-        if outcome.status in ('commit-unknown', 'committed-unverified'):
+        decoded = decode_packet(raw, expected_nonce=nonce)
+        activating = decoded is not None and decoded[0] == session.activation
+        if outcome.status in ('commit-unknown', 'committed-unverified') or (
+            activating and outcome.status != 'committed'
+        ):
             session.closed = True
         if outcome.status == 'committed':
-            decoded = decode_packet(raw, expected_nonce=nonce)
-            request = decode_request(decoded[0], p, now=session.clock()) if decoded else None
-            if request is not None and request.operation == 'activate':
+            # Only the actual owner-confirmed fresh commit can bind a downstream
+            # attempt; a refused or uncertain activation permanently retires it.
+            if activating:
                 data = outcome.private_wire or b''
                 context = decode_result_context(data, p, json.loads(data)['scope'], now=session.clock())
                 if context is None:

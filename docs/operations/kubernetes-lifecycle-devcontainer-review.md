@@ -1767,3 +1767,44 @@ must remain current. No actual provider policy, role, credential read or
 VM contact is implied by the fixture. Actual restricted network attachment
 and deployment transaction/launch owner remain separately admitted work;
 no generic enable flag, retry or Apply is added.
+
+
+### Separate measurement freshness and one-use result attempt (#5562)
+
+The original signed runtime measurement must be fresh at the complete atomic
+paired activation and remains limited to 60 seconds. The two independently
+signed version-2 runtime decisions authorize the same exact read-only attempt
+intent. Fresh atomic consumption binds that intent, both receipt fingerprints,
+canonical persisted scope and exact job/task/launch identities. The maximum
+new attempt duration is 90 seconds from consumption, clipped to all signed
+and current authority deadlines. An older signed 60-second intent cannot
+be upgraded through replay. Individual reviewer/observer role proofs remain
+limited to 60 seconds; historical measurement verification is evidence of
+that consumed attempt only, never authorization to create a new activation.
+Every subsequent independent reader and owner transaction requalifies current
+source, exact membership, actor, native pins, credential/version/trust policy,
+job and signed receipt. Failure or revocation denies use; material remains
+private and no full execution or Kubespray Apply permission is created.
+
+The disposable result network namespace is default-deny during prewarming;
+its bounded process lifecycle is separate from the exact active material
+allowlist. The owner activates it once only after committed material-plan
+readback. The kernel allows exactly the OpenBao endpoint and three reviewed
+SSH endpoint/port pairs, with both an absolute UTC cutoff rounded down from
+the plan deadline and per-element kernel timeout. Both incoming and outgoing
+traffic are subject to the cutoff and default-drop chains. No controller
+retry or late pipe event may refresh the allowlist. A live gate process does
+not prove current access after expiry, and local teardown is not proof of
+remote process cessation. The unqualified watchdog default is unchanged;
+a valid consumed attempt alone may opt into its exact remaining bounded
+watchdog window.
+
+Qualification of the source candidate uses disposable PostgreSQL and OpenBao
+with isolated native custodian and root-only writer roles, exact guarded
+receipt readback, native broker and three disposable SSH/Ansible facts
+targets. Inventory/typed provider proof and some observer/registry inputs
+remain fixture representations, not X300 production evidence. The kernel
+fixture separately verifies the exact four allowed endpoints, denial of
+others and reactivation, and automatic denial of all four on expiry even
+while the namespace is still alive. These are Development source checks,
+not deployment approval or official staging/production admission.

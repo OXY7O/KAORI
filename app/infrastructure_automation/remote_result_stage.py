@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.extensions.db import db
+from app.infrastructure_automation.remote_attempt_authority import ConsumedAttemptAuthority
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_result_attempt import (
     RemoteResultAttempt,
@@ -34,6 +35,7 @@ def _stage_authenticated_result(
     measurement: RuntimeMeasurementEvidence,
     targets: tuple[RemoteFactsTarget, ...],
     wire: bytes,
+    _attempt_authority: ConsumedAttemptAuthority | None = None,
 ) -> str:
     """Stage result and audit together, never commit or grant authority.
 
@@ -58,6 +60,7 @@ def _stage_authenticated_result(
                 not_before=job.started_at,
                 not_after=job.expires_at,
                 now=now,
+                _attempt_authority=_attempt_authority,
             )
             stage_operational_activity(
                 user_id=attempt.actor_id,
@@ -85,6 +88,7 @@ def _stage_authenticated_result(
                 not_before=job.started_at,
                 not_after=job.expires_at,
                 now=final_now,
+                _attempt_authority=_attempt_authority,
             )
             if (
                 final_result != result

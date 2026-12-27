@@ -10,6 +10,7 @@ owns clean PostgreSQL transactions and durable readbacks, never retries.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -20,6 +21,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
 
 from app.bootstrap.remote_ssh_material_operator import (
+    MaterialReadPlan,
+    MaterialUseReceipt,
     _encoded,
     current_material_use,
     stage_material_use,
@@ -40,8 +43,8 @@ from app.bootstrap.runtime_decision_operator import (
 )
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.remote_credential_transition import review_remote_credential_transition
 from app.infrastructure_automation.remote_facts_attempt_state import (
+    _BoundOwnerAttempt,
     _lock_job,
     _stage_claimed_remote_facts_result,
     _stage_remote_facts_started,
@@ -50,14 +53,12 @@ from app.infrastructure_automation.remote_paired_activation import (
     _ACTION,
     _TARGET,
     _current_paired_remote_activation,
+    _PairedPredecessors,
     _stage_paired_runtime_activation,
 )
-from app.infrastructure_automation.remote_runtime_admission import _Scope, read_current_remote_runtime_admission
+from app.infrastructure_automation.remote_runtime_admission import _Scope
 from app.infrastructure_automation.remote_runtime_measurement import _digest
-from app.infrastructure_automation.remote_runtime_preparation import (
-    discover_current_runtime_ledger,
-    resolve_current_runtime_preparation,
-)
+from app.infrastructure_automation.remote_runtime_preparation import _discover_runtime_ledger_scope
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.models.audit import AuditEvent
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
@@ -381,38 +382,33 @@ def _launch_current(p: PrincipalAppointment, context: ResultKeyContext, launch: 
 def _activate(
     p: PrincipalAppointment, request: OwnerRequest, projection: DecisionProjection, source_path: str
 ) -> ResultKeyContext | None:
-    ledger = discover_current_runtime_ledger(connection_id=p.connection_id)
-    if ledger is None:
+    selectors = _discover_runtime_ledger_scope(connection_id=p.connection_id)
+    if selectors is None or selectors['request_fingerprint'] != request.scope['request_fingerprint']:
         return None
     scope: _Scope = {
-        'connection_id': p.connection_id,
-        'maker_id': ledger.intent.actor_id,
-        'checker_id': ledger.acknowledgement['acknowledged_by'],
-        'request_fingerprint': request.scope['request_fingerprint'],
+        **selectors,
         'worker_identity': request.scope['worker_identity'],
         'runtime_identity': request.scope['runtime_identity'],
     }
-    prepared = resolve_current_runtime_preparation(**scope)
-    review = review_remote_credential_transition(**scope)
-    admission = read_current_remote_runtime_admission(**scope)
-    if (
-        prepared is None
-        or review is None
-        or admission is None
-        or admission.target_authority_ref != projection.target_authority_ref
-        or project_current_decisions(
-            p,
-            ledger,
-            prepared,
-            review,
-            request.scope,
-            nonce=projection.nonce,
-            now=datetime.now(UTC),
+
+    def validate(predecessors: _PairedPredecessors) -> bool:
+        # This callback can only reject a fully qualified owner-local read.
+        # It never supplies preparation, receipt or transition authority.
+        return (
+            predecessors.admission.target_authority_ref == projection.target_authority_ref
+            and project_current_decisions(
+                p,
+                predecessors.ledger,
+                predecessors.preparation,
+                predecessors.review,
+                request.scope,
+                nonce=projection.nonce,
+                now=datetime.now(UTC),
+            )
+            == projection
         )
-        != projection
-    ):
-        return None
-    checkpoint = _stage_paired_runtime_activation(source_path=source_path, **scope)
+
+    checkpoint = _stage_paired_runtime_activation(source_path=source_path, _validate_predecessors=validate, **scope)
     if checkpoint is None:
         return None
     result_scope = {
@@ -440,11 +436,21 @@ def _activate(
     return context if _launch_current(p, context, request.launch) else None
 
 
-def _material_wire(p: PrincipalAppointment, context: ResultKeyContext, source_path: str) -> tuple[str, bytes] | None:
-    result = current_material_use(p, context, source_path=source_path)
+def _material_wire(
+    p: PrincipalAppointment,
+    context: ResultKeyContext,
+    source_path: str,
+    *,
+    _capture_owner: Callable[[_BoundOwnerAttempt], None] | None = None,
+) -> tuple[str, bytes] | None:
+    owner_kwargs = {'_capture_owner': _capture_owner} if _capture_owner is not None else {}
+    result = current_material_use(p, context, source_path=source_path, **owner_kwargs)
     if result is None:
         return None
-    plan, receipt = result
+    return _encode_material_readback(*result)
+
+
+def _encode_material_readback(plan: MaterialReadPlan, receipt: MaterialUseReceipt) -> tuple[str, bytes]:
     return receipt.fingerprint, canonical_statement(
         {
             'schema': 'kaori.automation.committed_material_use.v1',
@@ -474,10 +480,12 @@ def _readback(
             **scope,
         )
         return b'' if current is not None and current.checkpoint.fingerprint == context.checkpoint_fingerprint else None
-    if _project(p, context.scope, source_path) != context:
-        return None
     if request.operation in ('activate', 'start'):
+        if _project(p, context.scope, source_path) != context:
+            return None
         return context_wire(context)
+    # The canonical material reader already validates the exact context in
+    # its two complete independently locked authority passes.
     result = _material_wire(p, context, source_path)
     return result[1] if result is not None and result[0] == fingerprint else None
 
@@ -499,6 +507,7 @@ def run_owner_request(
     attempted = False
     committed = False
     fingerprint = None
+    precommit_readback = None
     try:
         if not _authorized(p, verified_native, request, reviewer, observer):
             return refused
@@ -509,7 +518,16 @@ def run_owner_request(
             fingerprint = context.checkpoint_fingerprint if context else None
         elif type(evidence) is ResultKeyContext:
             context = evidence
-            if _project(p, context.scope, source_path) != context or not _launch_current(p, context, request.launch):
+            bound_owner: _BoundOwnerAttempt | None = None
+
+            def capture(value: _BoundOwnerAttempt):
+                nonlocal bound_owner
+                bound_owner = value
+
+            if (
+                request.operation == 'start'
+                and _project(p, context.scope, source_path, _capture_owner=capture) != context
+            ) or not _launch_current(p, context, request.launch):
                 return refused
             scope = _paired_scope(p, context)
             if scope is None:
@@ -521,8 +539,11 @@ def run_owner_request(
                     source_path=source_path,
                     proof=request.payload,
                     require_paired=True,
+                    _bound_owner=bound_owner,
                     **scope,
                 )
+                if not _launch_current(p, context, request.launch):
+                    return refused
                 started = _project(p, context.scope, source_path)
                 if (
                     fingerprint is None
@@ -533,8 +554,17 @@ def run_owner_request(
                 ):
                     return refused
                 context = started
+                precommit_readback = context_wire(started)
             elif request.operation == 'material':
-                receipt = stage_material_use(p, context, source_path=source_path)
+
+                def capture_material(plan: MaterialReadPlan, receipt: MaterialUseReceipt) -> bool:
+                    nonlocal precommit_readback
+                    if not _launch_current(p, context, request.launch):
+                        return False
+                    precommit_readback = _encode_material_readback(plan, receipt)[1]
+                    return True
+
+                receipt = stage_material_use(p, context, source_path=source_path, _capture_current=capture_material)
                 fingerprint = receipt.fingerprint if receipt else None
             elif request.operation == 'read-material':
                 current = _material_wire(p, context, source_path)
@@ -544,7 +574,10 @@ def run_owner_request(
             elif request.operation == 'result':
                 # A worker signature alone is insufficient: the exact material
                 # use must have been committed and remain independently current.
-                if _material_wire(p, context, source_path) is None:
+                # This exact material read already runs two independent locked
+                # paired projections and validates the committed marker. Capture
+                # its single-use owner context only after successful final readback.
+                if _material_wire(p, context, source_path, _capture_owner=capture) is None or bound_owner is None:
                     return refused
                 fingerprint = _stage_claimed_remote_facts_result(
                     job_public_id=context.binding.job_public_id,
@@ -552,6 +585,7 @@ def run_owner_request(
                     source_path=source_path,
                     wire=request.payload,
                     require_paired=True,
+                    _bound_owner=bound_owner,
                     **scope,
                 )
         else:
@@ -559,7 +593,9 @@ def run_owner_request(
         if context is None or not _digest(fingerprint):
             return refused
         ref = cast(str, fingerprint)
-        expected = _readback(p, request, context, ref, source_path)
+        expected = (
+            precommit_readback if precommit_readback is not None else _readback(p, request, context, ref, source_path)
+        )
         if expected is None or not _authorized(p, verified_native, request, reviewer, observer):
             return refused
         attempted = True

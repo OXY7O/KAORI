@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from app.bootstrap.runtime_decision_operator import DecisionProjection, decode_projection
 from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.infrastructure_automation.remote_attempt_authority import attempt_intent_wire
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
 from app.infrastructure_automation.remote_runtime_measurement import _time
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
@@ -150,10 +151,10 @@ def decision_candidates(
             ):
                 return None
             schema, state, prefix = (
-                ('kaori.automation.remote_runtime_admission.v1', 'read_only_activation_approved', 'runtime-admission-')
+                ('kaori.automation.remote_runtime_admission.v2', 'read_only_activation_approved', 'runtime-admission-')
                 if purpose == 'admission'
                 else (
-                    'kaori.automation.remote_credential_transition_admission.v1',
+                    'kaori.automation.remote_credential_transition_admission.v2',
                     'replacement_approved',
                     'transition-',
                 )
@@ -167,6 +168,7 @@ def decision_candidates(
                 'target_authority_ref': projection.target_authority_ref,
                 'issued_at': issued.isoformat(),
                 'expires_at': projection.expires_at.isoformat(),
+                'attempt_intent': json.loads(attempt_intent_wire(projection.attempt_intent)),
             }
             name = prefix + hashlib.sha256(canonical_statement(selector)).hexdigest() + '.json'
             results.append(DecisionCandidate(purpose, name, canonical_statement(payload), projection.expires_at))

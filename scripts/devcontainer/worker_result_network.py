@@ -14,11 +14,18 @@ import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address, IPv4Network
 from typing import Protocol
 
+from scripts.devcontainer.remote_attempt_policy import MAX_READ_ONLY_ATTEMPT_SECONDS
+
 _PRIVATE = tuple(IPv4Network(cidr) for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 _TABLE = 'kaori_result'
+_ENDPOINT_SET = 'allowed_endpoints'
+# A closed namespace may be prewarmed; the actual kernel allowlist is independently
+# capped at the exact attempt/material deadline and cannot persist for this lifetime.
+_GATE_PROCESS_SECONDS = 210
 _LABEL = 'kaori.result.egress-nonce'
 _ID = re.compile(r'[a-f0-9]{64}')
 _PROJECT = re.compile(r'kaori-[a-z0-9][a-z0-9-]{0,94}')
@@ -68,52 +75,100 @@ def exact_endpoints(provider_address: str, hosts: Sequence[EndpointHost]) -> End
     return endpoints
 
 
-def ruleset(endpoints: Endpoints) -> str:
+def _timed_parameters(endpoints: Endpoints, cutoff: datetime | None, timeout_seconds: int | None) -> str | None:
     _validate(endpoints, closed=True)
+    if not endpoints:
+        if cutoff is not None or timeout_seconds is not None:
+            raise _deny()
+        return None
+    if (
+        type(cutoff) is not datetime
+        or cutoff.utcoffset() != timedelta(0)
+        or cutoff.microsecond != 0
+        or type(timeout_seconds) is not int
+        or not 0 < timeout_seconds <= MAX_READ_ONLY_ATTEMPT_SECONDS
+    ):
+        raise _deny()
+    return cutoff.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def ruleset(endpoints: Endpoints, *, cutoff: datetime | None = None, timeout_seconds: int | None = None) -> str:
+    timestamp = _timed_parameters(endpoints, cutoff, timeout_seconds)
     rules = [f'table inet {_TABLE} {{']
+    if timestamp is not None:
+        # Absolute kernel time blocks delayed activation; element TTL also
+        # expires the allowlist if wall clock moves backward. No userspace
+        # process (including the controller) has to stay alive to close it.
+        elements = ', '.join(f'{address} . {port} timeout {timeout_seconds}s' for address, port in endpoints)
+        rules.append(
+            f' set {_ENDPOINT_SET} {{ type ipv4_addr . inet_service; flags timeout; elements = {{ {elements} }}; }}'
+        )
     for chain, field, port_field, state in (
         ('output', 'daddr', 'dport', '{ new, established }'),
         ('input', 'saddr', 'sport', 'established'),
     ):
         rules.append(f' chain {chain} {{ type filter hook {chain} priority -150; policy drop;')
-        for address, port in endpoints:
-            rules.append(f' ip {field} {address} tcp {port_field} {port} ct state {state} accept')
+        if timestamp is not None:
+            rules.append(
+                f' meta time < "{timestamp}" ip {field} . tcp {port_field} @{_ENDPOINT_SET} ct state {state} accept'
+            )
         rules.append(' }')
     rules.append('}')
     return '\n'.join(rules) + '\n'
 
 
-def expected_readback(endpoints: Endpoints) -> dict:
-    _validate(endpoints, closed=True)
+def expected_readback(
+    endpoints: Endpoints, *, cutoff: datetime | None = None, timeout_seconds: int | None = None
+) -> dict:
+    timestamp = _timed_parameters(endpoints, cutoff, timeout_seconds)
     scope = {'family': 'inet', 'table': _TABLE}
-    rows: list[dict] = [{'table': {'family': 'inet', 'name': _TABLE}}]
+    rows = [{'table': {'family': 'inet', 'name': _TABLE}}]
     for chain in ('output', 'input'):
         rows.append(
             {'chain': {**scope, 'name': chain, 'type': 'filter', 'hook': chain, 'prio': -150, 'policy': 'drop'}}
         )
-    for chain, address_field, port_field, state_op, state in (
-        ('output', 'daddr', 'dport', '==', {'set': ['established', 'new']}),
-        ('input', 'saddr', 'sport', 'in', 'established'),
-    ):
-        for address, port in endpoints:
+    if timestamp is not None:
+        rows.append(
+            {
+                'set': {
+                    **scope,
+                    'name': _ENDPOINT_SET,
+                    'type': ['ipv4_addr', 'inet_service'],
+                    'flags': ['timeout'],
+                    'elem': [
+                        {
+                            'elem': {
+                                'val': {'concat': [address, port]},
+                                'timeout': timeout_seconds,
+                                'expires': timeout_seconds,
+                            }
+                        }
+                        for address, port in endpoints
+                    ],
+                }
+            }
+        )
+        for chain, field, port_field, state_op, state in (
+            ('output', 'daddr', 'dport', '==', {'set': ['established', 'new']}),
+            ('input', 'saddr', 'sport', 'in', 'established'),
+        ):
             rows.append(
                 {
                     'rule': {
                         **scope,
                         'chain': chain,
                         'expr': [
+                            {'match': {'op': '<', 'left': {'meta': {'key': 'time'}}, 'right': timestamp}},
                             {
                                 'match': {
                                     'op': '==',
-                                    'left': {'payload': {'protocol': 'ip', 'field': address_field}},
-                                    'right': address,
-                                }
-                            },
-                            {
-                                'match': {
-                                    'op': '==',
-                                    'left': {'payload': {'protocol': 'tcp', 'field': port_field}},
-                                    'right': port,
+                                    'left': {
+                                        'concat': [
+                                            {'payload': {'protocol': 'ip', 'field': field}},
+                                            {'payload': {'protocol': 'tcp', 'field': port_field}},
+                                        ]
+                                    },
+                                    'right': '@' + _ENDPOINT_SET,
                                 }
                             },
                             {'match': {'op': state_op, 'left': {'ct': {'key': 'state'}}, 'right': state}},
@@ -125,8 +180,11 @@ def expected_readback(endpoints: Endpoints) -> dict:
     return {'nftables': rows}
 
 
-def matches_readback(data: dict, endpoints: Endpoints) -> bool:
+def matches_readback(
+    data: dict, endpoints: Endpoints, *, cutoff: datetime | None = None, timeout_seconds: int | None = None
+) -> bool:
     try:
+        _timed_parameters(endpoints, cutoff, timeout_seconds)
         if type(data) is not dict or set(data) != {'nftables'} or type(data['nftables']) is not list:
             return False
         observed = []
@@ -136,11 +194,32 @@ def matches_readback(data: dict, endpoints: Endpoints) -> bool:
             key, value = next(iter(row.items()))
             if key == 'metainfo':
                 continue
-            if key not in ('table', 'chain', 'rule') or type(value) is not dict:
+            if key not in ('table', 'chain', 'rule', 'set') or type(value) is not dict:
                 return False
-            observed.append({key: {k: v for k, v in value.items() if k != 'handle'}})
-        # nft may group rules by chain, so compare each exact chain projection.
-        expected = expected_readback(endpoints)['nftables']
+            value = {k: v for k, v in value.items() if k != 'handle'}
+            if key == 'set':
+                if not endpoints or type(value.get('elem')) is not list or len(value['elem']) != len(endpoints):
+                    return False
+                normalized = []
+                for row in value['elem']:
+                    if type(row) is not dict or set(row) != {'elem'} or type(row['elem']) is not dict:
+                        return False
+                    elem = row['elem']
+                    if (
+                        set(elem) != {'val', 'timeout', 'expires'}
+                        or type(elem['timeout']) is not int
+                        or elem['timeout'] != timeout_seconds
+                        or type(elem['expires']) is not int
+                        or not 0 < elem['expires'] <= timeout_seconds
+                    ):
+                        return False
+                    normalized.append({'elem': {**elem, 'expires': timeout_seconds}})
+                value['elem'] = sorted(normalized, key=lambda row: tuple(row['elem']['val']['concat']))
+            observed.append({key: value})
+        expected = expected_readback(endpoints, cutoff=cutoff, timeout_seconds=timeout_seconds)['nftables']
+        for row in expected:
+            if 'set' in row:
+                row['set']['elem'].sort(key=lambda item: tuple(item['elem']['val']['concat']))
         return (
             [row for row in observed if 'rule' not in row] == [row for row in expected if 'rule' not in row]
             and all(
@@ -227,6 +306,9 @@ def matches_gate_container(binding: GateBinding, row: dict, identifier: str) -> 
             and row['Image'] == b.image
             and config['Labels'].get(_LABEL) == b.launch_nonce
             and config['User'] == '0:0'
+            and config['Entrypoint'] == ['/bin/sh']
+            and config['Cmd'] == ['-c', f'exec sleep {_GATE_PROCESS_SECONDS}']
+            and [item for item in config['Env'] if item.startswith('TZ=')] == ['TZ=UTC']
             and host['Privileged'] is False
             and host['ReadonlyRootfs'] is True
             and host['CapDrop'] == ['ALL']
@@ -250,6 +332,8 @@ class ResultNetworkGate:
         self.binding = binding
         self.identifier: str | None = None
         self._active = False
+        self._cutoff: datetime | None = None
+        self._timeout_seconds: int | None = None
 
     def __enter__(self) -> ResultNetworkGate:
         b = self.binding
@@ -278,11 +362,13 @@ class ResultNetworkGate:
             '--restart',
             'no',
             '--no-healthcheck',
+            '-e',
+            'TZ=UTC',
             '--entrypoint',
             '/bin/sh',
             b.image,
             '-c',
-            'exec sleep 120',
+            f'exec sleep {_GATE_PROCESS_SECONDS}',
         )
         if not _ID.fullmatch(identifier):
             raise _deny()
@@ -310,7 +396,12 @@ class ResultNetworkGate:
     def _verify_rules(self, endpoints: Endpoints) -> None:
         identifier = self._verify_container()
         readback = json.loads(_docker('exec', identifier, 'nft', '-j', 'list', 'table', 'inet', _TABLE))
-        if not matches_readback(readback, endpoints):
+        if not matches_readback(
+            readback,
+            endpoints,
+            cutoff=self._cutoff if endpoints else None,
+            timeout_seconds=self._timeout_seconds if endpoints else None,
+        ):
             raise _deny()
 
     def closed_namespace(self) -> str:
@@ -332,24 +423,36 @@ class ResultNetworkGate:
             raise _deny()
         return row, rules
 
-    def activate(self, hosts: Sequence[EndpointHost]) -> Endpoints:
-        """Only after committed material-use readback; no second activation."""
+    def activate(self, hosts: Sequence[EndpointHost], *, deadline: datetime) -> Endpoints:
+        """Only after committed material-use readback; one exact deadline, no retry."""
         identifier = self._verify_container()
         if self._active:
             raise _deny()
         self._verify_rules(())
         endpoints = exact_endpoints(self.binding.provider_address, hosts)
-        self._active = True  # no retry, even when kernel readback fails
-        _docker('exec', '-i', identifier, 'nft', '-f', '-', stdin=f'delete table inet {_TABLE}\n' + ruleset(endpoints))
+        current = datetime.now(UTC)
+        if (
+            type(deadline) is not datetime
+            or deadline.utcoffset() != timedelta(0)
+            or not current < deadline <= current + timedelta(seconds=MAX_READ_ONLY_ATTEMPT_SECONDS)
+        ):
+            raise _deny()
+        self._cutoff = deadline.replace(microsecond=0)
+        self._timeout_seconds = int((self._cutoff - current).total_seconds())
+        allowed = ruleset(endpoints, cutoff=self._cutoff, timeout_seconds=self._timeout_seconds)
+        self._active = True
+        _docker('exec', '-i', identifier, 'nft', '-f', '-', stdin=f'delete table inet {_TABLE}\n' + allowed)
         self._verify_rules(endpoints)
+        if datetime.now(UTC) >= self._cutoff:
+            raise _deny()
         return endpoints
 
     def verify_active(self, hosts: Sequence[EndpointHost]) -> bool:
         try:
-            if not self._active:
+            if not self._active or self._cutoff is None or datetime.now(UTC) >= self._cutoff:
                 return False
             self._verify_rules(exact_endpoints(self.binding.provider_address, hosts))
-            return True
+            return datetime.now(UTC) < self._cutoff
         except Exception:
             return False
 

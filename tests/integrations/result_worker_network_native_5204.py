@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from scripts.devcontainer.worker_result_network import GateBinding, ResultNetworkGate
@@ -118,7 +120,8 @@ def main(image: str, tool_image: str):
                 )
 
             probe([(addresses[0], 8200, False)])
-            gate.activate(hosts)
+            deadline = datetime.now(UTC) + timedelta(seconds=20)
+            gate.activate(hosts, deadline=deadline)
             assert gate.verify_active(hosts)
             probe(
                 [(addresses[0], 8200, True)]
@@ -127,11 +130,16 @@ def main(image: str, tool_image: str):
                 + [(addresses[0], 2222, False), ('127.0.0.11', 53, False)]
             )
             try:
-                gate.activate(hosts)
+                gate.activate(hosts, deadline=deadline)
             except ValueError:
                 pass
             else:
                 raise AssertionError('Repeated activation accepted')
+            time.sleep(max(0, (deadline - datetime.now(UTC)).total_seconds()) + 0.2)
+            assert inspect(gate.identifier)['State']['Running'] is True
+            assert not gate.verify_active(hosts)
+            probe([(addresses[0], 8200, False)] + [(a, 2222, False) for a in addresses[1:]])
+            print('NATIVE_KERNEL_DEADLINE=PASS; gate alive but all four endpoints denied after cutoff', flush=True)
         assert gate.identifier is None
         print(
             'SOURCE_GATE_FIXTURE=PASS; closed baseline, verified exact four, six denied, retry denied, stable local name'

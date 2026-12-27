@@ -4,6 +4,7 @@ Internal #4799 candidates; no live caller, task registration, broker, SSH or
 authority to start a job. The owning transaction alone may commit.
 """
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Unpack
@@ -21,6 +22,7 @@ from app.infrastructure_automation.remote_facts_attempt_binding import (
     _prepared_targets,
 )
 from app.infrastructure_automation.remote_facts_job_admission import _stage_remote_facts_job, _staged_parameters
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_facts_worker_claim import (
     _consume_fingerprint,
     _qualify_job,
@@ -36,13 +38,12 @@ from app.infrastructure_automation.remote_result_key import _read_receipt
 from app.infrastructure_automation.remote_result_stage import _stage_authenticated_result
 from app.infrastructure_automation.remote_runtime_admission import (
     RemoteRuntimeAdmissionEvidence,
+    _read_current_admission_and_preparation,
     _Scope,
-    read_current_remote_runtime_admission,
 )
 from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
 from app.infrastructure_automation.remote_runtime_preparation import (
     RemoteRuntimePreparation,
-    resolve_current_runtime_preparation,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.audit import AuditEvent
@@ -62,9 +63,74 @@ class _AttemptAuthority:
     source: RemoteSourceReview
 
 
+@dataclass(slots=True, repr=False)
+class _BoundOwnerAttempt:
+    """Private single-use initial authority of a clean transaction owner.
+
+    Only inert database staging may consume it. Every stage still requalifies
+    the exact transitioned authority after its write; the owner separately
+    verifies the final committed state. Never travels across a transaction.
+    """
+
+    session: object
+    transaction: object
+    savepoint: object
+    scope: tuple[tuple[str, object], ...]
+    source_path: str
+    job_public_id: str
+    authority: _AttemptAuthority
+    consumed: bool = False
+
+    @classmethod
+    def _from_locked(cls, scope: _Scope, source_path: str, job_public_id: str, authority: _AttemptAuthority):
+        session = db.session()
+        if not session.in_transaction():
+            raise ValueError('Owner attempt requires exact transaction')
+        return cls(
+            session,
+            session.get_transaction(),
+            session.get_nested_transaction(),
+            tuple(sorted(scope.items())),
+            source_path,
+            job_public_id,
+            authority,
+        )
+
+    def take(self, scope: _Scope, source_path: str, job_public_id: str, *, require_paired: bool):
+        session = db.session()
+        if (
+            self.consumed
+            or not require_paired
+            or session is not self.session
+            or not session.in_transaction()
+            or session.get_transaction() is not self.transaction
+            or session.get_nested_transaction() is not self.savepoint
+            or session.new
+            or session.dirty
+            or session.deleted
+            or tuple(sorted(scope.items())) != self.scope
+            or source_path != self.source_path
+            or job_public_id != self.job_public_id
+            or not datetime.now(UTC) < self.authority.evidence.attempt_expires_at
+            or (
+                self.authority.evidence.attempt_authority is None
+                and self.authority.evidence.expires_at > self.authority.preparation.expires_at
+            )
+            or self.authority.evidence.execution_authorized
+            or self.authority.evidence.mutation_authorized
+            or self.authority.evidence.runtime_activation_authorized
+            or self.authority.source.execution_authorized
+        ):
+            return None
+        self.consumed = True
+        return self.authority
+
+
 def _authority(scope: _Scope, source_path: str) -> _AttemptAuthority | None:
-    evidence = read_current_remote_runtime_admission(**scope)
-    preparation = resolve_current_runtime_preparation(**scope)
+    current = _read_current_admission_and_preparation(scope)
+    if current is None:
+        return None
+    evidence, preparation = current
     if (
         evidence is None
         or preparation is None
@@ -102,12 +168,21 @@ def _attempt_rows(job_public_id: str) -> list[AuditEvent]:
 
 
 def _stage_remote_facts_attempt(
-    *, job_public_id: str, claim_fingerprint: str, source_path: str, **scope: Unpack[_Scope]
+    *,
+    job_public_id: str,
+    claim_fingerprint: str,
+    source_path: str,
+    _bound: _BoundFactsPreparation | None = None,
+    **scope: Unpack[_Scope],
 ) -> PreparedRemoteFactsAttempt | None:
     """Select only one nonce under the job lock; do not dispatch or start."""
     try:
         prepared = _prepare_remote_facts_attempt(
-            job_public_id=job_public_id, claim_fingerprint=claim_fingerprint, source_path=source_path, **scope
+            job_public_id=job_public_id,
+            claim_fingerprint=claim_fingerprint,
+            source_path=source_path,
+            **({'_bound': _bound} if _bound is not None else {}),
+            **scope,
         )
         if prepared is None:
             return None
@@ -142,11 +217,21 @@ def _stage_remote_facts_attempt(
                 )
             )
             session.flush()
-            current = _authority(scope, source_path)
+            if _bound is None:
+                current = _authority(scope, source_path)
+            else:
+                evidence = _bound.read_admission(**scope)
+                preparation = _bound.read_preparation(**scope)
+                source = _bound.read_source(source_path, **scope)
+                current = (
+                    _AttemptAuthority(evidence, preparation, source)
+                    if (evidence is not None and preparation is not None and source is not None)
+                    else None
+                )
             if (
                 current is None
                 or current.evidence.fingerprint != prepared.admission_fingerprint
-                or current.evidence.expires_at != prepared.expires_at
+                or current.evidence.attempt_expires_at != prepared.expires_at
                 or current.source.fingerprint != prepared.attempt.source_review_fingerprint
                 or current.preparation.fingerprint != prepared.attempt.target_review_fingerprint
                 or current.preparation.measurement != prepared.measurement
@@ -158,7 +243,13 @@ def _stage_remote_facts_attempt(
         return None
 
 
-def _stage_remote_facts_preparation(*, source_path: str, **scope: Unpack[_Scope]) -> PreparedRemoteFactsAttempt | None:
+def _stage_remote_facts_preparation(
+    *,
+    source_path: str,
+    _bound_parent: _BoundFactsPreparation | None = None,
+    _recheck: Callable[[_AttemptAuthority], bool] | None = None,
+    **scope: Unpack[_Scope],
+) -> PreparedRemoteFactsAttempt | None:
     """Prepare one canonical job, claim and result binding as a single unit.
 
     The deployment-owned caller must own a clean transaction and trusted
@@ -177,34 +268,50 @@ def _stage_remote_facts_preparation(*, source_path: str, **scope: Unpack[_Scope]
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        initial = _authority(scope, source_path)
+        if _bound_parent is None and _recheck is None:
+            initial = _authority(scope, source_path)
+        elif type(_bound_parent) is _BoundFactsPreparation and _recheck is not None:
+            evidence = _bound_parent.read_admission(**scope)
+            preparation = _bound_parent.read_preparation(**scope)
+            source = _bound_parent.read_source(source_path, **scope)
+            initial = (
+                _AttemptAuthority(evidence, preparation, source)
+                if evidence is not None and preparation is not None and source is not None
+                else None
+            )
+        else:
+            return None
         if initial is None:
             return None
         with session.begin_nested():
-            staged = _stage_remote_facts_job(**scope)
-            if staged is None or staged.expires_at != initial.evidence.expires_at:
+            bound = _BoundFactsPreparation._from_locked(
+                scope, source_path, initial.evidence, initial.preparation, initial.source
+            )
+            staged = _stage_remote_facts_job(_bound=bound, **scope)
+            if staged is None or staged.expires_at != initial.evidence.attempt_expires_at:
                 raise AutomationPilotDenied('Remote facts job preparation denied')
-            claim = _stage_remote_facts_worker_claim(job_public_id=staged.job_public_id, **scope)
+            claim = _stage_remote_facts_worker_claim(job_public_id=staged.job_public_id, _bound=bound, **scope)
             if claim is None or claim.job_public_id != staged.job_public_id or claim.expires_at != staged.expires_at:
                 raise AutomationPilotDenied('Remote facts claim preparation denied')
             prepared = _stage_remote_facts_attempt(
                 job_public_id=staged.job_public_id,
                 claim_fingerprint=claim.fingerprint,
                 source_path=source_path,
+                _bound=bound,
                 **scope,
             )
             if (
                 prepared is None
                 or prepared.binding.job_public_id != staged.job_public_id
                 or prepared.admission_fingerprint != initial.evidence.fingerprint
-                or prepared.expires_at != initial.evidence.expires_at
+                or prepared.expires_at != initial.evidence.attempt_expires_at
                 or prepared.attempt.source_review_fingerprint != initial.source.fingerprint
                 or prepared.attempt.worker_review_fingerprint != claim.fingerprint
                 or prepared.attempt.target_review_fingerprint != initial.preparation.fingerprint
                 or prepared.measurement != initial.preparation.measurement
                 or prepared.targets != _prepared_targets(initial.preparation)
                 or prepared.execution_authorized is not False
-                or _authority(scope, source_path) != initial
+                or (not _recheck(initial) if _recheck is not None else _authority(scope, source_path) != initial)
                 or datetime.now(UTC) >= prepared.expires_at
             ):
                 raise AutomationPilotDenied('Remote facts preparation authority changed')
@@ -224,7 +331,7 @@ def _attempt_from_ledger(
         return None
     material = {key: val for key, val in record.items() if key != 'record_fingerprint'}
     recorded_at = _time(record.get('recorded_at'))
-    claim, expiry = record.get('claim_fingerprint'), authority.evidence.expires_at
+    claim, expiry = record.get('claim_fingerprint'), authority.evidence.attempt_expires_at
     began = job.started_at if started else datetime.now(UTC)
     if (
         record.get('record_fingerprint') != payload_fingerprint(material)
@@ -301,6 +408,7 @@ def _stage_claimed_remote_facts_result(
     source_path: str,
     wire: bytes,
     require_paired: bool = False,
+    _bound_owner: _BoundOwnerAttempt | None = None,
     **scope: Unpack[_Scope],
 ) -> str | None:
     """Stage partial evidence only for an independently started exact attempt."""
@@ -315,7 +423,13 @@ def _stage_claimed_remote_facts_result(
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        authority = _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
+        authority = (
+            _bound_owner.take(scope, source_path, job_public_id, require_paired=require_paired)
+            if type(_bound_owner) is _BoundOwnerAttempt
+            else _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
+            if _bound_owner is None
+            else None
+        )
         if authority is None:
             return None
         job = _lock_job(job_public_id)
@@ -325,7 +439,12 @@ def _stage_claimed_remote_facts_result(
         if attempt is None:
             return None
         binding = attempt.binding(job.public_id)
-        receipt = _read_receipt(binding, authority.preparation.measurement, now=datetime.now(UTC))
+        receipt = _read_receipt(
+            binding,
+            authority.preparation.measurement,
+            now=datetime.now(UTC),
+            _attempt_authority=authority.evidence.attempt_authority,
+        )
         if not _matches_start_record(job, task_id, receipt.fingerprint):
             return None
         with session.begin_nested():
@@ -336,13 +455,20 @@ def _stage_claimed_remote_facts_result(
                 measurement=authority.preparation.measurement,
                 targets=_prepared_targets(authority.preparation),
                 wire=wire,
+                _attempt_authority=authority.evidence.attempt_authority,
             )
             if (
                 _authority_for_attempt(
                     scope, source_path, job_public_id, require_paired=require_paired, expected_terminal_result=result
                 )
                 != authority
-                or _read_receipt(binding, authority.preparation.measurement, now=datetime.now(UTC)) != receipt
+                or _read_receipt(
+                    binding,
+                    authority.preparation.measurement,
+                    now=datetime.now(UTC),
+                    _attempt_authority=authority.evidence.attempt_authority,
+                )
+                != receipt
             ):
                 raise AutomationPilotDenied('Facts result authority changed before commit')
         return result
@@ -388,6 +514,7 @@ def _stage_remote_facts_started(
     source_path: str,
     proof: bytes,
     require_paired: bool = False,
+    _bound_owner: _BoundOwnerAttempt | None = None,
     **scope: Unpack[_Scope],
 ) -> str | None:
     """Record one independently launched worker's start; no dispatch or I/O.
@@ -411,7 +538,13 @@ def _stage_remote_facts_started(
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        authority = _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
+        authority = (
+            _bound_owner.take(scope, source_path, job_public_id, require_paired=require_paired)
+            if type(_bound_owner) is _BoundOwnerAttempt
+            else _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired)
+            if _bound_owner is None
+            else None
+        )
         if authority is None:
             return None
         job = _lock_job(job_public_id)
@@ -422,7 +555,12 @@ def _stage_remote_facts_started(
             return None
         binding = attempt.binding(job_public_id)
         started_at = datetime.now(UTC)
-        receipt = _read_receipt(binding, authority.preparation.measurement, now=started_at)
+        receipt = _read_receipt(
+            binding,
+            authority.preparation.measurement,
+            now=started_at,
+            _attempt_authority=authority.evidence.attempt_authority,
+        )
         statement = canonical_statement(
             {
                 'schema': 'kaori.automation.remote_facts_start.v1',
@@ -462,7 +600,13 @@ def _stage_remote_facts_started(
             session.flush()
             if (
                 _authority_for_attempt(scope, source_path, job_public_id, require_paired=require_paired) != authority
-                or _read_receipt(binding, authority.preparation.measurement, now=datetime.now(UTC)) != receipt
+                or _read_receipt(
+                    binding,
+                    authority.preparation.measurement,
+                    now=datetime.now(UTC),
+                    _attempt_authority=authority.evidence.attempt_authority,
+                )
+                != receipt
             ):
                 raise AutomationPilotDenied('Worker start authority changed before commit')
         return fingerprint

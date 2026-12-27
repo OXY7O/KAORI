@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -76,7 +76,7 @@ def authorize_material_read(
             content_ref=_material_ref(context, plan, receipt),
             nonce=nonce,
             issued_at=now,
-            expires_at=plan.expires_at,
+            expires_at=min(plan.expires_at, now + timedelta(seconds=60)),
         )
         return RoleProof(statement, key.sign(statement), nonce)
     except Exception:

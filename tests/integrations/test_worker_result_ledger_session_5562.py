@@ -331,3 +331,26 @@ def test_predecessor_read_phase_requires_exact_request_and_decision(current):  #
             )
         )
     assert session.closed
+
+
+@pytest.mark.parametrize('status', ['refused', 'commit-unknown', 'committed-unverified'])
+def test_failed_activation_permanently_retires_owner_session(bound, monkeypatch, status):
+    from app.bootstrap.result_transaction_operator import OwnerOutcome, authorize_request
+    from scripts.devcontainer import worker_result_ledger_session as session
+    from scripts.devcontainer.worker_result_transaction_transport import decode_owner_outcome, owner_packet
+
+    p, keys, queued, launch, activate, now = bound
+    state = session.RoleSession(p, launch, 'owner', clock=lambda: now)
+    state.bind(request_wire(activate))
+    nonce = 'a' * 64
+    reviewer = authorize_request(p, keys['reviewer'], activate, nonce=nonce, now=now)
+    observer = authorize_request(p, keys['observer'], activate, nonce='b' * 64, now=now, role='observer')
+    packet = owner_packet(request_wire(activate), reviewer, observer)
+    op, challenge, body = state.accept(session.session_request('owner-run', nonce, packet))
+    out = OwnerOutcome(status, 'f' * 64 if status == 'committed-unverified' else None)
+    monkeypatch.setattr(session, 'execute_owner_packet', lambda *a, **kw: out)
+    result = decode_owner_outcome(session.owner_response(state, None, op, challenge, body), expected_nonce=nonce)
+    assert result is not None and result.status == status
+    assert state.closed
+    with pytest.raises(ValueError):
+        state.accept(session.session_request('result-read', 'c' * 64, b'invalid'))

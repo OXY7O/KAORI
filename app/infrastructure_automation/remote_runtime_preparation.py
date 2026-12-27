@@ -212,6 +212,49 @@ def discover_current_runtime_ledger(*, connection_id: int) -> RemoteRuntimeLedge
     return None if scope is None else resolve_current_runtime_ledger(**scope)
 
 
+def _read_preparation_pass(
+    ack_scope: _AcknowledgementScope,
+    *,
+    worker_identity: str,
+    runtime_identity: str,
+) -> tuple[_SourceOnlyRuntimeScope, RemoteRuntimeLedger, RemoteRuntimePreparation] | None:
+    """One complete locked pass; never expose this result as a current permit."""
+    if not _qualified_transaction():
+        return None
+    current = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+    if current is None:
+        return None
+    scope, ledger = current
+    targets_by_alias = _qualified_targets(scope.targets)
+    targets = tuple(targets_by_alias[alias] for alias in sorted(targets_by_alias))
+    measurement = _read_locked_measurement(
+        request=ledger.request,
+        ack=ledger.acknowledgement,
+        **ack_scope,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        now=datetime.now(UTC),
+    )
+    if measurement is None:
+        return None
+    expires = min(ledger.expires_at, measurement.expires_at)
+    if expires <= datetime.now(UTC):
+        return None
+    fingerprint = sha256(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.remote_runtime_preparation.v1',
+                'request_fingerprint': ack_scope['request_fingerprint'],
+                'acknowledgement_fingerprint': ledger.acknowledgement['acknowledgement_fingerprint'],
+                'source_only_access_fingerprint': ledger.intent.access_fingerprint,
+                'measurement_fingerprint': measurement.fingerprint,
+                'targets': [asdict(target) for target in targets],
+            }
+        )
+    ).hexdigest()
+    return scope, ledger, RemoteRuntimePreparation(fingerprint, targets, measurement, expires)
+
+
 def resolve_current_runtime_preparation(
     *,
     connection_id: int,
@@ -221,70 +264,20 @@ def resolve_current_runtime_preparation(
     worker_identity: str,
     runtime_identity: str,
 ) -> RemoteRuntimePreparation | None:
-    """Resolve preparation only in a caller-owned canonical transaction.
-
-    Caller supplies trusted deployment identities, not broker/browser values.
-    The canonical acknowledgement reader owns the existing actor/target
-    locking order. Independent source acceptance and a separately reviewed
-    admitted runtime transition are still mandatory; this is not a permit.
-    """
+    """Resolve preparation only in a caller-owned canonical transaction."""
     try:
-        if not _qualified_transaction():
-            return None
         ack_scope: _AcknowledgementScope = {
             'connection_id': connection_id,
             'maker_id': maker_id,
             'checker_id': checker_id,
             'request_fingerprint': request_fingerprint,
         }
-        first = _read_current_ledger(ack_scope, now=datetime.now(UTC))
+        first = _read_preparation_pass(ack_scope, worker_identity=worker_identity, runtime_identity=runtime_identity)
         if first is None:
             return None
-        scope, ledger = first
-        targets_by_alias = _qualified_targets(scope.targets)
-        targets = tuple(targets_by_alias[alias] for alias in sorted(targets_by_alias))
-        # Each preparation pass already independently qualifies its complete
-        # locked ledger. Verify the signed receipt against that exact pass.
-        # Do not nest another pair of full ledger evaluations inside each pass.
-        measurement = _read_locked_measurement(
-            request=ledger.request,
-            ack=ledger.acknowledgement,
-            **ack_scope,
-            worker_identity=worker_identity,
-            runtime_identity=runtime_identity,
-            now=datetime.now(UTC),
-        )
-        if measurement is None:
+        final = _read_preparation_pass(ack_scope, worker_identity=worker_identity, runtime_identity=runtime_identity)
+        if final is None or final != first or final[2].expires_at <= datetime.now(UTC):
             return None
-        final = _read_current_ledger(ack_scope, now=datetime.now(UTC))
-        if final is None or final != first:
-            return None
-        _, final_ledger = final
-        final_measurement = _read_locked_measurement(
-            request=final_ledger.request,
-            ack=final_ledger.acknowledgement,
-            **ack_scope,
-            worker_identity=worker_identity,
-            runtime_identity=runtime_identity,
-            now=datetime.now(UTC),
-        )
-        if final_measurement != measurement:
-            return None
-        expires = min(ledger.expires_at, measurement.expires_at)
-        if expires <= datetime.now(UTC):
-            return None
-        fingerprint = sha256(
-            canonical_statement(
-                {
-                    'schema': 'kaori.automation.remote_runtime_preparation.v1',
-                    'request_fingerprint': request_fingerprint,
-                    'acknowledgement_fingerprint': ledger.acknowledgement['acknowledgement_fingerprint'],
-                    'source_only_access_fingerprint': ledger.intent.access_fingerprint,
-                    'measurement_fingerprint': measurement.fingerprint,
-                    'targets': [asdict(target) for target in targets],
-                }
-            )
-        ).hexdigest()
-        return RemoteRuntimePreparation(fingerprint, targets, measurement, expires)
+        return final[2]
     except Exception:
         return None

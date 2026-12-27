@@ -16,18 +16,26 @@ from hashlib import sha256
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_attempt_authority import (
+    ConsumedAttemptAuthority,
+    ReadOnlyAttemptIntent,
+    attempt_intent_wire,
+    build_attempt_intent,
+    consumed_attempt_current,
+    decode_attempt_intent,
+)
 from app.infrastructure_automation.remote_credential_admission import _selector as transition_selector
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
-    review_remote_credential_transition,
+    _review_prepared_replacement_pass,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence, _time
 from app.infrastructure_automation.remote_runtime_preparation import (
     RemoteRuntimeLedger,
     RemoteRuntimePreparation,
-    discover_current_runtime_ledger,
-    resolve_current_runtime_preparation,
+    _discover_runtime_ledger_scope,
+    _read_preparation_pass,
 )
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from scripts.devcontainer.worker_authority_principals import (
@@ -84,12 +92,13 @@ class DecisionProjection:
     target_authority_ref: str
     measured_at: datetime
     expires_at: datetime
+    attempt_intent: ReadOnlyAttemptIntent
 
 
 def encode_projection(value: DecisionProjection) -> bytes:
     return canonical_statement(
         {
-            'schema': 'kaori.automation.runtime_decision_projection.v1',
+            'schema': 'kaori.automation.runtime_decision_projection.v2',
             'appointment': value.appointment,
             'project': value.project,
             'nonce': value.nonce,
@@ -99,7 +108,24 @@ def encode_projection(value: DecisionProjection) -> bytes:
             'target_authority_ref': value.target_authority_ref,
             'measured_at': value.measured_at.isoformat(),
             'expires_at': value.expires_at.isoformat(),
+            'attempt_intent': json.loads(attempt_intent_wire(value.attempt_intent)),
         }
+    )
+
+
+def attempt_matches_projection(
+    projection: DecisionProjection, authority: ConsumedAttemptAuthority | None, *, expires_at: datetime, now: datetime
+) -> bool:
+    """Transport outer bound only; current owner DB still authenticates consumption."""
+    if authority is None:
+        return now < expires_at <= projection.expires_at
+    return (
+        consumed_attempt_current(authority, now=now)
+        and authority.intent_fingerprint == sha256(attempt_intent_wire(projection.attempt_intent)).hexdigest()
+        and authority.measurement_fingerprint == projection.scope['measurement_fingerprint']
+        and projection.measured_at <= authority.consumed_at < projection.expires_at
+        and authority.freshness_expires_at == projection.expires_at
+        and expires_at == authority.expires_at <= projection.attempt_intent.not_after
     )
 
 
@@ -161,8 +187,19 @@ def decode_projection(
             return None
         if _time(t['expires_at']) is None or expires != _time(t['expires_at']) or not _hex(obj['target_authority_ref']):
             return None
+        intent = decode_attempt_intent(canonical_statement(obj['attempt_intent']))
+        if intent is None or (
+            intent.request_fingerprint != scope['request_fingerprint']
+            or intent.measurement_fingerprint != scope['measurement_fingerprint']
+            or intent.preparation_fingerprint != a['preparation_fingerprint']
+            or intent.transition_fingerprint != t['transition_fingerprint']
+            or intent.target_authority_ref != obj['target_authority_ref']
+            or intent.freshness_expires_at != expires
+            or now >= intent.not_after
+        ):
+            return None
         value = DecisionProjection(
-            obj['appointment'], p.project, nonce, scope, a, t, obj['target_authority_ref'], measured, expires
+            obj['appointment'], p.project, nonce, scope, a, t, obj['target_authority_ref'], measured, expires, intent
         )
         return value if encode_projection(value) == raw else None
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -245,6 +282,18 @@ def project_current_decisions(
                 }
             )
         ).hexdigest()
+        intent = build_attempt_intent(
+            measurement,
+            request_fingerprint=scope['request_fingerprint'],
+            preparation_fingerprint=prepared.fingerprint,
+            transition_fingerprint=review.fingerprint,
+            target_authority_ref=target_ref,
+            freshness_expires_at=review.expires_at,
+            authority_not_after=min(ledger.expires_at, *(member.expires_at for member in review.members)),
+            now=now,
+        )
+        if intent is None:
+            return None
         result = DecisionProjection(
             appointment_fingerprint(p),
             p.project,
@@ -255,6 +304,7 @@ def project_current_decisions(
             target_ref,
             measurement.measured_at,
             review.expires_at,
+            intent,
         )
         return decode_projection(encode_projection(result), p, scope, nonce=nonce, now=now)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -297,26 +347,40 @@ def read_bound_decisions(
             return None
         try:
             begin_security_review_transaction()
-            ledger = discover_current_runtime_ledger(connection_id=p.connection_id)
-            if ledger is None or (expected_predecessor is not None and ledger != expected_predecessor):
+            ack_scope = _discover_runtime_ledger_scope(connection_id=p.connection_id)
+            if ack_scope is None:
                 return None
-            args = {
-                'connection_id': p.connection_id,
-                'maker_id': ledger.intent.actor_id,
-                'checker_id': ledger.acknowledgement['acknowledged_by'],
-                'request_fingerprint': scope['request_fingerprint'],
-                'worker_identity': scope['worker_identity'],
-                'runtime_identity': scope['runtime_identity'],
-            }
-            prepared = resolve_current_runtime_preparation(**args)
-            review = review_remote_credential_transition(**args)
-            if prepared is None or review is None or not authorized():
+            if ack_scope['request_fingerprint'] != scope['request_fingerprint']:
                 return None
-            if (
-                discover_current_runtime_ledger(connection_id=p.connection_id) != ledger
-                or resolve_current_runtime_preparation(**args) != prepared
-            ):
+
+            def snapshot():
+                # Each pass independently locks and requalifies the full
+                # request/ack, three targets, signed measurement and six grant
+                # revisions. Never accept externally supplied prepared state.
+                current = _read_preparation_pass(
+                    ack_scope, worker_identity=scope['worker_identity'], runtime_identity=scope['runtime_identity']
+                )
+                if current is None:
+                    return None
+                locked_scope, ledger, prepared = current
+                if expected_predecessor is not None and ledger != expected_predecessor:
+                    return None
+                review = _review_prepared_replacement_pass(
+                    prepared,
+                    connection_id=p.connection_id,
+                    maker_id=ledger.intent.actor_id,
+                    checker_id=ledger.acknowledgement['acknowledged_by'],
+                    _scope=locked_scope,
+                )
+                return None if review is None else (current, review)
+
+            first = snapshot()
+            if first is None or not authorized():
                 return None
+            final = snapshot()
+            if final is None or final != first or not authorized():
+                return None
+            (_, ledger, prepared), review = final
             result = project_current_decisions(p, ledger, prepared, review, scope, nonce=nonce, now=datetime.now(UTC))
             return encode_projection(result) if result else None
         finally:

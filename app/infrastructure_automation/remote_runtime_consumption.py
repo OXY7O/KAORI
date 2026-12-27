@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 
 from app.extensions.db import db
 from app.infrastructure_automation.remote_activation_request import _ACTION, _latest_request
+from app.infrastructure_automation.remote_facts_preparation_context import _BoundFactsPreparation
 from app.infrastructure_automation.remote_runtime_admission import (
     RemoteRuntimeAdmissionEvidence,
     _Scope,
@@ -20,13 +21,17 @@ from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.audit import AuditEvent
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
+from app.platform_operations.jobs.serialization import to_json_compatible
 
 _USE_TARGET = 'automation_remote_runtime_admission_use'
 _USE_ACTION = 'automation.remote.runtime_admission_use_staged'
 
 
 def _stage_runtime_admission_use(
-    *, expected_evidence: RemoteRuntimeAdmissionEvidence | None = None, **scope: Unpack[_Scope]
+    *,
+    expected_evidence: RemoteRuntimeAdmissionEvidence | None = None,
+    _bound: _BoundFactsPreparation | None = None,
+    **scope: Unpack[_Scope],
 ) -> str | None:
     """Stage a non-authorizing marker at most once per canonical request.
 
@@ -36,6 +41,7 @@ def _stage_runtime_admission_use(
     orders concurrent attempts before they query for a previous marker.
     """
     try:
+        admission_reader = _bound.read_admission if _bound is not None else read_current_remote_runtime_admission
         session = db.session()
         if (
             not session.in_transaction()
@@ -46,7 +52,7 @@ def _stage_runtime_admission_use(
             or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
         ):
             return None
-        evidence = read_current_remote_runtime_admission(**scope)
+        evidence = admission_reader(**scope)
         if (
             evidence is None
             or not _digest(evidence.fingerprint)
@@ -68,7 +74,7 @@ def _stage_runtime_admission_use(
             .where(AuditEvent.target_type == _USE_TARGET, AuditEvent.target_id == fingerprint)
             .limit(1)
         ).first()
-        if already_staged is not None or read_current_remote_runtime_admission(**scope) != evidence:
+        if already_staged is not None or admission_reader(**scope) != evidence:
             return None
         now = datetime.now(UTC)
         if now >= evidence.expires_at:
@@ -83,11 +89,13 @@ def _stage_runtime_admission_use(
             'admission_fingerprint': evidence.fingerprint,
             'preparation_fingerprint': evidence.preparation_fingerprint,
             'recorded_at': now.isoformat(),
-            'expires_at': evidence.expires_at.isoformat(),
+            'expires_at': evidence.attempt_expires_at.isoformat(),
             'runtime_activation_authorized': False,
             'execution_authorized': False,
             'mutation_authorized': False,
         }
+        if evidence.attempt_authority is not None:
+            material['attempt_authority'] = to_json_compatible(evidence.attempt_authority)
         consumption = payload_fingerprint(material)
         with session.begin_nested():
             session.add(
@@ -101,7 +109,7 @@ def _stage_runtime_admission_use(
                 )
             )
             session.flush()
-            if read_current_remote_runtime_admission(**scope) != evidence or datetime.now(UTC) >= evidence.expires_at:
+            if admission_reader(**scope) != evidence or datetime.now(UTC) >= evidence.expires_at:
                 raise AutomationPilotDenied('Runtime admission is no longer qualified')
         return consumption
     except Exception:

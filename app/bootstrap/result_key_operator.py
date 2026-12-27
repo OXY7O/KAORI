@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -20,13 +21,23 @@ from sqlalchemy import select
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.remote_attempt_authority import (
+    ConsumedAttemptAuthority,
+    consumed_attempt_current,
+    decode_consumed_attempt,
+)
 from app.infrastructure_automation.remote_facts_attempt_state import (
     _attempt_from_ledger,
+    _BoundOwnerAttempt,
     _lock_job,
     _matches_start_record,
     _start_rows,
 )
-from app.infrastructure_automation.remote_paired_activation import _TARGET, _current_paired_remote_activation
+from app.infrastructure_automation.remote_paired_activation import (
+    _TARGET,
+    CurrentPairedRemoteActivation,
+    _current_paired_remote_activation,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_result_handoff import RemoteResultBinding, _binding
 from app.infrastructure_automation.remote_result_key import _read_receipt
@@ -92,6 +103,7 @@ class ResultKeyContext:
     expires_at: datetime
     started_at: datetime | None
     start_fingerprint: str | None
+    attempt_authority: ConsumedAttemptAuthority | None = None
 
 
 def valid_result_context(p: PrincipalAppointment, context: ResultKeyContext, *, now: datetime) -> bool:
@@ -110,8 +122,21 @@ def valid_result_context(p: PrincipalAppointment, context: ResultKeyContext, *, 
                 getattr(context.measurement, k) is False
                 for k in ('runtime_activation_authorized', 'execution_authorized', 'mutation_authorized')
             )
-            and context.measurement.measured_at <= now < context.expires_at <= context.measurement.expires_at
-            and context.expires_at <= context.measurement.measured_at + timedelta(seconds=60)
+            and context.measurement.measured_at <= now < context.expires_at
+            and context.measurement.expires_at <= context.measurement.measured_at + timedelta(seconds=60)
+            and (
+                context.expires_at <= context.measurement.expires_at
+                if context.attempt_authority is None
+                else (
+                    consumed_attempt_current(context.attempt_authority, now=now)
+                    and context.attempt_authority.measurement_fingerprint == context.measurement.fingerprint
+                    and context.measurement.measured_at
+                    <= context.attempt_authority.consumed_at
+                    < context.measurement.expires_at
+                    and context.attempt_authority.freshness_expires_at <= context.measurement.expires_at
+                    and context.expires_at == context.attempt_authority.expires_at
+                )
+            )
             and len(_qualified_targets(context.targets)) == 3
             and (
                 (context.started_at is None and context.start_fingerprint is None)
@@ -127,7 +152,10 @@ def valid_result_context(p: PrincipalAppointment, context: ResultKeyContext, *, 
 
 
 def context_wire(context: ResultKeyContext) -> bytes:
-    return canonical_statement(to_json_compatible(context))
+    data = to_json_compatible(context)
+    if context.attempt_authority is None:
+        data.pop('attempt_authority', None)
+    return canonical_statement(data)
 
 
 def decode_result_context(
@@ -157,6 +185,9 @@ def decode_result_context(
             deadline,
             started,
             obj['start_fingerprint'],
+            decode_consumed_attempt(canonical_statement(obj['attempt_authority']))
+            if obj.get('attempt_authority') is not None
+            else None,
         )
         return (
             value
@@ -167,7 +198,15 @@ def decode_result_context(
         return None
 
 
-def _project(p: PrincipalAppointment, scope: dict, source_path: str) -> ResultKeyContext | None:
+def _project(
+    p: PrincipalAppointment,
+    scope: dict,
+    source_path: str,
+    *,
+    _authorize: Callable[[], bool] | None = None,
+    _capture_owner: Callable[[_BoundOwnerAttempt], None] | None = None,
+    _validate_context: Callable[[ResultKeyContext, CurrentPairedRemoteActivation], bool] | None = None,
+) -> ResultKeyContext | None:
     # Actor scope is derived from the durable, independently verified paired
     # checkpoint, never selected by the transport caller.
     rows = (
@@ -189,9 +228,42 @@ def _project(p: PrincipalAppointment, scope: dict, source_path: str) -> ResultKe
     }
     if any(type(args[k]) is not int or args[k] <= 0 for k in ('maker_id', 'checker_id')):
         return None
-    current = _current_paired_remote_activation(job_public_id=scope['job_public_id'], source_path=source_path, **args)
+    initial: ResultKeyContext | None = None
+
+    def validate(candidate: CurrentPairedRemoteActivation) -> bool:
+        nonlocal initial
+        initial = _project_locked_context(p, scope, cast(_Scope, args), candidate)
+        return (
+            initial is not None
+            and (_validate_context is None or _validate_context(initial, candidate))
+            and (_authorize is None or _authorize())
+        )
+
+    current = _current_paired_remote_activation(
+        job_public_id=scope['job_public_id'],
+        source_path=source_path,
+        _validate_current=validate if _authorize is not None or _validate_context is not None else None,
+        **args,
+    )
     if current is None:
         return None
+    final = _project_locked_context(p, scope, cast(_Scope, args), current)
+    if (_authorize is not None or _validate_context is not None) and (initial is None or final != initial):
+        return None
+    if _authorize is not None and not _authorize():
+        return None
+    if final is not None and _capture_owner is not None:
+        _capture_owner(
+            _BoundOwnerAttempt._from_locked(cast(_Scope, args), source_path, scope['job_public_id'], current.authority)
+        )
+    return final
+
+
+def _project_locked_context(
+    p: PrincipalAppointment, scope: dict, args: _Scope, current: CurrentPairedRemoteActivation
+) -> ResultKeyContext | None:
+    # A redacted view inside the same locked read; this cannot acquire
+    # authority and is never accepted from a transport request.
     job = _lock_job(scope['job_public_id'])
     if job is None or job.status not in ('queued', 'running'):
         return None
@@ -204,7 +276,12 @@ def _project(p: PrincipalAppointment, scope: dict, source_path: str) -> ResultKe
     if running:
         if job.celery_task_id != scope['task_id']:
             return None
-        receipt = _read_receipt(binding, current.authority.preparation.measurement, now=datetime.now(UTC))
+        receipt = _read_receipt(
+            binding,
+            current.authority.preparation.measurement,
+            now=datetime.now(UTC),
+            _attempt_authority=current.authority.evidence.attempt_authority,
+        )
         if not _matches_start_record(job, scope['task_id'], receipt.fingerprint):
             return None
         start_rows = _start_rows(job.public_id)
@@ -225,6 +302,7 @@ def _project(p: PrincipalAppointment, scope: dict, source_path: str) -> ResultKe
         current.checkpoint.expires_at,
         job.started_at,
         start_ref,
+        current.authority.evidence.attempt_authority,
     )
     return decode_result_context(context_wire(projected), p, scope, now=datetime.now(UTC))
 
@@ -262,8 +340,8 @@ def read_bound_result_context(
             return None
         try:
             begin_security_review_transaction()
-            value = _project(p, scope, source_path)
-            if value is None or not authorized() or _project(p, scope, source_path) != value:
+            value = _project(p, scope, source_path, _authorize=authorized)
+            if value is None:
                 return None
             return context_wire(value)
         finally:

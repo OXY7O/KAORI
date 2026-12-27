@@ -487,6 +487,42 @@ def isolated_writer():
             policy == h.policy and purpose in PURPOSES and json.loads(statement)['selector'] == h.observation.selector
         )
 
+    # Instrument only this disposable native custody fixture. This is the real
+    # root atomic writer, with synthetic controller input ports (not the
+    # launcher fresh DB/observer challenge yet).
+    from scripts.devcontainer import worker_authority_controller as writer_module
+
+    original_install = writer_module.install_worker_authority_candidate
+
+    def timed_install(**kw):
+        checkpoints = []
+        original_current = kw['verify_current']
+
+        def current():
+            started = time.monotonic()
+            try:
+                return original_current()
+            finally:
+                checkpoints.append(round(time.monotonic() - started, 6))
+
+        kw['verify_current'] = current
+        started = time.monotonic()
+        output = original_install(**kw)
+        print(
+            'NATIVE_ROOT_WRITER_TIMING='
+            + json.dumps(
+                {
+                    'purpose': kw['purpose'],
+                    'checkpoints': checkpoints,
+                    'elapsed': round(time.monotonic() - started, 6),
+                }
+            ),
+            file=sys.stderr,
+            flush=True,
+        )
+        return output
+
+    writer_module.install_worker_authority_candidate = timed_install
     controller = h.controller()
     controller._request_worker_review = request('review')
     require(controller.deliver_worker_review(authorize_delivery=authorized_delivery), 'NATIVE_TO_WRITER_REVIEW')
@@ -731,6 +767,9 @@ def connected_fixture(tool_image, worker_ref, config, revision, source, public, 
         output, stderr = writer_process.communicate(timeout=20)
         require(writer_process.returncode == 0 and 'NATIVE_TO_ROOT_WRITER=PASS' in output, 'CONNECTED_WRITER')
         print('NATIVE_TO_ROOT_WRITER=PASS', flush=True)
+        for line in stderr.splitlines():
+            if line.startswith('NATIVE_ROOT_WRITER_TIMING='):
+                print(line, flush=True)
         for name in created:
             result = checked(
                 ['docker', 'exec', '-w', '/qa', name, 'python', '-m', module, 'reader'], 'CONNECTED_RO_READER'
@@ -1003,17 +1042,29 @@ def material_broker_fixture(mode):
     elif mode == 'broker-facts':
         # Only the disposable native fixture uses this explicit test path.
         # The exact production worker still requires committed signed authorization.
+        deadline = datetime.now(UTC) + timedelta(seconds=42)
+        if m.get('parent_bridge') is True:
+            # Mirror the production prewarmed worker: local imports and public
+            # receipt/plan qualification only while kernel gate stays closed.
+            # No broker authentication/material/SSH until the committed parent
+            # hands over its actual bounded deadline through the private pipe.
+            print('GATED_NATIVE_LOCAL_READY', flush=True)
+            deadline = datetime.fromisoformat(sys.stdin.readline().strip())
+            require(datetime.now(UTC) < deadline <= datetime.now(UTC) + timedelta(seconds=90), 'GATED_DEADLINE')
+        print('GATED_NATIVE_BROKER_ACQUIRE', flush=True)
         transport, parent = acquire_material_broker_issuer(
             plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
         )
+        print('GATED_NATIVE_BROKER_ACQUIRED', flush=True)
         material = read_material_with_issuer(
             selection,
             project=m['project'],
             transport=transport,
             issuer_token=parent,
-            deadline=datetime.now(UTC) + timedelta(seconds=42),
-            authority_current=lambda: True,
+            deadline=deadline,
+            authority_current=lambda: datetime.now(UTC) < deadline,
         )
+        print('GATED_NATIVE_MATERIAL_READ', flush=True)
         require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'GATED_PARENT_RETIRED')
         require(material.private_key.public_key().public_bytes_raw().hex() == m['broker_ssh_public'], 'GATED_KEY_MATCH')
         gated_remote_facts(m, material)
@@ -1083,36 +1134,112 @@ def gated_remote_facts(metadata, material):
     targets = tuple(RemoteFactsTarget(row['alias'], row['asset_id'], row['role']) for row in metadata['fixture_hosts'])
     start = time.monotonic()
     with prepare_remote_source_candidate('/fixture-source') as source, prepare_ephemeral_ssh(hosts) as ssh:
-        # Exact strict SSH file contract, no credential echo or forwarded agent.
-        for host in hosts:
-            result = subprocess.run(
-                ['ssh', '-F', str(ssh.config), host.alias, 'id -u'], capture_output=True, timeout=10
-            )
-            if result.returncode:
-                category = next(
-                    (
-                        label
-                        for label, token in (
-                            ('auth', b'Permission denied'),
-                            ('timeout', b'timed out'),
-                            ('host-key', b'Host key verification failed'),
-                            ('identity', b'No user exists'),
-                        )
-                        if token in result.stderr
-                    ),
-                    'other',
+        # Standalone gate test separately proves direct strict SSH. The composed
+        # performance fixture mirrors the production worker: Ansible consumes
+        # the exact same pinned SSH configuration and must normalize all three
+        # hosts with effective uid 1000; no redundant per-host SSH command.
+        if metadata.get('parent_bridge') is not True:
+            # Exact strict SSH file contract, no credential echo or forwarded agent.
+            for host in hosts:
+                result = subprocess.run(
+                    ['ssh', '-F', str(ssh.config), host.alias, 'id -u'], capture_output=True, timeout=10
                 )
-                print(f'GATED_SSH_REFUSED={category}; exit={result.returncode}', flush=True)
-            require(result.returncode == 0 and result.stdout.strip() == b'1000', 'GATED_EXACT_SSH_FIXTURE')
-        print('GATED_NATIVE_BROKER_SSH=PASS; 3/3 disposable SSH targets; scoped token retired', flush=True)
+                if result.returncode:
+                    category = next(
+                        (
+                            label
+                            for label, token in (
+                                ('auth', b'Permission denied'),
+                                ('timeout', b'timed out'),
+                                ('host-key', b'Host key verification failed'),
+                                ('identity', b'No user exists'),
+                            )
+                            if token in result.stderr
+                        ),
+                        'other',
+                    )
+                    print(f'GATED_SSH_REFUSED={category}; exit={result.returncode}', flush=True)
+                require(result.returncode == 0 and result.stdout.strip() == b'1000', 'GATED_EXACT_SSH_FIXTURE')
+            print('GATED_NATIVE_BROKER_SSH=PASS; 3/3 disposable SSH targets; scoped token retired', flush=True)
+        else:
+            print('GATED_NATIVE_STRICT_SSH_CONFIG_READY; exact native Ansible facts must qualify all 3', flush=True)
         print('GATED_RUNNER_INPUT_PREPARATION', flush=True)
         with prepare_remote_runner_inputs(source, ssh, targets) as inputs:
             print('GATED_RUNNER_INPUT=PASS', flush=True)
             os.environ.clear()
             os.environ.update(dict(inputs.replacement_environment))
-            facts = _collect_supervised_native_facts(
-                root=inputs.private_data_dir, project=inputs.project_dir, inventory=inputs.inventory, targets=targets
-            )
+            # Disposable diagnostics: classify exact Runner boundary/result and
+            # callback transitions without logging any event contents, SSH key,
+            # raw facts, provider response or exception message.
+            from unittest.mock import patch
+
+            from app.infrastructure_automation import remote_runner_execution as native_runner
+            from app.infrastructure_automation.remote_preflight_facts import RemoteFactsStream
+
+            original_event = RemoteFactsStream.event_handler
+            original_run = native_runner._run_prepared_native
+            original_supervisor = native_runner._run_supervised_native
+            counters = {}
+
+            def observed_event(stream, event):
+                kind = event.get('event') if isinstance(event, dict) else None
+                label = (
+                    kind
+                    if kind
+                    in {
+                        'runner_on_ok',
+                        'runner_on_start',
+                        'runner_on_failed',
+                        'runner_on_unreachable',
+                        'runner_on_skipped',
+                        'playbook_on_stats',
+                        'playbook_on_start',
+                        'playbook_on_task_start',
+                        'playbook_on_play_start',
+                    }
+                    else 'other'
+                )
+                counters[label] = counters.get(label, 0) + 1
+                was_denied = stream.cancel_callback()
+                result = original_event(stream, event)
+                if not was_denied and stream.cancel_callback():
+                    print('GATED_RUNNER_STREAM_DENIED=' + label, flush=True)
+                return result
+
+            def observed_run(**kwargs):
+                print('GATED_RUNNER_NATIVE_STARTED', flush=True)
+                try:
+                    outcome = original_run(**kwargs)
+                    print(f'GATED_RUNNER_NATIVE_TERMINAL={outcome.status}; rc={outcome.rc}', flush=True)
+                    return outcome
+                except Exception:
+                    print('GATED_RUNNER_NATIVE_EXCEPTION', flush=True)
+                    raise
+
+            def observed_supervisor(callback):
+                print(
+                    f'GATED_RUNNER_SUPERVISOR_ENTRY; tasks={len(list(Path("/proc/self/task").iterdir()))}', flush=True
+                )
+                try:
+                    return original_supervisor(callback)
+                except Exception:
+                    print('GATED_RUNNER_SUPERVISOR_EXCEPTION', flush=True)
+                    raise
+
+            with (
+                patch.object(RemoteFactsStream, 'event_handler', observed_event),
+                patch.object(native_runner, '_run_prepared_native', observed_run),
+                patch.object(native_runner, '_run_supervised_native', observed_supervisor),
+            ):
+                try:
+                    facts = _collect_supervised_native_facts(
+                        root=inputs.private_data_dir,
+                        project=inputs.project_dir,
+                        inventory=inputs.inventory,
+                        targets=targets,
+                    )
+                finally:
+                    print('GATED_RUNNER_EVENT_COUNTS=' + json.dumps(counters, sort_keys=True), flush=True)
             require(
                 len(facts.hosts) == 3 and facts.changed is False and facts.execution_authorized is False,
                 'GATED_NATIVE_FACTS',
@@ -1131,7 +1258,7 @@ def gated_remote_facts(metadata, material):
     )
 
 
-def drive_parent_postgres_fixture(workspace, checkout, run_facts):
+def drive_parent_postgres_fixture(workspace, checkout, run_facts, hosts=None, prepare_gate=None, native_roles=None):
     # Explicit test-only connection: the DB is newly created on a dedicated
     # loopback port in the existing workspace namespace. Never use its live DB.
     import select
@@ -1203,6 +1330,30 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts):
             'TEST_CELERY_RESULT_BACKEND': 'cache+memory://',
             'TEST_RATELIMIT_STORAGE_URI': 'memory://',
         }
+        real_parent = os.environ.get('KAORI_QA_REAL_PARENT_PIPE') == '1'
+        if real_parent:
+            assert hosts is not None and len(hosts) == 3
+            env.update(
+                {
+                    'KAORI_QA_REAL_PARENT_PIPE': '1',
+                    'KAORI_QA_NATIVE_PUBLIC_HOSTS': json.dumps(hosts),
+                    'KAORI_QA_COMPOSE_REAL_TRANSITION': '1',
+                    'DATABASE_URL': env['TEST_DATABASE_URL'],
+                }
+            )
+            if os.environ.get('KAORI_QA_REAL_MATERIAL_PLAN') == '1':
+                env['KAORI_QA_REAL_MATERIAL_PLAN'] = '1'
+            if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1':
+                env['KAORI_QA_AGED_MEASUREMENT'] = '1'
+                env['KAORI_QA_AGED_SECONDS'] = os.environ.get('KAORI_QA_AGED_SECONDS', '30')
+        if native_roles is not None:
+            require(real_parent and prepare_gate is not None, 'COMPOSED_NATIVE_UPSTREAM_SCOPE')
+            env['KAORI_QA_NATIVE_UPSTREAM'] = json.dumps(
+                {key: native_roles.metadata[key] for key in ('project', 'cluster', 'pins', 'workload_pins')}
+            )
+        if prepare_gate is not None:
+            require(real_parent, 'COMPOSED_FIXTURE_DEFERRED_SCOPE')
+            env['KAORI_QA_DEFERRED_GATE'] = '1'
         cmd = ['docker', 'exec', '-i', '-u', 'vscode', '-w', checkout]
         for k, v in env.items():
             cmd += ['-e', k + '=' + v]
@@ -1228,9 +1379,13 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts):
                 '-s',
                 '-p',
                 'no:cacheprovider',
-                'tests/integrations/test_remote_runtime_consumption_4799.py',
+                (
+                    'tests/integrations/test_host_access_binding_persistence_5162.py'
+                    if real_parent
+                    else 'tests/integrations/test_remote_runtime_consumption_4799.py'
+                ),
                 '-k',
-                'owner_connected_parent',
+                ('test_native_projection_three_persisted_hosts_benchmark' if real_parent else 'owner_connected_parent'),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1238,9 +1393,16 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts):
             bufsize=0,
         )
         assert process.stdout is not None and process.stdin is not None
-        expiry = time.monotonic() + 95
+        # Only disposable harness wall time, includes schema, seed and seven-role
+        # prewarm. Actual signed freshness/attempt and child calls remain bounded.
+        outer_seconds = (
+            240 if native_roles is not None else (150 if os.environ.get('KAORI_QA_AGED_MEASUREMENT') == '1' else 95)
+        )
+        expiry = time.monotonic() + outer_seconds
+        print(f'COMPOSED_FIXTURE_OUTER_BOUND={outer_seconds}s', flush=True)
         buf = bytearray()
         triggered = False
+        gate_prepared = prepare_gate is None
         committed = False
         while time.monotonic() < expiry:
             ready = select.select([process.stdout], [], [], max(0, expiry - time.monotonic()))[0]
@@ -1254,15 +1416,31 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts):
                 line, _, tail = buf.partition(b'\n')
                 buf = bytearray(tail)
                 message = line.decode('utf-8', errors='replace')
-                if message.startswith('FIXTURE_FACTS_REQUEST='):
-                    require(not triggered, 'COMPOSED_FIXTURE_REPLAY')
+                if message == 'FIXTURE_GATE_PREPARE':
+                    require(
+                        not gate_prepared and not triggered and prepare_gate is not None, 'COMPOSED_FIXTURE_GATE_REPLAY'
+                    )
+                    prepare_gate()
+                    gate_prepared = True
+                    process.stdin.write(b'FIXTURE_GATE_PREPARED\n')
+                    process.stdin.flush()
+                elif message.startswith('FIXTURE_AUTHORITY_REQUEST='):
+                    require(gate_prepared and native_roles is not None, 'COMPOSED_NATIVE_UPSTREAM_NOT_PREPARED')
+                    authority_request = json.loads(message.split('=', 1)[1])
+                    require(set(authority_request) == {'role', 'request'}, 'COMPOSED_NATIVE_UPSTREAM_PACKET')
+                    native_roles.call(authority_request['role'], authority_request['request'], process)
+                elif message.startswith('FIXTURE_FACTS_REQUEST='):
+                    require(gate_prepared and not triggered, 'COMPOSED_FIXTURE_REPLAY')
                     triggered = True
                     request = json.loads(message.split('=', 1)[1])
                     require(set(request) == {'deadline', 'hosts'} and request['hosts'] == 3, 'COMPOSED_FACTS_REQUEST')
                     remaining = (datetime.fromisoformat(request['deadline']) - datetime.now(UTC)).total_seconds()
-                    require(0 < remaining <= 60, 'COMPOSED_FIXTURE_DEADLINE')
-                    print('COMPOSED_DB_MATERIAL_COMMITTED; opening fixture gate only now', flush=True)
-                    output = run_facts(remaining)
+                    require(0 < remaining <= 90, 'COMPOSED_FIXTURE_DEADLINE')
+                    print(
+                        f'COMPOSED_DB_MATERIAL_COMMITTED; opening fixture gate only now; remaining={remaining:.3f}s',
+                        flush=True,
+                    )
+                    output = run_facts(datetime.fromisoformat(request['deadline']))
                     rows = [
                         line.removeprefix('GATED_NATIVE_FACTS_WIRE=')
                         for line in output.decode('ascii').splitlines()
@@ -1275,12 +1453,40 @@ def drive_parent_postgres_fixture(workspace, checkout, run_facts):
                     process.stdin.write(rows[0].encode('ascii') + b'\n')
                     process.stdin.flush()
                 elif message.startswith('COMPOSED_POSTGRES_PARENT=PASS'):
+                    if not real_parent:
+                        committed = True
+                    print(message, flush=True)
+                elif real_parent and message.startswith('REAL_PERSISTED_PARENT_COMMIT=PASS'):
                     committed = True
                     print(message, flush=True)
+                elif real_parent and message.startswith(
+                    (
+                        'REAL_OWNER_STAGE',
+                        'PERSISTED_REAL_PROJECTION',
+                        'FULL_LOCKED_SCOPE_EVALUATIONS',
+                        'PROJECTION_EXACT_CREDENTIAL_PROOF_EVALUATIONS',
+                        'FAILED ',
+                        'E   AssertionError',
+                        'E   ValueError',
+                        'E   TypeError',
+                        'E   AttributeError',
+                        'E   ImportError',
+                        'E   NameError',
+                        'E   sqlalchemy.',
+                        'tests/integrations/',
+                    )
+                ):
+                    print(message[:500], flush=True)
+        require(time.monotonic() < expiry or process.poll() is not None, 'COMPOSED_FIXTURE_OUTER_EXPIRED')
         status = process.wait(timeout=5)
+        print(f'COMPOSED_FIXTURE_PARENT_EXIT={status}; triggered={triggered}; committed={committed}', flush=True)
         require(status == 0 and triggered and committed, 'COMPOSED_FIXTURE_PARENT_REFUSED')
         print(
-            'COMPOSED_NATIVE_FIXTURE=PASS; actual disposable PostgreSQL parent + real gated TLS broker and three-host SSH/facts within the same result attempt deadline; synthetic authorization/measurement',
+            (
+                'COMPOSED_NATIVE_FIXTURE=PASS; actual persisted three-host scope and owner + native gated TLS broker/SSH/facts; fixture authority keys and external typed proof remain synthetic'
+                if real_parent
+                else 'COMPOSED_NATIVE_FIXTURE=PASS; actual disposable PostgreSQL parent + real gated TLS broker and three-host SSH/facts within the same result attempt deadline; synthetic authorization/measurement'
+            ),
             flush=True,
         )
     finally:
@@ -1316,6 +1522,7 @@ def gated_broker_fixture(
     module,
     parent_workspace=None,
     parent_checkout=None,
+    native_roles=None,
 ):
     from dataclasses import dataclass
 
@@ -1500,94 +1707,199 @@ for name,value in json.loads(sys.stdin.buffer.read()).items():
         provider_address = inspect(provider)['NetworkSettings']['Networks'][network]['IPAddress']
         network_id = json.loads(d('network', 'inspect', network))[0]['Id']
         binding = GateBinding(project, network_id, provider, provider_address, gate_image, uuid4().hex * 2)
-        with ResultNetworkGate(binding) as gate:
-            namespace = gate.closed_namespace()
-            # No HTTP or token before kernel admission, and local hostname is pinned.
-            code = (
-                "import socket;assert socket.gethostbyname('secret-store')=="
-                + repr(provider_address)
-                + "\ntry:\n socket.create_connection(('secret-store',8200),timeout=.6)\nexcept OSError: print('CLOSED')\nelse: raise AssertionError('gate open')"
-            )
-            require(
-                d(
-                    'run',
-                    '--rm',
-                    '--pull',
-                    'never',
-                    '--network',
-                    namespace,
-                    '--user',
-                    '1000:1000',
-                    '--cap-drop',
-                    'ALL',
-                    '--read-only',
-                    '--entrypoint',
-                    'python',
-                    ee,
-                    '-B',
-                    '-c',
-                    code,
+        from contextlib import ExitStack
+
+        with ExitStack() as resources:
+            gate = None
+            gate_created = None
+            args = None
+            process = None
+            fixture_worker = project + '-gated-facts-child'
+
+            def prepare_gate():
+                nonlocal gate, gate_created, args, process, prepared_identity
+                require(gate is None, 'GATED_FIXTURE_PREPARE_REPLAY')
+                if native_roles is not None:
+                    native_roles.prepare()
+                gate = resources.enter_context(ResultNetworkGate(binding))
+                gate_created = time.monotonic()
+                namespace = gate.closed_namespace()
+                # No HTTP or token before kernel admission, and local hostname is pinned.
+                code = (
+                    "import socket;assert socket.gethostbyname('secret-store')=="
+                    + repr(provider_address)
+                    + "\ntry:\n socket.create_connection(('secret-store',8200),timeout=.6)\nexcept OSError: print('CLOSED')\nelse: raise AssertionError('gate open')"
                 )
-                == 'CLOSED',
-                'GATED_BROKER_CLOSED',
-            )
-            args = broker_args.copy()
-            args += [
-                '--mount',
-                f'type=volume,source={issuer_volume},target=/run/kaori/issuer-authority,volume-nocopy,readonly',
-            ]
-            source = Path(__file__).resolve().parents[2]
-            image_id = json.loads(d('image', 'inspect', ee))[0]['Id']
-            identity_volume = prepare_identity_volume(project, binding.launch_nonce, image_id, source)
-            prepared_identity = binding.launch_nonce
-            for name in ('passwd', 'group'):
+                require(
+                    d(
+                        'run',
+                        '--rm',
+                        '--pull',
+                        'never',
+                        '--network',
+                        namespace,
+                        '--user',
+                        '1000:1000',
+                        '--cap-drop',
+                        'ALL',
+                        '--read-only',
+                        '--entrypoint',
+                        'python',
+                        ee,
+                        '-B',
+                        '-c',
+                        code,
+                    )
+                    == 'CLOSED',
+                    'GATED_BROKER_CLOSED',
+                )
+                args = broker_args.copy()
                 args += [
                     '--mount',
-                    f'type=volume,source={identity_volume},target=/etc/{name},volume-subpath={name},volume-nocopy,readonly',
+                    f'type=volume,source={issuer_volume},target=/run/kaori/issuer-authority,volume-nocopy,readonly',
                 ]
-            args[args.index('--network') + 1] = namespace
-            args += [
-                '--cap-drop',
-                'ALL',
-                '--security-opt',
-                'no-new-privileges:true',
-                '--ipc',
-                'private',
-                '--shm-size',
-                '64m',
-                '--pids-limit',
-                '64',
-                '--mount',
-                f'type=bind,src={remote_source},dst=/fixture-source,readonly',
-                '--mount',
-                f'type=bind,src={identity},dst=/run/kaori/ssh-material-broker/identity.pem,readonly',
-                ee,
-                '-B',
-                '-m',
-                module,
-                'broker-facts',
-            ]
+                source = Path(__file__).resolve().parents[2]
+                image_id = json.loads(d('image', 'inspect', ee))[0]['Id']
+                identity_volume = prepare_identity_volume(project, binding.launch_nonce, image_id, source)
+                prepared_identity = binding.launch_nonce
+                for name in ('passwd', 'group'):
+                    args += [
+                        '--mount',
+                        f'type=volume,source={identity_volume},target=/etc/{name},volume-subpath={name},volume-nocopy,readonly',
+                    ]
+                args[args.index('--network') + 1] = namespace
+                args += [
+                    '--cap-drop',
+                    'ALL',
+                    '--security-opt',
+                    'no-new-privileges:true',
+                    '--ipc',
+                    'private',
+                    '--shm-size',
+                    '64m',
+                    '--pids-limit',
+                    '64',
+                    '--mount',
+                    f'type=bind,src={remote_source},dst=/fixture-source,readonly',
+                    '--mount',
+                    f'type=bind,src={identity},dst=/run/kaori/ssh-material-broker/identity.pem,readonly',
+                    ee,
+                    '-B',
+                    '-m',
+                    module,
+                    'broker-facts',
+                ]
 
-            def run_facts(remaining):
-                endpoints = tuple(Host(row['address'], 2222) for row in hosts)
-                gate.activate(endpoints)
-                require(gate.verify_active(endpoints), 'GATED_BROKER_OPEN')
-                result = run(args, timeout=min(65, remaining))
-                # Facts wire is consumed only by the disposable DB fixture.
-                for line in result.stdout.decode('ascii', errors='replace').splitlines():
-                    if not line.startswith('GATED_NATIVE_FACTS_WIRE='):
-                        print(line, flush=True)
+                if parent_workspace is not None:
+                    import select
+
+                    require(parent_checkout is not None, 'COMPOSED_FIXTURE_CHECKOUT')
+                    require(
+                        fixture_worker not in d('ps', '-a', '--format', '{{.Names}}').splitlines(),
+                        'GATED_CHILD_ALREADY_EXISTS',
+                    )
+                    child_args = (
+                        args[:2] + ['--name', fixture_worker, '--label', 'kaori.gated-fixture=' + project] + args[2:]
+                    )
+                    process = subprocess.Popen(
+                        child_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+                    )
+                    assert process.stdout is not None
+                    warm_deadline = time.monotonic() + 30
+                    while True:
+                        require(time.monotonic() < warm_deadline, 'GATED_PREWARM_TIMEOUT')
+                        require(
+                            bool(select.select([process.stdout], [], [], max(0, warm_deadline - time.monotonic()))[0]),
+                            'GATED_PREWARM_TIMEOUT',
+                        )
+                        line = process.stdout.readline()
+                        require(bool(line), 'GATED_PREWARM_EXIT')
+                        sanitized(line)
+                        if line.strip() == b'GATED_NATIVE_LOCAL_READY':
+                            break
+                print('GATED_NATIVE_PREPARED_BEFORE_MEASUREMENT', flush=True)
+
+            def sanitized(output):
+                # Only bounded fixture stage markers; never raw facts, token,
+                # private key, provider payload or exception stderr.
+                for line in (output or b'').decode('ascii', errors='replace').splitlines():
+                    if line.startswith(
+                        ('GATED_NATIVE_', 'GATED_RUNNER_', 'GATED_SSH_REFUSED=')
+                    ) and not line.startswith('GATED_NATIVE_FACTS_WIRE='):
+                        print(line[:240], flush=True)
+
+            def run_facts(deadline):
                 require(
-                    result.returncode == 0 and b'GATED_NATIVE_REMOTE_FACTS=PASS' in result.stdout, 'GATED_BROKER_FACTS'
+                    gate is not None and gate_created is not None and args is not None, 'GATED_FIXTURE_NOT_PREPARED'
                 )
+                endpoints = tuple(Host(row['address'], 2222) for row in hosts)
+                remaining = (deadline - datetime.now(UTC)).total_seconds()
+                print(
+                    f'GATED_NATIVE_GATE_AGE={time.monotonic() - gate_created:.3f}s; attempt_remaining={remaining:.3f}s',
+                    flush=True,
+                )
+                try:
+                    gate.activate(endpoints, deadline=deadline)
+                    require(gate.verify_active(endpoints), 'GATED_BROKER_OPEN')
+                except Exception:
+                    if gate.identifier is not None:
+                        gate_state = inspect(gate.identifier)['State']
+                        print(
+                            f'GATED_NATIVE_GATE_REFUSED; running={gate_state["Running"]}; exit={gate_state["ExitCode"]}',
+                            flush=True,
+                        )
+                    raise
+                print(f'GATED_NATIVE_FACTS_BUDGET={remaining:.3f}s', flush=True)
+                try:
+                    if process is None:
+                        result = run(args, timeout=min(65, remaining))
+                        output, status = result.stdout, result.returncode
+                    else:
+                        output, _ = process.communicate(
+                            (deadline.isoformat() + '\n').encode('ascii'),
+                            timeout=max(0.01, (deadline - datetime.now(UTC)).total_seconds()),
+                        )
+                        status = process.returncode
+                except subprocess.TimeoutExpired as exc:
+                    sanitized(exc.output)
+                    raise ValueError('GATED_FACTS_ATTEMPT_DEADLINE') from None
+                sanitized(output)
+                print(f'GATED_NATIVE_FACTS_CHILD_EXIT={status}', flush=True)
+                require(status == 0 and b'GATED_NATIVE_REMOTE_FACTS=PASS' in output, 'GATED_BROKER_FACTS')
                 require(gate.verify_active(endpoints), 'GATED_BROKER_FINAL_READBACK')
-                return result.stdout
+                return output
 
-            if parent_workspace is not None:
-                require(parent_checkout is not None, 'COMPOSED_FIXTURE_CHECKOUT')
-                drive_parent_postgres_fixture(parent_workspace, parent_checkout, run_facts)
-            else:
-                run_facts(65)
+            try:
+                if parent_workspace is not None:
+                    if os.environ.get('KAORI_QA_REAL_PARENT_PIPE') == '1':
+                        drive_parent_postgres_fixture(
+                            parent_workspace,
+                            parent_checkout,
+                            run_facts,
+                            hosts=hosts,
+                            prepare_gate=prepare_gate,
+                            native_roles=native_roles,
+                        )
+                    else:
+                        prepare_gate()
+                        drive_parent_postgres_fixture(parent_workspace, parent_checkout, run_facts, hosts=hosts)
+                else:
+                    prepare_gate()
+                    run_facts(datetime.now(UTC) + timedelta(seconds=65))
+            finally:
+                if process is not None:
+                    # Only our exact disposable worker, never any other named
+                    # or live container. On deadline, retire before gate closes.
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+                    row = run(['docker', 'inspect', '--type', 'container', fixture_worker])
+                    if row.returncode == 0:
+                        record = json.loads(row.stdout)[0]
+                        require(
+                            record['Config']['Labels']['kaori.gated-fixture'] == project, 'GATED_CHILD_CLEANUP_SCOPE'
+                        )
+                        require(d('rm', '-f', record['Id']) == record['Id'], 'GATED_CHILD_CLEANUP')
 
         print(
             'GATED_BROKER_FIXTURE=PASS; exact TLS provider and three SSH endpoints; synthetic root representation; no deployment admission',
@@ -1611,6 +1923,15 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
     checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
     tag = uuid4().hex[:16]
+    if os.environ.get('KAORI_QA_NATIVE_UPSTREAM') == '1':
+        proposed = os.environ['KAORI_QA_NATIVE_PROJECT']
+        require(
+            gated is not None
+            and runtime
+            and re.fullmatch(r'kaori-dev-fresh-vscode-[0-9a-f]{16}', proposed) is not None,
+            'NATIVE_UPSTREAM_FIXTURE_SCOPE',
+        )
+        tag = proposed.removeprefix('kaori-dev-fresh-vscode-')
     project = 'kaori-dev-fresh-vscode-' + tag
     network = project + '_default' if gated else 'kaori-worker-custody-fixture-' + tag
     provider = None
@@ -1912,19 +2233,71 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             require(b'NATIVE_MATERIAL_BROKER_INSTALL=PASS' in result, stage)
             print(result.decode('ascii').strip(), flush=True)
             if gated:
+                native_roles = None
+                if os.environ.get('KAORI_QA_NATIVE_UPSTREAM') == '1':
+                    from tests.integrations.native_persisted_authority_host_5562 import NativeFixtureRoles
+
+                    stage = 'NATIVE_UPSTREAM_RUNTIME_PROVISION'
+                    new_pins = json.loads(
+                        checked(
+                            common
+                            + [
+                                '-i',
+                                '--network',
+                                network,
+                                '--mount',
+                                f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                                '-e',
+                                'APP_ENV=development',
+                                '-e',
+                                'KAORI_LOCAL_RECOVERY_TARGET=' + metadata['project'],
+                                '-e',
+                                'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                                '-e',
+                                'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                                tool_image,
+                                '-m',
+                                module,
+                                'provision-runtime-fixture',
+                            ],
+                            stage,
+                            root_token.encode('ascii') + b'\n',
+                        )
+                    )
+                    require(
+                        set(new_pins) == {'admission', 'transition'}
+                        and len(set(metadata['pins'].values()) | set(new_pins.values())) == 4,
+                        stage,
+                    )
+                    metadata['pins'].update(new_pins)
+                    write_metadata()
+                    native_roles = NativeFixtureRoles(
+                        common=common,
+                        tool=tool_image,
+                        tls=tls,
+                        identities=identities,
+                        network=network,
+                        metadata=metadata,
+                    )
+                    native_roles.seed_pins()
                 stage = 'GATED_NATIVE_BROKER_FACTS'
-                gated_broker_fixture(
-                    provider=provider,
-                    network=network,
-                    project=project,
-                    material_key=material_key,
-                    metadata=metadata,
-                    write_metadata=write_metadata,
-                    broker_args=broker_args,
-                    identity=private,
-                    module=module,
-                    **gated,
-                )
+                try:
+                    gated_broker_fixture(
+                        provider=provider,
+                        network=network,
+                        project=project,
+                        material_key=material_key,
+                        metadata=metadata,
+                        write_metadata=write_metadata,
+                        broker_args=broker_args,
+                        identity=private,
+                        module=module,
+                        native_roles=native_roles,
+                        **gated,
+                    )
+                finally:
+                    if native_roles is not None:
+                        native_roles.close()
                 return
             stage = 'NATIVE_MATERIAL_BROKER_READ'
             result = checked(

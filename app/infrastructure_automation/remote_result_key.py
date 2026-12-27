@@ -14,6 +14,11 @@ from app.common.credential_version_proof import (
     canonical_statement,
     verify_statement,
 )
+from app.infrastructure_automation.remote_attempt_authority import (
+    ConsumedAttemptAuthority,
+    consumed_attempt_current,
+    consumed_attempt_wire,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_result_handoff import (
     RemoteResultBinding,
@@ -45,7 +50,11 @@ def _deny() -> AutomationPilotDenied:
 
 
 def _read_receipt(
-    binding: RemoteResultBinding, measurement: RuntimeMeasurementEvidence, *, now: datetime
+    binding: RemoteResultBinding,
+    measurement: RuntimeMeasurementEvidence,
+    *,
+    now: datetime,
+    _attempt_authority: ConsumedAttemptAuthority | None = None,
 ) -> _ResultKeyReceipt:
     selector = _binding(binding)
     if (
@@ -55,8 +64,18 @@ def _read_receipt(
         or measurement.execution_authorized is not False
         or measurement.mutation_authorized is not False
         or any(value.utcoffset() is None for value in (measurement.measured_at, measurement.expires_at, now))
-        or not measurement.measured_at <= now < measurement.expires_at
-        or now - measurement.measured_at > timedelta(seconds=60)
+        or not measurement.measured_at <= now
+        or measurement.expires_at > measurement.measured_at + timedelta(seconds=60)
+        or (
+            now >= measurement.expires_at
+            if _attempt_authority is None
+            else (
+                not consumed_attempt_current(_attempt_authority, now=now)
+                or _attempt_authority.measurement_fingerprint != measurement.fingerprint
+                or not measurement.measured_at <= _attempt_authority.consumed_at < measurement.expires_at
+                or _attempt_authority.freshness_expires_at > measurement.expires_at
+            )
+        )
     ):
         raise _deny()
     selector_statement: dict[str, object] = {**selector}
@@ -77,8 +96,16 @@ def _read_receipt(
     payload, signature = envelope['payload'], envelope['signature']
     if (
         type(payload) is not dict
-        or set(payload) != {'schema', 'state', 'binding', 'public_key', 'issued_at', 'expires_at'}
-        or payload['schema'] != _SCHEMA
+        or set(payload)
+        != (
+            {'schema', 'state', 'binding', 'public_key', 'issued_at', 'expires_at'}
+            | ({'attempt_authority_ref'} if _attempt_authority is not None else set())
+        )
+        or payload['schema'] != ('kaori.automation.remote_result_key.v2' if _attempt_authority is not None else _SCHEMA)
+        or (
+            _attempt_authority is not None
+            and payload['attempt_authority_ref'] != sha256(consumed_attempt_wire(_attempt_authority)).hexdigest()
+        )
         or payload['state'] != 'active'
         or canonical_statement({'binding': payload['binding']}) != canonical_statement({'binding': selector})
         or type(signature) is not str
@@ -90,7 +117,11 @@ def _read_receipt(
         raise _deny()
     issued, expires = _timestamp(payload['issued_at']), _timestamp(payload['expires_at'])
     if not (
-        measurement.measured_at <= issued <= now < expires <= measurement.expires_at
+        (measurement.measured_at if _attempt_authority is None else _attempt_authority.consumed_at)
+        <= issued
+        <= now
+        < expires
+        <= (measurement.expires_at if _attempt_authority is None else _attempt_authority.expires_at)
         and timedelta(0) < expires - issued <= timedelta(minutes=5)
         and verify_statement(
             canonical_statement(payload),
@@ -116,6 +147,7 @@ def verify_independently_bound_result(
     not_before: datetime,
     not_after: datetime,
     now: datetime,
+    _attempt_authority: ConsumedAttemptAuthority | None = None,
 ) -> RemoteResultReview:
     """Verify against exact independently signed public key, never a payload key.
 
@@ -124,7 +156,7 @@ def verify_independently_bound_result(
     rotation/revocation, not future changes. No private key or runtime I/O.
     """
     try:
-        receipt = _read_receipt(binding, measurement, now=now)
+        receipt = _read_receipt(binding, measurement, now=now, _attempt_authority=_attempt_authority)
         result = verify_remote_result_handoff(
             wire,
             binding=binding,
@@ -134,7 +166,7 @@ def verify_independently_bound_result(
             not_after=min(not_after, receipt.expires_at),
             now=now,
         )
-        if _read_receipt(binding, measurement, now=now) != receipt:
+        if _read_receipt(binding, measurement, now=now, _attempt_authority=_attempt_authority) != receipt:
             raise _deny()
         return result
     except Exception:

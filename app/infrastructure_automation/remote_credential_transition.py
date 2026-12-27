@@ -26,10 +26,14 @@ from app.infrastructure_automation.credential_scope_target import (
     READ_ONLY_FACTS_OPERATION,
 )
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
-from app.infrastructure_automation.remote_access_evidence import review_source_only_access_preparation
+from app.infrastructure_automation.remote_access_evidence import _AccessBundle, review_source_only_access_preparation
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
-from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
+from app.infrastructure_automation.remote_preflight_target import _SourceOnlyRuntimeScope
+from app.infrastructure_automation.remote_runtime_preparation import (
+    RemoteRuntimePreparation,
+    resolve_current_runtime_preparation,
+)
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
 
@@ -133,18 +137,33 @@ def _overlapping_active_revision(
 
 
 def _review_member(
-    *, actor_id: int, checker_id: int, connection_id: int, member: RemoteFactsTarget, now: datetime
+    *,
+    actor_id: int,
+    checker_id: int,
+    connection_id: int,
+    member: RemoteFactsTarget,
+    now: datetime,
+    _bundle: _AccessBundle | None = None,
 ) -> _ReplacementMember | None:
     assignment_id = int(member.alias.removeprefix('kaori-'))
-    access = review_source_only_access_preparation(
-        actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
-    )
-    local = review_source_only_credential_grant(
-        actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
-    )
-    remote = review_source_only_remote_credential_draft(
-        actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
-    )
+    if _bundle is None:
+        access = review_source_only_access_preparation(
+            actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
+        )
+        local = review_source_only_credential_grant(
+            actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
+        )
+        remote = review_source_only_remote_credential_draft(
+            actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
+        )
+    else:
+        if (_bundle.actor_user_id, _bundle.connection_id, _bundle.assignment_id) != (
+            actor_id,
+            connection_id,
+            assignment_id,
+        ):
+            return None
+        access, local, remote = _bundle.access, _bundle.local, _bundle.remote
     if (
         access is None
         or local is None
@@ -253,6 +272,64 @@ def _review_member(
     )
 
 
+def _review_prepared_replacement_pass(
+    preparation: RemoteRuntimePreparation,
+    *,
+    maker_id: int,
+    checker_id: int,
+    connection_id: int,
+    _scope: _SourceOnlyRuntimeScope | None = None,
+) -> RemoteCredentialTransitionReview | None:
+    """One complete replacement evaluation for this same locked preparation."""
+    if not lock_explicit_permissions(checker_id, {'roles.manage', 'users.manage'}):
+        return None
+    targets = _qualified_targets(preparation.targets)
+    bundles = {}
+    if _scope is not None:
+        if (
+            not _scope._same_transaction()
+            or _scope.intent.actor_id != maker_id
+            or _scope.intent.connection_id != connection_id
+            or _qualified_targets(_scope.targets) != targets
+            or len(_scope.access_bundles) != len(targets)
+        ):
+            return None
+        bundles = {bundle.assignment_id: bundle for bundle in _scope.access_bundles}
+        if set(bundles) != {int(alias.removeprefix('kaori-')) for alias in targets}:
+            return None
+    members = []
+    now = datetime.now(UTC)
+    for alias in sorted(targets):
+        member = _review_member(
+            actor_id=maker_id,
+            checker_id=checker_id,
+            connection_id=connection_id,
+            member=targets[alias],
+            now=now,
+            **({'_bundle': bundles[int(alias.removeprefix('kaori-'))]} if _scope is not None else {}),
+        )
+        if member is None:
+            return None
+        members.append(member)
+    policy_ids = {identity for member in members for identity in (member.local_policy_id, member.remote_policy_id)}
+    if len(policy_ids) != 6:
+        return None
+    expires = min(preparation.expires_at, *(member.expires_at for member in members))
+    if expires <= datetime.now(UTC):
+        return None
+    fingerprint = sha256(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.remote_credential_transition_review.v1',
+                'preparation_fingerprint': preparation.fingerprint,
+                'members': [member.fingerprint for member in members],
+                'expires_at': expires.isoformat(),
+            }
+        )
+    ).hexdigest()
+    return RemoteCredentialTransitionReview(fingerprint, preparation.fingerprint, tuple(members), expires)
+
+
 def review_remote_credential_transition(
     *,
     connection_id: int,
@@ -286,30 +363,12 @@ def review_remote_credential_transition(
             worker_identity=worker_identity,
             runtime_identity=runtime_identity,
         )
-        if preparation is None or not lock_explicit_permissions(checker_id, {'roles.manage', 'users.manage'}):
+        if preparation is None:
             return None
-        targets = _qualified_targets(preparation.targets)
-
-        def collect(now: datetime) -> tuple[_ReplacementMember, ...] | None:
-            members = []
-            for alias in sorted(targets):
-                member = _review_member(
-                    actor_id=maker_id,
-                    checker_id=checker_id,
-                    connection_id=connection_id,
-                    member=targets[alias],
-                    now=now,
-                )
-                if member is None:
-                    return None
-                members.append(member)
-            policy_ids = {
-                identity for member in members for identity in (member.local_policy_id, member.remote_policy_id)
-            }
-            return tuple(members) if len(policy_ids) == 6 else None
-
-        members = collect(datetime.now(UTC))
-        if members is None:
+        first = _review_prepared_replacement_pass(
+            preparation, maker_id=maker_id, checker_id=checker_id, connection_id=connection_id
+        )
+        if first is None:
             return None
         final_preparation = resolve_current_runtime_preparation(
             connection_id=connection_id,
@@ -319,25 +378,13 @@ def review_remote_credential_transition(
             worker_identity=worker_identity,
             runtime_identity=runtime_identity,
         )
-        if final_preparation != preparation or not lock_explicit_permissions(
-            checker_id, {'roles.manage', 'users.manage'}
-        ):
+        if final_preparation is None or final_preparation != preparation:
             return None
-        if collect(datetime.now(UTC)) != members:
+        final = _review_prepared_replacement_pass(
+            final_preparation, maker_id=maker_id, checker_id=checker_id, connection_id=connection_id
+        )
+        if final is None or final != first or final.expires_at <= datetime.now(UTC):
             return None
-        expires = min(preparation.expires_at, *(member.expires_at for member in members))
-        if expires <= datetime.now(UTC):
-            return None
-        fingerprint = sha256(
-            canonical_statement(
-                {
-                    'schema': 'kaori.automation.remote_credential_transition_review.v1',
-                    'preparation_fingerprint': preparation.fingerprint,
-                    'members': [member.fingerprint for member in members],
-                    'expires_at': expires.isoformat(),
-                }
-            )
-        ).hexdigest()
-        return RemoteCredentialTransitionReview(fingerprint, preparation.fingerprint, members, expires)
+        return final
     except Exception:
         return None

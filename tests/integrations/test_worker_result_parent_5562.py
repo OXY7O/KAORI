@@ -97,7 +97,8 @@ def test_single_attempt_parent_order(material_plan, fault):  # noqa: F811
             events.append('material-proof')
             return authorize_committed_material(p, keys['reviewer'], started, wire, nonce=challenge_nonce, now=now)
 
-        def activate(self, hosts):
+        def activate(self, hosts, *, deadline):
+            assert deadline == plan.expires_at
             assert hosts == plan.hosts
             assert 'read-material' in events
             events.append('egress')
