@@ -95,6 +95,7 @@ def qualify_image(plan: ControllerToolingPlan, base: dict, result: dict) -> bool
             and len(observed) == len(layers) + 2
             and observed[:-2] == layers
             and config['User'] == 'vscode'
+            and [value for value in config['Env'] if value.startswith('HOME=')] == ['HOME=/home/vscode']
             and config['Entrypoint'] == ['python']
             and config['WorkingDir'] == '/workspace/kaori'
             and not any(
@@ -182,15 +183,19 @@ def prepare_tooling(plan: ControllerToolingPlan, dockerfile: bytes, checkout: Pa
         'none',
         '--read-only',
         '--user',
-        '1000:1000',
+        '0:0',
         '--cap-drop',
         'ALL',
+        '--cap-add',
+        'SETUID',
+        '--cap-add',
+        'SETGID',
         '--security-opt',
         'no-new-privileges:true',
         '--workdir',
         '/workspace/kaori',
         '--entrypoint',
-        'python',
+        'setpriv',
     ]
     for directory in ('app', 'scripts'):
         args += ['--mount', f'type=bind,source={checkout / directory},target=/workspace/kaori/{directory},readonly']
@@ -198,12 +203,19 @@ def prepare_tooling(plan: ControllerToolingPlan, dockerfile: bytes, checkout: Pa
         [
             *args,
             image,
+            '--reuid=1000', '--regid=1000', '--groups=1000', '--no-new-privs', 'python',
             '-B',
             '-c',
-            'import subprocess; import flask, sqlalchemy, cryptography; '
+            'import json, os, subprocess; import flask, sqlalchemy, cryptography; '
+            'assert os.getuid() == 1000 and os.environ.get("HOME") == "/home/vscode"; '
             'from scripts.devcontainer.worker_result_connected import run_connected_attempt; '
             'from scripts.devcontainer.worker_result_role_client import PrewarmedLedger; '
             'assert subprocess.run(["docker","--version"],capture_output=True,check=False).returncode==0; '
+            'probe = subprocess.run(["docker", "compose", "--project-directory", "/workspace/kaori", '
+            '"--env-file", "/dev/null", "--project-name", "kaori-result-controller-smoke", "-f", "-", '
+            '"config", "--format", "json"], input=json.dumps({"services": {"probe": {"image": "scratch"}}}), '
+            'text=True, capture_output=True, check=False); '
+            'assert probe.returncode == 0 and json.loads(probe.stdout)["services"]["probe"]["image"] == "scratch"; '
             'print("RESULT_CONTROLLER_DEPENDENCIES=PASS")',
         ],
         capture_output=True,
