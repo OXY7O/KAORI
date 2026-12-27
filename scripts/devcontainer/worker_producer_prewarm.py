@@ -150,7 +150,7 @@ class FixedProducerPool:
         self.closed = False
 
     def prepare(self) -> None:
-        from scripts.devcontainer.result_controller_attempt import RefusalStage, report_refusal
+        from scripts.devcontainer.preflight_refusal_stage import RefusalStage, report_refusal
 
         if (
             self.closed
