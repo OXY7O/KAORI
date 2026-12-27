@@ -122,3 +122,26 @@
         </div>
     </article>
 {%- endmacro %}
+
+{% macro assigned_review_item(title, summary, status, action_url, action_label, icon='clipboard-check') -%}
+    <article class="rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="{{ title }}">
+        <div class="flex items-start gap-3">
+            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-warning-soft text-status-warning-text" aria-hidden="true">
+                <i data-lucide="{{ icon }}" class="h-4 w-4"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+                <p class="text-xs font-semibold text-content-primary">{{ title }}</p>
+                <p class="mt-1 text-xs leading-5 text-content-secondary">{{ summary }}</p>
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span class="inline-flex min-h-6 items-center gap-1 rounded-md bg-status-warning-soft px-2 py-1 text-xs font-semibold text-status-warning-text">
+                        <i data-lucide="clock-3" class="h-3 w-3" aria-hidden="true"></i>{{ status }}
+                    </span>
+                    <a href="{{ action_url }}" hx-boost="false"
+                       class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-kaori-primary hover:underline">
+                        {{ action_label }} <i data-lucide="arrow-right" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                    </a>
+                </div>
+            </div>
+        </div>
+    </article>
+{%- endmacro %}

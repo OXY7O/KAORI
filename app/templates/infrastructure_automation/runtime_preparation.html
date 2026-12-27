@@ -43,7 +43,7 @@
         <div class="space-y-3" data-kaori-runtime-preparation-content>
         <div data-kaori-runtime-review-panel>
             {% set header_badge %}
-                {{ info_tip.render('runtime-preparation-guide', 'Runtime Activation Request', 'Runtime review is separate from execution admission.',
+                {{ info_tip.render('runtime-preparation-guide', 'Runtime Activation Request', 'Independent Runtime Review records evidence only; execution remains separately gated.',
                     ['Complete inventory, credential records and independent SSH trust in Plans.',
                     'A Super Admin acknowledgement does not activate the worker.',
                     'Only an independent deployment authority may measure and admit the exact worker and target.'], placement='right', variant='guide') }}
@@ -51,33 +51,35 @@
             {% endset %}
             {% call section_card.render('Runtime Activation Request', 'Prepare or review the current source-only request.', 'clipboard-check',
                 id='runtime-activation-request', header_badge=header_badge, body_classes='p-4 space-y-3') %}
-                {{ operational_callout.render('Independent Runtime Review', 'Review evidence only; execution remains independently gated.', icon='shield-check', tone='info', variant='neutral', compact_message=true) }}
                 {% if not fresh %}
                     <div role="status">
                         {{ operational_callout.render('Recent Sign-In Required', 'Sign in again to submit a decision.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
                     </div>
                 {% endif %}
                 <div class="flex flex-col gap-3 rounded-lg border border-outline-subtle bg-surface-card p-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div class="min-w-0 flex-1">
-                        <p class="text-sm font-semibold text-content-primary">{{ state[3] }}</p>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ state[4] }}</p>
+                    <div class="flex min-w-0 flex-1 items-start gap-3">
+                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
+                        <div class="min-w-0">
+                            <p class="text-sm font-semibold text-content-primary">{{ state[3] }}</p>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary">{{ state[4] }}</p>
+                        </div>
                     </div>
                     {% if posture.status == 'access_preparation_required' %}
                         <a href="{{ plans_url }}" hx-boost="false" class="{{ action_button.classes('secondary') }}"><i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>Review Access Evidence</a>
                     {% endif %}
                 </div>
                 {% if posture.request or (posture.retry_after and posture.status in ('acknowledgement_not_current', 'stale_request_window')) %}
-                    <dl class="grid gap-3 rounded-lg border border-outline-subtle bg-surface-card p-4 sm:grid-cols-2">
+                    <dl class="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
                         {% if posture.request %}
-                            <div>
+                            <div class="flex flex-wrap items-center gap-2">
                                 <dt class="text-xs font-medium text-content-muted">Review Expires</dt>
-                                <dd class="mt-1 text-sm font-semibold text-content-primary">{{ posture.request.expires_at|user_datetime }}</dd>
+                                <dd class="text-xs font-semibold text-content-primary">{{ posture.request.expires_at|user_datetime }}</dd>
                             </div>
                         {% endif %}
                         {% if posture.retry_after and posture.status in ('acknowledgement_not_current', 'stale_request_window') %}
-                            <div>
+                            <div class="flex flex-wrap items-center gap-2">
                                 <dt class="text-xs font-medium text-content-muted">New Request After</dt>
-                                <dd class="mt-1 text-sm font-semibold text-content-primary">{{ posture.retry_after|user_datetime }}</dd>
+                                <dd class="text-xs font-semibold text-content-primary">{{ posture.retry_after|user_datetime }}</dd>
                             </div>
                         {% endif %}
                     </dl>
@@ -108,7 +110,7 @@
                             {{ form.csrf_token }}
                             <input type="hidden" name="operation" value="withdraw">
                             <input type="hidden" name="guard" value="{{ posture.withdrawal }}">
-                            <button type="submit" class="{{ action_button.classes('critical') }}"><i data-lucide="undo-2" class="h-4 w-4" aria-hidden="true"></i>Withdraw Acknowledgement</button>
+                            <button type="submit" class="{{ action_button.classes('secondary') }}"><i data-lucide="undo-2" class="h-4 w-4" aria-hidden="true"></i>{{ 'Withdraw Acknowledgement' if posture.status == 'authority_handoff_ready' else 'Withdraw Previous Acknowledgement' }}</button>
                         </form>
                     {% endif %}
                     </div>

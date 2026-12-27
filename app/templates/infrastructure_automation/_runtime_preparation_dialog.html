@@ -2,6 +2,7 @@
 {% import "components/operational_callout.html" as operational_callout %}
 <dialog id="automation-runtime-preparation-dialog"
         data-kaori-native-dialog
+        {% if runtime_review_open|default(false) %}data-kaori-dialog-auto-open{% endif %}
         aria-labelledby="automation-runtime-preparation-title"
         aria-describedby="automation-runtime-preparation-description"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 text-left shadow-2xl sm:w-[calc(100vw-3rem)]">
@@ -20,6 +21,10 @@
             </button>
         </header>
         <div id="automation-runtime-preparation-slot"
+             {% if runtime_review_open|default(false) %}
+             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
+             hx-trigger="load once"
+             {% endif %}
              hx-boost="true" hx-target="#automation-runtime-preparation-slot"
              hx-select="[data-kaori-runtime-preparation-content]" hx-swap="innerHTML"
              hx-push-url="false" hx-replace-url="false" hx-sync="this:drop"

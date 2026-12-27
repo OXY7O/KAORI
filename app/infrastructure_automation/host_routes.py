@@ -1266,7 +1266,16 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         abort(409)
     finally:
         db.session.rollback()
+    fragment = is_htmx_request() and htmx_target() == 'automation-runtime-preparation-slot'
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        runtime_review='1',
+    )
     if request.method == 'GET':
+        if not fragment:
+            return redirect(modal_url, code=302)
         return (
             render_template(
                 'infrastructure_automation/runtime_preparation.html',
@@ -1313,9 +1322,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             title='Runtime preparation not recorded',
             message='Current access evidence, actor permissions and request revision must qualify.',
             detail='No runtime preparation decision was recorded.',
-            action_url=url_for(
-                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
-            ),
+            action_url=modal_url,
             action_label='Open Runtime Preparation',
         )
     else:
@@ -1328,11 +1335,11 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 else 'Decision recorded.'
             ),
             detail='Independent runtime admission remains required; no worker dispatch is authorized.',
-            action_url=url_for(
-                'platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id
-            ),
+            action_url=modal_url,
             action_label='Open Runtime Preparation',
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
+        if fragment
+        else modal_url
     )
