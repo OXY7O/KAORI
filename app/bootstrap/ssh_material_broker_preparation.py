@@ -30,6 +30,7 @@ from app.infrastructure_automation.credential_evidence import (
 from app.infrastructure_automation.remote_credential_transition import _review_member
 from app.infrastructure_automation.remote_preflight_facts import _qualified_targets
 from app.infrastructure_automation.remote_runtime_preparation import (
+    RemoteRuntimeLedger,
     _AcknowledgementScope,
     _qualified_transaction,
     _read_current_ledger,
@@ -53,7 +54,7 @@ class MaterialBrokerInstallIntent:
     execution_authorized: bool = field(default=False, init=False)
 
 
-def _prepare_material_broker_install(
+def _prepare_material_broker_snapshot(
     *,
     connection_id: int,
     maker_id: int,
@@ -61,8 +62,8 @@ def _prepare_material_broker_install(
     request_fingerprint: str,
     project: str,
     public_key: rsa.RSAPublicKey,
-) -> tuple[NativeCredentialSelection, MaterialBrokerInstallIntent] | None:
-    """Keep the exact selection private to the protected deployment adapter."""
+) -> tuple[NativeCredentialSelection, MaterialBrokerInstallIntent, RemoteRuntimeLedger] | None:
+    """Two complete locked reads; return the same final ledger with the exact private intent."""
     try:
         if not _qualified_transaction() or not isinstance(public_key, rsa.RSAPublicKey):
             return None
@@ -172,9 +173,25 @@ def _prepare_material_broker_install(
         final = collect(datetime.now(UTC))
         if final is None or first != final or final[2].expires_at <= datetime.now(UTC):
             return None
-        return final[1], final[2]
+        return final[1], final[2], final[0][1]
     except Exception:
         return None
+
+
+def _prepare_material_broker_install(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    project: str,
+    public_key: rsa.RSAPublicKey,
+) -> tuple[NativeCredentialSelection, MaterialBrokerInstallIntent] | None:
+    snapshot = _prepare_material_broker_snapshot(
+        connection_id=connection_id, maker_id=maker_id, checker_id=checker_id,
+        request_fingerprint=request_fingerprint, project=project, public_key=public_key,
+    )
+    return None if snapshot is None else (snapshot[0], snapshot[1])
 
 
 def prepare_material_broker_install(
