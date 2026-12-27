@@ -185,3 +185,156 @@ def test_create_only_identity_requires_reconciliation(tmp_path, monkeypatch):
             launcher.identity(folder)
     finally:
         os.umask(old)
+
+
+def test_broker_reconcile_classifies_only_absent_or_complete(prepared, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.bootstrap import ssh_material_broker as service
+
+    p, selected, key, _, _ = prepared
+    plan = service.material_broker_plan(selected, project=p.project)
+    enrollment = service.material_broker_enrollment(plan, cluster_id=p.cluster, public_key=key)
+    transport = SimpleNamespace(
+        endpoint=service.native.ENDPOINT,
+        namespace='',
+        _request=lambda *a, **k: (200, {'data': {'keys': [enrollment.role]}}),
+    )
+    records = {}
+    mounts = {}
+    monkeypatch.setattr(service.native, '_require_current_cluster', lambda *a, **k: None)
+    monkeypatch.setattr(service.native, '_verify_internal_audit', lambda *a, **k: None)
+
+    def metadata(t, token, path):
+        return (
+            {'kaori-automation/': {'type': 'kv', 'options': {'version': '2'}}}
+            if path.endswith('mounts')
+            else mounts
+            if path.endswith('auth')
+            else {}
+        )
+
+    monkeypatch.setattr(service.native, '_read_metadata', metadata)
+
+    def data(t, token, path):
+        return {'policies': ['root'], 'identity_policies': []} if path.endswith('lookup-self') else records.get(path)
+
+    monkeypatch.setattr(service.native, '_data', data)
+    monkeypatch.setattr(service.native, '_write', lambda *a, **k: pytest.fail('reconciliation must never write'))
+    kwargs = dict(
+        project=p.project,
+        public_key=key,
+        transport=transport,
+        bootstrap_root='synthetic',
+        authority_current=lambda ref: (
+            ref == service.material_broker_install_fingerprint(selected, project=p.project, public_key=key)
+        ),
+    )
+    assert service.reconcile_material_broker_install(selected, **kwargs) == 'absent'
+    records['/v1/sys/policies/acl/' + plan.parent_policy] = {'policy': plan.parent_acl}
+    with pytest.raises(service.SecretProviderError):
+        service.reconcile_material_broker_install(selected, **kwargs)
+    records['/v1/sys/policies/acl/' + plan.child_policy] = {'policy': plan.child_acl}
+    records['/v1/auth/token/roles/' + plan.child_policy] = {**plan.child_role, 'name': plan.child_policy}
+    records['/v1/auth/' + enrollment.mount + '/config'] = enrollment.config
+    records['/v1/auth/' + enrollment.mount + '/role/' + enrollment.role] = enrollment.role_config
+    mounts[enrollment.mount + '/'] = {'type': 'jwt'}
+    assert service.reconcile_material_broker_install(selected, **kwargs) == 'complete'
+    records['/v1/sys/policies/acl/' + plan.parent_policy] = {'policy': 'wrong'}
+    with pytest.raises(service.SecretProviderError):
+        service.reconcile_material_broker_install(selected, **kwargs)
+    records['/v1/sys/policies/acl/' + plan.parent_policy] = {'policy': plan.parent_acl}
+    kwargs['authority_current'] = lambda _: False
+    with pytest.raises(service.SecretProviderError):
+        service.reconcile_material_broker_install(selected, **kwargs)
+
+
+def test_explicit_reconcile_retains_original_identity_and_attempt(tmp_path):
+    import os
+
+    if os.geteuid() != 1000:
+        pytest.skip('requires native UID 1000')
+    folder = tmp_path / 'broker'
+    with pytest.raises(ValueError):
+        launcher.identity(folder, reconcile=True)
+    old = os.umask(0o077)
+    try:
+        pub = launcher.identity(folder)
+        launcher._exclusive_file(folder / 'attempted', b'a' * 40 + b'\n')
+        attempt = (folder / 'attempted').stat()
+        assert launcher.identity(folder, reconcile=True) == pub
+        assert (folder / 'attempted').stat().st_ino == attempt.st_ino
+        with pytest.raises(ValueError):
+            launcher.identity(folder)
+        launcher._exclusive_file(folder / 'reconcile-attempted', b'b' * 40 + b'\n')
+        with pytest.raises(ValueError):
+            launcher.identity(folder, reconcile=True)
+    finally:
+        os.umask(old)
+
+
+def test_consumer_budget_covers_sequential_producer_work(prepared, monkeypatch):
+    p, _, key, _, _ = prepared
+
+    class Peer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def settimeout(self, seconds):
+            # Two subprocesses and three guarded Debug scope checks may be sequential.
+            assert seconds >= 40 + 40 + 3 * 12
+
+        def connect(self, path):
+            pass
+
+        def sendall(self, raw):
+            pass
+
+        def shutdown(self, mode):
+            pass
+
+        def recv(self, size):
+            return b''
+
+    monkeypatch.setattr(recovery.socket, 'socket', lambda *args: Peer())
+    monkeypatch.setattr(recovery, 'decode_plan', lambda *args, **kw: None)
+    recovery.request_current(p, key)
+
+
+def test_plan_failure_reports_timeout_stage_without_private_payload(monkeypatch):
+    import subprocess
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired(['fixture-sensitive-argument'], kwargs['timeout'])
+
+    monkeypatch.setattr(launcher.subprocess, 'run', fail)
+    with pytest.raises(ValueError, match='reviewer-proof-timeout') as exc:
+        launcher.read_plan(bound(), 'a' * 64)
+    assert 'fixture-sensitive-argument' not in str(exc.value)
+
+
+@pytest.mark.parametrize('state', ['absent', 'complete', 'partial'])
+def test_reconcile_enrollment_never_replays_existing_provider_state(prepared, monkeypatch, state):
+    p, selected, key, intent, _ = prepared
+    obj = recovery.BrokerRecovery(p, key, (selected, intent), confirmed=True, reconcile=True)
+    monkeypatch.setattr(recovery, 'request_current', lambda *a: (selected, intent))
+
+    def classify(*args, **kwargs):
+        assert kwargs['authority_current'](intent.install_fingerprint)
+        if state == 'partial':
+            raise ValueError
+        return state
+
+    installs = []
+    monkeypatch.setattr(recovery, 'reconcile_material_broker_install', classify)
+    monkeypatch.setattr(recovery, 'install_material_broker', lambda *a, **k: installs.append(True))
+    if state == 'partial':
+        with pytest.raises(ValueError):
+            obj.enroll(None, 'synthetic')  # type: ignore[arg-type]
+        assert not obj.installed and not installs
+    else:
+        obj.enroll(None, 'synthetic')  # type: ignore[arg-type]
+        assert obj.installed and installs == ([True] if state == 'absent' else [])
