@@ -153,7 +153,7 @@ def test_deployment_ledger_available_before_measurement(preparation, monkeypatch
     monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: pytest.fail('measurement read'))
     result = service.resolve_current_runtime_ledger(**_ledger_scope())
     assert result is not None
-    assert result.intent == preparation.scope.intent
+    assert result.intent == replace(preparation.scope.intent, expires_at=result.expires_at)
     assert result.request == preparation.request
     assert result.acknowledgement == preparation.ack
     assert result.expires_at.isoformat() == preparation.ack['expires_at']
@@ -168,7 +168,9 @@ def test_deployment_ledger_available_before_measurement(preparation, monkeypatch
 def test_deployment_ledger_uses_committed_window_when_sliding_scope_expiry_moves(preparation, monkeypatch):
     _complete_ack(preparation)
     deadline = datetime.fromisoformat(preparation.ack['expires_at'])
-    first = replace(preparation.scope, intent=replace(preparation.scope.intent, expires_at=deadline + timedelta(minutes=5)))
+    first = replace(
+        preparation.scope, intent=replace(preparation.scope.intent, expires_at=deadline + timedelta(minutes=5))
+    )
     second = replace(first, intent=replace(first.intent, expires_at=first.intent.expires_at + timedelta(seconds=4)))
     replies = iter((first, second))
     monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
