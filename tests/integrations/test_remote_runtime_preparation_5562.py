@@ -164,7 +164,6 @@ def test_deployment_ledger_available_before_measurement(preparation, monkeypatch
     assert result.mutation_authorized is False
 
 
-
 def test_deployment_ledger_uses_committed_window_when_sliding_scope_expiry_moves(preparation, monkeypatch):
     _complete_ack(preparation)
     deadline = datetime.fromisoformat(preparation.ack['expires_at'])
@@ -192,6 +191,7 @@ def test_deployment_ledger_refuses_shortening_below_committed_window(preparation
     monkeypatch.setattr(service, '_review_source_only_runtime_scope', lambda **kwargs: next(replies))
 
     assert service.resolve_current_runtime_ledger(**_ledger_scope()) is None
+
 
 @pytest.mark.parametrize('missing', ['scope', 'request', 'ack'])
 def test_deployment_ledger_requires_current_prerequisites(preparation, missing):
