@@ -14,7 +14,7 @@ from tests.unit.test_worker_authority_principals_6460 import fixture
 
 
 @pytest.mark.parametrize(
-    'defect', [None, 'wrong-ledger', 'wrong-ee-proof', 'wrong-observer', 'expired', 'wrong-source']
+    'defect', [None, 'wrong-ledger', 'wrong-ee-proof', 'wrong-observer', 'expired', 'wrong-source', 'short-registry-proof']
 )
 def test_current_ledger_roles_bind_unsigned_measurement(defect):
     p, keys = fixture()
@@ -72,8 +72,9 @@ def test_current_ledger_roles_bind_unsigned_measurement(defect):
         observed.observed_at,
         'c' * 64,
     )
-    wp = producer.prove_qualification(p, keys['provenance'], role='provenance', value=vw, nonce='2' * 64, now=NOW)
-    ep = producer.prove_qualification(p, keys['provenance'], role='provenance', value=ve, nonce='3' * 64, now=NOW)
+    proof_now = NOW - timedelta(seconds=14) if defect == 'short-registry-proof' else NOW
+    wp = producer.prove_qualification(p, keys['provenance'], role='provenance', value=vw, nonce='2' * 64, now=proof_now)
+    ep = producer.prove_qualification(p, keys['provenance'], role='provenance', value=ve, nonce='3' * 64, now=proof_now)
     op = producer.prove_current_measurement(p, keys['observer'], ledger=ledger, value=pair, nonce='4' * 64, now=NOW)
     assert producer._decode(producer.encode_result(op, pair), 'paired') == (op, pair)
     result = producer.qualify_current_measurement(
@@ -92,7 +93,11 @@ def test_current_ledger_roles_bind_unsigned_measurement(defect):
         ee_nonce='3' * 64,
         now=NOW + timedelta(seconds=61) if defect == 'expired' else NOW,
     )
-    if defect:
+    if defect == 'short-registry-proof':
+        assert result is not None
+        assert result.deadline == proof_now + timedelta(seconds=60)
+        assert _time(result.payload['expires_at']) == result.deadline
+    elif defect:
         assert result is None
     else:
         assert result is not None
@@ -231,7 +236,7 @@ print('CURRENT_MEASUREMENT_DELIVERY=PASS; signed evidence only; no runtime or ex
         assert calls == ['fresh', 'fresh']
 
 
-def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monkeypatch):
+def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monkeypatch, tmp_path):
     """Fixture private keys only; real role envelopes, canonical proof and writer verification."""
     import io
     import json
@@ -374,13 +379,28 @@ def test_connected_role_entrypoints_recheck_same_statement_and_guard_writer(monk
                 + b'\n'
             )
 
+    # The native fixture independently proves the real named-volume predicate.
+    # Here only the destination is disposable; verification and atomic write are real.
+    actual_install = writer.install_worker_authority_candidate
+    canonical_destination = writer._DESTINATION
+    (tmp_path / 'root.pub').write_text(p.review_root.hex())
+    (tmp_path / 'runtime-root.pub').write_text(p.runtime_root.hex())
+
     def install(**kwargs):
-        timestamp = kwargs['verify_current']()
-        payload, _, _ = writer._candidate_payload(
-            kwargs['name'], kwargs['content'], pin=p.runtime_root, purpose='measurement', now=timestamp
-        )
-        assert payload['selector']['request_fingerprint'] == request['request_fingerprint']
-        kwargs['verify_current']()
+        verify = kwargs['verify_current']
+
+        def verify_fixture():
+            with monkeypatch.context() as ctx:
+                ctx.setattr(writer, '_DESTINATION', canonical_destination)
+                return verify()
+
+        with monkeypatch.context() as ctx:
+            ctx.setattr(writer, '_DESTINATION', str(tmp_path))
+            ctx.setattr(writer, '_writer_mount', lambda project: project == p.project)
+            ctx.setattr(writer, '_open_writer', lambda project: os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY))
+            assert actual_install(**{**kwargs, 'verify_current': verify_fixture})
+        assert (tmp_path / kwargs['name']).read_bytes() == kwargs['content']
+        assert not list(tmp_path.glob('.worker-authority-*'))
         called.append('writer')
         return True
 
