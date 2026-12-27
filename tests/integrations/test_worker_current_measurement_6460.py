@@ -14,7 +14,8 @@ from tests.unit.test_worker_authority_principals_6460 import fixture
 
 
 @pytest.mark.parametrize(
-    'defect', [None, 'wrong-ledger', 'wrong-ee-proof', 'wrong-observer', 'expired', 'wrong-source', 'short-registry-proof']
+    'defect',
+    [None, 'wrong-ledger', 'wrong-ee-proof', 'wrong-observer', 'expired', 'wrong-source', 'short-registry-proof'],
 )
 def test_current_ledger_roles_bind_unsigned_measurement(defect):
     p, keys = fixture()
