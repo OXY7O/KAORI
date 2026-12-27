@@ -15,7 +15,12 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scripts.devcontainer.broker_plan_limits import PLAN_PROOF_TIMEOUT, PLAN_READ_TIMEOUT, PLAN_SOCKET_TIMEOUT, has_broker_budget
+from scripts.devcontainer.broker_plan_limits import (
+    PLAN_PROOF_TIMEOUT,
+    PLAN_READ_TIMEOUT,
+    PLAN_SOCKET_TIMEOUT,
+    has_broker_budget,
+)
 from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT
 from scripts.devcontainer.portable_worker_custody_setup import _exclusive_file, _job, _mount, _read_private, require
 from scripts.devcontainer.worker_authority_ledger_launcher import (
