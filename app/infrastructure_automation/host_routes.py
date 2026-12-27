@@ -1268,7 +1268,10 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         db.session.rollback()
     fragment = is_htmx_request() and htmx_target() == 'automation-runtime-preparation-slot'
     modal_url = url_for(
-        'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id, runtime_review='1'
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        runtime_review='1',
     )
     if request.method == 'GET':
         if not fragment:
@@ -1337,5 +1340,6 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
-        if fragment else modal_url
+        if fragment
+        else modal_url
     )
