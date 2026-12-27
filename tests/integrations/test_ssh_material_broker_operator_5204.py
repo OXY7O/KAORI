@@ -386,3 +386,28 @@ def test_pre_quorum_budget_denies_late_recovery(remaining, expected):
 
     now = datetime.now(UTC)
     assert has_broker_budget(now + timedelta(seconds=remaining), now=now, stage='pre-quorum') is expected
+
+
+def test_explicit_checkpoint_preserves_both_markers_and_refuses_replay(tmp_path):
+    import os
+
+    if os.geteuid() != 1000:
+        pytest.skip('requires native UID 1000')
+    folder = tmp_path / 'broker'
+    old = os.umask(0o077)
+    try:
+        pub = launcher.identity(folder)
+        original = b'a' * 40 + b'\n'
+        reconcile = b'b' * 40 + b'\n'
+        launcher._exclusive_file(folder / 'attempted', original)
+        launcher._exclusive_file(folder / 'reconcile-attempted', reconcile)
+        with pytest.raises(ValueError):
+            launcher.identity(folder, reconcile=True)
+        assert launcher.identity(folder, reconcile=True, resume=True) == pub
+        assert (folder / 'attempted').read_bytes() == original
+        assert (folder / 'reconcile-attempted').read_bytes() == reconcile
+        launcher._exclusive_file(folder / 'resume-attempted', b'checkpoint')
+        with pytest.raises(ValueError):
+            launcher.identity(folder, reconcile=True, resume=True)
+    finally:
+        os.umask(old)
