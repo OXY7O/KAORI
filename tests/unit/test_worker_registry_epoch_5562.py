@@ -18,6 +18,9 @@ def test_proof_issued_only_after_exact_ready_challenge():
             assert not called
             return epoch.ISSUE
 
+        def read(self, limit):
+            return b''
+
     def issue():
         called.append(True)
         return b'{"ee":"bb","worker":"aa"}'
