@@ -11,6 +11,7 @@ import pytest
 from app.bootstrap.result_failure_operator import ResultClosure
 from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerOutcome
 from app.bootstrap.runtime_decision_operator import encode_projection, project_current_decisions
+from scripts.devcontainer import preflight_refusal_stage as refusal
 from scripts.devcontainer import result_controller_attempt as svc
 from scripts.devcontainer.result_controller_binding import ResultControllerBinding
 from tests.integrations.test_runtime_decision_delivery_5562 import current  # noqa: F401
@@ -162,11 +163,11 @@ def test_projection_reader_exact_current_request(current, monkeypatch, fault):  
 def test_refusal_stage_exposes_only_fixed_label_and_propagates_original_exception(capsys):
     failure = ValueError('PRIVATE_PAYLOAD_SENTINEL')
     with pytest.raises(ValueError) as caught:
-        with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY):
+        with refusal.refusal_stage(refusal.RefusalStage.PRODUCER_POOL_READY):
             raise failure
     assert caught.value is failure
     assert capsys.readouterr().out == 'REMOTE_PREFLIGHT_STAGE_REFUSED=producer-pool-ready\n'
     with pytest.raises(ValueError):
-        with svc.refusal_stage(svc.RefusalStage.PRODUCER_POOL_READY, enabled=False):
+        with refusal.refusal_stage(refusal.RefusalStage.PRODUCER_POOL_READY, enabled=False):
             raise failure
     assert capsys.readouterr().out == ''
