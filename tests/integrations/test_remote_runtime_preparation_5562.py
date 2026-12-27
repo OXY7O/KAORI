@@ -78,7 +78,7 @@ def preparation(monkeypatch):
         ),
     )
     monkeypatch.setattr(service, 'review_current_activation_snapshot', lambda **kwargs: _snapshot(state))
-    monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: state.measurement)
+    monkeypatch.setattr(service, '_read_locked_measurement', lambda **kwargs: state.measurement)
     return state
 
 
@@ -139,7 +139,7 @@ def test_expired_measurement_denies(preparation):
 
 def test_changed_measurement_during_final_readback_denies(preparation, monkeypatch):
     replies = iter((preparation.measurement, replace(preparation.measurement, fingerprint='9' * 64)))
-    monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: next(replies))
+    monkeypatch.setattr(service, '_read_locked_measurement', lambda **kwargs: next(replies))
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
 
 
@@ -165,7 +165,7 @@ def _complete_ack(preparation):
 
 def test_deployment_ledger_available_before_measurement(preparation, monkeypatch):
     _complete_ack(preparation)
-    monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: pytest.fail('measurement read'))
+    monkeypatch.setattr(service, '_read_locked_measurement', lambda **kwargs: pytest.fail('measurement read'))
     result = service.resolve_current_runtime_ledger(**_ledger_scope())
     assert result is not None
     assert result.intent == replace(preparation.scope.intent, expires_at=result.expires_at)
@@ -360,3 +360,60 @@ def test_deployment_ledger_real_postgresql_current_and_revoked(monkeypatch):
         with db.session.begin():
             assert service.resolve_current_runtime_ledger(**args) is None
             assert service.discover_current_runtime_ledger(connection_id=conn) is None
+
+
+def test_preparation_reads_exact_signed_measurement_in_two_locked_passes(preparation, monkeypatch):
+    from hashlib import sha256
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation import remote_activation_request as activation
+    from app.infrastructure_automation import remote_runtime_measurement as measurement_service
+
+    now = datetime.now(UTC)
+    intent = preparation.scope.intent
+    request = activation._record(intent, issued_at=now - timedelta(seconds=2), expires_at=intent.expires_at)
+    ack = activation._ack_record(request, checker_id=_SCOPE['checker_id'], acknowledged_at=now - timedelta(seconds=1))
+    scope = {**_SCOPE, 'request_fingerprint': request['request_fingerprint']}
+    selector = measurement_service._selector(request, ack, **scope)
+    assert selector is not None
+    key = Ed25519PrivateKey.generate()
+    expiry = now + timedelta(seconds=40)
+    payload = {
+        'schema': measurement_service._SCHEMA,
+        'state': 'active',
+        'selector': selector,
+        'measured_image_digest': request['execution_environment_digest'],
+        'measurement_evidence_ref': '1' * 64,
+        'provenance_evidence_ref': '2' * 64,
+        'target_authority_ref': '3' * 64,
+        'measurer_id': 11,
+        'measured_at': now.isoformat(),
+        'issued_at': now.isoformat(),
+        'expires_at': expiry.isoformat(),
+    }
+    raw = canonical_statement({'payload': payload, 'signature': key.sign(canonical_statement(payload)).hex()})
+    name = 'measurement-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
+    files = {'runtime-root.pub': key.public_key().public_bytes_raw().hex().encode('ascii'), name: raw}
+    scope_reads = []
+    receipt_reads = []
+
+    def snapshot(**kwargs):
+        scope_reads.append(kwargs)
+        return preparation.scope, request, ack
+
+    def read_file(filename):
+        receipt_reads.append(filename)
+        return files.get(filename)
+
+    monkeypatch.setattr(service, 'review_current_activation_snapshot', snapshot)
+    monkeypatch.setattr(measurement_service, 'review_current_activation_snapshot', snapshot)
+    monkeypatch.setattr(measurement_service, '_read_measurement_file', read_file)
+    monkeypatch.setattr(service, '_read_locked_measurement', measurement_service._read_locked_measurement)
+    result = service.resolve_current_runtime_preparation(**scope)
+    assert result is not None and result.measurement.fingerprint == sha256(raw).hexdigest()
+    assert result.expires_at == expiry
+    assert result.execution_authorized is False
+    assert len(scope_reads) == 2
+    assert receipt_reads == ['runtime-root.pub', name, 'runtime-root.pub', name]
