@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -11,9 +12,10 @@ import stat
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
-from scripts.devcontainer.broker_plan_limits import PLAN_PROOF_TIMEOUT, PLAN_READ_TIMEOUT, PLAN_SOCKET_TIMEOUT
+from scripts.devcontainer.broker_plan_limits import PLAN_PROOF_TIMEOUT, PLAN_READ_TIMEOUT, PLAN_SOCKET_TIMEOUT, has_broker_budget
 from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT
 from scripts.devcontainer.portable_worker_custody_setup import _exclusive_file, _job, _mount, _read_private, require
 from scripts.devcontainer.worker_authority_ledger_launcher import (
@@ -250,7 +252,14 @@ def main(project: str, connection: int, *, reconcile: bool = False):
 
         # Current plan is required before opening a native recovery ceremony.
         # A stale ledger preserves the create-only identity but never starts recovery.
-        refresh(secrets.token_hex(32))
+        initial_plan = refresh(secrets.token_hex(32))
+        try:
+            expires = datetime.fromisoformat(json.loads(initial_plan)['intent']['expires_at'])
+        except Exception:
+            raise BrokerPlanError('initial-plan-deadline-refused') from None
+        if not has_broker_budget(expires, now=datetime.now(UTC), stage='initial'):
+            raise BrokerPlanError('insufficient-review-window')
+        del initial_plan
         bound.require_current()
         exchange = folder / 'exchange'
         exchange.mkdir(mode=0o700, exist_ok=False)
