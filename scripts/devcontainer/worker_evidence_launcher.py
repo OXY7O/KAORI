@@ -440,7 +440,7 @@ def main(
         }
 
         def complete_measurement(result_attempt: PreparedResultAttempt | None = None) -> DecisionProjection | None:
-            from scripts.devcontainer.result_controller_attempt import RefusalStage, refusal_stage
+            from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage
 
             def phase(stage: RefusalStage):
                 return refusal_stage(stage, enabled=result_attempt is not None)
