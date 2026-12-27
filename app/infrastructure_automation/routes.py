@@ -76,6 +76,9 @@ def index() -> ResponseReturnValue:
     connection_id = request.args.get('connection_id', type=int)
     if 'connection_id' in request.args and (connection_id is None or connection_id <= 0):
         abort(404)
+    runtime_review = request.args.get('runtime_review')
+    if runtime_review is not None and (runtime_review != '1' or tab != 'lifecycle' or connection_id is None or choose_scope is not None):
+        abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
     ssh_import_event = request.args.get('ssh_import_event')
@@ -235,9 +238,15 @@ def index() -> ResponseReturnValue:
     ):
         details['inbox_plan_changed'] = True
         details.pop('plan_acknowledgement', None)
+    runtime_review_open = runtime_review == '1'
+    if runtime_review_open and (
+        details is None or details['connection'].id != connection_id or not details.get('runtime_preparation_available')
+    ):
+        abort(404)
     return render_template(
         template,
         active_tab=tab,
+        runtime_review_open=runtime_review_open,
         selecting_scope=selecting_scope,
         review_event=review_event,
         ssh_import_event=ssh_import_event,
