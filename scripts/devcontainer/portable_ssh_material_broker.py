@@ -225,7 +225,7 @@ def identity(folder: Path, *, reconcile: bool = False, resume: bool = False) -> 
         )
     if resume:
         require(
-            re.fullmatch(rb'[a-f0-9]{40}\\n', _read_private(folder / 'reconcile-attempted', 128)) is not None,
+            re.fullmatch(rb'[a-f0-9]{40}\n', _read_private(folder / 'reconcile-attempted', 128)) is not None,
             'Protected reconciliation attempt marker required',
         )
     protected_file(folder / 'identity.pem')
@@ -240,7 +240,7 @@ def identity(folder: Path, *, reconcile: bool = False, resume: bool = False) -> 
 def resume_checkpoint(bound: BoundLedger, original: bytes, reconciliation: bytes, pub: bytes, plan: bytes) -> bytes:
     """Bind both immutable previous markers and the new current intent; never include material or selector paths."""
     require(
-        all(re.fullmatch(rb'[a-f0-9]{40}\\n', item) is not None for item in (original, reconciliation)),
+        all(re.fullmatch(rb'[a-f0-9]{40}\n', item) is not None for item in (original, reconciliation)),
         'Exact previous custody markers required',
     )
     value = json.loads(plan)
@@ -271,7 +271,7 @@ def resume_checkpoint(bound: BoundLedger, original: bytes, reconciliation: bytes
             'expires_at': intent['expires_at'],
         },
         sort_keys=True, separators=(',', ':'),
-    ).encode('ascii') + b'\\n'
+    ).encode('ascii') + b'\n'
 
 
 def main(project: str, connection: int, *, reconcile: bool = False, resume: bool = False):
@@ -348,7 +348,12 @@ def main(project: str, connection: int, *, reconcile: bool = False, resume: bool
             worker = threading.Thread(target=serve, args=(server, stop, refresh), daemon=True)
             worker.start()
             marker = 'resume-attempted' if resume else 'reconcile-attempted' if reconcile else 'attempted'
-            _exclusive_file(folder / marker, checkpoint if resume else bound.source.encode('ascii') + b'\n')
+            if resume:
+                require(checkpoint is not None, 'Exact resume checkpoint required')
+                assert checkpoint is not None
+                _exclusive_file(folder / marker, checkpoint)
+            else:
+                _exclusive_file(folder / marker, bound.source.encode('ascii') + b'\n')
             result = subprocess.run(['docker', *recovery_job(bound, reconcile=reconcile)], check=False)
             require(result.returncode == 0, 'Native broker enrollment incomplete; preserve target, no automatic retry')
             bound.require_current()
