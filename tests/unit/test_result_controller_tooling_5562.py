@@ -45,9 +45,13 @@ def test_tooling_output_requires_exact_base_layers_and_labels(plan):
         'RootFS': {'Layers': [*base['RootFS']['Layers'], 'sha256:' + '9' * 64, 'sha256:' + '8' * 64]},
         'Os': 'linux',
         'Architecture': 'amd64',
-        'Config': {'User': 'vscode', 'Entrypoint': ['python'], 'WorkingDir': '/workspace/kaori', 'Labels': plan.labels},
+        'Config': {'User': 'vscode', 'Entrypoint': ['python'], 'WorkingDir': '/workspace/kaori', 'Labels': plan.labels, 'Env': ['HOME=/home/vscode']},
     }
     assert qualify_image(plan, base, result)
+    for env in ([], ['HOME=/root'], ['HOME=/home/vscode', 'HOME=/root']):
+        changed = deepcopy(result)
+        changed['Config']['Env'] = env
+        assert not qualify_image(plan, base, changed)
     impostor = deepcopy(result)
     impostor['Config']['Labels']['com.docker.compose.service'] = 'workspace'
     assert not qualify_image(plan, base, impostor)
@@ -95,3 +99,13 @@ def test_exact_tooling_refuses_dirty_or_mismatched_source(plan, monkeypatch, tmp
     monkeypatch.setattr(tooling, 'prepare_tooling', lambda *a, **k: pytest.fail('build must not start'))
     with pytest.raises(ValueError):
         tooling.prepare_exact_tooling(plan, tmp_path)
+
+
+def test_controller_image_sets_home_for_root_to_vscode_transition():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / '.devcontainer/Dockerfile.result-controller').read_text()
+    # The protected operator launches as root, then drops to UID 1000.
+    # HOME must be explicit instead of depending on Docker's root default.
+    assert 'ENV HOME=/home/vscode' in dockerfile.splitlines()

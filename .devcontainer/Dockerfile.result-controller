@@ -7,6 +7,8 @@ USER root
 COPY --from=portable /usr/local/bin/docker /usr/local/bin/kaori-portable-operator /usr/local/bin/
 COPY --from=portable /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 USER vscode
+# Match the portable operator across its root-to-vscode privilege drop.
+ENV HOME=/home/vscode
 # The derived operator is not a Compose workspace/service.
 LABEL com.docker.compose.project="" com.docker.compose.service="" com.docker.compose.version=""
 ENTRYPOINT ["python"]
