@@ -16,7 +16,18 @@ from tests.integrations.test_ssh_material_broker_5204 import material_plan  # no
 
 
 @pytest.mark.parametrize(
-    'fault', ['none', 'start_unknown', 'material_drift', 'duplicate', 'removal', 'bad_exit', 'result_unknown']
+    'fault',
+    [
+        'none',
+        'start_unknown',
+        'material_drift',
+        'material_decode',
+        'material_refused',
+        'duplicate',
+        'removal',
+        'bad_exit',
+        'result_unknown',
+    ],
 )
 def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F811
     from scripts.devcontainer.worker_result_parent import run_committed_attempt
@@ -28,7 +39,7 @@ def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F81
     material = canonical_statement(
         {
             'schema': 'kaori.automation.committed_material_use.v1',
-            'plan': _encoded(plan).hex(),
+            'plan': b'invalid-plan'.hex() if fault == 'material_decode' else _encoded(plan).hex(),
             'receipt': {**asdict(receipt), 'expires_at': receipt.expires_at.isoformat()},
         }
     )
@@ -76,6 +87,8 @@ def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F81
             if request.operation == 'material':
                 return OwnerOutcome('committed', receipt.fingerprint, material)
             if request.operation == 'read-material':
+                if fault == 'material_refused':
+                    return OwnerOutcome('refused')
                 return OwnerOutcome(
                     'current', receipt.fingerprint, material + (b' ' if fault == 'material_drift' else b'')
                 )
@@ -138,6 +151,7 @@ def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F81
             'result-start-proof',
             'material-stage',
             'material-read',
+            'material-plan-validation',
             'material-gate',
             'material-proof',
             'facts-receive',
@@ -176,8 +190,11 @@ def test_single_attempt_parent_order(material_plan, fault, capsys):  # noqa: F81
     else:
         assert outcome.status == 'failed-closed'
         assert events.count('failure') == 1 and 'result' not in events
-        if fault == 'material_drift':
+        if fault in ('material_drift', 'material_decode', 'material_refused'):
             assert 'egress' not in events
+            phase = 'material-read' if fault == 'material_refused' else 'material-plan-validation'
+            assert f'REMOTE_PREFLIGHT_STAGE_REFUSED={phase}' in trace
+            assert 'invalid-plan' not in trace
         if fault == 'duplicate':
             assert events.count('material-proof') == 1
 

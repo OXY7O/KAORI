@@ -48,6 +48,16 @@ def qualify_producers(
     if existing != host['VOLUME_LABEL'].split('=', 1)[1]:
         raise ValueError('Existing portable state required.')
 
+    if live_result:
+        from scripts.devcontainer.result_live_launcher import qualify_public_issuer_volume
+
+        project = 'kaori-dev-fresh-vscode-' + identity[:16]
+        authority = json.loads(
+            subprocess.check_output([*dkr, 'volume', 'inspect', project + '-issuer-authority'], text=True)
+        )
+        if not qualify_public_issuer_volume(project, authority):
+            raise ValueError('Existing exact public issuer authority required.')
+
     # Fetch signed bundles from the existing authorized CLI. Only the public
     # bundle is passed; the isolated role re-verifies everything anonymously.
     def collect(release):

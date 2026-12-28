@@ -92,6 +92,34 @@ def read_admitted_plan(project: str, connection_id: int) -> LiveResultDeployment
     return plan
 
 
+def qualify_public_issuer_volume(project: str, rows: object) -> bool:
+    # No implicit creation, foreign driver, bind-backed options or foreign label.
+    if not PROJECT.fullmatch(project) or not isinstance(rows, list) or len(rows) != 1:
+        return False
+    row = rows[0]
+    return (
+        isinstance(row, dict)
+        and row.get('Name') == project + '-issuer-authority'
+        and row.get('Driver') == row.get('Scope') == 'local'
+        and row.get('Options') in (None, {})
+        and isinstance(row.get('Labels'), dict)
+        and row['Labels'].get('org.kaori.issuer-authority.project') == project
+    )
+
+
+def qualify_public_issuer_mount(project: str, mounts: object) -> bool:
+    if not PROJECT.fullmatch(project) or not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+        return False
+    selected = [m for m in mounts if m.get('Destination') == '/run/kaori/issuer-authority']
+    return (
+        len(selected) == 1
+        and selected[0].get('Type') == 'volume'
+        and selected[0].get('Name') == project + '-issuer-authority'
+        and selected[0].get('Driver') == 'local'
+        and selected[0].get('RW') is False
+    )
+
+
 def qualify_artifacts(plan: LiveResultDeployment, transport):
     from scripts.devcontainer.result_controller_tooling import ControllerToolingPlan, qualify_image
     from scripts.devcontainer.result_gate_artifact import BASE, GateArtifactPlan, _inspect, qualify_gate_image
@@ -143,7 +171,20 @@ def qualify_artifacts(plan: LiveResultDeployment, transport):
         running['Name'] == '/' + name
         and running['Image'] == plan.controller_image
         and controller['Id'] == plan.controller_image
+        and qualify_public_issuer_mount(plan.project, running.get('Mounts'))
     )
+    require(
+        qualify_public_issuer_volume(
+            plan.project, json.loads(_docker('volume', 'inspect', plan.project + '-issuer-authority'))
+        )
+    )
+    # The hardened reader verifies the actual mount is read-only and root-owned.
+    # The exact signed deployment receipt is still independently resolved when
+    # decoding the committed plan; this check grants no material authority.
+    from app.security.authority_files import read_authority_file
+
+    pin = read_authority_file(Path('/run/kaori/issuer-authority'), 'root.pub')
+    require(pin is not None and HEX.fullmatch(pin.decode('ascii').strip()) is not None)
 
 
 def broker_pin(project: str, source: str) -> str:

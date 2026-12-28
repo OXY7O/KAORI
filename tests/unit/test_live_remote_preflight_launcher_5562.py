@@ -126,6 +126,18 @@ def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, dep
     def docker(*args):
         if args == ('container', 'inspect', '--format', '{{.Id}}', name):
             return container_id
+        if args == ('volume', 'inspect', deployment.project + '-issuer-authority'):
+            return json.dumps(
+                [
+                    {
+                        'Name': deployment.project + '-issuer-authority',
+                        'Scope': 'local',
+                        'Driver': 'local',
+                        'Options': None,
+                        'Labels': {'org.kaori.issuer-authority.project': deployment.project},
+                    }
+                ]
+            )
         assert args == ('container', 'inspect', container_id)
         return json.dumps(
             [
@@ -133,6 +145,15 @@ def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, dep
                     'Id': container_id,
                     'Name': '/' + ('other' if wrong_name else name),
                     'Image': deployment.controller_image,
+                    'Mounts': [
+                        {
+                            'Type': 'volume',
+                            'Name': deployment.project + '-issuer-authority',
+                            'Destination': '/run/kaori/issuer-authority',
+                            'Driver': 'local',
+                            'RW': False,
+                        }
+                    ],
                 }
             ]
         )
@@ -141,6 +162,9 @@ def test_qualify_running_controller_resolves_exact_container_id(monkeypatch, dep
     monkeypatch.setattr(result_gate_artifact, 'qualify_gate_image', lambda *_: True)
     monkeypatch.setattr(result_controller_tooling, 'qualify_image', lambda *_: True)
     monkeypatch.setattr(live.subprocess, 'check_output', lambda *_, **__: b'')
+    from app.security import authority_files
+
+    monkeypatch.setattr(authority_files, 'read_authority_file', lambda *_: b'a' * 64)
     monkeypatch.setattr(worker_result_network, '_docker', docker)
     if wrong_name:
         with pytest.raises(ValueError):
@@ -176,3 +200,52 @@ def test_exact_gate_resolves_network_id_before_inspection(monkeypatch, deploymen
     else:
         binding = live.exact_gate_binding(deployment)
         assert binding.network_id == network_id and binding.provider_id == provider_id
+
+
+@pytest.mark.parametrize(
+    'change', ['none', 'wrong_name', 'wrong_label', 'wrong_driver', 'wrong_scope', 'options', 'missing']
+)
+def test_public_issuer_volume_must_preexist_and_match_project(change, deployment):
+    from scripts.devcontainer.result_live_launcher import qualify_public_issuer_volume
+
+    name = deployment.project + '-issuer-authority'
+    row = {
+        'Name': name,
+        'Driver': 'local',
+        'Scope': 'local',
+        'Options': None,
+        'Labels': {'org.kaori.issuer-authority.project': deployment.project},
+    }
+    if change == 'wrong_name':
+        row['Name'] = 'foreign'
+    elif change == 'wrong_label':
+        row['Labels']['org.kaori.issuer-authority.project'] = 'foreign'
+    elif change == 'wrong_driver':
+        row['Driver'] = 'foreign'
+    elif change == 'wrong_scope':
+        row['Scope'] = 'global'
+    elif change == 'options':
+        row['Options'] = {'device': '/foreign'}
+    rows = [] if change == 'missing' else [row]
+    assert qualify_public_issuer_volume(deployment.project, rows) == (change == 'none')
+
+
+@pytest.mark.parametrize('change', ['none', 'missing', 'writable', 'foreign', 'bind', 'duplicate'])
+def test_live_controller_requires_exact_readonly_public_issuer_mount(change, deployment):
+    from scripts.devcontainer.result_live_launcher import qualify_public_issuer_mount
+
+    row = {
+        'Type': 'volume',
+        'Name': deployment.project + '-issuer-authority',
+        'Destination': '/run/kaori/issuer-authority',
+        'RW': False,
+        'Driver': 'local',
+    }
+    if change == 'writable':
+        row['RW'] = True
+    elif change == 'foreign':
+        row['Name'] = 'foreign'
+    elif change == 'bind':
+        row['Type'] = 'bind'
+    rows = [] if change == 'missing' else [row, dict(row)] if change == 'duplicate' else [row]
+    assert qualify_public_issuer_mount(deployment.project, rows) == (change == 'none')

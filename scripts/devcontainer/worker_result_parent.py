@@ -28,7 +28,7 @@ from app.bootstrap.result_key_operator import (
 from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerOutcome, OwnerRequest, _valid_launch
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_runtime_measurement import _digest, _time
-from scripts.devcontainer.preflight_refusal_stage import RefusalStage, timing_stage
+from scripts.devcontainer.preflight_refusal_stage import RefusalStage, refusal_stage, report_refusal, timing_stage
 from scripts.devcontainer.worker_authority_principals import PrincipalAppointment, RoleProof, verify_role_proof
 from scripts.devcontainer.worker_result_key_delivery import ResultKeyOffer, offer_statement
 from scripts.devcontainer.worker_ssh_material import _material_ref
@@ -135,6 +135,8 @@ def run_committed_attempt(
             raise _deny()
         expected = 'current' if operation == 'read-material' else 'committed'
         if outcome.status != expected:
+            if trace:
+                report_refusal(stage)
             if outcome.status != 'refused' and operation != 'read-material':
                 uncertainty = OwnerOutcome('commit-unknown')
             raise _deny()
@@ -215,29 +217,33 @@ def run_committed_attempt(
         send({'kind': 'start-confirmed', 'context': context_wire(context).hex(), 'proof': _proof_packet(proof)})
         staged = owner('material')
         material = owner('read-material')
-        if (material.fingerprint, material.private_wire) != (staged.fingerprint, staged.private_wire):
-            raise _deny()
-        raw = material.private_wire
-        assert raw is not None
-        body = json.loads(raw)
-        plan = decode_material_plan(_hex(body['plan']), context, now=clock())
-        item = body['receipt']
-        expiry = _time(item['expires_at'])
-        if (
-            plan is None
-            or expiry != plan.expires_at
-            or item['fingerprint'] != material.fingerprint
-            or item['plan_fingerprint'] != sha256(_hex(body['plan'])).hexdigest()
-            or item['job_public_id'] != context.binding.job_public_id
-            or set(item) != {'fingerprint', 'plan_fingerprint', 'job_public_id', 'expires_at'}
-            or set(body) != {'schema', 'receipt', 'plan'}
-            or body['schema'] != 'kaori.automation.committed_material_use.v1'
-            or canonical_statement(body) != raw
+        with (
+            refusal_stage(RefusalStage.MATERIAL_PLAN_VALIDATION, enabled=trace),
+            timing_stage(RefusalStage.MATERIAL_PLAN_VALIDATION, deadline=deadline, enabled=trace, clock=clock),
         ):
-            raise _deny()
-        receipt = MaterialUseReceipt(
-            item['fingerprint'], item['plan_fingerprint'], item['job_public_id'], plan.expires_at
-        )
+            if (material.fingerprint, material.private_wire) != (staged.fingerprint, staged.private_wire):
+                raise _deny()
+            raw = material.private_wire
+            assert raw is not None
+            body = json.loads(raw)
+            plan = decode_material_plan(_hex(body['plan']), context, now=clock())
+            item = body['receipt']
+            expiry = _time(item['expires_at'])
+            if (
+                plan is None
+                or expiry != plan.expires_at
+                or item['fingerprint'] != material.fingerprint
+                or item['plan_fingerprint'] != sha256(_hex(body['plan'])).hexdigest()
+                or item['job_public_id'] != context.binding.job_public_id
+                or set(item) != {'fingerprint', 'plan_fingerprint', 'job_public_id', 'expires_at'}
+                or set(body) != {'schema', 'receipt', 'plan'}
+                or body['schema'] != 'kaori.automation.committed_material_use.v1'
+                or canonical_statement(body) != raw
+            ):
+                raise _deny()
+            receipt = MaterialUseReceipt(
+                item['fingerprint'], item['plan_fingerprint'], item['job_public_id'], plan.expires_at
+            )
         current()
         if not timed_operation(
             RefusalStage.MATERIAL_GATE, ports.activate, plan.hosts, deadline=plan.expires_at
