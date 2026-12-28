@@ -2820,3 +2820,89 @@ def test_fixture_source_metadata_binds_exact_selected_ee_in_supervised_mode(monk
     assert _source_metadata()['execution_environment_digest'] == selected_ee_release().manifest_digest
     monkeypatch.delenv('KAORI_QA_NATIVE_SUPERVISOR')
     assert _source_metadata() == ordinary
+
+
+@pytest.mark.parametrize('old_window', ['elapsed', 'overlap', 'current', 'future'])
+def test_source_only_remote_renewal_retains_expired_active_history(activation_store, monkeypatch, old_window):
+    """Real locked PostgreSQL history: only nonoverlapping elapsed authority is historical."""
+    from types import SimpleNamespace
+
+    actor, checker, intent, validity = _credential_request(activation_store)
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    db.session.commit()
+    db.session.remove()
+    draft = credential_grants.request_remote_credential_grant_draft(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=intent,
+        validity=validity,
+        reason_code='operational_access',
+        allow_source_only_preparation=True,
+    )
+    target = db.session.get(AutomationCredentialScopeTarget, draft.id)
+    fresh = ScopeAccessPolicyRevision.query.filter_by(policy_id=draft.id, revision_number=1).one()
+    now = datetime.now(UTC)
+    start = fresh.effective_from
+    end = start - timedelta(seconds=1)
+    if old_window == 'overlap':
+        end = now - timedelta(microseconds=1)
+        assert start < end <= now
+    elif old_window == 'current':
+        end = now + timedelta(minutes=1)
+    elif old_window == 'future':
+        end = now + timedelta(minutes=20)
+    old_start = start - timedelta(minutes=20) if old_window != 'future' else now + timedelta(minutes=10)
+
+    def fields(row, excluded):
+        return {c.name: getattr(row, c.name) for c in row.__table__.columns if c.name not in excluded}
+
+    historical = ScopeAccessPolicy(**fields(draft, {'id', 'created_at', 'updated_at', 'current_revision'}))
+    historical.current_revision = 2
+    db.session.add(historical)
+    db.session.flush()
+    db.session.add(AutomationCredentialScopeTarget(policy_id=historical.id, **fields(target, {'policy_id'})))
+    common = dict(
+        policy_id=historical.id,
+        effective_from=old_start,
+        effective_until=end,
+        requested_by_user_id=checker,
+        change_reason='operational_access',
+    )
+    db.session.add(ScopeAccessPolicyRevision(revision_number=1, lifecycle_status='draft', **common))
+    db.session.add(
+        ScopeAccessPolicyRevision(
+            revision_number=2,
+            lifecycle_status='active',
+            approved_by_user_id=actor,
+            approved_at=old_start,
+            credential_evidence_ref='a' * 64,
+            **common,
+        )
+    )
+    previous_id, fresh_id, assignment, fresh_until = (
+        historical.id,
+        draft.id,
+        target.assignment_id,
+        fresh.effective_until,
+    )
+    db.session.commit()
+    db.session.remove()
+    proof = SimpleNamespace(issued_at=start - timedelta(minutes=1), expires_at=fresh_until + timedelta(minutes=1))
+    monkeypatch.setattr(credential_grants, 'resolve_source_only_credential_evidence', lambda *a, **k: proof)
+    kwargs = dict(actor_user_id=actor, connection_id=intent.connection_id, assignment_id=assignment, now=now)
+    with db.session.begin():
+        result = credential_grants.review_source_only_remote_credential_draft(**kwargs)
+        if old_window == 'elapsed':
+            assert result is not None and result.policy_id == fresh_id and result.execution_authorized is False
+        else:
+            assert result is None
+        assert credential_grants.review_remote_credential_draft(**kwargs) is None
+        assert db.session.get(ScopeAccessPolicy, previous_id).current_revision == 2
+        assert db.session.get(ScopeAccessPolicy, fresh_id).current_revision == 1
+        assert (
+            ScopeAccessPolicyRevision.query.filter_by(policy_id=previous_id, revision_number=2).one().lifecycle_status
+            == 'active'
+        )
