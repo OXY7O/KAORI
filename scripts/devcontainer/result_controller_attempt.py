@@ -27,6 +27,7 @@ from scripts.devcontainer.worker_result_connected import run_connected_attempt
 from scripts.devcontainer.worker_result_key_client import PrewarmedResultKeys
 from scripts.devcontainer.worker_result_launch import ResultWorkerLifecycle
 from scripts.devcontainer.worker_result_network import ResultNetworkGate
+from scripts.devcontainer.worker_result_observer_client import PrewarmedResultObservers
 from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
 
 
@@ -60,7 +61,7 @@ def read_current_projection(
         return None
 
 
-def _close_role(role: PrewarmedLedger | PrewarmedResultKeys | None) -> bool:
+def _close_role(role: PrewarmedLedger | PrewarmedResultKeys | PrewarmedResultObservers | None) -> bool:
     if role is None:
         return True
     try:
@@ -78,12 +79,14 @@ class PreparedResultAttempt:
     launch: LaunchIdentity
     ledger: PrewarmedLedger
     keys: PrewarmedResultKeys
+    observers: PrewarmedResultObservers
     ready_at: datetime
     clock: Callable[[], datetime]
     consumed: bool = False
 
     def _retire(self) -> bool:
         # All pre-measurement/pre-activation paths have no owner write.
+        observers_closed = _close_role(self.observers)
         keys_closed = _close_role(self.keys)
         ledger_closed = _close_role(self.ledger)
         try:
@@ -93,7 +96,7 @@ class PreparedResultAttempt:
             )
         except Exception:
             worker_closed = False
-        return keys_closed and ledger_closed and worker_closed
+        return observers_closed and keys_closed and ledger_closed and worker_closed
 
     def abandon(self) -> bool:
         if self.consumed:
@@ -119,6 +122,8 @@ class PreparedResultAttempt:
                 or self.worker.observe_created() != self.launch
                 or self.ledger.closed
                 or self.keys.closed
+                or self.observers.closed
+                or set(self.observers.clients) != {'activation', 'cessation'}
                 or set(self.ledger.clients) != {'reviewer', 'owner'}
                 or set(self.keys.clients) != {'custody', 'writer'}
             ):
@@ -153,6 +158,7 @@ class PreparedResultAttempt:
             clock=self.clock,
             prewarmed=self.ledger,
             key_roles=self.keys,
+            observers=self.observers,
         )
         if outcome.status == 'refused':
             report_refusal(RefusalStage.CONNECTED_ACTIVATION)
@@ -185,6 +191,7 @@ def prepare_result_attempt(
     worker = None
     ledger = None
     keys = None
+    observers = None
     try:
         gate.closed_namespace()
         worker = ResultWorkerLifecycle.prepare(
@@ -195,10 +202,15 @@ def prepare_result_attempt(
         ledger.prepare()
         keys = PrewarmedResultKeys(b, launch, current=controller.current)
         keys.prepare()
+        observers = PrewarmedResultObservers(
+            b, launch, broker_pin=broker_pin, gate_image=gate.binding.image, current=controller.current
+        )
+        observers.prepare()
         if not controller.current() or worker.observe_created() != launch:
             raise _deny()
-        return PreparedResultAttempt(controller, worker, launch, ledger, keys, clock(), clock)
+        return PreparedResultAttempt(controller, worker, launch, ledger, keys, observers, clock(), clock)
     except Exception:
+        _close_role(observers)
         _close_role(keys)
         _close_role(ledger)
         if worker is not None:

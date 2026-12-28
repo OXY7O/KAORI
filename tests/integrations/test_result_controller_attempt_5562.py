@@ -18,7 +18,9 @@ from tests.integrations.test_runtime_decision_delivery_5562 import current  # no
 from tests.integrations.test_worker_result_connected_5562 import binding
 
 
-@pytest.mark.parametrize('fault', ['none', 'stale', 'missing', 'changed', 'projector_error', 'keys_refused'])
+@pytest.mark.parametrize(
+    'fault', ['none', 'stale', 'missing', 'changed', 'projector_error', 'keys_refused', 'observer_refused']
+)
 def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsys, fault):  # noqa: F811
     p, _, ledger, prep, review, scope, now, _ = current
     projection = project_current_decisions(p, ledger, prep, review, scope, nonce='1' * 64, now=now)
@@ -30,7 +32,7 @@ def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsy
     controller = ResultControllerBinding(p, b, lambda: stable)
 
     class Gate:
-        binding = SimpleNamespace(project=p.project)
+        binding = SimpleNamespace(project=p.project, image='sha256:' + 'a' * 64)
 
         def closed_namespace(self):
             events.append('closed')
@@ -77,15 +79,30 @@ def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsy
     class Keys(Role):
         names = ('custody', 'writer')
 
+    class Observers(Role):
+        names = ('activation', 'cessation')
+
+        def __init__(self, _binding, _launch, *, broker_pin, gate_image, current):
+            assert broker_pin == 'e' * 64 and gate_image == 'sha256:' + 'a' * 64
+            super().__init__(_binding, _launch, current=current)
+
+        def prepare(self):
+            if fault == 'observer_refused':
+                self.closed = True
+                raise ValueError('fixture refused')
+            super().prepare()
+
     monkeypatch.setattr(svc, 'ResultWorkerLifecycle', Worker)
     monkeypatch.setattr(svc, 'PrewarmedLedger', Ledger)
     monkeypatch.setattr(svc, 'PrewarmedResultKeys', Keys)
+    monkeypatch.setattr(svc, 'PrewarmedResultObservers', Observers)
 
     def run(_p, _binding, _projection, worker, **kwargs):
         events.append('connected')
         assert _p == p and _binding == b and _projection == projection
         assert kwargs['prewarmed'].clients.keys() == {'reviewer', 'owner'}
         assert kwargs['key_roles'].clients.keys() == {'custody', 'writer'}
+        assert kwargs['observers'].clients.keys() == {'activation', 'cessation'}
         return OwnerOutcome('committed', 'e' * 64, b'')
 
     monkeypatch.setattr(svc, 'run_connected_attempt', run)
@@ -95,7 +112,7 @@ def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsy
     def clock():
         return now if ready else stamp
 
-    if fault == 'keys_refused':
+    if fault in ('keys_refused', 'observer_refused'):
         with pytest.raises(ValueError):
             svc.prepare_result_attempt(
                 controller, cast(Any, Gate()), task_id=launch.task_id, broker_pin='e' * 64, clock=clock
@@ -120,9 +137,10 @@ def test_prepared_roles_before_one_fresh_measurement(current, monkeypatch, capsy
     result = attempt.execute(measure)
     assert result.status == ('committed' if fault == 'none' else 'refused')
     assert events.count('fresh') == 1 and events.index('custody') < events.index('fresh')
+    assert events.index('activation') < events.index('fresh')
     if fault != 'none':
         assert 'connected' not in events and events.count('remove') == 1
-        assert 'close-reviewer' in events and 'close-custody' in events
+        assert 'close-reviewer' in events and 'close-custody' in events and 'close-activation' in events
     emitted = capsys.readouterr().out
     if fault == 'projector_error':
         assert 'REMOTE_PREFLIGHT_STAGE_REFUSED=fresh-measurement' in emitted

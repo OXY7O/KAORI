@@ -49,6 +49,7 @@ from scripts.devcontainer.worker_result_key_transport import (
 )
 from scripts.devcontainer.worker_result_launch import ResultWorkerLifecycle
 from scripts.devcontainer.worker_result_observer import capture_created, capture_removed
+from scripts.devcontainer.worker_result_observer_client import PrewarmedResultObservers
 from scripts.devcontainer.worker_result_parent import run_committed_attempt
 from scripts.devcontainer.worker_result_role_client import PrewarmedLedger
 from scripts.devcontainer.worker_result_transaction_transport import (
@@ -163,6 +164,7 @@ def observe_transport(
     broker_pin: str,
     gate_image: str,
     removed: dict | None = None,
+    observers: PrewarmedResultObservers | None = None,
     current: Callable[[], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> RoleProof | None:
@@ -186,39 +188,53 @@ def observe_transport(
                 return None
             deadline = evidence.expires_at
             ref, operation = request_ref(p, req), 'observe-result-launch'
+            launch = req.launch
+            purpose = 'activation'
         else:
             decoded = decode_failure_wire(raw, p, now=now)
             if decoded is None:
                 return None
-            context, _, closure = decoded
+            context, launch, closure = decoded
             deadline = closure.observed_at + timedelta(seconds=60)
             ref, operation = closure_ref(context, closure), 'observe-result-cessation'
-        nonce = secrets.token_hex(32)
-        command = observer_job(
-            project=binding.project,
-            cluster=binding.cluster,
-            source=binding.source,
-            image=binding.image,
-            checkout=binding.checkout,
-            connection_id=binding.connection_id,
-            broker_pin=broker_pin,
-            gate_image=gate_image,
-            nonce=nonce,
-        )
+            purpose = 'cessation'
+        if observers is not None:
+            if (
+                observers.binding != binding
+                or observers.launch != launch
+                or observers.broker_pin != broker_pin
+                or observers.gate_image != gate_image
+                or observers.closed
+            ):
+                return None
+            nonce = observers.nonces[purpose]
+        else:
+            nonce = secrets.token_hex(32)
         packet = observer_packet(raw, capture, removed)
         if not current() or not 0 < len(packet) <= 262144:
             return None
         timeout = (deadline - clock()).total_seconds()
         if not 0 < timeout <= 60:
             return None
-        response = subprocess.run(
-            ['docker', *command],
-            input=packet,
-            capture_output=True,
-            check=False,
-            timeout=timeout,
-        )
-        proof = decode_read_proof(response.stdout, expected_nonce=nonce) if response.returncode == 0 else None
+        if observers is not None:
+            response_raw = observers.call(purpose, packet, deadline)
+        else:
+            command = observer_job(
+                project=binding.project,
+                cluster=binding.cluster,
+                source=binding.source,
+                image=binding.image,
+                checkout=binding.checkout,
+                connection_id=binding.connection_id,
+                broker_pin=broker_pin,
+                gate_image=gate_image,
+                nonce=nonce,
+            )
+            response = subprocess.run(
+                ['docker', *command], input=packet, capture_output=True, check=False, timeout=timeout
+            )
+            response_raw = response.stdout if response.returncode == 0 else b''
+        proof = decode_read_proof(response_raw, expected_nonce=nonce)
         if (
             proof is None
             or clock() >= deadline
@@ -255,8 +271,10 @@ class ConnectedParentPorts:
         clock: Callable[[], datetime],
         exchange: RoleExchange | None = None,
         key_roles: PrewarmedResultKeys | None = None,
+        observers: PrewarmedResultObservers | None = None,
     ):
         self.key_roles = key_roles
+        self.observers = observers
         self.p, self.binding, self.worker, self.launch = p, binding, worker, launch
         self.capture, self.current, self.clock = capture, current, clock
         self.exchange = exchange
@@ -366,6 +384,7 @@ class ConnectedParentPorts:
             broker_pin=self.worker.spec.broker_pin,
             gate_image=self.worker.gate.binding.image,
             removed=capture_removed(self.worker, closure),
+            observers=self.observers,
             current=self.current,
             clock=self.clock,
         )
@@ -393,6 +412,7 @@ def _run_connected_attempt(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     prewarmed: PrewarmedLedger | None = None,
     key_roles: PrewarmedResultKeys | None = None,
+    observers: PrewarmedResultObservers | None = None,
 ) -> OwnerOutcome:
     """Observe a closed launch, activate once, then use only its committed exact context.
 
@@ -413,6 +433,15 @@ def _run_connected_attempt(
         ):
             raise ValueError('Protected activation refused')
         launch = worker.observe_created()
+        if prewarmed is not None and observers is None:
+            raise ValueError('Protected prewarmed observer missing')
+        if observers is not None and (
+            observers.binding != binding
+            or observers.launch != launch
+            or observers.closed
+            or set(observers.clients) != {'activation', 'cessation'}
+        ):
+            raise ValueError('Protected prewarmed observer binding mismatch')
         capture = capture_created(worker)
         if key_roles is not None and (
             key_roles.binding != binding
@@ -438,6 +467,7 @@ def _run_connected_attempt(
                 capture,
                 broker_pin=worker.spec.broker_pin,
                 gate_image=worker.gate.binding.image,
+                observers=observers,
                 current=current,
                 clock=clock,
             )
@@ -487,7 +517,16 @@ def _run_connected_attempt(
         return outcome
 
     ports = ConnectedParentPorts(
-        p, binding, worker, launch, capture, current=current, clock=clock, exchange=exchange, key_roles=key_roles
+        p,
+        binding,
+        worker,
+        launch,
+        capture,
+        current=current,
+        clock=clock,
+        exchange=exchange,
+        key_roles=key_roles,
+        observers=observers,
     )
     try:
         with timing_stage(RefusalStage.RESULT_PARENT, deadline=queued.expires_at, enabled=prewarmed is not None):
@@ -526,11 +565,20 @@ def run_connected_attempt(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     prewarmed: PrewarmedLedger | None = None,
     key_roles: PrewarmedResultKeys | None = None,
+    observers: PrewarmedResultObservers | None = None,
 ) -> OwnerOutcome:
     """When supplied, the one-attempt prewarmed role pair must be retired on every outcome."""
     try:
         outcome = _run_connected_attempt(
-            p, binding, projection, worker, current=current, clock=clock, prewarmed=prewarmed, key_roles=key_roles
+            p,
+            binding,
+            projection,
+            worker,
+            current=current,
+            clock=clock,
+            prewarmed=prewarmed,
+            key_roles=key_roles,
+            observers=observers,
         )
     except Exception:
         outcome = OwnerOutcome('commit-unknown')
@@ -542,6 +590,10 @@ def run_connected_attempt(
         ledger_closed = prewarmed is None or prewarmed.close()
     except Exception:
         ledger_closed = False
-    if not (key_closed and ledger_closed):
+    try:
+        observer_closed = observers is None or observers.close()
+    except Exception:
+        observer_closed = False
+    if not (key_closed and ledger_closed and observer_closed):
         return OwnerOutcome('teardown-unverified', outcome.fingerprint)
     return outcome

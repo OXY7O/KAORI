@@ -83,11 +83,18 @@ def qualify_guarded_role(
     row: dict,
     *,
     producer: bool = False,
+    observer: bool = False,
 ) -> bool:
     try:
-        roles = _PRODUCER_ROLES if producer else _ROLES
+        if producer and observer:
+            return False
+        roles = ('activation', 'cessation') if observer else (_PRODUCER_ROLES if producer else _ROLES)
         is_writer = role in ('writer', 'measurement-writer', 'decision-writer')
-        role_label = 'kaori.result.producer-role' if producer else 'kaori.result.key-role'
+        role_label = (
+            'kaori.result.observer-role'
+            if observer
+            else ('kaori.result.producer-role' if producer else 'kaori.result.key-role')
+        )
         config, host, state = row['Config'], row['HostConfig'], row['State']
         mounts = []
         env = dict(x.split('=', 1) for x in image_env)
@@ -164,7 +171,7 @@ def qualify_guarded_role(
             and host['AutoRemove'] is False
             and host['PidsLimit'] == 64
             and host['LogConfig'] == {'Type': 'none', 'Config': {}}
-            and host['Tmpfs'] == {'/tmp': 'rw,nosuid,nodev,size=64m'}
+            and host['Tmpfs'] == {'/tmp': 'rw,nosuid,nodev,size=16m' if observer else 'rw,nosuid,nodev,size=64m'}
             and not any(
                 host.get(k)
                 for k in (
