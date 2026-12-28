@@ -514,3 +514,28 @@ canonical full-result contract, and single-operation UI qualification remain
 separate prerequisites for any live candidate. Unknown evidence must not be
 reported as verified. Existing live facts evidence and the existing full gate
 remain unchanged.
+
+#### Single-operation presentation and interaction acceptance
+
+Plans retains one Remote Preflight evidence card and its existing record detail
+modal. A recorded combined attempt takes precedence over historical facts:
+pending, expired/incomplete, unqualified and partial-result states are distinct.
+The latest attempt never silently falls back to an older successful result.
+The result view contains only host counts, remaining check labels, and one
+contextual next step; internal proofs, IDs and raw host observations are not
+rendered. It is permission-scoped historical evidence, not a Run entrypoint,
+current readiness, or permission to generate a Plan. Existing historical
+facts remain explicitly partial if no combined attempt exists.
+
+Release acceptance in #5172 and #6463 remains mandatory: normal work is
+Register Connection → Prepare Inventory → Configure Access → Run Preflight →
+Review Plan → Approve & Apply → Verify & Register. Keep protected signatures,
+broker operations, measurements and evidence collection internal. Add no daily
+CLI or extra sign-outs; preserve valid session/progress through refresh and
+interruption, and use same-account in-context identity confirmation only when
+the existing authority actually requires it. A failed/expired component must
+name the next eligible action and keep verified evidence; never silently retry
+or bypass a required decision. Validate real desktop/mobile, light/dark,
+keyboard focus and Escape, loading/toast and recovery on the exact admitted
+candidate before requesting Human UAT. Rendered contracts and synthetic
+transaction tests do not establish that browser/native acceptance.

@@ -268,3 +268,29 @@ def test_postgres_rejects_canonical_target_drift_after_audit(postgres_fixture, m
         job, events = _state(session, kwargs['job_id'])
         assert job.status == 'running' and job.result_summary_json is None
         assert not events
+
+
+def test_combined_posture_is_redacted_single_operation_and_never_full_ready(postgres_fixture):
+    from app.infrastructure_automation.remote_combined_technical_posture import review_combined_technical_posture
+
+    session, kwargs, _active = postgres_fixture
+    connection = SimpleNamespace(
+        id=kwargs['binding'].connection_id, integration_type='configuration_automation', provider_key='ansible'
+    )
+    with session.begin():
+        job = session.get(JobExecution, kwargs['job_id'])
+        assert review_combined_technical_posture(connection, job, now=datetime.now(UTC)).state == 'pending'
+        service.stage_combined_technical_result(**kwargs)
+    with session.begin():
+        job = session.get(JobExecution, kwargs['job_id'])
+        view = review_combined_technical_posture(connection, job, now=datetime.now(UTC)).presentation()
+        assert view['state'] == 'partial'
+        assert view['host_count'] == 3
+        assert view['full_preflight_verified'] is False
+        assert 'DNS Resolution' in view['remaining']
+        assert 'Canonical Result' in view['remaining']
+        assert kwargs['binding'].target_review_fingerprint not in str(view)
+        assert kwargs['binding'].job_public_id not in str(view)
+        job.result_summary_json = {**job.result_summary_json, 'execution_authorized': True}
+        assert review_combined_technical_posture(connection, job, now=datetime.now(UTC)).state == 'unqualified'
+        session.rollback()

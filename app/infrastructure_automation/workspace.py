@@ -26,6 +26,7 @@ from app.infrastructure_automation.pilot_access_progress import (
     committed_pilot_access_progress,
     project_pilot_access_registry,
 )
+from app.infrastructure_automation.remote_combined_technical_posture import committed_combined_technical_posture
 from app.infrastructure_automation.remote_facts_posture import committed_remote_facts_posture
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
 from app.kubernetes.cluster.constants import ENVIRONMENTS
@@ -316,6 +317,7 @@ def build_automation_workspace(
             'job_total': scoped_jobs.count() if can_jobs else None,
             'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
             'remote_facts': committed_remote_facts_posture(selected).presentation() if can_jobs else None,
+            'combined_technical': committed_combined_technical_posture(selected).presentation() if can_jobs else None,
             'cluster_bindings': _cluster_bindings(selected) if can_inventory else [],
             'assets': _committed_host_assets(
                 selected,

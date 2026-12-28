@@ -290,6 +290,51 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             can_jobs=False,
             can_inventory=True,
         )
+    combined = {
+        'state': 'partial',
+        'tone': 'attention',
+        'label': 'Partial Evidence Recorded',
+        'description': 'Historical technical evidence recorded; full preflight remains unverified.',
+        'next_action': 'Review remaining checks before generating a Plan.',
+        'host_count': 3,
+        'os_supported_count': 3,
+        'capacity_sufficient_count': 3,
+        'remaining': ('DNS Resolution', 'Canonical Result'),
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        for state in ('partial', 'pending', 'blocked'):
+            combined['state'] = state
+            combined_rendered = render_template(
+                PARTIAL,
+                active_tab='lifecycle',
+                connections=[connection],
+                pagination=pagination_payload(build_pagination_window(total_items=1)),
+                selected_query='',
+                selected_connection_id=11,
+                total_connections=1,
+                details=dict(details, combined_technical=combined),
+                can_jobs=True,
+                can_inventory=True,
+            )
+            assert combined_rendered.count('data-kaori-combined-technical-evidence') == 1
+            assert 'data-kaori-remote-facts-evidence' not in combined_rendered
+            assert 'Review remaining checks before generating a Plan.' in combined_rendered
+            assert ('Remaining Checks' in combined_rendered) == (state == 'partial')
+            assert 'Run Kubespray' not in combined_rendered
+        combined_restricted = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=dict(details, combined_technical=combined, can_jobs=False),
+            can_jobs=False,
+            can_inventory=True,
+        )
+        assert 'data-kaori-combined-technical-evidence' not in combined_restricted
+
     assert 'data-kaori-remote-review-evidence' not in restricted
     assert 'No review receipt.' not in restricted
     assert 'data-kaori-remote-facts-evidence' in rendered

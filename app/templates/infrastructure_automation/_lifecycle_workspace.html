@@ -579,6 +579,8 @@
                     {{ section_intro.render('Readiness Evidence', 'Follow the committed source, remote review and immutable Plan checkpoints.', 'automation-readiness-evidence-heading') }}
                     {% set show_remote_review = details.can_jobs and details.remote_review %}
                     {% set remote_facts = details.remote_facts|default(none) %}
+                    {% set combined_technical = details.combined_technical|default(none) %}
+                    {% set show_combined_technical = details.can_jobs and combined_technical and combined_technical.state != 'not_recorded' %}
                     {% set show_remote_facts = details.can_jobs and remote_facts and remote_facts.state != 'not_recorded' %}
                     <section class="{{ table_ui.block_classes() }} @container"
                              aria-labelledby="automation-readiness-evidence-heading">
@@ -593,8 +595,8 @@
                             {% set evidence_cards = [
                                                             ('01', 'Immutable Git Source', 'Reviewed Git revision.', 'automation-evidence-source',
                                                             'normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', 'source'),
-                                                            ('02', 'Remote Preflight Review', 'Committed review and partial facts.', 'automation-evidence-remote',
-                                                            remote_facts.tone if show_remote_facts else (details.remote_review.tone if show_remote_review else 'unknown'), remote_facts.label if show_remote_facts else (details.remote_review.label if show_remote_review else 'Not Recorded'), 'remote'),
+                                                            ('02', 'Remote Preflight Review', 'Review status and technical evidence.', 'automation-evidence-remote',
+                                                            combined_technical.tone if show_combined_technical else (remote_facts.tone if show_remote_facts else (details.remote_review.tone if show_remote_review else 'unknown')), combined_technical.label if show_combined_technical else (remote_facts.label if show_remote_facts else (details.remote_review.label if show_remote_review else 'Not Recorded')), 'remote'),
                                                             ('03', 'Immutable Plan', 'Review-only Plan currentness.', 'automation-evidence-plan', plan_tone, plan_label, 'plan')
                                                         ] %}
                             {% for number, title, description, modal_id, tone, label, kind in evidence_cards %}
@@ -644,7 +646,9 @@
                                         {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
                                     </div>
                                     <p class="border-t border-outline-subtle px-4 py-4 text-sm leading-5 text-content-secondary sm:px-5">{{ details.remote_review.description }}</p>
-                                    {% if show_remote_facts %}
+                                    {% if show_combined_technical %}
+                                        {% include "infrastructure_automation/_combined_technical_posture.html" %}
+                                    {% elif show_remote_facts %}
                                         <div class="border-t border-outline-subtle px-4 py-4 sm:px-5"
                                              data-kaori-remote-facts-evidence>
                                             <div class="flex flex-wrap items-center justify-between gap-2">
