@@ -143,3 +143,20 @@ def test_native_reader_refuses_socket_replacement_before_inspect(monkeypatch):
     with pytest.raises(ValueError):
         reader.snapshot(IDS)
     assert calls == []
+
+
+def test_snapshot_reads_four_independent_ids_in_parallel():
+    """No stale cache: every fixed role is inspected within each live snapshot."""
+    from threading import Barrier
+
+    simultaneous = Barrier(4)
+
+    def get(path):
+        if path.startswith('/containers/json?'):
+            return [{'Id': i, 'Labels': {LABEL: NONCE}} for i in IDS]
+        identifier = path.removeprefix('/containers/').removesuffix('/json')
+        assert identifier in IDS
+        simultaneous.wait(timeout=1)
+        return {'Id': identifier, 'Config': {'Labels': {LABEL: NONCE}}}
+
+    assert set(service._snapshot(get, NONCE, IDS)) == set(IDS)

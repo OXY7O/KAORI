@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 _LABEL = 'kaori.combined.launch-nonce'
@@ -102,12 +103,15 @@ def _snapshot(get, nonce, expected):
             raise _deny()
         if {row['Id'] for row in listed} != set(expected):
             raise _deny()
+        # All four full-ID reads are independent. Narrow the observation
+        # interval without dropping any role or reusing a prior snapshot.
+        paths = tuple('/containers/' + identifier + '/json' for identifier in expected)
         rows = {}
-        for identifier in expected:
-            row = get('/containers/' + identifier + '/json')
-            if type(row) is not dict or row['Id'] != identifier or row['Config']['Labels'].get(_LABEL) != nonce:
-                raise _deny()
-            rows[identifier] = row
+        with ThreadPoolExecutor(max_workers=len(expected)) as pool:
+            for identifier, row in zip(expected, pool.map(get, paths), strict=True):
+                if type(row) is not dict or row['Id'] != identifier or row['Config']['Labels'].get(_LABEL) != nonce:
+                    raise _deny()
+                rows[identifier] = row
         return rows
     except (KeyError, TypeError, AttributeError, ValueError):
         raise _deny() from None

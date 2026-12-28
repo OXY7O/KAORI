@@ -119,7 +119,7 @@ from app.infrastructure_automation.remote_technical_context import TechnicalInve
 from scripts.devcontainer.worker_authority_observation import selected_ee_release
 def install_witness(raw):
     row=json.loads(raw)
-    assert set(row)=={'actor','checker','connection','expires_at'}
+    assert set(row) in ({'actor','checker','connection','expires_at'},{'actor','checker','connection','expires_at','material'})
     assert (row['actor'],row['checker'],row['connection'])==(1,2,2)
     until=datetime.fromisoformat(row['expires_at'])
     targets=tuple(RemoteFactsTarget(f'kaori-{i}',f'00000000-0000-4000-8000-00000000000{i}','control_plane' if i==1 else 'worker') for i in (1,2,3))
@@ -208,6 +208,18 @@ def seed_positive():
                     ),
                 )
             )
+        witness = json.loads(q['witness'])
+        if 'material' in witness:
+            from tests.integrations.combined_native_material_fixture_4800 import seed_six_policies
+
+            seed_six_policies(
+                witness['material'],
+                actor=1,
+                checker=2,
+                connection=2,
+                now=datetime.now(UTC),
+                until=datetime.fromisoformat(witness['expires_at']),
+            )
         source = review_combined_technical_source_candidate('/run/kaori/remote-combined-technical-source')
         now = datetime.now(UTC)
         with session.begin():
@@ -261,6 +273,18 @@ def positive_owner_group(b, reservation, request_fp, witness, label, *, native_r
         _WITNESS
         + '\nimport sys\nfrom scripts.devcontainer.worker_combined_technical_owner_session import main\ninstall_witness(sys.argv.pop())\nmain()\n'
     )
+
+    if 'material' in json.loads(witness):
+        import inspect
+
+        from tests.integrations.combined_native_material_fixture_4800 import install_material_witness
+
+        wrapper = (
+            _WITNESS
+            + '\n'
+            + inspect.getsource(install_material_witness)
+            + '\nimport sys\nfrom scripts.devcontainer.worker_combined_technical_owner_session import main\nraw=sys.argv.pop()\ntarget=install_witness(raw)\ninstall_material_witness(raw,target)\nmain()\n'
+        )
 
     def role_args(self, name):
         args = prepared_role_args(self.bound, self.reservation, self.request_fingerprint, name)
@@ -366,7 +390,15 @@ def controller():
                     )
 
                     if q.get('parent_start') is True:
-                        qualify_parent_start(*value, worker, observer, role, projection, publisher)
+                        qualify_parent_start(
+                            *value,
+                            worker,
+                            observer,
+                            role,
+                            projection,
+                            publisher,
+                            material_stage=q.get('material_stage') is True,
+                        )
                     else:
                         open_and_start(value, worker, observer, role, p, projection, publisher)
             return
@@ -417,6 +449,7 @@ def host(
     actual_signing=False,
     worker_start=False,
     parent_start=False,
+    material_stage=False,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -445,6 +478,7 @@ def host(
         'actual_signing': actual_signing,
         'worker_start': worker_start,
         'parent_start': parent_start,
+        'material_stage': material_stage,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -549,6 +583,28 @@ def host(
                     provider_address=attached['IPAddress'],
                     gate_image='sha256:6d05459403a1f1e3c153f2ef42cbc3e0473ebfb4f921f24577d36203d3a14a16',
                 )
+        if material_stage:
+            require(parent_start and actual_signing and native_provider is not None)
+            issuer_seed = [
+                *common,
+                '--user',
+                '0:0',
+                '--mount',
+                f'type=volume,source={project}-issuer-authority,target=/fixture-issuer,volume-nocopy',
+                image,
+                '-B',
+                '-m',
+                'tests.integrations.combined_native_material_fixture_4800',
+                'seed',
+            ]
+            material_witness = json.loads(
+                checked(issuer_seed, data=json.dumps({'cluster': packet['cluster']}).encode(), timeout=30)
+            )
+            require(
+                set(material_witness) == {'scope', 'selector', 'path', 'issuer_evidence_ref', 'members'}
+                and len(material_witness['members']) == 3
+            )
+            packet['material_witness'] = material_witness
         seed = [
             *common,
             '--user',
@@ -721,6 +777,7 @@ def host(
                     'checker': 2,
                     'connection': 2,
                     'expires_at': (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+                    **({'material': packet['material_witness']} if material_stage else {}),
                 },
                 separators=(',', ':'),
             )
@@ -798,6 +855,11 @@ def host(
                 '--mount',
                 f'type=volume,source={volume},target=/run/kaori/combined-broker-public/public-pin,volume-subpath={project}/ssh-material-broker/public-pin,volume-nocopy,readonly',
             ]
+        if material_stage:
+            command[command.index(controller_image) : command.index(controller_image)] = [
+                '--mount',
+                f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+            ]
         result = subprocess.run(command, input=payload(), capture_output=True, timeout=260 if worker_start else 180)
         for line in result.stdout.decode().splitlines():
             if (
@@ -843,7 +905,44 @@ def host(
             count = docker(
                 'exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM audit_events'
             )
-            require(count == ('4' if worker_start else '3'))
+            if material_stage:
+                require(int(count) >= 6)
+                for target in (
+                    'automation_combined_technical_replacement',
+                    'automation_combined_technical_material_use',
+                ):
+                    require(
+                        docker(
+                            'exec',
+                            dbid,
+                            'psql',
+                            '-U',
+                            'postgres',
+                            '-d',
+                            'kaori',
+                            '-Atc',
+                            f"SELECT count(*) FROM audit_events WHERE target_type='{target}'",
+                        )
+                        == '1'
+                    )
+                for state in ('revoked', 'active'):
+                    require(
+                        docker(
+                            'exec',
+                            dbid,
+                            'psql',
+                            '-U',
+                            'postgres',
+                            '-d',
+                            'kaori',
+                            '-Atc',
+                            f"SELECT count(*) FROM access_scope_policy_revisions WHERE revision_number=2 AND lifecycle_status='{state}'",
+                        )
+                        == '3'
+                    )
+                print('ACTUAL_NATIVE_TLS_SIX_REVISIONS_AND_MATERIAL_MARKER=PASS', flush=True)
+            else:
+                require(count == ('4' if worker_start else '3'))
             jobs = docker(
                 'exec',
                 dbid,
@@ -934,6 +1033,7 @@ if __name__ == '__main__':
                 'host-native-signing',
                 'host-worker-start',
                 'host-parent-start',
+                'host-parent-material',
             )
             and len(sys.argv) == 5
         ):
@@ -941,10 +1041,18 @@ if __name__ == '__main__':
                 *sys.argv[2:],
                 positive=sys.argv[1] != 'host',
                 publication_commit=sys.argv[1]
-                in ('host-publication', 'host-native-signing', 'host-worker-start', 'host-parent-start'),
-                actual_signing=sys.argv[1] in ('host-native-signing', 'host-worker-start', 'host-parent-start'),
-                worker_start=sys.argv[1] in ('host-worker-start', 'host-parent-start'),
-                parent_start=sys.argv[1] == 'host-parent-start',
+                in (
+                    'host-publication',
+                    'host-native-signing',
+                    'host-worker-start',
+                    'host-parent-start',
+                    'host-parent-material',
+                ),
+                actual_signing=sys.argv[1]
+                in ('host-native-signing', 'host-worker-start', 'host-parent-start', 'host-parent-material'),
+                worker_start=sys.argv[1] in ('host-worker-start', 'host-parent-start', 'host-parent-material'),
+                parent_start=sys.argv[1] in ('host-parent-start', 'host-parent-material'),
+                material_stage=sys.argv[1] == 'host-parent-material',
             )
         elif sys.argv[1] == 'init':
             init()

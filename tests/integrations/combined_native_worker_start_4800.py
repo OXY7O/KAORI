@@ -190,7 +190,9 @@ def open_and_start(value, worker, observer, owner, p, projection, publisher):
     )
 
 
-def qualify_parent_start(intent, authority, read_pins, worker, observer, owner, projection, publisher):
+def qualify_parent_start(
+    intent, authority, read_pins, worker, observer, owner, projection, publisher, *, material_stage=False
+):
     """Exercise the real native parent sequence; refuse at test-only material boundary."""
     from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
     from scripts.devcontainer.worker_combined_technical_parent import CombinedOwnerReply, run_combined_preflight
@@ -226,14 +228,26 @@ def qualify_parent_start(intent, authority, read_pins, worker, observer, owner, 
         def replace(self, opened, started):
             require(self.start_confirmed and self.started == started and worker.gate.closed_namespace())
             require(not worker.material_opened)
+            if material_stage:
+                result = super().replace(opened, started)
+                if result.status == 'committed':
+                    print('ACTUAL_NATIVE_FIXTURE_REPLACEMENT_COMMITTED=PASS', flush=True)
+                return result
             print('ACTUAL_NATIVE_FIXTURE_PARENT_CLOSED_BOUNDARY=PASS', flush=True)
             return CombinedOwnerReply('refused')
 
-        def material(self, *_):
-            raise ValueError('Disposable closed-only fixture never opens material')
+        def material(self, opened, replacement):
+            require(material_stage and worker.gate.closed_namespace() and not worker.material_opened)
+            result = super().material(opened, replacement)
+            if result.status == 'committed':
+                print('ACTUAL_NATIVE_FIXTURE_MATERIAL_MARKER=PASS', flush=True)
+            return result
 
-        def collect(self, *_):
-            raise ValueError('Disposable closed-only fixture never collects')
+        def collect(self, opened, plan, receipt, replacement):
+            require(material_stage and worker.gate.closed_namespace() and not worker.material_opened)
+            require(self.read_material(opened) == (plan, receipt))
+            print('ACTUAL_NATIVE_FIXTURE_MATERIAL_READBACK_CLOSED=PASS', flush=True)
+            return None
 
     ports = ClosedOnlyPorts(
         worker.bound,
@@ -257,7 +271,11 @@ def qualify_parent_start(intent, authority, read_pins, worker, observer, owner, 
         worker_image_digest=worker.image_id,
     )
     print('ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=' + result.status + '; stage=' + result.stage, flush=True)
-    require(result.status == 'incomplete' and result.stage == 'credential-replacement' and result.local_removed)
+    require(
+        result.status == 'incomplete'
+        and result.stage == ('read-only-collection' if material_stage else 'credential-replacement')
+        and result.local_removed
+    )
     require(not result.execution_authorized and not result.full_preflight_verified and not worker.material_opened)
     print('ACTUAL_NATIVE_FIXTURE_PARENT_SEQUENCE=PASS', flush=True)
 

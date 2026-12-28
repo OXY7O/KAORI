@@ -990,3 +990,31 @@ cleanup; the concise next action explicitly requests reconciliation before
 a further attempt rather than reusing historical success or suggesting an
 unnecessary login. No manual CLI, new actor permission, approval prompt,
 or rerun is added. Full Preflight and Plan remain unverified.
+
+### Native v4 closed replacement and material-marker qualification
+
+A separate disposable native parent qualification seeded only synthetic
+upstream target, permission prerequisites, public issuer receipt and native
+credential selector. The actual appointed reviewer and protected TLS
+PostgreSQL owner performed the exact six-revision transaction (three revoked,
+three active), committed its audit marker, then committed and independently
+read the one-use material marker and signed public plan. The issuer reading
+and material plan parsing used the original fixed read-only authority
+directory, with no raw key, provider credential, or host access. The
+kernel gate remained closed; the fixture deliberately stopped at collection,
+verified independent signed local removal and retired all disposable
+roles, provider, DB, network and volumes.
+
+Observed result-key custody at 3.638 seconds, start commit at 4.769 seconds
+within the unchanged five-second window, and independently confirmed
+start readback at 5.460 seconds. Native audit verified two purpose
+signatures and one result-key custody signature. Actual transaction,
+readback and cleanup are qualified; actual upstream issuer/credential
+selection, broker material access, remote host observations, Full Preflight
+and Plan remain unverified. The source change further parallelizes the four
+independent full-ID GET inspections within each fresh exact snapshot (red
+sequential barrier, green eleven readback tests) without dropping checks
+or caching authority. Broad disposable PostgreSQL, auth/UI and legacy
+regression: 823 passed, zero skips, cleanup passed. Native timing after
+this additional readback optimization still needs a production-shaped
+qualification. No installed X300 changes, merge, deploy or Apply.
