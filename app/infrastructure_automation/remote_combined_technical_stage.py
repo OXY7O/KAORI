@@ -351,6 +351,7 @@ def stage_closed_combined_technical_result(
         if (
             type(proof) is not CombinedCredentialReplacementEvidence
             or type(created) is not CombinedLifecycleObservation
+            or created != authority.worker_start.observation
             or created.reservation.task_id != task_id
             or authority.worker_start.authority.task_id != task_id
             or proof.started.task_id != task_id

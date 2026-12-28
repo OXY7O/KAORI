@@ -639,7 +639,9 @@ and capture reference. Start still requires an independently observed
 created/running-closed worker and an initial five-second handshake. Later
 owner reads verify the exact original capture and consumed timestamp instead
 of treating an expired observation as current liveness. Replacement/material/
-result may not substitute a different valid capture. Start owner uses the
+result may not substitute a different valid capture; the removal owner
+requires the created proof to equal the committed start observation, even
+when a different proof is correctly signed. Start owner uses the
 same verified one-time transaction and reconciliation policy as admission;
 a separate fixed reviewer proof binds the entire start request.
 

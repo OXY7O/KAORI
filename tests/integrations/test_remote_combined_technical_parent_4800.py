@@ -186,6 +186,20 @@ class FixturePorts:
         self.calls.append('commit')
         if self.failure == 'owner_removal_drift':
             removal = replace(removal, signature=b'foreign')
+        created = opened.observation
+        if self.failure == 'owner_created_drift':
+            # A different independently signed capture is still not the
+            # original immutable committed start.
+            created = replace(created, native_capture_ref='f' * 64)
+            created = replace(
+                created,
+                signature=self.state.observer.sign(
+                    parent.lifecycle_statement(
+                        self.binding, self.attempt, created, observer_ref=self.state[0].evidence.observer_authority_ref
+                    )
+                ),
+            )
+
         authority = stage.CombinedTechnicalStageAuthority(
             self.proof.review.predecessor.context,
             self.binding.attempt_authority_fingerprint,
@@ -206,7 +220,7 @@ class FixturePorts:
                 binding=self.binding,
                 targets=self.targets,
                 wire=wire,
-                created=opened.observation,
+                created=created,
                 removed=removal,
                 expected_worker_image_digest=_IMAGE,
                 read_current_authority=lambda: authority,
@@ -246,6 +260,11 @@ class FixturePorts:
         ),
         (
             'owner_removal_drift',
+            'reconciliation_required',
+            ['admit', 'open', 'start', 'replace', 'material', 'collect', 'remove', 'commit'],
+        ),
+        (
+            'owner_created_drift',
             'reconciliation_required',
             ['admit', 'open', 'start', 'replace', 'material', 'collect', 'remove', 'commit'],
         ),
