@@ -230,13 +230,13 @@ def _grant(store, actor, permission):
     return policy
 
 
-def _enroll(store):
+def _enroll(store, *, lifetime=timedelta(minutes=20)):
     for actor, permission in ((1, _REQUEST), (2, _APPROVE), (2, _REVOKE)):
         _grant(store, actor, permission)
     scope, files = store[2], store[3]
     issued = issuer_lifecycle.request_issuer_enrollment(
         actor_id=1,
-        intent=issuer_lifecycle.IssuerEnrollmentIntent(scope, 0, datetime.now(UTC) + timedelta(minutes=20)),
+        intent=issuer_lifecycle.IssuerEnrollmentIntent(scope, 0, datetime.now(UTC) + lifetime),
         inspection_token='fixture-only',
     )
     now = datetime.now(UTC)
@@ -622,3 +622,100 @@ def test_requester_can_cancel_blocked_issuer_draft_and_reopen_two_account_flow(i
         events = reader.scalars(select(Notification.event_type).order_by(Notification.id)).all()
         assert events[-4:] == ['access_scope_grant_requested', 'access_scope_grant_revoked',
                               'access_scope_grant_requested', 'access_scope_grant_approved']
+
+
+def test_expired_renewal_challenge_is_reissued_without_revoking_issuer(issuer_store, monkeypatch):
+    first = _enroll(issuer_store, lifetime=timedelta(minutes=2))
+    assert _approve(first) == 2
+    engine, scope, files = issuer_store[1:]
+    future = datetime.now(UTC) + timedelta(minutes=3)
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return future if tz else future.replace(tzinfo=None)
+
+    future = FixtureClock.fromtimestamp(future.timestamp(), tz=UTC)
+    monkeypatch.setattr(issuer_lifecycle, 'datetime', FixtureClock)
+    monkeypatch.setattr(
+        issuer_lifecycle, 'observe_transit_issuer',
+        lambda binding, *, token: TransitIssuerObservation(binding, _PUBLIC.hex(), future),
+    )
+    monkeypatch.setattr(issuer_lifecycle, 'require_local_issuer_preparation', lambda candidate: candidate == scope)
+    until = future + timedelta(minutes=20)
+    original = issuer_lifecycle.request_issuer_enrollment(
+        actor_id=1, intent=issuer_lifecycle.IssuerEnrollmentIntent(scope, 2, until),
+        inspection_token='fixture-only', local_preparation=True,
+    )
+    retry = issuer_lifecycle.IssuerEnrollmentIntent(scope, 3, until)
+    with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+        issuer_lifecycle.request_issuer_enrollment(
+            actor_id=1, intent=retry, inspection_token='fixture-only', local_preparation=True,
+        )
+    future += timedelta(minutes=11)
+    for actor, intent, local in (
+        (2, retry, True),
+        (1, retry, False),
+        (1, replace(retry, effective_until=until + timedelta(seconds=1)), True),
+        (1, replace(retry, expected_revision=2), True),
+    ):
+        with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+            issuer_lifecycle.request_issuer_enrollment(
+                actor_id=actor, intent=intent, inspection_token='fixture-only', local_preparation=local,
+            )
+    assert _state(engine)[:2] == (['draft', 'active', 'draft'], ['consumed', 'pending'])
+    # The private operator must be able to qualify the exact expired draft
+    # before issuing any inspection token. Its metadata probe is rollback-only.
+    from app.infrastructure_automation import issuer_setup_review
+    from app.secrets_pki import issuer_web
+    from scripts import issuer_native_recovery
+
+    monkeypatch.setattr(issuer_native_recovery, 'datetime', FixtureClock)
+    monkeypatch.setattr(issuer_web, 'local_issuer_setup_review_scope', lambda: scope)
+    monkeypatch.setattr(issuer_setup_review, 'local_connection', lambda connection: connection.id == 1)
+    monkeypatch.setattr(issuer_setup_review, '_latest', lambda *args: None)
+    authority = issuer_authority.resolve_deployment_authority(scope, now=future)
+    monkeypatch.setattr(issuer_setup_review, '_current_review', lambda *args: ('verified', authority))
+    assert issuer_native_recovery.prepare_inspection_bundle(1) == {
+        'scope': asdict(scope), 'deployment_evidence_ref': authority.evidence_ref,
+    }
+    assert _state(engine)[:2] == (['draft', 'active', 'draft'], ['consumed', 'pending'])
+    issued = issuer_lifecycle.request_issuer_enrollment(
+        actor_id=1, intent=retry, inspection_token='fixture-only', local_preparation=True,
+    )
+    assert issued.draft_revision == original.draft_revision == 3
+    assert issued.challenge_sha256 != original.challenge_sha256
+    assert issued.expires_at <= until
+    assert _state(engine)[:2] == (['draft', 'active', 'draft'], ['consumed', 'revoked', 'pending'])
+    assert 'secrets_pki_issuer_challenge_reissued' in _state(engine)[2]
+    with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+        issuer_lifecycle.request_issuer_enrollment(
+            actor_id=1, intent=retry, inspection_token='fixture-only', local_preparation=True,
+        )
+    old_intent = issuer_lifecycle.IssuerApprovalIntent(
+        scope, original.challenge_sha256, 3,
+        'vault:v1:' + base64.b64encode(_ISSUER.sign(original.statement)).decode('ascii'),
+    )
+    with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
+        issuer_lifecycle.approve_issuer_enrollment(
+            actor_id=2, intent=old_intent, inspection_token='fixture-only', local_preparation=True,
+        )
+    receipt = {
+        'schema': 'kaori.secrets.issuer_custody.v1',
+        'state': 'active',
+        'deployment_evidence_ref': sha256(files[f'deployment-{scope.deployment_ref}.json']).hexdigest(),
+        'key_sha256': _KEY,
+        'revision_number': 4,
+        'challenge_sha256': issued.challenge_sha256,
+        'source_owner_id': 1,
+        'checker_id': 2,
+        'issued_at': future.isoformat(),
+        'expires_at': min(issued.expires_at, future + timedelta(minutes=2)).isoformat(),
+    }
+    files[f'custody-{issued.challenge_sha256}.json'] = _envelope(receipt)
+    signature = 'vault:v1:' + base64.b64encode(_ISSUER.sign(issued.statement)).decode('ascii')
+    decision = issuer_lifecycle.IssuerApprovalIntent(scope, issued.challenge_sha256, 3, signature)
+    assert issuer_lifecycle.approve_issuer_enrollment(
+        actor_id=2, intent=decision, inspection_token='fixture-only', local_preparation=True,
+    ) == 4
+    assert _state(engine)[:2] == (['draft', 'active', 'draft', 'active'], ['consumed', 'revoked', 'consumed'])

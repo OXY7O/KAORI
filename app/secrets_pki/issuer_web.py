@@ -44,7 +44,9 @@ from app.secrets_pki.issuer_lifecycle import (
     _challenge,
     approve_issuer_enrollment,
     begin_issuer_transaction,
+    expired_renewal_challenge,
     request_issuer_enrollment,
+    require_issuer_source,
     require_local_issuer_preparation,
     revoke_issuer_enrollment,
 )
@@ -195,7 +197,15 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                     'statement': statement.decode('ascii'),
                     'expires': pending[0].expires_at,
                 }
+    can_reissue = False
+    if latest is not None and latest.lifecycle_status == 'draft' and owner and challenge is None:
+        try:
+            source = require_issuer_source(scope, authority)
+            can_reissue = expired_renewal_challenge(scope, authority, source, latest, now) is not None
+        except IssuerLifecycleDenied:
+            pass
     return {
+        'can_reissue': can_reissue,
         'admin': admin,
         'owner': owner,
         'checker': checker,
@@ -448,7 +458,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
         form.revision.data is None or form.revision.data != projection['revision']
     ):
         abort(409)
-    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked', 'expired'):
+    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked', 'expired') and not projection.get('can_reissue'):
         abort(409)
     if operation == 'revoke' and projection['state'] not in ('draft', 'active', 'expired'):
         abort(409)

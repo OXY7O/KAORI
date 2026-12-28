@@ -229,7 +229,7 @@
                     {% if not secure and (projection.owner or projection.checker) %}
                         <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>
                     {% endif %}
-                    {% if fresh and secure and ((projection.owner and 'Owner' in active_grants and projection.state in ('not_recorded', 'revoked', 'expired')) or (projection.checker and 'Checker' in active_grants and projection.challenge)) %}
+                    {% if fresh and secure and ((projection.owner and 'Owner' in active_grants and (projection.state in ('not_recorded', 'revoked', 'expired') or projection.can_reissue)) or (projection.checker and 'Checker' in active_grants and projection.challenge)) %}
                         <form method="post"
                               action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}"
                               autocomplete="off"
@@ -240,7 +240,7 @@
                                     <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
                                           aria-hidden="true"><i data-lucide="key-round" class="h-4 w-4"></i></span>
                                     <div class="min-w-0">
-                                        <h3 class="text-sm font-semibold text-content-primary">{{ 'Independent Issuer Approval' if projection.challenge else ('Renewal Challenge' if projection.state == 'expired' else 'Enrollment Challenge') }}</h3>
+                                        <h3 class="text-sm font-semibold text-content-primary">{{ 'Independent Issuer Approval' if projection.challenge else ('Renewal Challenge' if projection.state == 'expired' or projection.can_reissue else 'Enrollment Challenge') }}</h3>
                                         <p id="issuer-inspection-help" class="mt-0.5 text-xs leading-5 text-content-secondary">{{ 'Use the Checker inspection token and public signature. Never use a root token.' if projection.challenge else 'Development qualification: use a short-lived, read-only operator token; never use a root token.' }}</p>
                                     </div>
                                 </div>
@@ -284,7 +284,7 @@
                                 <button type="submit"
                                         class="{{ action_button.classes('primary') }} w-full shrink-0 {{ 'lg:w-auto' if projection.challenge else 'sm:w-auto' }}">
                                     <i data-lucide="{{ 'shield-check' if projection.challenge else 'key-round' }}" class="h-4 w-4" aria-hidden="true"></i>
-                                    {{ 'Approve Issuer' if projection.challenge else ('Request Renewal Challenge' if projection.state == 'expired' else 'Request Enrollment Challenge') }}
+                                    {{ 'Approve Issuer' if projection.challenge else ('Request New Challenge' if projection.can_reissue else ('Request Renewal Challenge' if projection.state == 'expired' else 'Request Enrollment Challenge')) }}
                                 </button>
                             </div>
                         </form>

@@ -134,7 +134,7 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
         assert denial.value.code == status
 
 
-@pytest.mark.parametrize(('state', 'revision'), [('not_recorded', 0), ('expired', 2)])
+@pytest.mark.parametrize(('state', 'revision'), [('not_recorded', 0), ('expired', 2), ('draft', 3)])
 def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_app, monkeypatch, state, revision):
     from types import SimpleNamespace
 
@@ -167,6 +167,7 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
             'state': state,
             'revision': revision,
             'challenge': None,
+            'can_reissue': state == 'draft',
         },
     )
     monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
