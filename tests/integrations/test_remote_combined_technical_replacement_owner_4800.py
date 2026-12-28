@@ -22,7 +22,6 @@ from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 @pytest.fixture
 def replacement_owner(controller, monkeypatch):
     session, values, state, now = controller
-    binding = values['binding']
     with session.begin():
         attempt = ctl.stage_combined_attempt(**values, now=now + timedelta(seconds=1))
         assert attempt is not None
@@ -32,6 +31,13 @@ def replacement_owner(controller, monkeypatch):
     with session.begin():
         started = ctl.stage_combined_worker_start(**values, start=start, now=started_at)
         assert started is not None
+    review, signature, members = prepare_replacement_fixture(session, values, state, now, attempt, started, monkeypatch)
+    return session, values, state, now, start, review, signature, members, started
+
+
+def prepare_replacement_fixture(session, values, state, now, attempt, started, monkeypatch):
+    binding = values['binding']
+    with session.begin():
         if (
             session.execute(
                 select(Permission.id).where(Permission.key == 'secrets_pki.use_automation_credential')
@@ -102,7 +108,7 @@ def replacement_owner(controller, monkeypatch):
         return _ReplacementReadback('f' * 64, prior.expires_at)
 
     monkeypatch.setattr(service, '_readback', readback)
-    return session, values, state, now, start, review, signature, members, started
+    return review, signature, members
 
 
 def test_combined_replacement_commits_all_six_and_post_readback(replacement_owner):

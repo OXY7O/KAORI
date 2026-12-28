@@ -30,6 +30,10 @@ from app.models.audit import AuditEvent
 from app.models.job import JobExecution
 
 
+class FixtureAuthorityState(list):
+    pass
+
+
 @pytest.fixture
 def controller(monkeypatch):
     if os.getenv('KAORI_QA_POSTGRES_RESULT_ATTEMPT') != '1':
@@ -67,7 +71,7 @@ def controller(monkeypatch):
                 attempt_nonce=unique * 2,
             )
             assert checker.id == actor.id + 1
-        binding, evidence, _measurement, _intent, _observer, _maker, checker_signer = _fixture(binding, now=now)
+        binding, evidence, _measurement, _intent, observer, _maker, checker_signer = _fixture(binding, now=now)
         result_root = Ed25519PrivateKey.generate()
         profile, policy = combined_technical_source_policy_blobs()
         source = CombinedTechnicalSourceReview(
@@ -87,7 +91,8 @@ def controller(monkeypatch):
         authority = service.CombinedControllerAuthority(
             source, evidence, result_root.public_key().public_bytes_raw(), 'e' * 64
         )
-        state = [authority, result_root, checker_signer]
+        state = FixtureAuthorityState([authority, result_root, checker_signer])
+        state.observer = observer
         values = dict(binding=binding, targets=_TARGETS, read_current=lambda: state[0])
         yield session, values, state, now
 
@@ -152,12 +157,11 @@ def test_authority_expiry_or_freshness_does_not_create_job(controller):
         )
 
 
-def _start_fixture(values, state, attempt, started_at):
+def _start_fixture(values, state, attempt, started_at, task_id=None):
     binding = values['binding']
-    root, checker = state[1:]
-    session = CombinedWorkerSession(
-        binding, _TARGETS, 'fixture-task-' + binding.job_public_id, started_at, attempt.consumed.expires_at
-    )
+    root, checker = state[1:3]
+    task_id = task_id or ('fixture-task-' + binding.job_public_id)
+    session = CombinedWorkerSession(binding, _TARGETS, task_id, started_at, attempt.consumed.expires_at)
     offer = session.offer()
     receipt = _envelope(
         {
@@ -173,7 +177,7 @@ def _start_fixture(values, state, attempt, started_at):
     )
     owner = CombinedWorkerAuthority(
         binding.statement()['parameter_fingerprint'],
-        'fixture-task-' + binding.job_public_id,
+        task_id,
         root.public_key().public_bytes_raw(),
         receipt,
         checker.public_key().public_bytes_raw(),

@@ -539,3 +539,27 @@ or bypass a required decision. Validate real desktop/mobile, light/dark,
 keyboard focus and Escape, loading/toast and recovery on the exact admitted
 candidate before requesting Human UAT. Rendered contracts and synthetic
 transaction tests do not establish that browser/native acceptance.
+
+#### One bounded private parent and result owner
+
+The source-only combined parent now sequences one admission, independently
+signed exact local worker creation, worker start, reviewed six-revision
+replacement, committed material marker, single read-only collection, signed
+local removal, and partial result commit. Every owner write is followed by
+exact current readback. Refused, expired, unverified or ambiguous outcomes
+stop; an ambiguous owner response is reconciliation-required, never a retry.
+The parent attempts cleanup once for its exact launch reservation even when
+collection or a later owner fails. Local removal is a separate v4 observation
+signed by the independently appointed observer and bound to the exact job,
+worker offer, container identity, image and attempt. Protected result owner
+rechecks both lifecycle signatures, independently current material/start
+and result before/after audit; only a redacted local-removal reference is
+persisted. Local removal does not assert remote cessation or Full Preflight.
+
+Disposable PostgreSQL parent tests exercise actual staged owners and signed
+synthetic transport, including committed-but-unverified admission/material/
+result outcomes, foreign launch, readback loss, collection refusal, and
+owner-side removal tampering. Native deployment-owned transport and actual
+independent lifecycle/event captures are still not registered. The UI must
+not expose a Run until those owners and the full evidence contract are
+qualified with realistic end-to-end native tests.

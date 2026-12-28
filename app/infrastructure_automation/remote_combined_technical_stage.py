@@ -9,7 +9,7 @@ Caller owns transaction commit/rollback and must preserve lock order.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 
@@ -27,10 +27,16 @@ from app.infrastructure_automation.remote_combined_technical_controller import (
     CombinedWorkerStartEvidence,
 )
 from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
+from app.infrastructure_automation.remote_combined_technical_lifecycle import (
+    CombinedLifecycleObservation,
+    lifecycle_statement,
+    verify_lifecycle_observation,
+)
 from app.infrastructure_automation.remote_combined_technical_material import (
     CombinedMaterialUseReceipt,
     current_combined_material_use,
 )
+from app.infrastructure_automation.remote_combined_technical_replacement import CombinedCredentialReplacementEvidence
 from app.infrastructure_automation.remote_combined_technical_session import (
     CombinedWorkerAuthority,
     combined_start_statement,
@@ -61,6 +67,7 @@ class CombinedTechnicalStageAuthority:
     controller_authority: CombinedControllerAuthority
     worker_start: CombinedWorkerStartEvidence
     material_receipt: CombinedMaterialUseReceipt
+    local_lifecycle_ref: str | None = None
     clock_reference_wire: bytes | None = None
     clock_observer_key: Ed25519PublicKey | None = None
     clock_reference_authority_ref: str | None = None
@@ -154,6 +161,7 @@ def _authority_identity(
                 'worker_task': authority.worker_authority.task_id,
                 'reviewer_start_signature': authority.reviewer_start_signature.hex(),
                 'material': authority.material_receipt.fingerprint,
+                'local_lifecycle_ref': authority.local_lifecycle_ref,
                 'witnesses': witnesses,
                 'clock_wire': sha256(authority.clock_reference_wire).hexdigest()
                 if authority.clock_reference_wire
@@ -287,6 +295,11 @@ def stage_combined_technical_result(
                     'result_fingerprint': fingerprint,
                     'execution_authorized': False,
                     'full_preflight_verified': False,
+                    **(
+                        {'local_worker_removal_ref': authority.local_lifecycle_ref}
+                        if authority.local_lifecycle_ref
+                        else {}
+                    ),
                 },
                 delivery_policy='audit_only',
             )
@@ -308,3 +321,85 @@ def stage_combined_technical_result(
         return fingerprint
     except Exception:
         raise _deny() from None
+
+
+def stage_closed_combined_technical_result(
+    *,
+    job_id: int,
+    task_id: str,
+    binding: CombinedTechnicalResultBinding,
+    targets: tuple[RemoteFactsTarget, ...],
+    wire: bytes,
+    created: CombinedLifecycleObservation,
+    removed: CombinedLifecycleObservation,
+    expected_worker_image_digest: str,
+    read_current_authority: Callable[[], CombinedTechnicalStageAuthority | None],
+) -> str:
+    """Protected owner entrypoint: require exact independently observed local removal.
+
+    No caller can supply an arbitrary local removal flag or reuse an old fact
+    observation. Current material and controller readback still occurs inside
+    the atomic result transaction. A local removal is NOT remote cessation.
+    """
+
+    def closed_authority():
+        authority = read_current_authority()
+        if type(authority) is not CombinedTechnicalStageAuthority:
+            return None
+        controller = authority.controller_authority
+        proof = controller.replacement_evidence
+        if (
+            type(proof) is not CombinedCredentialReplacementEvidence
+            or type(created) is not CombinedLifecycleObservation
+            or created.reservation.task_id != task_id
+            or authority.worker_start.authority.task_id != task_id
+            or proof.started.task_id != task_id
+            or created.offer_key != authority.worker_start.offer.public_key
+            or created.worker_image_digest != expected_worker_image_digest
+            or created.observed_at < authority.worker_start.started_at
+        ):
+            return None
+        attempt = proof.started.attempt
+        if not verify_lifecycle_observation(
+            binding, attempt, created, created.reservation, controller, phase='created', now=created.observed_at
+        ):
+            return None
+        if not verify_lifecycle_observation(
+            binding,
+            attempt,
+            removed,
+            created.reservation,
+            controller,
+            phase='removed',
+            now=datetime.now(UTC),
+            original=created,
+        ):
+            return None
+        ref = sha256(
+            canonical_statement(
+                {
+                    'created': sha256(
+                        lifecycle_statement(
+                            binding, attempt, created, observer_ref=controller.evidence.observer_authority_ref
+                        )
+                        + created.signature
+                    ).hexdigest(),
+                    'removed': sha256(
+                        lifecycle_statement(
+                            binding, attempt, removed, observer_ref=controller.evidence.observer_authority_ref
+                        )
+                        + removed.signature
+                    ).hexdigest(),
+                }
+            )
+        ).hexdigest()
+        return replace(authority, local_lifecycle_ref=ref)
+
+    return stage_combined_technical_result(
+        job_id=job_id,
+        task_id=task_id,
+        binding=binding,
+        targets=targets,
+        wire=wire,
+        read_current_authority=closed_authority,
+    )
