@@ -266,6 +266,8 @@ def prepare_inspection_bundle(connection: int) -> dict:
         _latest,
         _scope_admission,
         begin_issuer_transaction,
+        expired_renewal_challenge,
+        require_issuer_source,
         require_local_issuer_preparation,
     )
     from app.secrets_pki.issuer_web import local_issuer_setup_review_scope
@@ -289,7 +291,10 @@ def prepare_inspection_bundle(connection: int) -> dict:
             grant = _scope_admission(actor, scope, 'secrets_pki.' + permission, now)
             require(grant.expires_at is not None and grant.expires_at >= now + timedelta(seconds=TTL))
         latest = _latest(scope)
-        if latest is not None:
+        if latest is not None and latest.lifecycle_status == 'draft':
+            source = require_issuer_source(scope, authority)
+            require(expired_renewal_challenge(scope, authority, source, latest, now) is not None)
+        elif latest is not None:
             require(
                 latest.provider_key == scope.provider_key
                 and latest.deployment_ref == scope.deployment_ref

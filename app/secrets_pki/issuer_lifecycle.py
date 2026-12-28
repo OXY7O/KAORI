@@ -376,6 +376,78 @@ def _new_challenge(
     return IssuedChallenge(challenge.challenge_sha256, statement, challenge.expires_at, draft.revision_number)
 
 
+def expired_renewal_challenge(
+    scope: CredentialIssuerScope,
+    authority: DeploymentAuthority,
+    source: IntegrationInstance,
+    draft: SecretCredentialIssuerRevision,
+    now: datetime,
+) -> SecretCredentialIssuerChallenge | None:
+    """Qualify one expired challenge for an unchanged, still-valid renewal draft.
+
+    Caller holds the canonical issuer transaction lock. This function only reads
+    and locks evidence; it never issues a challenge or changes issuer history.
+    """
+    if (
+        draft.lifecycle_status != 'draft'
+        or draft.requested_by_user_id != authority.source_owner_id
+        or draft.key_sha256 != authority.transit.key_sha256
+        or not now < draft.effective_until <= authority.expires_at
+    ):
+        return None
+    history = tuple(sorted(_history(draft.key_sha256), key=lambda row: row.revision_number))
+    if len(history) < 3 or history[-1].id != draft.id:
+        return None
+    prior = history[-2]
+    if (
+        prior.requested_by_user_id != authority.source_owner_id
+        or prior.approved_by_user_id != authority.checker_id
+        or not issuer_transition_shape_qualified(
+            source=source,
+            latest=prior,
+            candidate=draft,
+            expected_revision=prior.revision_number,
+            current_deployment_ref=scope.deployment_ref,
+            key_history=history[:-1],
+            now=now,
+            allow_expired_renewal=True,
+        )
+    ):
+        return None
+    owner_grant = _scope_admission(authority.source_owner_id, scope, _REQUEST, now)
+    if draft.evidence_ref != _evidence(authority.evidence_ref, _grant_ref(owner_grant)):
+        return None
+    rows = db.session.scalars(
+        select(SecretCredentialIssuerChallenge)
+        .where(
+            SecretCredentialIssuerChallenge.integration_instance_id == scope.instance_id,
+            SecretCredentialIssuerChallenge.provider_namespace == scope.provider_namespace,
+            SecretCredentialIssuerChallenge.mount == scope.mount,
+            SecretCredentialIssuerChallenge.revision_number == draft.revision_number + 1,
+        )
+        .order_by(SecretCredentialIssuerChallenge.id).limit(33).with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    if (
+        not rows or len(rows) > 32
+        or any(
+            row.provider_key != scope.provider_key
+            or row.deployment_ref != scope.deployment_ref
+            or row.key_sha256 != draft.key_sha256
+            or row.source_owner_id != draft.requested_by_user_id
+            or not draft.recorded_at <= row.issued_at < row.expires_at <= draft.effective_until
+            or row.expires_at - row.issued_at > _CHALLENGE_LIFETIME
+            or row.possession_evidence_ref is not None
+            for row in rows
+        )
+        or any(row.lifecycle_status != 'revoked' or row.resolved_by_user_id != authority.source_owner_id
+               or row.resolved_at is None or row.resolved_at < row.expires_at for row in rows[:-1])
+    ):
+        return None
+    pending = rows[-1]
+    return pending if pending.lifecycle_status == 'pending' and pending.expires_at <= now else None
+
+
 def request_issuer_enrollment(
     *, actor_id: int, intent: IssuerEnrollmentIntent, inspection_token: str, local_preparation: bool = False
 ) -> IssuedChallenge:
@@ -414,6 +486,44 @@ def request_issuer_enrollment(
         authority = _revalidate(authority, observation, now)
         if grant.expires_at is None or grant.expires_at <= now or intent.effective_until <= now:
             raise _deny()
+        if local_preparation and latest is not None and latest.lifecycle_status == 'draft':
+            if (
+                latest.revision_number != intent.expected_revision
+                or latest.effective_until != intent.effective_until
+                or latest.public_key_hex != observation.public_key_hex
+            ):
+                raise _deny()
+            expired = expired_renewal_challenge(intent.scope, authority, source, latest, now)
+            if expired is None:
+                raise _deny()
+            current = datetime.now(UTC)
+            _revalidate(authority, observation, current)
+            if min(grant.expires_at, latest.effective_until) <= current:
+                raise _deny()
+            expired.lifecycle_status = 'revoked'
+            expired.resolved_at = current
+            expired.resolved_by_user_id = actor_id
+            issued = _new_challenge(intent.scope, latest, current)
+            stage_operational_activity(
+                user_id=actor_id,
+                event_type='secrets_pki_issuer_challenge_reissued',
+                status='success',
+                title='Issuer Possession Challenge Reissued',
+                message='An expired renewal challenge was replaced without changing issuer authority.',
+                metadata={
+                    'actor_user_id': actor_id,
+                    'integration_instance_id': latest.integration_instance_id,
+                    'issuer_revision': latest.revision_number,
+                    'issuer_record_id': latest.id,
+                    'policy_ref': grant.policy_ref,
+                    'policy_revision': grant.revision,
+                    'prior_challenge_sha256': expired.challenge_sha256,
+                    'challenge_sha256': issued.challenge_sha256,
+                },
+            )
+            db.session.commit()
+            committed = True
+            return issued
         draft = _revision(intent.scope, latest=latest, actor=actor_id, state='draft', now=now)
         draft.public_key_hex = observation.public_key_hex
         draft.key_sha256 = authority.transit.key_sha256

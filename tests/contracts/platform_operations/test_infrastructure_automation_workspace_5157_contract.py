@@ -2010,3 +2010,33 @@ def test_issuer_async_feedback_is_full_width_and_separate_from_action_form():
         request = render_template(template, setup={'state': None, 'can_request': True}, connection_id=2)
         assert 'data-kaori-issuer-review-error-panel' in request
         assert 'data-kaori-issuer-confirmation' not in request
+
+
+def test_expired_draft_owner_can_request_new_challenge_without_revoking_issuer():
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
+    env = Environment(loader=ChoiceLoader([
+        DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+        FileSystemLoader(ROOT / 'app/templates'),
+    ]), autoescape=True)
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **_kwargs: value
+    projection = {
+        'admin': True, 'owner': True, 'checker': False, 'revoker': False,
+        'state': 'draft', 'revision': 5, 'challenge': None,
+        'grants': [{
+            'id': 'owner', 'principal': 1, 'principal_label': 'owner-fixture',
+            'permission': 'Owner', 'state': 'active', 'display_state': 'active',
+            'blocks_request': True, 'revision': 2, 'expires_label': '28 Dec 2026 22:35 UTC',
+            'approve': False,
+        }],
+    }
+    template = env.get_template('secrets_pki/issuer_preparation.html')
+    for eligible in (False, True):
+        html = template.render(
+            projection={**projection, 'can_reissue': eligible}, deployment_ref='b' * 64,
+            form=SimpleNamespace(csrf_token='csrf-fixture'), fresh=True, secure=True,
+        )
+        assert ('Request New Challenge' in html) is eligible
+        assert ('name="operation" value="enroll"' in html) is eligible
+        assert 'Revoke Issuer Revision' not in html
