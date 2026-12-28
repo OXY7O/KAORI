@@ -302,8 +302,30 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         'remaining': ('DNS Resolution', 'Canonical Result'),
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        for state in ('partial', 'pending', 'blocked'):
-            combined['state'] = state
+        for state, tone, label, message, next_action in (
+            (
+                'partial',
+                'attention',
+                'Partial Evidence Recorded',
+                'Historical technical evidence recorded; full preflight remains unverified.',
+                'Review remaining checks before generating a Plan.',
+            ),
+            (
+                'pending',
+                'pending',
+                'Preflight In Progress',
+                'KAORI is preparing or collecting the current read-only evidence.',
+                'Wait for the result; do not start another attempt.',
+            ),
+            (
+                'blocked',
+                'blocked',
+                'Preflight Incomplete',
+                'The latest attempt did not commit; older results are not reused.',
+                'Review the recorded job outcome before a new attempt.',
+            ),
+        ):
+            combined.update(state=state, tone=tone, label=label, description=message, next_action=next_action)
             combined_rendered = render_template(
                 PARTIAL,
                 active_tab='lifecycle',
@@ -318,7 +340,7 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             )
             assert combined_rendered.count('data-kaori-combined-technical-evidence') == 1
             assert 'data-kaori-remote-facts-evidence' not in combined_rendered
-            assert 'Review remaining checks before generating a Plan.' in combined_rendered
+            assert label in combined_rendered and message in combined_rendered and next_action in combined_rendered
             assert ('Remaining Checks' in combined_rendered) == (state == 'partial')
             assert 'Run Kubespray' not in combined_rendered
         combined_restricted = render_template(
@@ -334,6 +356,32 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             can_inventory=True,
         )
         assert 'data-kaori-combined-technical-evidence' not in combined_restricted
+        plan_details = dict(
+            details,
+            plan={
+                'state': 'current_for_review',
+                'description': 'Exact review-only Plan.',
+                'plan_fingerprint': 'a' * 64,
+            },
+            plan_acknowledgement={'state': 'review_required', 'can_acknowledge': True, 'can_revoke': False},
+            plan_acknowledgement_fresh=False,
+        )
+        plan_rendered = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=plan_details,
+            can_jobs=True,
+            can_inventory=True,
+        )
+        assert 'Confirm Identity Required' in plan_rendered
+        assert 'confirm_plan=11' in plan_rendered and 'plan_ref=' + 'a' * 64 in plan_rendered
+        assert 'No decision will be recorded automatically.' in plan_rendered
+        assert 'name="operation" value="acknowledge"' not in plan_rendered
 
     assert 'data-kaori-remote-review-evidence' not in restricted
     assert 'No review receipt.' not in restricted

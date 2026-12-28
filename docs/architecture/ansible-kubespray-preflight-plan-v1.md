@@ -563,3 +563,15 @@ owner-side removal tampering. Native deployment-owned transport and actual
 independent lifecycle/event captures are still not registered. The UI must
 not expose a Run until those owners and the full evidence contract are
 qualified with realistic end-to-end native tests.
+
+For a still-valid local Plan participant whose decision assurance is stale,
+the Plan modal now offers **Confirm Identity**, not an instruction to sign out.
+The existing same-account password/MFA flow retains the current session until
+the required factors succeed, binds the exact connection and immutable Plan
+fingerprint, and returns to that same Plan modal. Foreign accounts, ambiguous
+issuer/Plan contexts, changed authentication generation, unapproved identity
+sources, and arbitrary return targets are refused. A genuinely expired session
+uses ordinary sign-in with the fixed safe return. The Plan decision itself
+still needs its existing permission, recent assurance, CSRF and explicit
+acknowledge/revoke action; identity confirmation does not approve it. Live
+browser and actual independent reviewer UAT remain required.

@@ -18,9 +18,9 @@
                       aria-hidden="true">
                     <i data-lucide="shield-check" class="h-7 w-7"></i>
                 </span>
-                <p class="mt-3 text-xs font-semibold tracking-wider text-kaori-primary">OpenBao Issuer Review</p>
+                <p class="mt-3 text-xs font-semibold tracking-wider text-kaori-primary">{{ "Immutable Plan Review" if confirm_plan else "OpenBao Issuer Review" }}</p>
                 <h2 class="mt-2 text-2xl font-bold tracking-tight text-content-primary">Confirm Your Identity</h2>
-                <p class="mt-2 text-sm leading-5 text-content-secondary">Confirm the current account to return to your OpenBao issuer review without signing out. This will not approve the request.</p>
+                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ "Confirm the current account to return to your Plan without signing out. This will not approve the Plan." if confirm_plan else "Confirm the current account to return to your OpenBao issuer review without signing out. This will not approve the request." }}</p>
             </header>
         {% else %}
             <div class="mb-6 flex items-center gap-3 lg:hidden">

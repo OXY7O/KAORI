@@ -294,3 +294,49 @@ def test_combined_posture_is_redacted_single_operation_and_never_full_ready(post
         job.result_summary_json = {**job.result_summary_json, 'execution_authorized': True}
         assert review_combined_technical_posture(connection, job, now=datetime.now(UTC)).state == 'unqualified'
         session.rollback()
+
+
+def test_latest_combined_attempt_refresh_renders_actual_state_not_older_success(postgres_fixture):
+    from uuid import uuid4
+
+    from flask import current_app, render_template_string
+
+    from app.infrastructure_automation.remote_combined_technical_posture import committed_combined_technical_posture
+    from app.models.integration import IntegrationInstance
+
+    session, kwargs, _active = postgres_fixture
+    binding = kwargs['binding']
+
+    def render():
+        with session.begin():
+            connection = session.get(IntegrationInstance, binding.connection_id)
+            view = committed_combined_technical_posture(connection).presentation()
+        with current_app.test_request_context():
+            return render_template_string(
+                '{% from "integrations/components/_semantic_status.html" import integration_status %}'
+                '{% import "components/operational_callout.html" as operational_callout %}'
+                '{% include "infrastructure_automation/_combined_technical_posture.html" %}',
+                combined_technical=view,
+            )
+
+    pending = render()
+    assert 'Preflight In Progress' in pending and 'do not start another attempt' in pending
+    assert 'Hosts Observed' not in pending
+    with session.begin():
+        service.stage_combined_technical_result(**kwargs)
+    partial = render()
+    assert 'Partial Evidence Recorded' in partial and 'Remaining Checks' in partial
+    assert '3/3' in partial and 'Review remaining checks before generating a Plan.' in partial
+
+    with session.begin():
+        # Deliberately model a later failed attempt as stored historical data;
+        # no generic job creation or live execution is invoked.
+        later = replace(binding, job_public_id=str(uuid4()), attempt_nonce=uuid4().hex * 2)
+        now = datetime.now(UTC)
+        fields = _job_fields(later, now)
+        fields.update(status='failed', active_deduplication_key=None, completed_at=now, error_code='fixture_refused')
+        session.add(JobExecution(**fields))
+    blocked = render()
+    assert 'Preflight Incomplete' in blocked and 'Review the recorded job outcome' in blocked
+    assert 'Partial Evidence Recorded' not in blocked and '3/3' not in blocked
+    assert blocked == render()
