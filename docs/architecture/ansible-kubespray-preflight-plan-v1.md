@@ -616,8 +616,28 @@ An uncertain write is reconciliation-required or published-unverified,
 never rewritten or retried. Synthetic role and isolated filesystem/
 PostgreSQL tests do not establish native deployment registration.
 
-Protected owner/reviewer transport registration, actual native signer and
-writer execution, and effective provider dependency/mirror policy remain
-unqualified. DNS stays explicitly Unknown until the exact policy is
-independently selected and bound; no arbitrary public DNS query. No live
-X300 attempt, Full Preflight, Plan admission, or Apply is established.
+The protected role launcher now has separate, fixed v4 request-read and
+admission-owner operations. The network-disabled appointed reviewer signs
+only the canonical exact request fingerprint or typed signed admission input;
+it never receives the application DB or custody key. The DB-only role derives
+the maker and checker from actual current locked audit records, independently
+reads the accepted disabled source and installed public roots, and returns
+a bounded canonical request projection after two equal readbacks and rollback.
+The admission owner independently consumes the one-use measurement, stages
+only an inert queued job, verifies the exact marker before committing, and
+re-reads the committed marker in a new transaction. The last precommit check
+preserves measurement freshness; existing attempt readback uses the original
+consumed time and bounded attempt expiry. Transport or commit uncertainty
+requires reconciliation, never a second dispatch. The role source entrypoints
+and isolated DB tests are not a deployed native role qualification.
+
+The remaining start/replacement/material/result owner transports must bind
+the independently observed launch and closure and exact current readbacks.
+Actual native signer, root writer, and linked parent runtime are still
+unqualified; no user-facing Run may be enabled from these partial contracts.
+DNS stays explicitly Unknown until the exact effective provider dependency/
+mirror policy is independently selected and bound; no arbitrary public DNS
+query. No live X300 attempt, Full Preflight, Plan admission, or Apply is
+established. The ordinary operator should never have to launch these private
+role commands or switch sessions repeatedly; integrate them behind the single
+canonical KAORI UI operation only once their whole chain is qualified.

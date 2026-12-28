@@ -7,7 +7,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypedDict
 
-from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
+from scripts.devcontainer.portable_worker_custody_setup import (
+    RELATIVE,
+    RUNTIME_RELATIVE,
+    _binding,
+    _job,
+    _mount,
+    require,
+)
 
 _REGISTRATION = 'worker-deployment-principals'
 _SCOPE_KEYS = {
@@ -59,6 +66,10 @@ def ledger_job(
             'owner-run',
             'owner-failure-prove',
             'owner-failure-run',
+            'combined-request-prove',
+            'combined-request-read',
+            'combined-owner-prove',
+            'combined-owner-run',
         )
         and type(connection_id) is int
         and 0 < connection_id <= 999999999
@@ -69,7 +80,16 @@ def ledger_job(
         project,
         checkout,
         network='none'
-        if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove')
+        if operation
+        in (
+            'prove',
+            'decision-prove',
+            'result-prove',
+            'owner-prove',
+            'owner-failure-prove',
+            'combined-request-prove',
+            'combined-owner-prove',
+        )
         else project + '_default',
     )
     for name in ('intake.json', 'output/public-pins.json'):
@@ -78,9 +98,24 @@ def ledger_job(
             _mount(project, RELATIVE + '/' + name, '/run/kaori/worker-attachment-input/' + name.rsplit('/', 1)[-1]),
         ]
     args += ['--mount', _mount(project, _REGISTRATION + '/registration', '/run/kaori/worker-deployment-principals')]
-    if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
+    if operation in (
+        'prove',
+        'decision-prove',
+        'result-prove',
+        'owner-prove',
+        'owner-failure-prove',
+        'combined-request-prove',
+        'combined-owner-prove',
+    ):
         require(db_version is None and review_scope is None, 'Signer never receives database scope')
-        if operation in ('decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
+        if operation in (
+            'decision-prove',
+            'result-prove',
+            'owner-prove',
+            'owner-failure-prove',
+            'combined-request-prove',
+            'combined-owner-prove',
+        ):
             args += ['--interactive']
         args += [
             '--mount',
@@ -119,7 +154,7 @@ def ledger_job(
             '--mount',
             f'type=volume,source={project}-ssh-trust-authority,target=/run/kaori/ssh-trust-authority,volume-nocopy,readonly',
         ]
-        if operation in ('decision-read', 'result-read', 'owner-run', 'owner-failure-run'):
+        if operation in ('decision-read', 'result-read', 'owner-run', 'owner-failure-run', 'combined-request-read'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
@@ -128,6 +163,11 @@ def ledger_job(
             args += [
                 '--mount',
                 f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',
+            ]
+        if operation in ('combined-request-read', 'combined-owner-run'):
+            args += [
+                '--mount',
+                f'type=volume,source={project}-remote-combined-technical-source,target=/run/kaori/remote-combined-technical-source,volume-nocopy,readonly',
             ]
         env = {
             'APP_ENV': 'development',
@@ -143,6 +183,20 @@ def ledger_job(
         }
         for key, value in sorted(env.items()):
             args += ['-e', key + '=' + value]
+    if operation in ('combined-owner-prove', 'combined-owner-run'):
+        # Only installed public files; no custody or provider private identity.
+        args += [
+            '--mount',
+            f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
+            '--mount',
+            _mount(project, RUNTIME_RELATIVE + '/intake.json', '/run/kaori/runtime-authority-input/intake.json'),
+            '--mount',
+            _mount(
+                project,
+                RUNTIME_RELATIVE + '/output/public-pins.json',
+                '/run/kaori/runtime-authority-input/public-pins.json',
+            ),
+        ]
     return [
         *args,
         image,

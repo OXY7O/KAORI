@@ -484,6 +484,70 @@ def current_combined_request_decision(
         return None
 
 
+def current_native_combined_request(
+    *,
+    source: CombinedTechnicalSourceReview,
+    connection_id: int,
+    expected_request_fingerprint: str,
+    now: datetime,
+) -> tuple[CombinedRequestDecision, CombinedTechnicalContextSnapshot] | None:
+    """Read exact independently acknowledged request before measurement exists.
+
+    Discover the actor from the immutable current audit row, then acquire
+    normal permission/target locks and re-read the locked exact request.
+    The caller cannot choose maker/checker, DNS endpoints or target members.
+    The current disabled source has no independently selected DNS policy.
+    """
+    try:
+        if (
+            not _transaction()
+            or not _actor(connection_id)
+            or not _digest(expected_request_fingerprint)
+            or not _utc(now)
+        ):
+            return None
+        # Discovery is not authority. Use the same lock order as request and
+        # acknowledgement writers, then compare the exact locked record.
+        row = db.session.execute(
+            select(AuditEvent)
+            .where(AuditEvent.target_type == _REQUEST_TARGET, AuditEvent.target_id == str(connection_id))
+            .order_by(AuditEvent.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        discovered = _historical(row, connection_id)
+        if (
+            discovered is None
+            or discovered.request_fingerprint != expected_request_fingerprint
+            or not _eligible_maker(discovered.actor_id)
+        ):
+            return None
+        target = _current_target(
+            source,
+            actor_id=discovered.actor_id,
+            connection_id=connection_id,
+            now=now,
+            dns_policy_ref=None,
+            dns_requirements=(),
+        )
+        if (
+            target is None
+            or target.context.connection_id != connection_id
+            or target.context.dns_policy_ref is not None
+            or target.context.dns_requirements != ()
+            or target.expires_at <= now
+        ):
+            return None
+        acquire_resource_admission_locks(f'combined-technical-request:{connection_id}')
+        request = _read_request(source, target, actor_id=discovered.actor_id, now=now)
+        if request is None or request != discovered or request.expires_at > target.expires_at:
+            return None
+        decision = _read_decision(request, now)
+        return (decision, target) if decision is not None else None
+    except Exception:
+        return None
+
+
 def stage_combined_withdrawal(
     *,
     source: CombinedTechnicalSourceReview,
