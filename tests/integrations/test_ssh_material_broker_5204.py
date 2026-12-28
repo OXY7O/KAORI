@@ -269,3 +269,145 @@ def test_install_intent_binds_exact_key_cluster_project_and_version():
             project=project,
             public_key=rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(),
         )
+
+
+@pytest.mark.parametrize('mode', ['delayed', 'expired_before_create', 'overlong_provider_token'])
+def test_broker_child_ttl_is_bounded_after_current_proof(monkeypatch, mode):
+    """Reproduce the actual 2.5s owner/reviewer wait at the issuance boundary."""
+    from app.bootstrap import ssh_material_broker as broker
+    from app.common.secret_provider_contracts import SecretProviderError
+    from app.secrets_pki import native_credential_reader as reader
+    from tests.integrations.test_native_credential_reader_5204 import _metadata, _response
+
+    selection = _selection()
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    plan = broker.material_broker_plan(selection, project=project)
+    metadata, data, policy = reader._paths(selection)
+    now = datetime.now(UTC)
+    deadline = now + timedelta(seconds=45)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is not None else now.replace(tzinfo=None)
+
+    now = Clock.fromtimestamp(now.timestamp(), UTC)
+    deadline = now + timedelta(seconds=45)
+    monkeypatch.setattr(broker, 'datetime', Clock)
+    monkeypatch.setattr(reader, 'datetime', Clock)
+    parent, child = 'fixture-parent', 'fixture-child'
+    requested = []
+    retired = False
+    material_reads = 0
+    checks = 0
+    child_expiry = None
+
+    class Transport:
+        endpoint = 'https://secret-store:8200'
+        namespace = ''
+
+        def _request(self, path, *, method='GET', token=None, payload=None, kv2_version=None):
+            nonlocal retired, material_reads, child_expiry
+            if path == '/v1/sys/health':
+                return 200, {
+                    'initialized': True,
+                    'sealed': False,
+                    'standby': False,
+                    'version': '2.7.3',
+                    'cluster_id': selection.deployment.transit.cluster_id,
+                }
+            if path == '/v1/auth/token/lookup-self':
+                if retired:
+                    return 403, {}
+                if token == parent:
+                    return 200, {
+                        'data': {
+                            'policies': [plan.parent_policy],
+                            'type': 'service',
+                            'renewable': True,
+                            'explicit_max_ttl': 120,
+                            'ttl': 100,
+                        }
+                    }
+                assert token == child and child_expiry is not None
+                return 200, {
+                    'data': {
+                        'policies': [policy],
+                        'type': 'service',
+                        'orphan': False,
+                        'renewable': False,
+                        'ttl': int((child_expiry - now).total_seconds()),
+                    }
+                }
+            if path == '/v1/sys/policies/acl/' + plan.parent_policy:
+                return 200, {'data': {'policy': plan.parent_acl}}
+            if path == '/v1/sys/policies/acl/' + plan.child_policy:
+                return 200, {'data': {'policy': plan.child_acl}}
+            if path == '/v1/auth/token/roles/' + plan.child_policy:
+                return 200, {'data': {'name': plan.child_policy, **plan.child_role}}
+            if path == '/v1/auth/token/create/' + plan.child_policy:
+                assert method == 'POST' and token == parent and payload['renewable'] is False
+                ttl = int(payload['ttl'].removesuffix('s'))
+                requested.append(ttl)
+                child_expiry = now + timedelta(seconds=ttl + (3 if mode == 'overlong_provider_token' else 0))
+                return 200, {
+                    'auth': {
+                        'token_policies': [policy],
+                        'renewable': False,
+                        'lease_duration': ttl,
+                        'client_token': child,
+                    }
+                }
+            if path == '/v1/sys/capabilities-self':
+                assert token == child
+                return 200, {metadata: ['read'], data: ['read']}
+            if path == '/v1/' + metadata:
+                return 200, _metadata()
+            if path == '/v1/' + data:
+                assert kv2_version == selection.selector.credential.version
+                material_reads += 1
+                return 200, _response()
+            if path == '/v1/auth/token/revoke-self':
+                assert token == parent and method == 'POST'
+                retired = True
+                return 204, {}
+            raise AssertionError('Unexpected fixture operation')
+
+    transport = Transport()
+    monkeypatch.setattr(reader, '_transport', lambda *_a, **_kw: transport)
+    monkeypatch.setattr(reader, 'resolve_deployment_authority', lambda *_a, **_kw: selection.deployment)
+
+    def current():
+        nonlocal now, checks
+        checks += 1
+        now += timedelta(seconds=2.5)
+        if mode == 'expired_before_create' and checks == 2:
+            now = deadline
+        return True
+
+    if mode == 'delayed':
+        result = broker.read_material_with_issuer(
+            selection,
+            project=project,
+            transport=transport,
+            issuer_token=parent,
+            deadline=deadline,
+            authority_current=current,
+        )
+        assert result.username == 'fixture'
+        assert requested == [39]
+        assert material_reads == 1 and checks == 8
+    else:
+        with pytest.raises(SecretProviderError):
+            broker.read_material_with_issuer(
+                selection,
+                project=project,
+                transport=transport,
+                issuer_token=parent,
+                deadline=deadline,
+                authority_current=current,
+            )
+        assert material_reads == 0
+        if mode == 'expired_before_create':
+            assert requested == []
+    assert retired

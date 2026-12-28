@@ -1056,15 +1056,28 @@ def material_broker_fixture(mode):
             plan, cluster_id=m['cluster'], expected_public_sha256=m['broker_pin']
         )
         print('GATED_NATIVE_BROKER_ACQUIRED', flush=True)
+        checks = 0
+
+        def current():
+            nonlocal checks
+            checks += 1
+            if m.get('broker_callback_latency') is True:
+                # The second independently authenticated check precedes the
+                # native child-token issue. Model the measured X300 handoff
+                # there, not only before entering the provider boundary.
+                time.sleep(2.5 if checks == 2 else 0.9)
+            return datetime.now(UTC) < deadline
+
         material = read_material_with_issuer(
             selection,
             project=m['project'],
             transport=transport,
             issuer_token=parent,
             deadline=deadline,
-            authority_current=lambda: datetime.now(UTC) < deadline,
+            authority_current=current,
         )
-        print('GATED_NATIVE_MATERIAL_READ', flush=True)
+        require(checks == 8, 'GATED_BROKER_CURRENTNESS_COUNT')
+        print(f'GATED_NATIVE_MATERIAL_READ; currentness_checks={checks}', flush=True)
         require(transport._request('/v1/auth/token/lookup-self', token=parent)[0] == 403, 'GATED_PARENT_RETIRED')
         require(material.private_key.public_key().public_bytes_raw().hex() == m['broker_ssh_public'], 'GATED_KEY_MATCH')
         gated_remote_facts(m, material)
@@ -1869,6 +1882,7 @@ for name,value in json.loads(sys.stdin.buffer.read()).items():
             )
         metadata['fixture_hosts'] = hosts
         metadata['parent_bridge'] = parent_workspace is not None
+        metadata['broker_callback_latency'] = os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1'
         write_metadata()
         provider_address = inspect(provider)['NetworkSettings']['Networks'][network]['IPAddress']
         network_id = json.loads(d('network', 'inspect', network))[0]['Id']

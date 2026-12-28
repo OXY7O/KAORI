@@ -427,6 +427,8 @@ def read_material_with_issuer(
                 ):
                     raise _deny()
                 native._require_current_cluster(transport, cluster_id=cluster)
+                if datetime.now(UTC) >= deadline:
+                    raise _deny()
                 return True
 
             current()
@@ -434,10 +436,12 @@ def read_material_with_issuer(
             if acl is None or not native._policy_matches(acl, plan.parent_acl):
                 raise _deny()
             _check_role(transport, issuer_token, plan)
+            current()
+            # The independent currentness proof can take seconds. Compute the
+            # bounded child TTL only after the proof and native health return.
             ttl = min(_CHILD_TTL, int((deadline - datetime.now(UTC)).total_seconds()) - 1)
             if ttl < 1:
                 raise _deny()
-            current()
             status, response = transport._request(
                 '/v1/auth/token/create/' + plan.child_policy,
                 method='POST',

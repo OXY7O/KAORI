@@ -270,11 +270,8 @@ def exercise_parent(
                 )
                 material_rounds += 1
                 if required_rounds == 10:
-                    from time import sleep
-
-                    # Account for the observed X300 proof transport overhead,
-                    # without changing any signed deadline or provider gate.
-                    sleep(0.9)
+                    # The native fixture now applies this latency inside each
+                    # broker callback, including the actual child issue boundary.
                     assert datetime.now(UTC) < deadline
                 if material_rounds < required_rounds:
                     challenge = uuid4().hex * 2
