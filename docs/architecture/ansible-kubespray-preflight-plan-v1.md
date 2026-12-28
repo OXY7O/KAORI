@@ -386,3 +386,62 @@ current source/inventory/trust and Plan handoff. Do not infer those facts
 from local resolver configuration, socket occupancy, effective UID,
 prospective topology, module indexes or a successful Runner recap.
 No provider read or live authority change is introduced by this draft.
+
+### Signed technical partial result and canonical staging candidate
+
+Operations #17 is accepted source-only at
+`fe075943866c9362d226408dc9001905c6d75e24`. The technical source reviewer
+binds eight exact blobs, the separate v3 operation, profile and policy;
+it reads raw regular-file bytes and stages only the verified allowlist in
+a temporary private directory. The historic v1 facts pin remains unchanged.
+Source review and snapshot are explicitly non-authorizing.
+
+The technical result binding is separate from facts v1 and the future full
+preflight operation. It binds the exact Development connection, actor,
+job and one-attempt nonce, independently scoped runtime/worker/source,
+registry/access/trust, provider inventory-store receipt, policy/profile,
+EE and canonical private target context including endpoints, CIDRs,
+prospective topology and explicitly approved DNS requirements.
+The technical public result-key receipt has a distinct schema/purpose and
+exact binding; it cannot be transferred from the historical facts key.
+The private signed envelope is bounded to the independently supplied
+attempt window (maximum 90 seconds, not an extension of measurement
+freshness). No key is created or selected by this adapter. Raw private
+observations are never persisted in its redacted candidate summary.
+
+Clock, DNS, network path policy and privilege witnesses use distinct
+purpose-specific independently verified public keys and match the exact
+signed result fingerprint/context and current attempt. The result signer,
+receipt root or another witness cannot satisfy a distinct witness role.
+An independently synchronized clock reference must cover the entire
+bounded observation interval; DNS names must come from an independently
+approved exact policy, network witnesses cover the exact prospective
+role/protocol pairs, and privilege policy matches observed UID/access
+scope. A signature and native proof reference are not by themselves
+producer admission, actual network service health, privilege execution,
+or verification of the witness's underlying policy. Unknown remains
+explicit. The candidate verifier does not perform DNS lookups, open a
+socket or request elevated access.
+
+A separate private PostgreSQL staging candidate accepts only an already
+running one-attempt `automation_kubespray_technical_observations` job
+with exact parameter binding. It requires caller-owned clean read-committed
+transaction and independently read current authority, locks the exact job,
+stages mandatory audit and rechecks authority/result before terminalizing
+only as `partially_succeeded`, result
+`automation_kubespray_technical_observations_v1`; concurrent consumption
+must have one durable winner. It does not register that operation or
+authorize a caller. Existing full-preflight reader still excludes it.
+No full preflight, remote cessation, runtime attestation, execution or
+mutation is inferred from this partial result.
+
+Before any live technical run, implement/admit the actual canonical scope
+reader and one-time dispatch/key/receipt producers, including independently
+verified DNS, role/protocol network policy, privileged identity and clock
+reference. A future single full technical attempt must also collect fresh
+OS/capacity using bounded reviewed facts and prove its exact source/EE,
+canonical provider inventory/readback and currentness without repurposing
+the historical facts JobExecution. Only a complete independently qualified
+result may be introduced to the existing eight-gate full-preflight contract
+and then the immutable review-only Plan. Both governance gates and Apply
+remain independent. No live runtime or gate changes are introduced here.
