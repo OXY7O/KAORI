@@ -79,16 +79,27 @@ def qualify_public_volumes(project, *, docker=_docker):
 
 class CombinedNativeWorker:
     def __init__(
-        self, bound, gate, reservation, *, broker_pin, read_broker_pin, current, clock=lambda: datetime.now(UTC)
+        self,
+        bound,
+        gate,
+        reservation,
+        *,
+        broker_pin,
+        read_broker_pin,
+        current,
+        clock=lambda: datetime.now(UTC),
+        split_receipt=False,
     ):
         if (
-            type(gate) is not ResultNetworkGate
+            type(split_receipt) is not bool
+            or type(gate) is not ResultNetworkGate
             or not valid_reservation(reservation)
             or not _digest(broker_pin)
             or gate.binding.project != bound.project
             or gate.binding.launch_nonce != reservation.nonce
         ):
             raise _deny()
+        self.split_receipt = split_receipt
         self.bound, self.gate, self.reservation = bound, gate, reservation
         self.p = parse_appointment(bound.appointment)
         if (self.p.project, self.p.connection_id, self.p.cluster) != (
@@ -165,6 +176,7 @@ class CombinedNativeWorker:
             namespace=self.gate.closed_namespace(),
             image_id=self.image_id,
             image_env=self.image_env,
+            split_receipt=self.split_receipt,
         )
         read_identity_volume(self.bound.project, self.reservation.nonce)
         if _docker('ps', '-aq', '--no-trunc', '--filter', 'label=kaori.result.launch-nonce=' + self.reservation.nonce):
@@ -192,6 +204,7 @@ class CombinedNativeWorker:
             broker_pin=self.broker_pin,
             binding_current=self.current,
             clock=self.clock,
+            split_receipt=self.split_receipt,
         )
         self.client.ready()
         if self.gate.closed_namespace() != self.spec.namespace:
@@ -209,6 +222,28 @@ class CombinedNativeWorker:
 
     def confirm_start(self, start, started):
         return self.client is not None and self.current() and self.client.confirm_start(start, started)
+
+    def fresh_challenge(self, context, reservation, challenge):
+        if (
+            not self.split_receipt
+            or self.client is None
+            or not self.current()
+            or self.gate.closed_namespace() != self.spec.namespace
+        ):
+            return None
+        value = self.client.fresh_challenge(context, reservation, challenge)
+        return value if self.current() and self.gate.closed_namespace() == self.spec.namespace else None
+
+    def confirm_fresh_start(self, start, reservation, confirmation):
+        return (
+            self.split_receipt
+            and self.client is not None
+            and self.current()
+            and self.gate.closed_namespace() == self.spec.namespace
+            and self.client.confirm_fresh_start(start, reservation, confirmation)
+            and self.current()
+            and self.gate.closed_namespace() == self.spec.namespace
+        )
 
     def collect(self, plan, receipt, replacement, *, read_proof):
         if self.material_opened or self.client is None or not self.current() or self.client.phase != 'started':

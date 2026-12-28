@@ -29,7 +29,7 @@ def prepared_role_args(bound, reservation, request_fingerprint, role, *, split_r
     ):
         raise ValueError('Exact prepared combined role required')
     if role in ('owner', 'reviewer'):
-        return prewarmed_owner_job(bound, reservation, request_fingerprint, role)
+        return prewarmed_owner_job(bound, reservation, request_fingerprint, role, split_receipt=split_receipt)
     if role == 'key-reviewer':
         return combined_key_reviewer_job(bound, reservation, split_receipt=split_receipt)
     return combined_key_custody_job(bound, reservation, split_receipt=split_receipt)

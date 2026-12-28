@@ -38,9 +38,21 @@ def _deny():
 
 
 class CombinedWorkerClient:
-    def __init__(self, mounted, pipe, *, project, broker_pin, binding_current, clock=lambda: datetime.now(UTC)):
-        if type(mounted) is not MountedCombinedAuthority or not _digest(broker_pin):
+    def __init__(
+        self,
+        mounted,
+        pipe,
+        *,
+        project,
+        broker_pin,
+        binding_current,
+        clock=lambda: datetime.now(UTC),
+        split_receipt=False,
+    ):
+        if type(mounted) is not MountedCombinedAuthority or not _digest(broker_pin) or type(split_receipt) is not bool:
             raise _deny()
+        self.split_receipt = split_receipt
+        self.fresh_context = self.fresh_reservation = self.fresh_proof = None
         self.mounted, self.pipe, self.project, self.broker_pin = mounted, pipe, project, broker_pin
         self.binding_current, self.clock = binding_current, clock
         self.deadline = mounted.attempt.consumed.expires_at
@@ -57,7 +69,7 @@ class CombinedWorkerClient:
             raise _deny()
         try:
             self._current()
-            if self.pipe.receive(self.deadline) != worker_ready(self.mounted):
+            if self.pipe.receive(self.deadline) != worker_ready(self.mounted, split_receipt=self.split_receipt):
                 raise _deny()
             self._current()
             self.phase = 'ready'
@@ -94,7 +106,7 @@ class CombinedWorkerClient:
             raise _deny() from None
 
     def confirm_start(self, start, started):
-        if self.phase != 'offered':
+        if self.split_receipt or self.phase != 'offered':
             return False
         try:
             self._current()
@@ -112,6 +124,79 @@ class CombinedWorkerClient:
             self._current()
             self.start, self.started = start, started
             self.phase = 'started'
+            return True
+        except Exception:
+            self.phase = 'failed'
+            return False
+
+    def fresh_challenge(self, context, reservation, challenge):
+        if not self.split_receipt or self.phase != 'offered':
+            return None
+        from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+            decode_fresh_worker_challenge,
+            decode_fresh_worker_response,
+            fresh_worker_challenge_wire,
+        )
+
+        try:
+            deadline = min(self.deadline, challenge.expires_at)
+            self._current(deadline)
+            raw = fresh_worker_challenge_wire(context, reservation, challenge)
+            if decode_fresh_worker_challenge(
+                raw,
+                mounted=self.mounted,
+                offer=self.offer_key,
+                offer_issued_at=self.intake.started_at,
+                now=self.clock(),
+            ) != (context, reservation, challenge):
+                raise _deny()
+            self.pipe.send({'kind': 'combined-fresh-challenge', 'wire': raw.hex()}, deadline)
+            frame = self.pipe.receive(deadline)
+            if set(frame) != {'kind', 'wire'} or frame['kind'] != 'combined-fresh-response':
+                raise _deny()
+            proof = decode_fresh_worker_response(
+                _bytes(frame['wire'], maximum=65536), context=context, challenge=challenge, now=self.clock()
+            )
+            if proof is None:
+                raise _deny()
+            self._current(deadline)
+            self.fresh_context, self.fresh_reservation, self.fresh_proof = context, reservation, proof
+            self.phase = 'fresh-proved'
+            return proof
+        except Exception:
+            self.phase = 'failed'
+            return None
+
+    def confirm_fresh_start(self, start, reservation, confirmation):
+        if not self.split_receipt or self.phase != 'fresh-proved':
+            return False
+        from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+            fresh_worker_confirmation_wire,
+            verify_fresh_worker_confirmation,
+        )
+
+        try:
+            if (
+                start.context != self.fresh_context
+                or start.proof != self.fresh_proof
+                or reservation != self.fresh_reservation
+            ):
+                raise _deny()
+            deadline = min(self.deadline, start.proof.challenge.expires_at)
+            self._current(deadline)
+            if not verify_fresh_worker_confirmation(
+                confirmation, start=start, reservation=reservation, now=self.clock()
+            ):
+                raise _deny()
+            raw = fresh_worker_confirmation_wire(confirmation)
+            self.pipe.send({'kind': 'combined-fresh-confirmed', 'wire': raw.hex()}, deadline)
+            if self.pipe.receive(deadline) != {
+                'kind': 'combined-fresh-start-accepted',
+                'start_fingerprint': confirmation.started.start_fingerprint,
+            }:
+                raise _deny()
+            self._current(deadline)
+            self.phase = 'fresh-started-closed'
             return True
         except Exception:
             self.phase = 'failed'

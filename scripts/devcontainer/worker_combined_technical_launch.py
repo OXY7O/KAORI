@@ -67,6 +67,7 @@ def _deny() -> ValueError:
 class CombinedWorkerLaunchContract(WorkerLaunchContract):
     binding_fingerprint: str
     source_review_fingerprint: str
+    split_receipt: bool = False
 
     @property
     def command(self) -> tuple[str, ...]:
@@ -79,6 +80,7 @@ class CombinedWorkerLaunchContract(WorkerLaunchContract):
             self.task_id,
             self.launch_nonce,
             self.broker_pin,
+            *(['split-receipt-v1'] if self.split_receipt else []),
         )
 
     @property
@@ -102,12 +104,14 @@ def combined_launch_contract(
     namespace: str,
     image_id: str,
     image_env: tuple[str, ...],
+    split_receipt: bool = False,
 ) -> CombinedWorkerLaunchContract:
     release = selected_ee_release()
     if (
         type(binding) is not CombinedTechnicalResultBinding
         or not valid_reservation(reservation)
         or binding.ee_digest != release.manifest_digest
+        or type(split_receipt) is not bool
     ):
         raise _deny()
     base = launch_contract(
@@ -153,6 +157,7 @@ def combined_launch_contract(
         **{**values, 'mounts': mounts},
         binding_fingerprint=binding.statement()['parameter_fingerprint'],
         source_review_fingerprint=binding.source_review_fingerprint,
+        split_receipt=split_receipt,
     )
 
 
@@ -187,6 +192,7 @@ def _exact_spec(binding: CombinedTechnicalResultBinding, spec: CombinedWorkerLau
             namespace=spec.namespace,
             image_id=spec.image_id,
             image_env=spec.image_env,
+            split_receipt=spec.split_receipt,
         )
     except Exception:
         return False

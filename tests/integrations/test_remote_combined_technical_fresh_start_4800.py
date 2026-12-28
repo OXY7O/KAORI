@@ -303,3 +303,202 @@ def test_fresh_worker_refuses_mismatched_independent_authority_without_retry(ope
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [None, 'receipt-drift', 'wrong-confirm-signature', 'wrong-start-fingerprint', 'expired-confirm', 'mount-drift'],
+)
+def test_mount_bound_worker_wire_and_authenticated_commit_confirmation(opened, fault):
+    from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as wire
+    from app.infrastructure_automation import remote_combined_technical_start_admission as ledger
+    from app.platform_operations.jobs.fingerprint import payload_fingerprint
+
+    candidate, original, worker, _, _ = opened
+    session, _, _, _, request, authority, _, keys = candidate
+    context, _, _ = context_with_receipt(opened)
+    now = context.offer_issued_at + timedelta(seconds=6)
+    args = dict(binding=context.binding, targets=request.target.targets, read_current=lambda: authority)
+    with session.begin():
+        reserved = ledger.stage_fresh_start_reservation(**args, context=context, nonce='9' * 64, clock=lambda: now)
+    assert reserved is not None
+    now += timedelta(seconds=1)
+    challenge = fresh.issue_fresh_start_challenge(context, nonce=reserved.nonce, reviewer=keys['reviewer'], now=now)
+    assert challenge is not None
+    raw = wire.fresh_worker_challenge_wire(context, reserved, challenge)
+    if fault == 'receipt-drift':
+        raw = wire.fresh_worker_challenge_wire(
+            replace(context, receipt_wire=context.receipt_wire + b' '), reserved, challenge
+        )
+    decoded = wire.decode_fresh_worker_challenge(
+        raw, mounted=original.mounted, offer=context.offer, offer_issued_at=context.offer_issued_at, now=now
+    )
+    if fault == 'receipt-drift':
+        assert decoded is None
+        return
+    assert decoded == (context, reserved, challenge)
+    proof = worker.respond_fresh_start(
+        decoded[0], decoded[2], expected_authority=authority, expected_attempt=context.attempt, now=now
+    )
+    assert proof is not None
+    response = wire.fresh_worker_response_wire(proof)
+    assert wire.decode_fresh_worker_response(response, context=context, challenge=challenge, now=now) == proof
+    start = ledger.CombinedFreshWorkerStart(context, proof)
+    with session.begin():
+        started = ledger.stage_fresh_worker_start(**args, start=start, expected_reservation=reserved, clock=lambda: now)
+    assert started is not None
+    confirmation = wire.issue_fresh_worker_confirmation(start, reserved, started, reviewer=keys['reviewer'], now=now)
+    assert confirmation is not None and confirmation.started.start_fingerprint == payload_fingerprint(
+        ledger._fresh_start_record(start, reserved, now)
+    )
+    if fault == 'wrong-confirm-signature':
+        confirmation = replace(confirmation, reviewer_signature=b'x' * 64)
+    elif fault == 'wrong-start-fingerprint':
+        confirmation = replace(confirmation, started=replace(started, start_fingerprint='8' * 64))
+    elif fault == 'expired-confirm':
+        now = challenge.expires_at
+    elif fault == 'mount-drift':
+        authority = None
+    confirmation_raw = wire.fresh_worker_confirmation_wire(confirmation)
+    observed = wire.decode_fresh_worker_confirmation(confirmation_raw, start=start, reservation=reserved, now=now)
+    if fault in ('wrong-confirm-signature', 'wrong-start-fingerprint', 'expired-confirm'):
+        assert observed is None
+        return
+    assert observed == confirmation
+    accepted = worker.accept_fresh_start(
+        observed, reservation=reserved, expected_authority=authority, expected_attempt=context.attempt, now=now
+    )
+    assert accepted is (fault is None)
+    assert not worker.accept_fresh_start(
+        observed, reservation=reserved, expected_authority=context.authority, expected_attempt=context.attempt, now=now
+    )
+
+
+@pytest.mark.parametrize('fault', [None, 'legacy-downgrade', 'mount-drift', 'wrong-confirmation'])
+def test_fixed_fresh_worker_runtime_pipe_never_opens_material(opened, monkeypatch, fault):
+    import json
+    from datetime import UTC, datetime
+
+    from test_remote_combined_technical_native_parent_4800 import FixtureChannel
+
+    from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as wire
+    from app.infrastructure_automation import remote_combined_technical_start_admission as ledger
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import lifecycle_statement
+    from scripts.devcontainer import worker_combined_technical_runtime as runtime
+    from scripts.devcontainer.worker_combined_technical_worker_client import CombinedWorkerClient
+
+    candidate, original, _, _, _ = opened
+    session, p, pins, roots, request, authority, _, keys = candidate
+    mounted = original.mounted
+    active = [mounted]
+    calls = []
+    monkeypatch.setattr(runtime, 'collect_combined_worker_result', lambda **kw: calls.append(kw))
+
+    def clock():
+        return datetime.now(UTC)
+
+    ch = FixtureChannel(
+        lambda r, w: runtime.run_combined_worker_protocol(
+            mounted,
+            reader=r,
+            writer=w,
+            expected_task_id=mounted.reservation.task_id,
+            expected_connection_id=mounted.binding.connection_id,
+            project=p.project,
+            broker_public_sha256='a' * 64,
+            source_path='/fixture',
+            clock=clock,
+            read_current_mount=lambda: active[0],
+            prewarmed=True,
+            split_receipt=True,
+        )
+    )
+    try:
+        client = CombinedWorkerClient(
+            mounted,
+            ch,
+            project=p.project,
+            broker_pin='a' * 64,
+            binding_current=lambda: True,
+            clock=clock,
+            split_receipt=True,
+        )
+        client.ready()
+        began, offer = client.offer()
+        if fault == 'legacy-downgrade':
+            ch.send({'kind': 'combined-start-confirmed', 'wire': '00'}, client.deadline)
+            ch.thread.join(timeout=3)
+            assert ch.status == 125 and not calls
+            return
+        observation = replace(
+            original.observation,
+            offer_key=offer.public_key,
+            observed_at=clock(),
+            signature=b'',
+        )
+        observation = replace(
+            observation,
+            signature=keys['observer'].sign(
+                lifecycle_statement(
+                    mounted.binding,
+                    mounted.attempt,
+                    observation,
+                    observer_ref=authority.evidence.observer_authority_ref,
+                )
+            ),
+        )
+        prepared = key_service.prepare_split_result_key(
+            p,
+            pins,
+            roots,
+            key_service.CombinedReceiptPreparationContext(mounted, offer, began, observation),
+            issued_at=clock(),
+            now=clock(),
+            read_current=lambda: mounted.attempt,
+        )
+        assert prepared is not None
+        receipt = canonical_statement(
+            {'payload': json.loads(prepared.statement), 'signature': keys['runtime'].sign(prepared.statement).hex()}
+        )
+        context = fresh.CombinedFreshStartContext(
+            mounted.binding,
+            mounted.attempt,
+            authority,
+            mounted.reservation,
+            offer,
+            began,
+            observation,
+            receipt,
+        )
+        args = dict(binding=mounted.binding, targets=request.target.targets, read_current=lambda: authority)
+        with session.begin():
+            reserved = ledger.stage_fresh_start_reservation(**args, context=context, nonce='9' * 64, clock=clock)
+        assert reserved is not None
+        challenge = fresh.issue_fresh_start_challenge(
+            context, nonce=reserved.nonce, reviewer=keys['reviewer'], now=clock()
+        )
+        assert challenge is not None
+        if fault == 'mount-drift':
+            active[0] = None
+            assert client.fresh_challenge(context, reserved, challenge) is None
+            assert not calls
+            return
+        proof = client.fresh_challenge(context, reserved, challenge)
+        assert proof is not None
+        start = ledger.CombinedFreshWorkerStart(context, proof)
+        with session.begin():
+            started = ledger.stage_fresh_worker_start(**args, start=start, expected_reservation=reserved, clock=clock)
+        assert started is not None
+        confirmation = wire.issue_fresh_worker_confirmation(
+            start, reserved, started, reviewer=keys['reviewer'], now=clock()
+        )
+        assert confirmation is not None
+        if fault == 'wrong-confirmation':
+            confirmation = replace(confirmation, reviewer_signature=b'x' * 64)
+        assert client.confirm_fresh_start(start, reserved, confirmation) is (fault is None)
+        if fault is None:
+            assert ch.finish(client.deadline)
+            assert client.phase == 'fresh-started-closed'
+        assert not calls
+    finally:
+        ch.close()

@@ -73,6 +73,7 @@ main()
         broker_pin=q['broker_pin'],
         read_broker_pin=read_broker_public_pin,
         current=owner.binding_current,
+        split_receipt=q.get('split_start_only') is True,
     )
     try:
         gate.__enter__()
@@ -182,6 +183,105 @@ def open_split_receipt_only(value, worker, observer, owner, p):
         f'ACTUAL_NATIVE_SPLIT_RECEIPT_ONLY=PASS; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}s',
         flush=True,
     )
+
+
+def open_split_fresh_start(value, worker, observer, owner, p):
+    import secrets
+
+    from app.bootstrap.combined_technical_fresh_start_request import fresh_owner_request_wire
+    from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+        decode_fresh_worker_challenge,
+        decode_fresh_worker_confirmation,
+    )
+    from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
+    from app.infrastructure_automation.remote_combined_technical_start_proof import CombinedFreshStartContext
+    from scripts.devcontainer.worker_combined_technical_fresh_owner_transport import (
+        fresh_review_frame,
+        invoke_fresh_owner,
+    )
+    from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedReceiptPreparationContext
+    from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+
+    def read_pins():
+        return read_native_owner_pins(p, worker.bound.image)
+
+    started_at, offer, observation = worker.open(value, observer)
+    sleep = (started_at + timedelta(seconds=6) - datetime.now(UTC)).total_seconds()
+    if sleep > 0:
+        time.sleep(sleep)
+    begin = time.monotonic()
+    pins = read_pins()
+    require(pins is not None)
+    receipt = owner.result_receipt(
+        p, *pins, CombinedReceiptPreparationContext(value, offer, started_at, observation), read_pins=read_pins
+    )
+    require(type(receipt) is bytes)
+    print('ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds=%.3f' % (time.monotonic() - begin), flush=True)
+    context = CombinedFreshStartContext(
+        value.binding, value.attempt, value.authority, value.reservation, offer, started_at, observation, receipt
+    )
+    captures = []
+    body = fresh_owner_request_wire('reserve', context, value.targets, nonce=secrets.token_hex(32))
+    owner.exchange_deadline = min(observation.expires_at, value.attempt.consumed.expires_at)
+    reserved = invoke_fresh_owner(
+        worker.bound,
+        body,
+        read_pins=read_pins,
+        exchange=owner.exchange,
+        capture_committed=lambda nonce, raw: captures.append((nonce, raw)),
+    )
+    require(reserved.status == 'committed' and len(captures) == 1)
+    nonce, reply = captures.pop()
+    print('ACTUAL_NATIVE_FIXTURE_FRESH_RESERVATION=PASS', flush=True)
+    challenge_wire = owner.exchange(
+        'combined-fresh-challenge-review',
+        fresh_review_frame('challenge', body, nonce, reply),
+        20,
+        secrets.token_hex(32),
+    )
+    decoded = decode_fresh_worker_challenge(
+        challenge_wire, mounted=value, offer=offer, offer_issued_at=started_at, now=datetime.now(UTC)
+    )
+    require(decoded is not None and decoded[1] == reserved.value)
+    challenge = decoded[2]
+    owner.exchange_deadline = challenge.expires_at
+    try:
+        proof = worker.fresh_challenge(context, reserved.value, challenge)
+        require(proof is not None)
+        body = fresh_owner_request_wire(
+            'start', context, value.targets, nonce=reserved.value.nonce, reservation=reserved.value, proof=proof
+        )
+        started = invoke_fresh_owner(
+            worker.bound,
+            body,
+            read_pins=read_pins,
+            exchange=owner.exchange,
+            capture_committed=lambda nonce, raw: captures.append((nonce, raw)),
+        )
+        print('ACTUAL_NATIVE_FIXTURE_FRESH_OWNER_OUTCOME=' + started.status, flush=True)
+        require(started.status == 'committed' and len(captures) == 1)
+        print(
+            f'ACTUAL_NATIVE_FIXTURE_WORKER_START_COMMIT=PASS; seconds={(datetime.now(UTC) - challenge.issued_at).total_seconds():.3f}',
+            flush=True,
+        )
+        nonce, reply = captures.pop()
+        confirmation_wire = owner.exchange(
+            'combined-fresh-confirm-review',
+            fresh_review_frame('confirm', body, nonce, reply),
+            20,
+            secrets.token_hex(32),
+        )
+        start = CombinedFreshWorkerStart(context, proof)
+        confirmation = decode_fresh_worker_confirmation(
+            confirmation_wire, start=start, reservation=reserved.value, now=datetime.now(UTC)
+        )
+        require(confirmation is not None and confirmation.started == started.value)
+        require(worker.confirm_fresh_start(start, reserved.value, confirmation))
+        elapsed = (datetime.now(UTC) - challenge.issued_at).total_seconds()
+        require(elapsed < 5 and worker.gate.closed_namespace() and not worker.material_opened)
+        print(f'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS; seconds={elapsed:.3f}', flush=True)
+    finally:
+        owner.exchange_deadline = None
 
 
 def open_and_start(value, worker, observer, owner, p, projection, publisher):

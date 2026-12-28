@@ -47,7 +47,10 @@ class CombinedOwnerPipe(ResultPipe):
 
 
 class CombinedOwnerRoleClient:
-    def __init__(self, process, reservation, request_fingerprint, role):
+    def __init__(self, process, reservation, request_fingerprint, role, *, split_receipt=False):
+        if type(split_receipt) is not bool:
+            raise _deny()
+        self.split_receipt = split_receipt
         self.pipe = CombinedOwnerPipe(process)
         self.reservation, self.request_fingerprint, self.role = reservation, request_fingerprint, role
         self.ready_state = False
@@ -60,7 +63,7 @@ class CombinedOwnerRoleClient:
             raise _deny()
         try:
             if self.pipe.receive(deadline) != json.loads(
-                session_ready(self.role, self.reservation, self.request_fingerprint)
+                session_ready(self.role, self.reservation, self.request_fingerprint, split_receipt=self.split_receipt)
             ):
                 raise _deny()
             self.ready_state = True
@@ -109,7 +112,11 @@ class CombinedOwnerRoleClient:
                 self.pipe.send({'finish': asdict(self.reservation)}, deadline)
                 reply = self.pipe.receive(deadline)
                 if reply != {
-                    'schema': 'kaori.automation.combined_owner_session_finished.v1',
+                    'schema': (
+                        'kaori.automation.combined_fresh_owner_session_finished.v1'
+                        if self.split_receipt
+                        else 'kaori.automation.combined_owner_session_finished.v1'
+                    ),
                     'role': self.role,
                     'reservation': asdict(self.reservation),
                 }:

@@ -140,6 +140,8 @@ class CombinedWorkerSession:
         )
         self._authority: CombinedWorkerAuthority | None = None
         self._fresh_start_used = False
+        self._fresh_start_context = None
+        self._fresh_start_proof = None
 
     def offer(self) -> CombinedKeyOffer:
         return self._offer
@@ -168,10 +170,42 @@ class CombinedWorkerSession:
             ):
                 raise _deny()
             statement = fresh_start_response_statement(context, challenge, now=now)
-            return CombinedFreshStartProof(challenge, self._key.sign(statement))
+            self._fresh_start_context = context
+            self._fresh_start_proof = CombinedFreshStartProof(challenge, self._key.sign(statement))
+            return self._fresh_start_proof
         except Exception:
             self.discard()
             return None
+
+    def accept_fresh_start(self, confirmation, *, reservation, expected_authority, expected_attempt, now):
+        """Commit exact reviewer-confirmed current start; never accept legacy or replay."""
+        from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+            verify_fresh_worker_confirmation,
+        )
+        from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
+
+        if (
+            self._key is None
+            or self._authority is not None
+            or self._fresh_start_context is None
+            or self._fresh_start_proof is None
+        ):
+            return False
+        try:
+            c = self._fresh_start_context
+            start = CombinedFreshWorkerStart(c, self._fresh_start_proof)
+            if (
+                c.authority != expected_authority
+                or c.attempt != expected_attempt
+                or not verify_fresh_worker_confirmation(confirmation, start=start, reservation=reservation, now=now)
+            ):
+                raise _deny()
+            self._receipt(start.authority, now)
+            self._authority = start.authority
+            return True
+        except Exception:
+            self.discard()
+            return False
 
     def ready_for_native(
         self,

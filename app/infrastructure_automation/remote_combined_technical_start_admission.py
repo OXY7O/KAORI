@@ -41,6 +41,17 @@ class FreshStartReservation:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class FreshStartedAttempt:
+    attempt: ctl.CombinedStagedAttempt
+    task_id: str
+    started_at: datetime
+    start_fingerprint: str
+    verified_at: datetime
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class CombinedFreshWorkerStart:
     context: CombinedFreshStartContext
     proof: CombinedFreshStartProof
@@ -229,7 +240,7 @@ def current_fresh_worker(*, binding, targets, read_current, start, expected_rese
         fingerprint = payload_fingerprint(record)
         if row.metadata_json != {**record, 'record_fingerprint': fingerprint}:
             return None
-        return ctl.CombinedStartedAttempt(c.attempt, c.reservation.task_id, c.offer_issued_at, fingerprint)
+        return FreshStartedAttempt(c.attempt, c.reservation.task_id, c.offer_issued_at, fingerprint, verified_at)
     except Exception:
         return None
 
@@ -268,7 +279,7 @@ def stage_fresh_worker_start(*, binding, targets, read_current, start, expected_
         ):
             return None
         fingerprint = payload_fingerprint(record)
-        expected = ctl.CombinedStartedAttempt(attempt, c.reservation.task_id, c.offer_issued_at, fingerprint)
+        expected = FreshStartedAttempt(attempt, c.reservation.task_id, c.offer_issued_at, fingerprint, verified_at)
         with session.begin_nested():
             job.status = 'running'
             job.attempt_count = 1

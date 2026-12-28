@@ -369,3 +369,72 @@ def test_real_clock_bound_owner_has_headroom_after_slow_receipt(opened, monkeypa
         f'ISOLATED_FRESH_OWNER_TIMING: added_pin_delay_ms={delay * 1000:.0f}; status={result.status}; elapsed={elapsed:.3f}s'
     )
     assert result.status == 'committed' and elapsed < 4.0
+
+
+def test_fresh_owner_outcome_wire_binds_committed_timestamp_and_denies_tamper(opened, monkeypatch):
+    import json
+
+    from app.bootstrap import combined_technical_fresh_start_request as wire
+    from app.common.credential_version_proof import canonical_statement
+    from scripts.devcontainer import worker_combined_technical_fresh_owner_transport as transport
+
+    candidate, _, worker, _, _ = opened
+    session, p, pins, roots, request, authority, _, keys = candidate
+    context, _, _ = context_with_receipt(opened)
+    now = context.offer_issued_at + timedelta(seconds=6)
+    monkeypatch.setattr(wire, 'read_protected_appointment', lambda **kw: p)
+    monkeypatch.setattr(wire, 'begin_security_review_transaction', lambda: session.begin())
+    monkeypatch.setattr(wire, 'review_combined_technical_source_candidate', lambda path: request.source)
+
+    def read_pins():
+        return pins, roots
+
+    native = ('1' * 64, '2' * 64, p.review_root, p.runtime_root)
+
+    def execute(body, transport_nonce):
+        reviewer = wire.prove_fresh_owner(
+            p, keys['reviewer'], raw=body, nonce=transport_nonce, now=now, read_pins=read_pins
+        )
+        assert reviewer is not None
+        packet = transport.fresh_owner_packet(body, reviewer)
+        output = transport.execute_fresh_owner(
+            p, native, nonce=transport_nonce, raw=packet, read_pins=read_pins, clock=lambda: now
+        )
+        decoded = transport.decode_fresh_owner_outcome(
+            output, p, body, nonce=transport_nonce, now=now, read_pins=read_pins
+        )
+        assert decoded is not None and decoded.status == 'committed'
+        return decoded.value, output
+
+    reserve_body = wire.fresh_owner_request_wire('reserve', context, request.target.targets, nonce='9' * 64)
+    reserved, reserve_wire = execute(reserve_body, '6' * 64)
+    assert (
+        transport.decode_fresh_owner_outcome(
+            reserve_wire, p, reserve_body, nonce='5' * 64, now=now, read_pins=read_pins
+        )
+        is None
+    )
+    now += timedelta(seconds=1)
+    challenge = fresh.issue_fresh_start_challenge(context, nonce=reserved.nonce, reviewer=keys['reviewer'], now=now)
+    response = worker.respond_fresh_start(
+        context, challenge, expected_authority=authority, expected_attempt=context.attempt, now=now
+    )
+    body = wire.fresh_owner_request_wire(
+        'start', context, request.target.targets, nonce=reserved.nonce, reservation=reserved, proof=response
+    )
+    started, output = execute(body, '7' * 64)
+    assert started.verified_at == now
+    row = json.loads(output)
+    row['value']['verified_at'] = (now + timedelta(milliseconds=1)).isoformat()
+    assert (
+        transport.decode_fresh_owner_outcome(
+            canonical_statement(row), p, body, nonce='7' * 64, now=now + timedelta(seconds=1), read_pins=read_pins
+        )
+        is None
+    )
+    assert (
+        transport.decode_fresh_owner_outcome(
+            output, p, body, nonce='7' * 64, now=challenge.expires_at, read_pins=read_pins
+        )
+        is None
+    )

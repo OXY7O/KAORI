@@ -68,6 +68,14 @@ class FreshOwnerRequest:
     reservation: FreshStartReservation | None
     proof: CombinedFreshStartProof | None
 
+    @property
+    def binding(self):
+        return self.context.binding
+
+    @property
+    def authority(self):
+        return self.context.authority
+
 
 def fresh_owner_request_wire(operation, context, targets, *, nonce, reservation=None, proof=None):
     if operation not in ('reserve', 'start') or not _digest(nonce):
@@ -96,7 +104,7 @@ def fresh_owner_request_wire(operation, context, targets, *, nonce, reservation=
     )
 
 
-def decode_fresh_owner_request(raw, p, *, read_pins, now):
+def decode_fresh_owner_request(raw, p, *, read_pins, now, require_fresh=True):
     try:
         row = _obj(
             raw,

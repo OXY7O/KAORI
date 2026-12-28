@@ -359,7 +359,7 @@ def controller():
             q['witness'],
             label,
             native_readback=q.get('worker_start') is True,
-            split_receipt_only=q.get('split_receipt_only') is True,
+            split_receipt_only=q.get('split_receipt_only') is True or q.get('split_start_only') is True,
         )
         if q.get('positive') is True
         else PreparedCombinedRoleGroup(
@@ -418,11 +418,14 @@ def controller():
                 if worker is not None:
                     from tests.integrations.combined_native_worker_start_4800 import (
                         open_and_start,
+                        open_split_fresh_start,
                         open_split_receipt_only,
                         qualify_parent_start,
                     )
 
-                    if q.get('split_receipt_only') is True:
+                    if q.get('split_start_only') is True:
+                        open_split_fresh_start(value, worker, observer, role, p)
+                    elif q.get('split_receipt_only') is True:
                         open_split_receipt_only(value, worker, observer, role, p)
                     elif q.get('parent_start') is True:
                         qualify_parent_start(
@@ -492,6 +495,7 @@ def host(
     full_collect=False,
     stress_bound_ms=0,
     split_receipt_only=False,
+    split_start_only=False,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -524,6 +528,7 @@ def host(
         'full_collect': full_collect,
         'stress_bound_ms': stress_bound_ms,
         'split_receipt_only': split_receipt_only,
+        'split_start_only': split_start_only,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -933,6 +938,7 @@ def host(
             if (
                 re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_BOUND_STRESS=delay_ms:[0-9]+; checks:[0-9]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
+                or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_FRESH_OWNER_OUTCOME=[a-z-]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line)
                 or re.fullmatch(
                     r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
@@ -1026,6 +1032,36 @@ def host(
                     "SELECT count(*) FROM audit_events WHERE target_type IN ('automation_combined_technical_replacement','automation_combined_technical_material_use')",
                 )
                 require(blocked == '0')
+            elif split_start_only:
+                require(count == '5')
+                require(
+                    docker(
+                        'exec',
+                        dbid,
+                        'psql',
+                        '-U',
+                        'postgres',
+                        '-d',
+                        'kaori',
+                        '-Atc',
+                        "SELECT count(*) FROM audit_events WHERE target_type='automation_combined_fresh_start_reservation'",
+                    )
+                    == '1'
+                )
+                require(
+                    docker(
+                        'exec',
+                        dbid,
+                        'psql',
+                        '-U',
+                        'postgres',
+                        '-d',
+                        'kaori',
+                        '-Atc',
+                        "SELECT count(*) FROM audit_events WHERE target_type IN ('automation_combined_technical_replacement','automation_combined_technical_material_use')",
+                    )
+                    == '0'
+                )
             else:
                 require(count == ('4' if worker_start and not split_receipt_only else '3'))
             jobs = docker(
@@ -1107,6 +1143,8 @@ def host(
                     )
                     native_provider.verify_exact_material_read(packet['material_witness']['path'])
                     print('ACTUAL_NATIVE_TLS_COMBINED_PARTIAL_RESULT_COMMITTED=PASS; hosts=3', flush=True)
+                elif split_start_only:
+                    print('ACTUAL_NATIVE_TLS_SPLIT_FRESH_START_NO_MATERIAL=PASS', flush=True)
                 elif not stress_bound_ms and not split_receipt_only:
                     print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
             else:
@@ -1159,6 +1197,7 @@ if __name__ == '__main__':
                 'host-native-signing',
                 'host-worker-start',
                 'host-split-receipt',
+                'host-split-fresh-start',
                 'host-parent-start',
                 'host-parent-material',
                 'host-parent-full',
@@ -1175,6 +1214,7 @@ if __name__ == '__main__':
                     'host-native-signing',
                     'host-worker-start',
                     'host-split-receipt',
+                    'host-split-fresh-start',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1185,6 +1225,7 @@ if __name__ == '__main__':
                     'host-native-signing',
                     'host-worker-start',
                     'host-split-receipt',
+                    'host-split-fresh-start',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1194,6 +1235,7 @@ if __name__ == '__main__':
                 in (
                     'host-worker-start',
                     'host-split-receipt',
+                    'host-split-fresh-start',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1205,6 +1247,7 @@ if __name__ == '__main__':
                 full_collect=sys.argv[1] == 'host-parent-full',
                 stress_bound_ms=25 if sys.argv[1] == 'host-parent-start-stress' else 0,
                 split_receipt_only=sys.argv[1] == 'host-split-receipt',
+                split_start_only=sys.argv[1] == 'host-split-fresh-start',
             )
         elif sys.argv[1] == 'init':
             init()

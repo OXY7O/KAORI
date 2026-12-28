@@ -49,7 +49,7 @@ def clock():
 
 
 @pytest.fixture
-def pair(candidate, monkeypatch):
+def pair(candidate, monkeypatch, request):
     db, p, pins, roots, req, authority, intent, keys = candidate
     reservation = CombinedLaunchReservation(str(uuid4()), '7' * 64)
     expected = req.decision.request.request_fingerprint
@@ -57,15 +57,32 @@ def pair(candidate, monkeypatch):
     def read_pins():
         return pins, roots
 
-    for module in (request_operator, start_operator, post_operator):
+    from app.bootstrap import combined_technical_fresh_start_request as fresh_operator
+
+    split = getattr(request, 'param', False)
+    for module in (request_operator, start_operator, post_operator, fresh_operator):
         monkeypatch.setattr(module, 'read_protected_appointment', lambda **kw: p)
         monkeypatch.setattr(module, 'begin_security_review_transaction', lambda: db.begin())
         monkeypatch.setattr(module, 'review_combined_technical_source_candidate', lambda path: req.source)
     reviewer = session_service.CombinedOwnerRoleSession(
-        p, reservation, expected, 'reviewer', read_pins=read_pins, binding_current=lambda: True, clock=clock
+        p,
+        reservation,
+        expected,
+        'reviewer',
+        read_pins=read_pins,
+        binding_current=lambda: True,
+        clock=clock,
+        split_receipt=split,
     )
     owner = session_service.CombinedOwnerRoleSession(
-        p, reservation, expected, 'owner', read_pins=read_pins, binding_current=lambda: True, clock=clock
+        p,
+        reservation,
+        expected,
+        'owner',
+        read_pins=read_pins,
+        binding_current=lambda: True,
+        clock=clock,
+        split_receipt=split,
     )
     native_binding = ('1' * 64, '2' * 64, p.review_root, p.runtime_root)
     calls = []
@@ -354,3 +371,129 @@ def test_prepared_v4_owner_pipe_bounded_large_frame_does_not_change_legacy_cap()
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+@pytest.mark.parametrize('pair', [True], indirect=True)
+@pytest.mark.parametrize('fault', [None, 'reserve-response-drift', 'legacy-fallback', 'confirm-replay'])
+def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault):
+    from app.bootstrap import combined_technical_fresh_start_request as fresh_operator
+    from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as fresh_wire
+    from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
+    from app.infrastructure_automation.remote_combined_technical_start_proof import CombinedFreshStartContext
+    from scripts.devcontainer import worker_combined_technical_fresh_owner_transport as fresh_owner
+
+    candidate, reservation, reviewer, owner, bound, read_pins, exchange, calls = pair
+    db, p, pins, roots, req, authority, intent, keys = candidate
+    targets = req.target.targets
+    staged = owner_transport.invoke_combined_admission_owner(
+        bound,
+        admission_request_wire('consume', intent.binding, targets, authority),
+        read_pins=read_pins,
+        clock=clock,
+        exchange=exchange,
+    )
+    assert staged.status == 'committed'
+    attempt = staged.value
+    began = clock()
+    worker = CombinedWorkerSession(intent.binding, targets, reservation.task_id, began, attempt.consumed.expires_at)
+    offer = worker.offer()
+    obs = CombinedLifecycleObservation(
+        'created',
+        reservation,
+        'c' * 64,
+        selected_ee_release().config_digest,
+        'd' * 64,
+        offer.public_key,
+        began,
+        min(began + timedelta(seconds=60), attempt.consumed.expires_at),
+        b'',
+    )
+    obs = replace(
+        obs,
+        signature=keys['observer'].sign(
+            lifecycle_statement(intent.binding, attempt, obs, observer_ref=authority.evidence.observer_authority_ref)
+        ),
+    )
+    mounted = MountedCombinedAuthority(authority, intent.binding, targets, attempt, reservation)
+    key_context = key_service.CombinedReceiptPreparationContext(mounted, offer, began, obs)
+    value = key_service.prepare_split_result_key(
+        p, pins, roots, key_context, issued_at=clock(), now=clock(), read_current=lambda: attempt
+    )
+    assert value is not None
+    receipt = canonical_statement(
+        {'payload': json.loads(value.statement), 'signature': keys['runtime'].sign(value.statement).hex()}
+    )
+    context = CombinedFreshStartContext(intent.binding, attempt, authority, reservation, offer, began, obs, receipt)
+    if fault == 'legacy-fallback':
+        legacy_context = key_service.CombinedKeyContext(mounted, offer, began, obs)
+        legacy = key_service.authorize_combined_worker_start(
+            p, pins, roots, legacy_context, receipt, keys['reviewer'], now=clock(), read_current=lambda: attempt
+        )
+        assert legacy is not None
+        assert (
+            start_transport.invoke_combined_start_owner(
+                bound,
+                start_operator.start_owner_request_wire('start', intent.binding, targets, authority, attempt, legacy),
+                read_pins=read_pins,
+                clock=clock,
+                exchange=exchange,
+            ).status
+            == 'refused'
+        )
+        assert reviewer.closed
+        return
+    captures = []
+    reserve_body = fresh_operator.fresh_owner_request_wire('reserve', context, targets, nonce='9' * 64)
+    reserved = fresh_owner.invoke_fresh_owner(
+        bound,
+        reserve_body,
+        read_pins=read_pins,
+        clock=clock,
+        exchange=exchange,
+        capture_committed=lambda n, raw: captures.append((n, raw)),
+    )
+    assert reserved.status == 'committed' and len(captures) == 1
+    nonce, reply = captures.pop()
+    if fault == 'reserve-response-drift':
+        reply = reply + b' '
+    review_body = fresh_owner.fresh_review_frame('challenge', reserve_body, nonce, reply)
+    if fault == 'reserve-response-drift':
+        with pytest.raises(ValueError):
+            exchange('combined-fresh-challenge-review', review_body, 20, '4' * 64)
+        assert reviewer.closed
+        return
+    challenge_wire = exchange('combined-fresh-challenge-review', review_body, 20, '4' * 64)
+    challenge = fresh_wire.decode_fresh_worker_challenge(
+        challenge_wire, mounted=mounted, offer=offer, offer_issued_at=began, now=clock()
+    )
+    assert challenge is not None and challenge[1] == reserved.value
+    response = worker.respond_fresh_start(
+        context, challenge[2], expected_authority=authority, expected_attempt=attempt, now=clock()
+    )
+    assert response is not None
+    body = fresh_operator.fresh_owner_request_wire(
+        'start', context, targets, nonce=reserved.value.nonce, reservation=reserved.value, proof=response
+    )
+    started = fresh_owner.invoke_fresh_owner(
+        bound,
+        body,
+        read_pins=read_pins,
+        clock=clock,
+        exchange=exchange,
+        capture_committed=lambda n, raw: captures.append((n, raw)),
+    )
+    assert started.status == 'committed' and len(captures) == 1
+    nonce, reply = captures.pop()
+    review_body = fresh_owner.fresh_review_frame('confirm', body, nonce, reply)
+    confirmed_wire = exchange('combined-fresh-confirm-review', review_body, 20, '5' * 64)
+    confirmation = fresh_wire.decode_fresh_worker_confirmation(
+        confirmed_wire, start=CombinedFreshWorkerStart(context, response), reservation=reserved.value, now=clock()
+    )
+    assert confirmation is not None and confirmation.started == started.value
+    assert worker.accept_fresh_start(
+        confirmation, reservation=reserved.value, expected_authority=authority, expected_attempt=attempt, now=clock()
+    )
+    if fault == 'confirm-replay':
+        with pytest.raises(ValueError):
+            exchange('combined-fresh-confirm-review', review_body, 20, '6' * 64)
+        assert reviewer.closed

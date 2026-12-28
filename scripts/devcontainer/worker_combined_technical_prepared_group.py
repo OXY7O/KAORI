@@ -232,7 +232,7 @@ class PreparedCombinedRoleGroup:
                 self.processes[role] = process
                 if role in ('owner', 'reviewer'):
                     self.clients[role] = CombinedOwnerRoleClient(
-                        process, self.reservation, self.request_fingerprint, role
+                        process, self.reservation, self.request_fingerprint, role, split_receipt=self.split_receipt
                     )
                 else:
                     self.key_pipes[role] = ResultPipe(process, frame_max=MAX_FRAME)
