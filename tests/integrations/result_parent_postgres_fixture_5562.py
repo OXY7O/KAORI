@@ -61,6 +61,12 @@ def exercise_parent(
     plan = None
     receipt = None
     challenge = None
+    material_rounds = 0
+    # This composed fixture does not execute the actual worker pipe. For
+    # production-shaped stress, front-load all ten native broker proof
+    # exchanges against the persisted owner before the real gated facts run.
+    # The independent worker test covers the receipt-time proof verification.
+    required_rounds = 10 if os.environ.get('KAORI_QA_OBSERVED_HEADROOM_STRESS') == '1' else 1
     files = {}
 
     def bound_plan(_p, context, _path, **kw):
@@ -224,7 +230,7 @@ def exercise_parent(
             return True
 
         def send(self, frame, deadline):
-            nonlocal running, plan, receipt, challenge
+            nonlocal running, plan, receipt, challenge, material_rounds
             assert deadline == queued.expires_at
             kind = frame['kind']
             events.append(kind)
@@ -262,6 +268,24 @@ def exercise_parent(
                     nonce=challenge,
                     now=datetime.now(UTC),
                 )
+                material_rounds += 1
+                if required_rounds == 10:
+                    from time import sleep
+
+                    # Account for the observed X300 proof transport overhead,
+                    # without changing any signed deadline or provider gate.
+                    sleep(0.9)
+                    assert datetime.now(UTC) < deadline
+                if material_rounds < required_rounds:
+                    challenge = uuid4().hex * 2
+                    frames.append(
+                        {
+                            'kind': 'material-currentness-request',
+                            'nonce': challenge,
+                            'use_fingerprint': receipt.fingerprint,
+                        }
+                    )
+                    return
                 if os.environ.get('KAORI_QA_NATIVE_FACTS_PIPE') == '1':
                     # Explicit test bridge: real provider/SSH fixture runs only
                     # after actual DB start/material marker and reviewer proof.
@@ -331,6 +355,11 @@ def exercise_parent(
     outcome = run_committed_attempt(p, queued, launch, Ports(), trace=native_bridge is not None)
     assert outcome.status == 'committed', events
     assert events.count('start') == events.count('material') == events.count('result') == 1
+    assert material_rounds == required_rounds
+    print(
+        f'COMPOSED_MATERIAL_PROOF_ROUNDS={material_rounds}; actual owner/reviewer transport; synthetic worker pipe',
+        flush=True,
+    )
     assert events.index('fixture-removal') < events.index('result')
     assert datetime.now(UTC) < queued.expires_at
     print(
