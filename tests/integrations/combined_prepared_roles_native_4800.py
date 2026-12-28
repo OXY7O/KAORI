@@ -172,7 +172,10 @@ def host(image):
             if name == volume:
                 path = mount['volume-subpath']
                 require(path.startswith(project + '/'))
-                paths[path] = {'subpath': path, 'file': mount['target'].endswith(('.json', '.pem', '.crt'))}
+                paths[path] = {
+                    'subpath': path,
+                    'file': mount['target'].endswith(('.json', '.pem', '.crt', '/public-pin')),
+                }
     made = []
     ids = []
     network = None

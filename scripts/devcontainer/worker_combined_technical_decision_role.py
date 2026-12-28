@@ -75,6 +75,15 @@ def decision_role_args(bound, reservation, request_fingerprint, role):
         '--mount',
         f'type=volume,source={bound.project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
     ]
+    if role == 'measurement':
+        from scripts.devcontainer.portable_docker import source_path
+
+        for name in ('automation-worker-image', 'automation-worker-release.json'):
+            relative = '.devcontainer/' + name
+            args += [
+                '--mount',
+                f'type=bind,source={source_path(bound.checkout, relative)},target=/workspace/kaori/{relative},readonly',
+            ]
     if signer:
         args += [
             '--mount',
@@ -181,6 +190,13 @@ def main():
 
     signal.alarm(180)
     if role == 'measurement':
+        from scripts.devcontainer.worker_authority_observation import read_worker_release, selected_ee_release
+
+        if any(
+            not os.statvfs('/workspace/kaori/.devcontainer/' + name).f_flag & os.ST_RDONLY
+            for name in ('automation-worker-image', 'automation-worker-release.json')
+        ):
+            raise _deny()
         serve_measurement(
             p,
             *pins,
@@ -191,6 +207,9 @@ def main():
             sys.stdout.buffer,
             binding_current=current,
             hold_terminal=True,
+            require_pair=True,
+            release=read_worker_release(Path('/workspace/kaori')),
+            selected=selected_ee_release(),
         )
     elif role == 'reviewer':
         serve_reviewer(

@@ -119,7 +119,7 @@ def pair(candidate, monkeypatch):
     return candidate, reservation, reviewer, owner, bound, read_pins, exchange, calls
 
 
-@pytest.mark.parametrize('fault', [None, 'consume-replay', 'foreign-launch'])
+@pytest.mark.parametrize('fault', [None, 'consume-replay', 'foreign-launch', 'material-replay'])
 def test_prepared_owner_pair_one_attempt_and_full_poststart_sequence(pair, monkeypatch, fault):
     candidate, reservation, reviewer, owner, bound, read_pins, exchange, calls = pair
     db, p, pins, roots, req, authority, intent, keys = candidate
@@ -247,6 +247,34 @@ def test_prepared_owner_pair_one_attempt_and_full_poststart_sequence(pair, monke
     )
     marked = client.material(opened, proof)
     assert marked.status == 'committed' and client.read_material(opened) == (plan, marked.value)
+    from app.infrastructure_automation.remote_combined_technical_broker import verify_combined_material_read_proof
+
+    reviewer.read_broker_pin = lambda: '9' * 64
+    nonce = uuid4().hex * 2
+    current_proof = client.material_current_proof(opened, plan, marked.value, proof, broker_pin='9' * 64, nonce=nonce)
+    assert current_proof is not None and verify_combined_material_read_proof(
+        current_proof,
+        binding=intent.binding,
+        targets=targets,
+        plan=plan,
+        receipt=marked.value,
+        replacement=proof,
+        reviewer_key=p.reviewer_key,
+        project=p.project,
+        broker_public_sha256='9' * 64,
+        nonce=nonce,
+        now=clock(),
+    )
+    if fault == 'material-replay':
+        assert (
+            client.material_current_proof(opened, plan, marked.value, proof, broker_pin='9' * 64, nonce=nonce) is None
+        )
+        return
+    second = uuid4().hex * 2
+    assert (
+        client.material_current_proof(opened, plan, marked.value, proof, broker_pin='9' * 64, nonce=second) is not None
+    )
+
     wire = worker.finish(
         _feed(_combined()).finish(status='successful', rc=0), read_current=lambda: start.authority, clock=clock
     )
@@ -285,6 +313,9 @@ def test_prepared_owner_job_public_pin_and_source_separation(pair):
         assert command[0] == 'create' and '--read-only' in command and '--rm' not in command
         assert any('/runtime-authority-input/public-pins.json' in x and 'readonly' in x for x in command)
         assert not any('worker-authority-custody/' in x for x in command)
+    assert any('/combined-broker-public/public.pem' in x and 'readonly' in x for x in commands[0])
+    assert any('/combined-broker-public/public-pin' in x and 'readonly' in x for x in commands[0])
+    assert not any('ssh-material-broker/identity.pem' in x for x in commands[0])
     assert any('/principal-role/identity.pem' in x for x in commands[0]) and not any(
         'setup-db' in x for x in commands[0]
     )

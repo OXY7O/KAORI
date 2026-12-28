@@ -38,6 +38,7 @@ _REVIEW = frozenset(
         'combined-request-prove',
         'combined-owner-prove',
         'combined-publication-review',
+        'combined-material-current-review',
         'combined-start-prove',
         'combined-post-review',
         'combined-post-prove',
@@ -99,7 +100,16 @@ class CombinedOwnerRoleSession:
     """Fixed lifecycle phases; owner validates durable currentness on every call."""
 
     def __init__(
-        self, p, reservation, request_fingerprint, role, *, read_pins, binding_current, clock=lambda: datetime.now(UTC)
+        self,
+        p,
+        reservation,
+        request_fingerprint,
+        role,
+        *,
+        read_pins,
+        binding_current,
+        clock=lambda: datetime.now(UTC),
+        read_broker_pin=lambda: None,
     ):
         session_ready(role, reservation, request_fingerprint)
         self.p, self.reservation, self.request_fingerprint, self.role = p, reservation, request_fingerprint, role
@@ -117,6 +127,8 @@ class CombinedOwnerRoleSession:
         self.result_read_body = None
         self.publication = None
         self.admission_reads = {}
+        self.material_reads = {}
+        self.read_broker_pin = read_broker_pin
         self.seen = set()
         self.writes = set()
         self.closed = False
@@ -275,6 +287,29 @@ class CombinedOwnerRoleSession:
                 raise _deny()
             self.attempt = value.attempt
             return 'publication-review'
+        if operation == 'combined-material-current-review':
+            from scripts.devcontainer.worker_combined_technical_material_transport import material_review_fields
+
+            body, owner_nonce, _, broker_pin, challenge = material_review_fields(raw)
+            if (
+                owner
+                or 'material' not in self.writes
+                or 'result' in self.writes
+                or challenge != nonce
+                or self.read_broker_pin() != broker_pin
+                or self.material_reads.pop(owner_nonce, None) != sha256(body).hexdigest()
+            ):
+                raise _deny()
+            req = decode_poststart_request(body, self.p, read_pins=self.read_pins, now=now, require_fresh=True)
+            if (
+                req is None
+                or req.operation != 'read-material'
+                or req.started != self.started
+                or req.replacement != self.replacement
+            ):
+                raise _deny()
+            self._binding(req.basis.admission)
+            return 'material-current-review'
         if operation == 'combined-post-review':
             row = json.loads(raw)
             body = bytes.fromhex(row['request'])
@@ -324,6 +359,8 @@ class CombinedOwnerRoleSession:
             if req is None:
                 raise _deny()
             self._post(req, body)
+            if not owner and req.operation == 'read-material':
+                self.material_reads[nonce] = sha256(body).hexdigest()
             return req.operation
         raise _deny()
 
@@ -365,6 +402,16 @@ class CombinedOwnerRoleSession:
                             clock=self.clock,
                         )
                     result = self.publication.accept(body)
+                elif operation == 'combined-material-current-review':
+                    from scripts.devcontainer.worker_combined_technical_material_transport import (
+                        approve_material_current,
+                    )
+
+                    result = approve_material_current(
+                        self.p, reviewer, body, now=now, read_pins=self.read_pins, read_broker_pin=self.read_broker_pin
+                    )
+                    if result is None:
+                        raise _deny()
                 elif operation == 'combined-post-review':
                     result = post_transport.approve_replacement_review(
                         self.p, reviewer, body, now=now, read_pins=self.read_pins
@@ -520,6 +567,7 @@ def serve(session, reader, writer, *, reviewer=None, native=None, app=None, hold
 
 
 def prewarmed_owner_job(bound, reservation, request_fingerprint, role):
+    from scripts.devcontainer.portable_worker_custody_setup import _mount
     from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger, ledger_job
 
     if type(bound) is not BoundLedger:
@@ -542,6 +590,15 @@ def prewarmed_owner_job(bound, reservation, request_fingerprint, role):
     args = args[: args.index(bound.image)]
     args[0] = 'create'
     args.remove('--rm')
+    if not owner:
+        args += [
+            '--mount',
+            f'type=volume,source={bound.project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+            '--mount',
+            _mount(bound.project, 'ssh-material-broker/public.pem', '/run/kaori/combined-broker-public/public.pem'),
+            '--mount',
+            _mount(bound.project, 'ssh-material-broker/public-pin', '/run/kaori/combined-broker-public/public-pin'),
+        ]
     args += [
         '--tmpfs',
         '/tmp:rw,nosuid,nodev,size=64m',
@@ -575,6 +632,7 @@ def prewarmed_owner_job(bound, reservation, request_fingerprint, role):
 
 
 def main():
+    from scripts.devcontainer.worker_combined_technical_material_transport import read_broker_public_pin
     from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
     from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context, _role_key, create_locked_ledger_app
 
@@ -586,7 +644,13 @@ def main():
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None:
         raise _deny()
     if role == 'reviewer':
-        if version != '-' or _DB.exists() or not _KEY.exists():
+        if (
+            version != '-'
+            or _DB.exists()
+            or not _KEY.exists()
+            or not os.statvfs('/run/kaori/issuer-authority').f_flag & os.ST_RDONLY
+            or read_broker_public_pin() is None
+        ):
             raise _deny()
     elif (
         _KEY.exists()
@@ -619,7 +683,13 @@ def main():
 
     signal.alarm(180)
     session = CombinedOwnerRoleSession(
-        p, reservation, request_fp, role, read_pins=lambda: read_native_owner_pins(p, image), binding_current=current
+        p,
+        reservation,
+        request_fp,
+        role,
+        read_pins=lambda: read_native_owner_pins(p, image),
+        binding_current=current,
+        read_broker_pin=read_broker_public_pin if role == 'reviewer' else (lambda: None),
     )
     if role == 'reviewer':
         serve(session, sys.stdin.buffer, sys.stdout.buffer, reviewer=_role_key(), hold_terminal=True)

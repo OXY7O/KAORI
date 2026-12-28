@@ -1,0 +1,206 @@
+"""One bounded native worker pipe. No live launch, key transfer or generic command.
+
+The worker attests readiness before starting its original five-second offer
+handshake. Parent supplies the exact current consumed authority and one
+independently committed material plan. Every worker challenge goes through
+the appointed reviewer/owner; a failure permanently retires this client.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from app.infrastructure_automation.remote_combined_technical_broker import verify_combined_material_read_proof
+from app.infrastructure_automation.remote_combined_technical_result import verify_combined_technical_handoff
+from app.infrastructure_automation.remote_combined_technical_session import (
+    CombinedKeyOffer,
+    combined_key_offer_statement,
+)
+from app.infrastructure_automation.remote_combined_technical_transport import (
+    MAX_COMBINED_RESULT_WIRE,
+    CombinedWorkerIntake,
+    _bytes,
+    decode_combined_material,
+    decode_combined_start,
+    intake_wire,
+    material_wire,
+    start_wire,
+)
+from app.infrastructure_automation.remote_runtime_measurement import _digest
+from scripts.devcontainer.worker_combined_technical_authority import MountedCombinedAuthority
+from scripts.devcontainer.worker_combined_technical_runtime import worker_ready
+
+
+def _deny():
+    return ValueError('Protected combined worker client refused')
+
+
+class CombinedWorkerClient:
+    def __init__(self, mounted, pipe, *, project, broker_pin, binding_current, clock=lambda: datetime.now(UTC)):
+        if type(mounted) is not MountedCombinedAuthority or not _digest(broker_pin):
+            raise _deny()
+        self.mounted, self.pipe, self.project, self.broker_pin = mounted, pipe, project, broker_pin
+        self.binding_current, self.clock = binding_current, clock
+        self.deadline = mounted.attempt.consumed.expires_at
+        self.phase = 'waiting-ready'
+        self.intake = self.offer_key = self.start = self.started = None
+        self.challenges = set()
+
+    def _current(self, deadline=None):
+        if not self.binding_current() or self.clock() >= (deadline or self.deadline):
+            raise _deny()
+
+    def ready(self):
+        if self.phase != 'waiting-ready':
+            raise _deny()
+        try:
+            self._current()
+            if self.pipe.receive(self.deadline) != worker_ready(self.mounted):
+                raise _deny()
+            self._current()
+            self.phase = 'ready'
+        except Exception:
+            self.phase = 'failed'
+            raise _deny() from None
+
+    def offer(self):
+        if self.phase != 'ready':
+            raise _deny()
+        try:
+            self._current()
+            m = self.mounted
+            started_at = self.clock()
+            self.intake = CombinedWorkerIntake(m.binding, m.targets, m.attempt, m.reservation.task_id, started_at)
+            start_deadline = min(self.deadline, started_at + timedelta(seconds=5))
+            self.pipe.send({'kind': 'combined-intake', 'wire': intake_wire(self.intake).hex()}, start_deadline)
+            frame = self.pipe.receive(start_deadline)
+            if set(frame) != {'kind', 'public_key', 'signature'} or frame['kind'] != 'combined-key-offer':
+                raise _deny()
+            offer = CombinedKeyOffer(_bytes(frame['public_key'], length=32), _bytes(frame['signature'], length=64))
+            Ed25519PublicKey.from_public_bytes(offer.public_key).verify(
+                offer.signature,
+                combined_key_offer_statement(
+                    m.binding, m.reservation.task_id, offer.public_key, started_at, self.deadline
+                ),
+            )
+            self._current(start_deadline)
+            self.offer_key = offer
+            self.phase = 'offered'
+            return started_at, offer
+        except Exception:
+            self.phase = 'failed'
+            raise _deny() from None
+
+    def confirm_start(self, start, started):
+        if self.phase != 'offered':
+            return False
+        try:
+            self._current()
+            raw = start_wire(start, started)
+            if decode_combined_start(
+                raw, self.intake, self.mounted.authority, local_offer=self.offer_key, now=self.clock()
+            ) != (start, started):
+                raise _deny()
+            self.pipe.send({'kind': 'combined-start-confirmed', 'wire': raw.hex()}, self.deadline)
+            if self.pipe.receive(self.deadline) != {
+                'kind': 'combined-start-accepted',
+                'start_fingerprint': started.start_fingerprint,
+            }:
+                raise _deny()
+            self._current()
+            self.start, self.started = start, started
+            self.phase = 'started'
+            return True
+        except Exception:
+            self.phase = 'failed'
+            return False
+
+    def collect(self, plan, receipt, replacement, *, read_proof):
+        if self.phase != 'started':
+            return None
+        try:
+            deadline = min(receipt.expires_at, self.deadline)
+            self._current(deadline)
+            raw = material_wire(replacement, plan, receipt)
+            if decode_combined_material(raw, self.intake, self.started, self.mounted.authority, now=self.clock()) != (
+                replacement,
+                plan,
+                receipt,
+            ):
+                raise _deny()
+            self.phase = 'collecting'
+            self.pipe.send({'kind': 'combined-material', 'wire': raw.hex()}, deadline)
+            while True:
+                self._current(deadline)
+                frame = self.pipe.receive(deadline)
+                if frame.get('kind') == 'combined-signed-partial-result':
+                    if set(frame) != {'kind', 'wire'} or not self.challenges:
+                        raise _deny()
+                    wire = _bytes(frame['wire'], maximum=MAX_COMBINED_RESULT_WIRE)
+                    m = self.mounted
+                    verify_combined_technical_handoff(
+                        wire,
+                        binding=m.binding,
+                        targets=m.targets,
+                        root_key=Ed25519PublicKey.from_public_bytes(self.start.authority.root_public_key),
+                        receipt_wire=self.start.authority.receipt_wire,
+                        not_before=self.started.started_at,
+                        not_after=self.deadline,
+                        now=self.clock(),
+                    )
+                    self._current(deadline)
+                    self.phase = 'result'
+                    return wire
+                if (
+                    set(frame) != {'kind', 'nonce', 'use_fingerprint'}
+                    or frame['kind'] != 'combined-material-currentness-request'
+                    or frame['use_fingerprint'] != receipt.fingerprint
+                ):
+                    raise _deny()
+                nonce = frame['nonce']
+                if not _digest(nonce) or nonce in self.challenges or len(self.challenges) >= 64:
+                    raise _deny()
+                self.challenges.add(nonce)
+                proof = read_proof(nonce)
+                if proof is None or not verify_combined_material_read_proof(
+                    proof,
+                    binding=self.mounted.binding,
+                    targets=self.mounted.targets,
+                    plan=plan,
+                    receipt=receipt,
+                    replacement=replacement,
+                    reviewer_key=self.mounted.authority.reviewer_key,
+                    project=self.project,
+                    broker_public_sha256=self.broker_pin,
+                    nonce=nonce,
+                    now=self.clock(),
+                ):
+                    raise _deny()
+                self._current(deadline)
+                self.pipe.send(
+                    {
+                        'kind': 'combined-material-currentness-proof',
+                        'nonce': nonce,
+                        'statement': proof.statement.hex(),
+                        'signature': proof.signature.hex(),
+                    },
+                    deadline,
+                )
+        except Exception:
+            self.phase = 'failed'
+            return None
+
+    def finish(self):
+        if self.phase != 'result':
+            return False
+        try:
+            self._current()
+            if not self.pipe.finish(self.deadline):
+                raise _deny()
+            self.phase = 'finished'
+            return True
+        except Exception:
+            self.phase = 'failed'
+            return False

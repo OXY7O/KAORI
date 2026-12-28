@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import secrets
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import BinaryIO, Never
 
 from app.common.credential_version_proof import canonical_statement
@@ -34,6 +36,7 @@ from app.infrastructure_automation.remote_combined_technical_transport import (
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from scripts.devcontainer.worker_combined_technical_authority import (
     MountedCombinedAuthority,
+    combined_authority_files,
     read_mounted_combined_authority,
 )
 from scripts.devcontainer.worker_combined_technical_launch import AUTHORITY_MOUNT, SOURCE_MOUNT
@@ -67,6 +70,19 @@ def _send(stream: BinaryIO, frame: dict) -> None:
     stream.flush()
 
 
+def worker_ready(mounted):
+    # Readiness is public evidence only. No local key offer or material
+    # request exists before the later exact bounded intake.
+    return {
+        'kind': 'combined-worker-ready',
+        'reservation': asdict(mounted.reservation),
+        'consumption_fingerprint': mounted.attempt.consumption_fingerprint,
+        'authority_sha256': sha256(
+            canonical_statement([sha256(x).hexdigest() for x in combined_authority_files(mounted)])
+        ).hexdigest(),
+    }
+
+
 def run_combined_worker_protocol(
     mounted: MountedCombinedAuthority,
     *,
@@ -79,6 +95,7 @@ def run_combined_worker_protocol(
     source_path: str,
     clock: Callable[[], datetime],
     read_current_mount: Callable[[], MountedCombinedAuthority | None],
+    prewarmed: bool = False,
 ) -> int:
     """Fixed private protocol; never accepts a command, signer or arbitrary source.
 
@@ -97,6 +114,10 @@ def run_combined_worker_protocol(
         ):
             raise _deny()
         authority = mounted.authority
+        if prewarmed:
+            if clock() >= mounted.attempt.consumed.expires_at:
+                raise _deny()
+            _send(writer, worker_ready(mounted))
         intake_frame = _receive(reader, 'combined-intake', {'wire'})
         intake = decode_combined_intake(
             _bytes(intake_frame['wire'], maximum=32768),
@@ -285,6 +306,7 @@ def run_combined_namespace(
             source_path=SOURCE_MOUNT,
             clock=clock,
             read_current_mount=read_current_mount,
+            prewarmed=True,
         ),
         active=active,
     )

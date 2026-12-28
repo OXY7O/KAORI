@@ -457,6 +457,9 @@ def serve_measurement(
     binding_current,
     clock=lambda: datetime.now(UTC),
     hold_terminal=False,
+    require_pair=False,
+    release=None,
+    selected=None,
 ):
     if not binding_current() or observer.public_key().public_bytes_raw() != p.observer_key:
         raise _deny()
@@ -464,7 +467,18 @@ def serve_measurement(
     raw = _line(reader)
     if _finish(raw, reservation, scope, 'measurement', writer):
         return
+    paired = None
+    if require_pair:
+        from scripts.devcontainer.worker_combined_technical_observation_transport import approve_pair, observation_wire
+
+        paired = approve_pair(raw, p, pins, roots, scope, observer, release=release, selected=selected, now=clock())
+        if paired is None or not binding_current():
+            raise _deny()
+        _send(writer, observation_wire(paired[1]))
+        raw = _line(reader)
     value = decode_context(raw, p, pins, roots, reservation=reservation, scope=scope, now=clock())
+    if require_pair and (value is None or (value.request, value.observation) != paired):
+        raise _deny()
     if value is None:
         raise _deny()
     current = _current_reader(p, pins, roots, value, 'measurement', reader, writer, binding_current, clock)

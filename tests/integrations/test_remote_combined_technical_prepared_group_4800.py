@@ -114,6 +114,11 @@ def test_mutated_current_role_not_removed(expected):
         'scripts.devcontainer.worker_combined_technical_decision_group',
         'scripts.devcontainer.worker_combined_technical_publication_role',
         'scripts.devcontainer.worker_combined_technical_publication_group',
+        'scripts.devcontainer.worker_combined_technical_lifecycle_role',
+        'scripts.devcontainer.worker_combined_technical_native_parent',
+        'scripts.devcontainer.worker_combined_technical_native_worker',
+        'scripts.devcontainer.worker_combined_technical_registry_role',
+        'scripts.devcontainer.worker_combined_technical_observation_transport',
     ],
 )
 def test_native_entrypoint_imports_in_fresh_interpreter(module):

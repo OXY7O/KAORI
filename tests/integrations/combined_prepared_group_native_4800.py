@@ -142,8 +142,13 @@ def seed():
     )
     write(root / 'worker-deployment-principals/registration/appointment.json', _encode(p))
     write(root / 'worker-deployment-principals/reviewer/identity.pem', private(roots['reviewer']))
+    broker = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    write(root / 'ssh-material-broker/public.pem', public(broker))
+    write(root / 'ssh-material-broker/public-pin', ref(broker).encode('ascii') + b'\n')
     if packet.get('include_decisions') is True:
         write(root / 'worker-deployment-principals/observer/identity.pem', private(roots['observer']))
+    if packet.get('include_publication') is True:
+        write(root / 'worker-deployment-principals/provenance/identity.pem', private(roots['provenance']))
     # Startup reader validates only the protected native envelope. This
     # isolated network has no db or secret-store service; never call either.
     write(
@@ -177,7 +182,7 @@ def seed():
         attempts = root / 'worker-combined-technical/attempts'
         attempts.mkdir(parents=True, mode=0o755)
         attempts.parent.chmod(0o755)
-    print(_encode(p).hex())
+    print(json.dumps({'appointment': _encode(p).hex(), 'broker_pin': ref(broker)}))
 
 
 def controller():
@@ -185,8 +190,10 @@ def controller():
 
     from scripts.devcontainer.worker_authority_principals import parse_appointment, verify_role_proof
     from scripts.devcontainer.worker_combined_technical_decision_group import PreparedNativeDecisionGroup
+    from scripts.devcontainer.worker_combined_technical_lifecycle_role import PreparedLifecycleObserver
     from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup
     from scripts.devcontainer.worker_combined_technical_publication_group import PreparedPublicationGroup
+    from scripts.devcontainer.worker_combined_technical_registry_role import PreparedCombinedRegistry
     from scripts.devcontainer.worker_combined_technical_request_transport import request_read_ref, request_wire
     from scripts.devcontainer.worker_ledger_transport import decode_read_proof
 
@@ -222,9 +229,32 @@ def controller():
         if packet.get('include_publication') is True
         else None
     )
+    observer = (
+        PreparedLifecycleObserver(
+            b,
+            reservation,
+            packet['request_fp'],
+            broker_pin=packet['broker_pin'],
+            gate_image='sha256:' + '1' * 64,
+            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+        )
+        if packet.get('include_publication') is True
+        else None
+    )
+    registry = (
+        PreparedCombinedRegistry(
+            b,
+            reservation,
+            packet['request_fp'],
+            tools=b.checkout + '/tests',
+            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+        )
+        if packet.get('include_publication') is True
+        else None
+    )
     start = time.monotonic()
     try:
-        deadline = datetime.now(UTC) + timedelta(seconds=75)
+        deadline = datetime.now(UTC) + timedelta(seconds=90)
         native.create(deadline)
         print('ACTUAL_PREPARED_GROUP_CREATED=PASS; roles=4', flush=True)
         native.start(deadline)
@@ -256,6 +286,22 @@ def controller():
                 )
             )
             print('ACTUAL_PREPARED_GROUP_PUBLICATION_CREATED=PASS; roles=2; not started', flush=True)
+        if observer is not None:
+            started = time.monotonic()
+            observer.create(deadline)
+            observer.start(deadline)
+            require(observer.binding_current())
+            print(
+                'ACTUAL_PREPARED_GROUP_LIFECYCLE_OBSERVER_RUNNING=PASS; seconds=%.3f' % (time.monotonic() - started),
+                flush=True,
+            )
+        if registry is not None:
+            registry.create(deadline)
+            require(
+                registry._rows((registry.ids['provenance'],))[registry.ids['provenance']]['State']['Status']
+                == 'created'
+            )
+            print('ACTUAL_PREPARED_GROUP_REGISTRY_CREATED=PASS; role=1; not started', flush=True)
         nonce = uuid4().hex * 2
         scope = {'request_fingerprint': packet['request_fp']}
         proof = decode_read_proof(
@@ -276,6 +322,16 @@ def controller():
         )
         print('ACTUAL_PREPARED_GROUP_SYNTHETIC_REVIEWER_PROOF=PASS; no DB or OpenBao contact', flush=True)
     finally:
+        registry_clean = True
+        if registry is not None:
+            registry_clean = registry.close(datetime.now(UTC) + timedelta(seconds=45))
+            if registry_clean:
+                print('ACTUAL_PREPARED_GROUP_REGISTRY_CLEANUP=PASS', flush=True)
+        observer_clean = True
+        if observer is not None:
+            observer_clean = observer.close(datetime.now(UTC) + timedelta(seconds=45))
+            if observer_clean:
+                print('ACTUAL_PREPARED_GROUP_LIFECYCLE_OBSERVER_CLEANUP=PASS; no signing', flush=True)
         publication_clean = True
         if publication is not None:
             publication_clean = publication.close(datetime.now(UTC) + timedelta(seconds=45))
@@ -306,7 +362,7 @@ def controller():
             )
         require(clean)
         print('ACTUAL_PREPARED_GROUP_CONTAINER_CLEANUP=PASS', flush=True)
-        require(decision_clean and publication_clean)
+        require(decision_clean and publication_clean and observer_clean and registry_clean)
 
 
 def derive_decisions():
@@ -421,8 +477,13 @@ def host(image, controller_image, include_decisions=False, include_publication=F
                 if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
                     print(line, flush=True)
         require(seeded.returncode == 0)
-        packet['appointment'] = seeded.stdout.decode().strip()
-        require(re.fullmatch(r'[a-f0-9]+', packet['appointment']) is not None)
+        generated = json.loads(seeded.stdout.decode().strip())
+        require(
+            set(generated) == {'appointment', 'broker_pin'}
+            and re.fullmatch(r'[a-f0-9]+', generated['appointment']) is not None
+            and re.fullmatch(r'[a-f0-9]{64}', generated['broker_pin']) is not None
+        )
+        packet.update(generated)
         network = docker('network', 'create', '--internal', '--label', label, project + '_default')
         require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
         command = [
@@ -453,7 +514,7 @@ def host(image, controller_image, include_decisions=False, include_publication=F
                 if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
                     print(line, flush=True)
         require(
-            result.returncode == 0 and len(markers) == (9 if include_publication else 7 if include_decisions else 4)
+            result.returncode == 0 and len(markers) == (13 if include_publication else 7 if include_decisions else 4)
         )
     finally:
         # Only the generated fixture namespace is checked; if an unknown

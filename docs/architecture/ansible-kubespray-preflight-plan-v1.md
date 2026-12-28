@@ -754,8 +754,29 @@ disposable PostgreSQL current-owner reads, synthetic Transit keys, and
 actual isolated root filesystem publication/readback with replay and fault
 tests. Actual native DB TLS, purpose-scoped OpenBao signing, root writer
 running/readback and realistic complete-chain timing remain unqualified.
-Independent native observer/provenance capture, connected worker lifecycle/
-broker and complete supervisor are not yet registered or qualified.
+The next source checkpoint connects these explicit roles through a concrete
+prepared supervisor with one canonical ledger, gate, registry epoch and
+publication lifecycle. A real disposable PostgreSQL test with worker-frame
+transport commits a verified partial result after independent worker removal;
+a failed publication readback prevents worker opening. Worker-specific
+material proof uses independently mounted public broker and issuer pins,
+a fresh reviewer challenge and committed owner readback for each request.
+The lifecycle observer independently verifies exact CREATED/RUNNING/removed
+readbacks and worker offer; observer and provenance roles share neither DB
+nor broker private material. The registry epoch is fixed before capture and
+never silently refreshed. Independent measurement replays the ordered capture,
+and reads only the two pinned public release files. The initial expanded
+native Docker readiness fixture refused a rewritten daemon bind for the
+measurement release directory; that never-started synthetic role and its
+fixture resources were independently reconciled. Exact individual public
+file mounts replace the directory bind without weakening mount inspection.
+The second native readiness fixture still refused measurement initial inspection;
+mount translation remains a blocker and no third unchanged attempt is allowed.
+The synthetic fixture was independently reconciled. Broad disposable PG and
+contract tests passed 775; final mount-delta regression passed 36 tests.
+Actual native DB TLS readback, native purpose signing, registry network
+verification, running root publication, exact gate/worker/broker material
+and remote facts remain unqualified; this is no live registration.
 No user-facing Run may be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS

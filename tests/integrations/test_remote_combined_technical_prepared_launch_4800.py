@@ -143,6 +143,12 @@ def test_independent_native_decision_role_mounts_and_drift(expected, role, phase
     row, env = inspection(bound, reservation, fp, role, phase, args_fn=decision_role_args)
     assert qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, row, phase=phase)
     assert not any('setup-db' in arg or 'remote-combined-technical-source' in arg for arg in args)
+    assert not any('target=/workspace/kaori/.devcontainer,' in arg for arg in args)
+    for name in ('automation-worker-image', 'automation-worker-release.json'):
+        assert any('target=/workspace/kaori/.devcontainer/' + name + ',readonly' in arg for arg in args) == (
+            role == 'measurement'
+        )
+
     if role in ('measurement', 'reviewer'):
         assert args[args.index('--network') + 1] == 'none'
         assert not any('/worker-authority-custody/' in arg for arg in args)
@@ -212,3 +218,89 @@ def test_publication_role_root_writer_only_exact_single_rw_mount(expected, role,
     drift = deepcopy(row)
     drift['HostConfig']['CapAdd'] = ['SYS_ADMIN']
     assert not qualify_publication_role(bound, reservation, role, 'd' * 64, env, drift, phase=phase)
+
+
+@pytest.mark.parametrize('phase', ['created', 'running', 'exited'])
+def test_lifecycle_observer_exact_readonly_public_identity_and_no_socket(expected, phase):
+    from scripts.devcontainer.worker_combined_technical_lifecycle_role import (
+        lifecycle_role_args,
+        qualify_lifecycle_role,
+    )
+
+    bound, reservation, fp = expected
+    pin = '9' * 64
+    gate = 'sha256:' + '1' * 64
+    args = lifecycle_role_args(bound, reservation, broker_pin=pin, gate_image=gate)
+    row, env = inspection(
+        bound,
+        reservation,
+        fp,
+        'observer',
+        phase,
+        args_fn=lambda b, r, f, k: lifecycle_role_args(b, r, broker_pin=pin, gate_image=gate),
+    )
+    assert qualify_lifecycle_role(bound, reservation, 'd' * 64, env, row, broker_pin=pin, gate_image=gate, phase=phase)
+    assert args[args.index('--network') + 1] == 'none'
+    assert any('/observer/identity.pem' in x and 'readonly' in x for x in args)
+    assert any('/combined-broker-public/public.pem' in x and 'readonly' in x for x in args)
+    assert not any(
+        'setup-db' in x
+        or 'docker.sock' in x
+        or 'ssh-material-broker/identity.pem' in x
+        or '/worker-authority-custody/' in x
+        for x in args
+    )
+    drift = deepcopy(row)
+    drift['Config']['Labels']['kaori.combined.decision-role'] = 'measurement'
+    assert not qualify_lifecycle_role(
+        bound, reservation, 'd' * 64, env, drift, broker_pin=pin, gate_image=gate, phase=phase
+    )
+
+
+@pytest.mark.parametrize('phase', ['created', 'running', 'exited'])
+def test_registry_role_public_tools_only_and_exact_provenance_identity(expected, phase):
+    from scripts.devcontainer.worker_combined_technical_registry_role import qualify_registry_role, registry_args
+
+    bound, reservation, fp = expected
+    args = registry_args(bound, reservation, '1' * 64, '2' * 64, tools='/tmp/fixture-public-tools')
+    row, env = inspection(
+        bound,
+        reservation,
+        fp,
+        'provenance',
+        phase,
+        args_fn=lambda b, r, f, k: registry_args(b, r, '1' * 64, '2' * 64, tools='/tmp/fixture-public-tools'),
+    )
+    assert qualify_registry_role(
+        bound,
+        reservation,
+        'd' * 64,
+        env,
+        row,
+        worker_nonce='1' * 64,
+        ee_nonce='2' * 64,
+        tools='/tmp/fixture-public-tools',
+        phase=phase,
+    )
+    assert args[args.index('--network') + 1] == 'bridge'
+    assert any('/provenance/identity.pem' in x and 'readonly' in x for x in args)
+    assert not any(
+        'setup-db' in x
+        or 'ssh-material-broker/identity.pem' in x
+        or 'docker.sock' in x
+        or 'worker-authority-custody/' in x
+        for x in args
+    )
+    drift = deepcopy(row)
+    drift['Config']['Labels']['kaori.combined.lifecycle-role'] = 'observer'
+    assert not qualify_registry_role(
+        bound,
+        reservation,
+        'd' * 64,
+        env,
+        drift,
+        worker_nonce='1' * 64,
+        ee_nonce='2' * 64,
+        tools='/tmp/fixture-public-tools',
+        phase=phase,
+    )

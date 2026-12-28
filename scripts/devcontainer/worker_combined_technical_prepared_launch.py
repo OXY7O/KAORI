@@ -119,6 +119,10 @@ def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publi
             'kaori.combined.decision-nonce',
             'kaori.combined.publication-role',
             'kaori.combined.publication-nonce',
+            'kaori.combined.lifecycle-role',
+            'kaori.combined.lifecycle-nonce',
+            'kaori.combined.registry-role',
+            'kaori.combined.registry-nonce',
         }
         if any(actual_labels.get(k) != v for k, v in labels_expected.items()) or any(
             actual_labels.get(k) for k in protected - set(labels_expected)

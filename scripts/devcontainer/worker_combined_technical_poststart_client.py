@@ -46,6 +46,7 @@ class CombinedPostStartClient:
         self.removed = None
         self.closed = False
         self.phase = 'replacement'
+        self.material_nonces = set()
 
     def _request(self, operation, **kw):
         return poststart_request_wire(operation, self.basis, self.started, **kw)
@@ -109,6 +110,61 @@ class CombinedPostStartClient:
             self.closed = True
             return None
         return current.value.plan, current.value.receipt
+
+    def material_current_proof(self, opened, plan, receipt, replacement, *, broker_pin, nonce):
+        from app.infrastructure_automation.remote_combined_technical_broker import verify_combined_material_read_proof
+        from app.infrastructure_automation.remote_runtime_measurement import _digest
+        from scripts.devcontainer.worker_combined_technical_material_transport import (
+            decode_proof,
+            material_review_input,
+        )
+
+        if (
+            self.closed
+            or self.exchange is None
+            or self.phase != 'result'
+            or self._material is None
+            or not self._opened(opened)
+            or (plan, receipt) != (self._material.plan, self._material.receipt)
+            or replacement != self.replacement
+            or not _digest(nonce)
+            or nonce in self.material_nonces
+            or len(self.material_nonces) >= 64
+        ):
+            return None
+        self.material_nonces.add(nonce)
+        try:
+            body = self._request('read-material', replacement_proof=replacement)
+            replies = []
+            result = self._owner(body, capture_current=lambda n, w: replies.append((n, w)))
+            if result.status != 'current' or result.value != self._material or len(replies) != 1:
+                raise ValueError()
+            n, wire = replies[0]
+            raw = self.exchange(
+                'combined-material-current-review',
+                material_review_input(body, n, wire, broker_pin=broker_pin, nonce=nonce),
+                20,
+                nonce,
+            )
+            proof = decode_proof(raw)
+            if proof is None or not verify_combined_material_read_proof(
+                proof,
+                binding=self.basis.admission.binding,
+                targets=self.basis.admission.targets,
+                plan=plan,
+                receipt=receipt,
+                replacement=replacement,
+                reviewer_key=self.basis.admission.authority.reviewer_key,
+                project=self.bound.project,
+                broker_public_sha256=broker_pin,
+                nonce=nonce,
+                now=self.clock(),
+            ):
+                raise ValueError()
+            return proof
+        except Exception:
+            self.closed = True
+            return None
 
     def current_authority(self):
         if self.closed:

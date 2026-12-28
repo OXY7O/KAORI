@@ -9,9 +9,12 @@ registered with a live operator, creates approval or grants host access.
 from __future__ import annotations
 
 import json
+import secrets
 from dataclasses import asdict
 from datetime import timedelta
+from pathlib import Path
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_result_handoff import _timestamp
 from scripts.devcontainer.worker_authority_principals import parse_appointment
 from scripts.devcontainer.worker_combined_technical_decision_role import (
@@ -48,6 +51,8 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
         self.pipes = {}
         self.used = False
         self.finished = False
+        self.captured_observation = None
+        self.capture_attempted = False
 
     def _role_args(self, role):
         return decision_role_args(self.bound, self.reservation, self.request_fingerprint, role)
@@ -89,9 +94,94 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
             self.failed = True
             raise _deny() from None
 
+    def capture_observation(self, owner_group, registry, worker_nonce, ee_nonce, *, read_pins):
+        from scripts.devcontainer import worker_authority_observation as obs
+        from scripts.devcontainer.worker_combined_technical_decision_transport import DecisionContext, _fresh
+        from scripts.devcontainer.worker_combined_technical_observation_transport import (
+            decode_observation,
+            pair_scope,
+            paired_request,
+            registry_pair,
+        )
+
+        if (
+            self.capture_attempted
+            or not self.binding_current()
+            or type(owner_group) is not PreparedCombinedRoleGroup
+            or owner_group.bound is not self.bound
+            or owner_group.reservation != self.reservation
+            or not owner_group.request_bound
+            or owner_group.exchange_deadline is not None
+        ):
+            return None
+        self.capture_attempted = True
+        try:
+            p = parse_appointment(self.bound.appointment)
+            pinset = read_pins()
+            if pinset is None:
+                raise _deny()
+            release = obs.read_worker_release(Path('/workspace/kaori'))
+            selected = obs.selected_ee_release()
+            reg = registry_pair(
+                registry, p, release, selected, worker_nonce=worker_nonce, ee_nonce=ee_nonce, now=self.clock()
+            )
+            if reg is None:
+                raise _deny()
+            wp, worker, ep, ee = reg
+            deadline = min(
+                worker.expires_at,
+                ee.expires_at,
+                *(_timestamp(json.loads(proof.statement)['expires_at']) for proof in (wp, ep)),
+            )
+            self._remaining(deadline)
+            owner_group.exchange_deadline = deadline
+            captured = []
+            projection = collect_current_combined_request(
+                self.bound,
+                self.scope,
+                clock=self.clock,
+                exchange=owner_group.exchange,
+                capture_current=lambda n, w: captured.append((n, w)),
+            )
+            if projection is None or len(captured) != 1:
+                raise _deny()
+            request = CombinedNativeRequest(projection.source, projection.target, projection.decision)
+            nonce, raw = captured[0]
+            challenge = secrets.token_hex(32)
+            capture = obs.capture_paired_observer(p.project, release, ee, scope=pair_scope(request), clock=self.clock)
+            deadline = min(deadline, request.decision.expires_at, request.target.expires_at)
+            self._remaining(deadline)
+            if not self.binding_current() or not owner_group.binding_current() or read_pins() != pinset:
+                raise _deny()
+            pipe = self.pipes['measurement']
+            pipe.send(
+                json.loads(paired_request(nonce, raw, registry, worker_nonce, ee_nonce, challenge, capture)), deadline
+            )
+            value = decode_observation(canonical_statement(pipe.receive(deadline)))
+            if value is None or (
+                value.worker_registry,
+                value.ee_registry,
+                value.registry_proofs,
+                value.registry_nonces,
+                value.observer_nonce,
+            ) != (worker, ee, (wp, ep), (worker_nonce, ee_nonce), challenge):
+                raise _deny()
+            _fresh(p, *pinset, DecisionContext(self.reservation, nonce, raw, request, value), self.clock())
+            if not self.binding_current() or read_pins() != pinset:
+                raise _deny()
+            self.captured_observation = value
+            return value
+        except Exception:
+            self.failed = True
+            return None
+        finally:
+            owner_group.exchange_deadline = None
+
     def run(self, owner_group, observation, *, read_pins):
         if (
             self.used
+            or self.captured_observation is None
+            or self.captured_observation != observation
             or not self.binding_current()
             or type(owner_group) is not PreparedCombinedRoleGroup
             or owner_group.bound is not self.bound
