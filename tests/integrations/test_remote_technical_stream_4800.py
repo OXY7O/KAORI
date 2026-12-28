@@ -129,3 +129,14 @@ def test_unknown_remains_valid_partial_observation_not_successful_full_preflight
     assert result.hosts[0].clock['state'] == 'unknown'
     assert result.hosts[0].network['routes']['state'] == 'unknown'
     assert result.full_preflight_verified is False
+
+
+def test_returned_private_projection_cannot_mutate_canonical_observation_after_finish():
+    result = _run(_events()).finish(status='successful', rc=0)
+    host = result.hosts[0]
+    host.network['interfaces']['addresses'].append('172.20.99.1/24')
+    host.clock['synchronized'] = False
+    host.prerequisites['resolver']['nameserver_count'] = 999
+    assert host.network['interfaces']['addresses'] == ['172.20.10.1/24']
+    assert host.clock['synchronized'] is True
+    assert host.prerequisites['resolver']['nameserver_count'] == 1

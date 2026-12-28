@@ -371,7 +371,8 @@ port or refused preinstall connection does not prove reachability.
 The separate `RemoteTechnicalStream` collects precisely the two fixed
 source modules for each exact three-host alias, requires an unchanged
 two-task recap, rejects malformed/missing/extra/cross-target and duplicate
-events, and retains normalized private observations only. Unknown
+events, and retains normalized private observations in immutable canonical bytes;
+projection access returns fresh copies. Unknown
 observations remain Unknown; the result always declares full preflight,
 execution and mutation false. The old facts v1 stream and canonical gate
 projection are unchanged. Actual isolated network-disabled Runner with

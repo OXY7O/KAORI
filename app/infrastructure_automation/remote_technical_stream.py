@@ -7,6 +7,7 @@ authenticated native custody and cancellation require later qualification.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,10 @@ _FIRST = 'kaori_technical_observations'
 _SECOND = 'kaori_technical_prerequisites'
 
 
+def _freeze(value: dict[str, Any]) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
 def _deny() -> AutomationPilotDenied:
     return AutomationPilotDenied('Technical observation stream is incomplete or unqualified')
 
@@ -29,10 +34,22 @@ def _deny() -> AutomationPilotDenied:
 class RemoteTechnicalHost:
     asset_id: str
     role: str
-    network: dict[str, Any]
-    clock: dict[str, Any]
+    _network_json: bytes
+    _clock_json: bytes
     effective_uid: int
-    prerequisites: dict[str, Any]
+    _prerequisites_json: bytes
+
+    @property
+    def network(self) -> dict[str, Any]:
+        return json.loads(self._network_json)
+
+    @property
+    def clock(self) -> dict[str, Any]:
+        return json.loads(self._clock_json)
+
+    @property
+    def prerequisites(self) -> dict[str, Any]:
+        return json.loads(self._prerequisites_json)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -91,10 +108,10 @@ class RemoteTechnicalStream:
         self._observed[alias] = RemoteTechnicalHost(
             target.asset_id,
             target.role,
-            {'asset_id': target.asset_id, 'interfaces': first['interfaces'], 'routes': first['routes']},
-            first['clock'],
+            _freeze({'asset_id': target.asset_id, 'interfaces': first['interfaces'], 'routes': first['routes']}),
+            _freeze(first['clock']),
             first['effective_uid'],
-            normalize_technical_prerequisites(data.get('res')),
+            _freeze(normalize_technical_prerequisites(data.get('res'))),
         )
         self._pending = None
 
