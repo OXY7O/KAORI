@@ -8,118 +8,24 @@ is available in the verifier. This is a disposable source-only fixture.
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.parse
-import urllib.request
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-PACKAGE = 'oxy7o/kaori-automation-worker'
-BUNDLE = 'application/vnd.dev.sigstore.bundle.v0.3+json'
-INDEX = 'application/vnd.oci.image.index.v1+json'
-MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
-PREDICATES = {'https://slsa.dev/provenance/v1', 'https://spdx.dev/Document/v2.3'}
+from scripts.devcontainer.worker_public_registry_bundles import collect_public_bundles
+
 SELECTED = 'sha256:b79850ba3ca9516a14812f90178a13800321b96655a40e52a9a9834b255fea67'
-MAX = 16 * 1024 * 1024
 
 
 def require(value):
     if not value:
         raise ValueError('Disposable public bundle qualification refused')
-
-
-class Redirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        require(urllib.parse.urlsplit(newurl).scheme == 'https')
-        result = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if result is not None and urllib.parse.urlsplit(req.full_url).netloc != urllib.parse.urlsplit(newurl).netloc:
-            result.remove_header('Authorization')
-        return result
-
-
-def collect(digest):
-    require(re.fullmatch(r'sha256:[a-f0-9]{64}', digest) is not None)
-    opener = urllib.request.build_opener(Redirect())
-    token_url = 'https://ghcr.io/token?' + urllib.parse.urlencode(
-        {'service': 'ghcr.io', 'scope': 'repository:' + PACKAGE + ':pull'}
-    )
-    with opener.open(token_url, timeout=25) as response:
-        token = json.loads(response.read(16385))['token']
-    require(type(token) is str and 0 < len(token) < 16384)
-
-    def get(path, limit, accept=None):
-        headers = {'Authorization': 'Bearer ' + token}
-        if accept:
-            headers['Accept'] = accept
-        req = urllib.request.Request('https://ghcr.io/v2/' + PACKAGE + '/' + path, headers=headers)
-        with opener.open(req, timeout=30) as response:
-            raw = response.read(limit + 1)
-        require(0 < len(raw) <= limit)
-        return raw
-
-    try:
-        index = json.loads(get('referrers/' + digest, 2 * 1024 * 1024, INDEX))
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-        index = json.loads(get('manifests/' + digest.replace(':', '-'), 2 * 1024 * 1024, INDEX))
-    require(index.get('schemaVersion') == 2 and index.get('mediaType') == INDEX)
-    rows = index['manifests']
-    require(type(rows) is list and 1 <= len(rows) <= 32)
-    result = {}
-    seen = set()
-    for desc in rows:
-        if desc.get('artifactType') != BUNDLE:
-            continue
-        ident, size = desc['digest'], desc['size']
-        require(
-            desc['mediaType'] == MANIFEST
-            and re.fullmatch(r'sha256:[a-f0-9]{64}', ident) is not None
-            and type(size) is int
-            and 0 < size <= 65536
-            and ident not in seen
-        )
-        seen.add(ident)
-        raw = get('manifests/' + ident, size, MANIFEST)
-        require(len(raw) == size and 'sha256:' + sha256(raw).hexdigest() == ident)
-        manifest = json.loads(raw)
-        require(
-            manifest['schemaVersion'] == 2
-            and manifest['mediaType'] == MANIFEST
-            and manifest['artifactType'] == BUNDLE
-            and manifest['subject']['digest'] == digest
-            and len(manifest['layers']) == 1
-        )
-        layer = manifest['layers'][0]
-        ident, size = layer['digest'], layer['size']
-        require(
-            layer['mediaType'] == BUNDLE
-            and re.fullmatch(r'sha256:[a-f0-9]{64}', ident) is not None
-            and type(size) is int
-            and 0 < size <= MAX
-        )
-        raw = get('blobs/' + ident, size)
-        require(len(raw) == size and 'sha256:' + sha256(raw).hexdigest() == ident)
-        bundle = json.loads(raw)
-        statement = json.loads(base64.b64decode(bundle['dsseEnvelope']['payload'], validate=True))
-        predicate = statement.get('predicateType')
-        if predicate not in PREDICATES:
-            continue
-        require(
-            predicate not in result
-            and statement.get('subject') == [{'name': 'ghcr.io/' + PACKAGE, 'digest': {'sha256': digest[7:]}}]
-        )
-        result[predicate] = bundle
-    require(set(result) == PREDICATES)
-    return result
 
 
 def verifier():
@@ -153,7 +59,7 @@ def host(image):
     require(str(root).startswith('/tmp/kaori-combined-app-'))
     release = json.loads((root / '.devcontainer/automation-worker-release.json').read_text())
     worker = release['reference'].split('@')[-1]
-    q = {'worker_bundles': collect(worker), 'ee_bundles': collect(SELECTED)}
+    q = {'worker_bundles': collect_public_bundles(worker), 'ee_bundles': collect_public_bundles(SELECTED)}
     print('ANONYMOUS_PUBLIC_BUNDLES_DISCOVERED=PASS; worker=2; ee=2', flush=True)
     label = 'org.kaori.qa.temporary=public-registry-verifier-' + uuid4().hex[:16]
     from tests.integrations.combined_prepared_roles_native_4800 import checked, docker

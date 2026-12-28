@@ -310,6 +310,23 @@ def controller():
         if packet.get('include_decisions') is True
         else None
     )
+    if packet.get('registry_only') is True:
+        require(registry is not None)
+        try:
+            started = time.monotonic()
+            registry.prepare_public(datetime.now(UTC) + timedelta(seconds=90))
+            require(registry.binding_current())
+            print(
+                'ACTUAL_PREPARED_GROUP_ANONYMOUS_REGISTRY_READY=PASS; seconds=%.3f' % (time.monotonic() - started),
+                flush=True,
+            )
+            proofs = registry.issue()
+            require(proofs is not None and registry.issue() is None)
+            print('ACTUAL_PREPARED_GROUP_REGISTRY_PROOFS=PASS; worker=1; ee=1; replay denied', flush=True)
+        finally:
+            require(registry.close(datetime.now(UTC) + timedelta(seconds=45)))
+            print('ACTUAL_PREPARED_GROUP_REGISTRY_CLEANUP=PASS', flush=True)
+        return
     start = time.monotonic()
     try:
         if registry is not None:
@@ -458,7 +475,7 @@ def derive_publication():
     print(json.dumps({role: publication_role_args(b, reservation, role) for role in ROLES}))
 
 
-def host(image, controller_image, include_decisions=False, include_publication=False):
+def host(image, controller_image, include_decisions=False, include_publication=False, registry_only=False):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
     require(str(root).startswith('/tmp/kaori-combined-app-'))
@@ -477,6 +494,7 @@ def host(image, controller_image, include_decisions=False, include_publication=F
         'request_fp': uuid4().hex * 2,
         'include_decisions': include_decisions,
         'include_publication': include_publication,
+        'registry_only': registry_only,
     }
     common = [
         'docker',
@@ -630,7 +648,9 @@ def host(image, controller_image, include_decisions=False, include_publication=F
                 '--mount',
                 f'type=bind,source={path},target=/run/kaori/evidence-tools,readonly',
             ]
-            result = subprocess.run(command, input=json.dumps(packet).encode(), capture_output=True, timeout=195)
+            result = subprocess.run(
+                command, input=json.dumps(packet).encode(), capture_output=True, timeout=330 if registry_only else 195
+            )
         # No sensitive stderr/stdout is forwarded.
         markers = [
             line
@@ -644,7 +664,8 @@ def host(image, controller_image, include_decisions=False, include_publication=F
                 if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
                     print(line, flush=True)
         require(
-            result.returncode == 0 and len(markers) == (13 if include_publication else 7 if include_decisions else 4)
+            result.returncode == 0
+            and len(markers) == (3 if registry_only else 13 if include_publication else 7 if include_decisions else 4)
         )
     finally:
         # Only the generated fixture namespace is checked; if an unknown
@@ -674,12 +695,13 @@ if __name__ == '__main__':
             derive_decisions()
         elif sys.argv[1] == 'derive-publication':
             derive_publication()
-        elif sys.argv[1] in ('host', 'host-both', 'host-all') and len(sys.argv) == 4:
+        elif sys.argv[1] in ('host', 'host-both', 'host-all', 'host-registry') and len(sys.argv) == 4:
             host(
                 sys.argv[2],
                 sys.argv[3],
                 include_decisions=sys.argv[1] in ('host-both', 'host-all'),
-                include_publication=sys.argv[1] == 'host-all',
+                include_publication=sys.argv[1] in ('host-all', 'host-registry'),
+                registry_only=sys.argv[1] == 'host-registry',
             )
         else:
             raise ValueError()

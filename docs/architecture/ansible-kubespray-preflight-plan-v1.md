@@ -886,3 +886,26 @@ query. No live X300 attempt, Full Preflight, Plan admission, or Apply is
 established. The ordinary operator should never have to launch these private
 role commands or switch sessions repeatedly; integrate them behind the single
 canonical KAORI UI operation only once their whole chain is qualified.
+
+### Native v4 anonymous public registry discovery (isolated qualification)
+
+The fixed provenance role now receives only the canonical collection
+command, not operator-supplied bundle files or credentials. It obtains an
+anonymous pull token for the fixed public KAORI GHCR package, binds immutable
+manifest and blob descriptors to exact bytes and the pinned subject, and
+requires one SLSA and one SPDX bundle per artifact. Only a referrers 404
+permits the digest-tag OCI fallback; authentication, throttling and other
+failures refuse. Registry discovery is untrusted and the existing independent
+pinned Cosign and Sigstore verifier still verifies the manifest/config,
+signature, provenance and SBOM before issuing a single short-lived proof pair.
+The 60-second measurement freshness and original 90-second attempt are
+unchanged; expensive public discovery and verification precede measurement.
+
+Disposable native registry role: both exact public worker and selected EE
+verified with no GitHub user login, credential mount, or provider contact;
+ready in 37.906 seconds, one signed proof each, replay refused, exact role and
+fixture cleanup passed. Twelve discovery regression cases passed after a
+red-first run; broad disposable PostgreSQL and auth regression: 801 passed,
+zero skips, cleanup passed. This does not yet qualify actual paired deployment
+observation, worker startup, the v4 material handoff, remote facts, Full
+Preflight, Plan, or installed X300 readiness. No merge, deploy or Apply.

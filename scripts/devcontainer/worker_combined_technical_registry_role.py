@@ -33,10 +33,11 @@ from scripts.devcontainer.worker_combined_technical_public_release import (
     release_mounts,
 )
 from scripts.devcontainer.worker_combined_technical_public_tools import CombinedPublicTools, tools_mount
-from scripts.devcontainer.worker_registry_epoch import _MAX_INPUT, DeferredRegistry, serve_deferred_registry
+from scripts.devcontainer.worker_registry_epoch import DeferredRegistry, serve_deferred_registry
 
 ROLE_LABEL = 'kaori.combined.registry-role'
 NONCE_LABEL = 'kaori.combined.registry-nonce'
+COLLECT = b'{"kind":"collect-public-bundles"}'
 
 
 def registry_args(bound, reservation, worker_nonce, ee_nonce, *, release_digest):
@@ -168,7 +169,7 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
             raise _deny()
         return super().create(deadline)
 
-    def prepare_public(self, bundles, deadline):
+    def prepare_public(self, deadline):
         if self.public_preparation_attempted or self.closed:
             raise _deny()
         self.public_preparation_attempted = True
@@ -179,7 +180,7 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
             process = self.attach(self.ids['provenance'])
             self.processes['provenance'] = process
             self.epoch = DeferredRegistry(process)
-            self.epoch.prepare(bundles)
+            self.epoch.prepare(COLLECT)
             self._check('running')
             self.started = True
         except Exception:
@@ -246,6 +247,7 @@ def main():
     from scripts.devcontainer.worker_authority_observation import read_worker_release, selected_ee_release
     from scripts.devcontainer.worker_evidence_producer import _public_verification
     from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context, _role_key
+    from scripts.devcontainer.worker_public_registry_bundles import collect_public_bundles
 
     if len(sys.argv) != 8 or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists() or not _KEY.exists():
         raise _deny()
@@ -287,15 +289,15 @@ def main():
     p, native = bound()
     release = read_worker_release(Path('/workspace/kaori'))
     selected = selected_ee_release()
-    data = sys.stdin.buffer.readline(_MAX_INPUT + 2)
-    if not 1 < len(data) <= _MAX_INPUT + 1 or not data.endswith(b'\n'):
+    if sys.stdin.buffer.readline(len(COLLECT) + 2) != COLLECT + b'\n':
         raise _deny()
-    bundles = json.loads(data)
-    if type(bundles) is not dict or set(bundles) != {'worker_bundles', 'ee_bundles'}:
-        raise _deny()
+
+    def qualify(release):
+        return _public_verification(release, collect_public_bundles(release.manifest_digest))
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        a = pool.submit(_public_verification, release, bundles['worker_bundles'])
-        b = pool.submit(_public_verification, selected, bundles['ee_bundles'])
+        a = pool.submit(qualify, release)
+        b = pool.submit(qualify, selected)
         worker, ee = a.result(), b.result()
     if worker is None or ee is None:
         raise _deny()
