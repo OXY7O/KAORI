@@ -176,7 +176,9 @@ def test_combined_prewarm_custody_command_has_no_db_reviewer_or_writer(opened):
     assert context.mounted.reservation.nonce in command
 
 
-@pytest.mark.parametrize('fault', [None, 'reused-owner-reply', 'reviewer-fault'])
+@pytest.mark.parametrize(
+    'fault', [None, 'reused-owner-reply', 'reviewer-fault', 'deadline-before-sign', 'deadline-before-start']
+)
 def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, monkeypatch, fault):
     from queue import Empty, Queue
     from threading import Thread
@@ -192,6 +194,10 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
     calls = []
     errors = []
     owner_reads = []
+    deadline_reached = False
+
+    def test_clock():
+        return key_service._deadline(context) if deadline_reached else clock()
 
     class Transit:
         def _request(self, path, *, token, method='GET', payload=None):
@@ -230,7 +236,7 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
     def exchange(op, body, timeout, nonce):
         if op == 'combined-owner-prove':
             proof = owner_transport.prove_admission_owner(
-                p, keys['reviewer'], raw=body, nonce=nonce, now=clock(), read_pins=read_pins
+                p, keys['reviewer'], raw=body, nonce=nonce, now=test_clock(), read_pins=read_pins
             )
             assert proof is not None
             return encode_read_proof(proof)
@@ -240,17 +246,22 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
         )
 
     def read_owner():
+        nonlocal deadline_reached
         if fault == 'reused-owner-reply' and owner_reads:
             return owner_reads[0]
         reply = transport.collect_current_key_owner_reply(
-            bound, context, read_pins=read_pins, clock=clock, exchange=exchange
+            bound, context, read_pins=read_pins, clock=test_clock, exchange=exchange
         )
         assert reply is not None
         owner_reads.append(reply)
+        if (fault == 'deadline-before-sign' and len(owner_reads) == 2) or (
+            fault == 'deadline-before-start' and len(owner_reads) == 5
+        ):
+            deadline_reached = True
         return reply
 
     reviewer = transport.CombinedKeyReviewerSession(
-        p, pins, roots, reservation, keys['reviewer'], binding_current=lambda: True, clock=clock
+        p, pins, roots, reservation, keys['reviewer'], binding_current=lambda: True, clock=test_clock
     )
 
     def review(raw):
@@ -284,7 +295,7 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
     def serve():
         try:
             transport.serve_prewarmed_combined_custody(
-                p, pins, roots, reservation, custody, custody, binding_current=lambda: True, clock=clock
+                p, pins, roots, reservation, custody, custody, binding_current=lambda: True, clock=test_clock
             )
         except Exception as exc:
             errors.append(type(exc).__name__)
@@ -303,7 +314,7 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
             custody_writer=parent,
             read_owner=read_owner,
             binding_current=lambda: True,
-            clock=clock,
+            clock=test_clock,
         )
     finally:
         incoming.put(b'')
@@ -315,6 +326,12 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
         assert reviewer.closed and not errors and not session.in_transaction()
         with pytest.raises(ValueError):
             reviewer.accept(b'{}')
+    elif fault == 'deadline-before-start':
+        assert start is None and calls == ['sign'] and len(owner_reads) == 5
+        assert not session.in_transaction()
+    elif fault == 'deadline-before-sign':
+        assert start is None and calls == [] and len(owner_reads) == 2 and errors
+        assert not session.in_transaction()
     else:
         assert start is None and calls == [] and errors
 
