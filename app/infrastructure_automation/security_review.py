@@ -18,7 +18,9 @@ if TYPE_CHECKING:
     from app.models.user import User
 
 
-_CHECKER_PERMISSIONS = {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+LOCAL_SUPER_CHECKER_PERMISSIONS = frozenset(
+    {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+)
 
 
 def is_local_super_checker(user: User | None) -> bool:
@@ -29,7 +31,7 @@ def is_local_super_checker(user: User | None) -> bool:
         and user.auth_source == 'database'
         and user.role_record is not None
         and user.role_record.is_active
-        and _CHECKER_PERMISSIONS.issubset(user.role_record.permission_keys())
+        and LOCAL_SUPER_CHECKER_PERMISSIONS.issubset(user.role_record.permission_keys())
     )
 
 

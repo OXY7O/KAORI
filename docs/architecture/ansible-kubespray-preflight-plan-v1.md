@@ -811,16 +811,74 @@ CA verification proved the protected owner/reviewer missing-request read
 (3.417 seconds), real advisory lock, actual audit SELECT and ROLLBACK; zero
 audit rows, no mutation, complete fixture cleanup. Existing positive
 disposable PG owner tests use synthetic upstream target witnesses; positive
-native TLS request projection is still not qualified. An additional isolated
-native writer/readback fixture ran both publication entrypoints to READY in
+positive native TLS projection is qualified in a separate disposable
+fixture described below, with explicitly synthetic upstream inventory only.
+An additional isolated native writer/readback fixture ran both publication entrypoints to READY in
 10.099 seconds using only a test-only substitution of the uniquely generated
 volume name for the production constant, with the real mountinfo, uid,
 capability, readonly and public pin checks. Both exact roles finished and
 were retired, the attempts directory remained empty, and all fixture
-volumes were removed. Native authority publication with committed owner
-readback and an independent actual reread is not yet proven. Actual native
-purpose signing, registry network verification, exact gate/worker/broker
-material and remote facts remain unqualified; this is no live registration.
+volumes were removed. Native committed authority publication and independent actual reread were
+then qualified on the same disposable native TLS fixture shape. The actual
+source reader verifies the accepted Operations source. A test-only
+upstream inventory witness supplies three bounded synthetic target members;
+the native owner/reviewer use actual PostgreSQL request and ACK rows, actual
+scope proof, two exact locked current projection reads, and one inert
+consume marker/job. The isolated native root writer publishes exactly three
+root-owned public bytes, the independent readonly role reopens and verifies
+them, and the attempt remains inside its original bounded authority.
+Neither a worker, SSH host nor material broker is opened.
+
+Real PostgreSQL checker authorization exposed a product defect previously
+masked by synthetic permission witnesses: SQLAlchemy's unqualified FOR
+UPDATE on User joined the nullable role and PostgreSQL rejected it
+(FeatureNotSupported). The correction locks all five required explicit
+checker permission memberships in the existing transaction, and limits the
+subsequent mapped User read lock to User only. The dedicated disposable
+PostgreSQL test failed before this correction and passed after it,
+including a concurrent non-admin membership revocation blocked until the
+transaction releases the lock and a subsequent revoked checker denied.
+The exact broad shared disposable PostgreSQL, UI and authentication
+regressions passed 789 with no skips and DB cleanup passed; all eight
+source/fixture Python deltas passed Ruff and formatting. There is no
+new approval or authorization bypass.
+
+The isolated in-memory OpenBao 2.7.3 fixture uses a new CA, real cluster ID,
+actual create-only purpose provisioning, nonexportable native Transit
+keys and separate JWT workload identities. It never exports a purpose
+private key. In a successful actual native decision transport run the
+fixture provides only synthetic paired observer/provenance evidence in
+place of actual daemon/registry capture; native observer, reviewer and
+purpose signer transports use the real bounded currentness protocol.
+Provider audit verifies exactly two purpose signatures, admission and
+transition. With the corrected actual maker/checker RBAC lock, positive
+native projection took 1.532s, real native purpose decisions 21.773s,
+native consume/readback 1.417s and actual writer/independent reread 5.616s;
+one inert queued job and three expected audit records exist, no worker
+dispatch or material access. All exact temporary roles, provider, DB,
+volumes and network retired. The fixture no longer substitutes maker/
+checker permission eligibility; wrong maker and self-acknowledgement
+are rejected. Worker-native gate, result-key/start, credential transition/
+broker/facts and the complete canonical Full Preflight remain unqualified;
+no live registration.
+
+A separate no-login public registry fixture proved the intended simpler
+provenance workflow on both immutable worker and selected EE artifacts.
+The pinned gh CLI's OCI attestation download mode refuses without login,
+but the public registry's anonymous bearer read succeeds. The standard
+referrers API returns 404 and the OCI digest-tag fallback index exists;
+each attestation manifest/subject and bundle layer digest/length is checked
+before parsing. Two exact untrusted bundles (SLSA provenance and SPDX SBOM)
+were discovered for each release; the unrelated cosign signature bundle is
+not used as a provenance/SBOM substitute. Both exact release's signatures,
+provenance and SBOM independently passed the existing pinned gh/cosign
+verification in a disposable read-only container with no user token,
+home/config, socket or credential; trusted-root retrieval is anonymous.
+The temporary public tool copy and containers were retired. Integrate this
+bounded anonymous collector into the fixed native provenance role so
+ordinary KAORI users never need manual gh login or CLI to request preflight.
+This fixture verifies public evidence, not an actual current installed
+worker observation, runtime admission or live remote result.
 No user-facing Run may be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS

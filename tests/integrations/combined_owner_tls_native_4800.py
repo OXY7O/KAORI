@@ -104,6 +104,182 @@ def init():
     print('FIXTURE_TLS_SOURCE_SEEDED')
 
 
+# Explicitly synthetic upstream inventory witness. Actual
+# maker/checker roles, request/ACK audit writes, source validation, role proof, DB transaction,
+# double projection read and owner consume/re-read are not substituted.
+_WITNESS = """
+import json
+from datetime import datetime
+from dataclasses import replace
+from app.infrastructure_automation import remote_combined_technical_request as requests
+from app.infrastructure_automation import remote_combined_technical_controller as ctl
+from app.infrastructure_automation.remote_combined_technical_context import CombinedTechnicalContextSnapshot, combined_target_authority_ref
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+from app.infrastructure_automation.remote_technical_context import TechnicalInventoryMember, TechnicalReviewContext
+from scripts.devcontainer.worker_authority_observation import selected_ee_release
+def install_witness(raw):
+    row=json.loads(raw)
+    assert set(row)=={'actor','checker','connection','expires_at'}
+    assert (row['actor'],row['checker'],row['connection'])==(1,2,2)
+    until=datetime.fromisoformat(row['expires_at'])
+    targets=tuple(RemoteFactsTarget(f'kaori-{i}',f'00000000-0000-4000-8000-00000000000{i}','control_plane' if i==1 else 'worker') for i in (1,2,3))
+    def target(*,actor_id,connection_id,now,source,dns_policy_ref=None,dns_requirements=()):
+        if (actor_id,connection_id)!=(1,2) or now>=until or dns_policy_ref is not None or dns_requirements:
+            return None
+        ctx=TechnicalReviewContext(connection_id=2,target_authority_ref='a'*64,host_registry_fingerprint='6'*64,
+            host_access_fingerprint='7'*64,inventory_store_binding='8'*64,
+            members=tuple(TechnicalInventoryMember(t.asset_id,t.role,f'172.20.10.{i}',22) for i,t in enumerate(targets,1)),
+            pod_cidr='10.233.64.0/18',service_cidr='10.233.0.0/18')
+        ee=selected_ee_release().manifest_digest
+        ctx=replace(ctx,target_authority_ref=combined_target_authority_ref(actor_id=1,connection_id=2,
+            source_review_fingerprint=source.fingerprint,inventory_source_revision='a'*40,inventory_store_binding=ctx.inventory_store_binding,
+            host_registry_fingerprint=ctx.host_registry_fingerprint,access_prerequisite_fingerprint=ctx.host_access_fingerprint,
+            targets=targets,execution_environment_digest=ee))
+        return CombinedTechnicalContextSnapshot(ctx,targets,ctx.fingerprint(targets),source.revision,'a'*40,ee,until)
+    requests.read_combined_technical_context=target
+    ctl.read_combined_technical_context=target
+    return target
+"""
+
+
+def _install_witness(raw):
+    namespace = {}
+    exec(_WITNESS, namespace)
+    return namespace['install_witness'](raw)
+
+
+def seed_positive():
+    from app.extensions.db import db
+    from app.infrastructure_automation import remote_combined_technical_request as requests
+    from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
+    from app.infrastructure_automation.remote_combined_technical_source import (
+        review_combined_technical_source_candidate,
+    )
+    from app.models.integration import IntegrationInstance
+    from app.models.rbac import Permission, Role, RolePermission
+    from app.models.user import User
+    from scripts.devcontainer.worker_ledger_transport import create_locked_ledger_app
+
+    q = json.load(sys.stdin)
+    require(q['positive'] is True and os.geteuid() == 1000)
+    fixture_target = _install_witness(q['witness'])
+    app = create_locked_ledger_app(1)
+    with app.app_context():
+        db.create_all()
+        session = db.session()
+        with session.begin():
+            maker_keys = {
+                'integrations.manage',
+                'inventory.view',
+                'jobs.execute',
+                'secrets_pki.view',
+                CREDENTIAL_USE_PERMISSION,
+            }
+            checker_keys = {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+            maker = Role(id=1, name='qa-maker-role', display_name='QA Maker')
+            checker = Role(id=2, name='qa-checker-role', display_name='QA Checker')
+            session.add_all((maker, checker))
+            permissions = {
+                key: Permission(key=key, module=key.split('.')[0], action=key.split('.')[1])
+                for key in sorted(maker_keys | checker_keys)
+            }
+            session.add_all(permissions.values())
+            session.flush()
+            session.add_all(RolePermission(role=maker, permission=permissions[key]) for key in maker_keys)
+            session.add_all(RolePermission(role=checker, permission=permissions[key]) for key in checker_keys)
+            session.add_all(
+                (
+                    User(id=1, username='qa-maker', email='maker@example.invalid', role_id=maker.id),
+                    User(
+                        id=2,
+                        username='qa-checker',
+                        email='checker@example.invalid',
+                        role_id=checker.id,
+                        is_super_admin=True,
+                        auth_source='database',
+                    ),
+                    IntegrationInstance(
+                        id=2,
+                        integration_type='configuration_automation',
+                        provider_key='ansible',
+                        adapter_key='ansible',
+                        name='qa-disposable',
+                        enabled=False,
+                    ),
+                )
+            )
+        source = review_combined_technical_source_candidate('/run/kaori/remote-combined-technical-source')
+        now = datetime.now(UTC)
+        with session.begin():
+            target = fixture_target(actor_id=1, connection_id=2, now=now, source=source)
+            require(target is not None and requests._scope(source, target, actor_id=1)['connection_id'] == 2)
+            require(requests._transaction())
+            require(requests._eligible_maker(1) and not requests._eligible_maker(2))
+            require(requests._eligible_checker(2) and not requests._eligible_checker(1))
+            require(requests.stage_combined_request(source=source, actor_id=2, connection_id=2, now=now) is None)
+            requested = requests.stage_combined_request(source=source, actor_id=1, connection_id=2, now=now)
+            require(requested is not None)
+        with session.begin():
+            require(
+                requests.stage_combined_acknowledgement(
+                    source=source,
+                    actor_id=1,
+                    checker_id=1,
+                    connection_id=2,
+                    expected_request_fingerprint=requested.request_fingerprint,
+                    now=datetime.now(UTC),
+                )
+                is None
+            )
+            acknowledged = requests.stage_combined_acknowledgement(
+                source=source,
+                actor_id=1,
+                checker_id=2,
+                connection_id=2,
+                expected_request_fingerprint=requested.request_fingerprint,
+                now=datetime.now(UTC),
+            )
+            require(acknowledged is not None)
+    print(json.dumps({'request_fp': requested.request_fingerprint, 'ack': acknowledged.acknowledgement_fingerprint}))
+
+
+def positive_owner_group(b, reservation, request_fp, witness, label):
+    from types import MethodType
+
+    from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup
+    from scripts.devcontainer.worker_combined_technical_prepared_launch import _qualify_fixed_role, prepared_role_args
+
+    role = PreparedCombinedRoleGroup(
+        b,
+        reservation,
+        request_fp,
+        docker=lambda *a: docker(a[0], '--label', label, *a[1:]) if a[0] == 'create' else docker(*a),
+    )
+    wrapper = (
+        _WITNESS
+        + '\nimport sys\nfrom scripts.devcontainer.worker_combined_technical_owner_session import main\ninstall_witness(sys.argv.pop())\nmain()\n'
+    )
+
+    def role_args(self, name):
+        args = prepared_role_args(self.bound, self.reservation, self.request_fingerprint, name)
+        if name == 'owner':
+            pos = args.index(self.bound.image)
+            require(
+                args[pos + 1 : pos + 4] == ['-B', '-m', 'scripts.devcontainer.worker_combined_technical_owner_session']
+            )
+            return [*args[: pos + 2], '-c', wrapper, *args[pos + 4 :], witness]
+        return args
+
+    def qualified(self, name, row, phase):
+        return _qualify_fixed_role(
+            self.bound.image, self._role_args(name), self.ids[name], self.image_env, row, phase=phase
+        )
+
+    role._role_args = MethodType(role_args, role)
+    role._qualified = MethodType(qualified, role)
+    return role
+
+
 def controller():
     from dataclasses import replace
 
@@ -123,17 +299,51 @@ def controller():
     require(p.project == b.project and p.cluster == b.cluster and p.connection_id == b.connection_id)
     b = replace(b, appointment=bytes.fromhex(q['appointment']))
     label = LABEL + '=' + b.project
-    role = PreparedCombinedRoleGroup(
-        b,
-        reservation,
-        q['request_fp'],
-        docker=lambda *a: docker(a[0], '--label', label, *a[1:]) if a[0] == 'create' else docker(*a),
+    role = (
+        positive_owner_group(b, reservation, q['request_fp'], q['witness'], label)
+        if q.get('positive') is True
+        else PreparedCombinedRoleGroup(
+            b,
+            reservation,
+            q['request_fp'],
+            docker=lambda *a: docker(a[0], '--label', label, *a[1:]) if a[0] == 'create' else docker(*a),
+        )
     )
+    publisher = None
+    native_decisions = public_release = None
+    if q.get('actual_signing') is True:
+        from tests.integrations.combined_native_publication_commit_4800 import fixture_native_decisions
+
+        native_decisions, public_release = fixture_native_decisions(b, reservation, q['request_fp'], label)
+    if q.get('publication_commit') is True:
+        from tests.integrations.combined_native_publication_commit_4800 import fixture_publication_group
+
+        publisher = fixture_publication_group(b, reservation, q['request_fp'], label)
     try:
         deadline = datetime.now(UTC) + timedelta(seconds=90)
         role.create(deadline)
         role.start(deadline)
+        if native_decisions is not None:
+            native_decisions.create(deadline)
+            native_decisions.start(deadline)
+            require(native_decisions.binding_current())
+        if publisher is not None:
+            publisher.create(deadline)
+            publisher.start(deadline)
+            require(publisher.binding_current())
         scope = {'request_fingerprint': q['request_fp']}
+        if q.get('positive') is True:
+            start = time.monotonic()
+            projection = role.bind_request(scope, datetime.now(UTC) + timedelta(seconds=60))
+            require(projection is not None and projection.decision.acknowledgement_fingerprint == q['ack'])
+            print('ACTUAL_NATIVE_TLS_POSITIVE_PROJECTION=PASS; seconds=%.3f' % (time.monotonic() - start), flush=True)
+            if publisher is not None:
+                from tests.integrations.combined_native_publication_commit_4800 import publish_from_current_projection
+
+                publish_from_current_projection(
+                    b, p, reservation, projection, role, publisher, native_decisions=native_decisions
+                )
+            return
         nonce = uuid4().hex * 2
         raw = request_wire(scope)
         proof = decode_read_proof(role.exchange('combined-request-prove', raw, 15, nonce), expected_nonce=nonce)
@@ -155,11 +365,15 @@ def controller():
         require(result == _result(nonce, None))
         print('ACTUAL_NATIVE_TLS_MISSING_REQUEST=PASS; seconds=%.3f' % (time.monotonic() - start), flush=True)
     finally:
-        require(role.close(datetime.now(UTC) + timedelta(seconds=45)))
+        publisher_clean = publisher is None or publisher.close(datetime.now(UTC) + timedelta(seconds=45))
+        decision_clean = native_decisions is None or native_decisions.close(datetime.now(UTC) + timedelta(seconds=45))
+        release_clean = public_release is None or public_release.close()
+        owner_clean = role.close(datetime.now(UTC) + timedelta(seconds=45))
+        require(publisher_clean and owner_clean and decision_clean and release_clean)
         print('ACTUAL_NATIVE_TLS_ROLE_CLEANUP=PASS', flush=True)
 
 
-def host(image, controller_image, source):
+def host(image, controller_image, source, *, positive=False, publication_commit=False, actual_signing=False):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
     source = Path(source).resolve(strict=True)
@@ -172,6 +386,7 @@ def host(image, controller_image, source):
     project = 'kaori-dev-fresh-vscode-' + key
     volume = 'kaori-qa-prepared-' + key
     tls, data = project + '-qa-db-tls', project + '-qa-db-data'
+    oracle = project + '-qa-oracle'
     label = LABEL + '=' + project
     packet = {
         'project': project,
@@ -182,9 +397,12 @@ def host(image, controller_image, source):
         'task_id': str(uuid4()),
         'nonce': uuid4().hex * 2,
         'request_fp': uuid4().hex * 2,
-        'include_decisions': False,
-        'include_publication': False,
+        'include_decisions': actual_signing,
+        'actual_signing': actual_signing,
+        'include_publication': publication_commit,
+        'publication_commit': publication_commit,
         'db_password': uuid4().hex,
+        'positive': positive,
     }
 
     def payload():
@@ -216,6 +434,9 @@ def host(image, controller_image, source):
         )
     )
     volumes = {tls, data}
+    if publication_commit:
+        require(positive)
+        volumes.add(oracle)
     for argv in commands.values():
         for i, arg in enumerate(argv):
             if arg == '--mount':
@@ -227,11 +448,21 @@ def host(image, controller_image, source):
     made = []
     network = None
     dbid = None
+    native_provider = None
     try:
         require(not (volumes & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines())))
         for name in sorted(volumes):
             require(docker('volume', 'create', '--label', label, name) == name)
             made.append(name)
+        if actual_signing:
+            from tests.integrations.combined_native_openbao_fixture_4800 import DisposableNativeProvider
+
+            require(publication_commit and positive)
+            network = docker('network', 'create', '--internal', '--label', label, project + '_default')
+            require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
+            native_provider = DisposableNativeProvider(project, project + '_default')
+            native_provider.start()
+            packet['cluster'] = native_provider.cluster
         seed = [
             *common,
             '--user',
@@ -246,7 +477,42 @@ def host(image, controller_image, source):
             'tests.integrations.combined_prepared_group_native_4800',
             'seed',
         ]
-        generated = json.loads(checked(seed, data=payload(), timeout=60))
+        if publication_commit:
+            seed[seed.index(image) : seed.index(image)] = [
+                '--mount',
+                f'type=volume,source={oracle},target=/fixture-oracle,volume-nocopy',
+            ]
+        if actual_signing:
+            # Root token is passed only to the exact isolated enrollment
+            # helper, never stored in packet, output, env or argv.
+            seed[seed.index('--network') + 1] = project + '_default'
+            seed[seed.index(image) : seed.index(image)] = [
+                '--mount',
+                f'type=bind,source={native_provider.ca},target=/fixture-ca.crt,readonly',
+                '-e',
+                'APP_ENV=development',
+                '-e',
+                'KAORI_LOCAL_RECOVERY_TARGET=' + project,
+                '-e',
+                'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                '-e',
+                'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+            ]
+            seeded = subprocess.run(
+                seed,
+                input=json.dumps({**packet, 'fixture_bao_root': native_provider.root}).encode(),
+                capture_output=True,
+                timeout=120,
+            )
+            if seeded.returncode:
+                for line in seeded.stderr.decode().splitlines():
+                    if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
+                        print(line, flush=True)
+            require(seeded.returncode == 0)
+            generated = json.loads(seeded.stdout)
+            print('DISPOSABLE_V4_NATIVE_CUSTODY_PROVISION=PASS; public pins only', flush=True)
+        else:
+            generated = json.loads(checked(seed, data=payload(), timeout=60))
         require(set(generated) == {'appointment', 'broker_pin'})
         packet.update(generated)
         init_args = [
@@ -268,8 +534,9 @@ def host(image, controller_image, source):
             'init',
         ]
         require(checked(init_args, data=payload(), timeout=60).strip() == b'FIXTURE_TLS_SOURCE_SEEDED')
-        network = docker('network', 'create', '--internal', '--label', label, project + '_default')
-        require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
+        if network is None:
+            network = docker('network', 'create', '--internal', '--label', label, project + '_default')
+            require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
         dbid = docker(
             'run',
             '-d',
@@ -337,15 +604,73 @@ def host(image, controller_image, source):
             "CREATE ROLE kaori_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '"
             + packet['db_password']
             + "'; "
-            'CREATE TABLE audit_events (id integer PRIMARY KEY,actor_user_id integer,target_type varchar(80) NOT NULL,'
-            'target_id varchar(120),action varchar(120) NOT NULL,summary varchar(255) NOT NULL,metadata_json json,'
-            'ip_address varchar(100),user_agent varchar(255),created_at timestamptz NOT NULL); '
-            'GRANT SELECT ON audit_events TO kaori_runtime;'
+            + (
+                'GRANT CREATE ON SCHEMA public TO kaori_runtime;'
+                if positive
+                else (
+                    'CREATE TABLE audit_events (id integer PRIMARY KEY,actor_user_id integer,target_type varchar(80) NOT NULL,'
+                    'target_id varchar(120),action varchar(120) NOT NULL,summary varchar(255) NOT NULL,metadata_json json,'
+                    'ip_address varchar(100),user_agent varchar(255),created_at timestamptz NOT NULL); '
+                    'GRANT SELECT ON audit_events TO kaori_runtime;'
+                )
+            )
         )
         checked(
             ['docker', 'exec', '-i', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-v', 'ON_ERROR_STOP=1'],
             data=ddl.encode(),
         )
+        if positive:
+            packet['witness'] = json.dumps(
+                {
+                    'actor': 1,
+                    'checker': 2,
+                    'connection': 2,
+                    'expires_at': (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+                },
+                separators=(',', ':'),
+            )
+            # Replace the mutually exclusive no-network option; never attach
+            # the fixture schema helper to any other network.
+            setup_common = common.copy()
+            setup_common[setup_common.index('--network') + 1] = project + '_default'
+            setup = [
+                *setup_common,
+                '--user',
+                '1000:1000',
+                '-e',
+                'APP_ENV=development',
+                '-e',
+                'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1',
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/setup-db/postgresql-runtime.json,volume-subpath={project}/startup/postgresql-runtime.json,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/postgres-ca.crt,volume-subpath={project}/ca/ca.crt,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={project}-remote-combined-technical-source,target=/run/kaori/remote-combined-technical-source,volume-nocopy,readonly',
+                image,
+                '-B',
+                '-m',
+                MODULE,
+                'seed-positive',
+            ]
+            result = subprocess.run(setup, input=payload(), capture_output=True, timeout=90)
+            if result.returncode:
+                for line in result.stderr.decode().splitlines():
+                    if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
+                        print(line, flush=True)
+            require(result.returncode == 0)
+            prepared = json.loads(result.stdout)
+            require(
+                set(prepared) == {'request_fp', 'ack'}
+                and all(re.fullmatch(r'[a-f0-9]{64}', x) for x in prepared.values())
+            )
+            packet.update(prepared)
+            checked(
+                ['docker', 'exec', '-i', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-v', 'ON_ERROR_STOP=1'],
+                data=b'REVOKE CREATE ON SCHEMA public FROM kaori_runtime;',
+            )
+        # Bound query and write assertions to the native role phase, not fixture seeding.
+        before = subprocess.run(['docker', 'logs', dbid], capture_output=True, check=True)
         command = [
             *common,
             '--user',
@@ -360,17 +685,35 @@ def host(image, controller_image, source):
             MODULE,
             'controller',
         ]
-        result = subprocess.run(command, input=payload(), capture_output=True, timeout=150)
+        if publication_commit:
+            command[command.index(controller_image) : command.index(controller_image)] = [
+                '--mount',
+                f'type=volume,source={oracle},target=/fixture-oracle,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/runtime-authority-input/intake.json,volume-subpath={project}/runtime-authority-provision/intake.json,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/runtime-authority-input/public-pins.json,volume-subpath={project}/runtime-authority-provision/output/public-pins.json,volume-nocopy,readonly',
+            ]
+        result = subprocess.run(command, input=payload(), capture_output=True, timeout=180)
         for line in result.stdout.decode().splitlines():
-            if re.fullmatch(r'ACTUAL_NATIVE_TLS_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line):
+            if re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line):
                 print(line, flush=True)
         if result.returncode:
             for line in result.stderr.decode().splitlines():
                 if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
                     print(line, flush=True)
-        require(result.returncode == 0 and b'ACTUAL_NATIVE_TLS_MISSING_REQUEST=PASS' in result.stdout)
+        expected = (
+            b'ACTUAL_NATIVE_TLS_POSITIVE_PROJECTION=PASS' if positive else b'ACTUAL_NATIVE_TLS_MISSING_REQUEST=PASS'
+        )
+        if actual_signing and b'ACTUAL_NATIVE_FIXTURE_PURPOSE_SIGNING=PASS' in result.stdout:
+            native_provider.verify_exact_signatures()
+        require(result.returncode == 0 and expected in result.stdout)
+        if publication_commit:
+            require(b'ACTUAL_NATIVE_FIXTURE_PUBLICATION_COMMITTED=PASS' in result.stdout)
         raw = subprocess.run(['docker', 'logs', dbid], capture_output=True, check=True)
-        log = (raw.stdout + raw.stderr).decode(errors='replace')
+        log = (raw.stdout[len(before.stdout) :] + raw.stderr[len(before.stderr) :]).decode(errors='replace')
         runtime = '\n'.join(line for line in log.splitlines() if '|kaori_runtime|kaori|' in line)
         require(
             'SSL enabled' in runtime
@@ -379,18 +722,70 @@ def host(image, controller_image, source):
             and 'FROM audit_events' in log
             and 'ROLLBACK' in runtime
         )
-        require(not re.search(r'statement: (INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE)\b', runtime, re.I))
-        require(
-            docker('exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM audit_events')
-            == '0'
-        )
-        print('ACTUAL_NATIVE_TLS_VERIFY_FULL_LOCKED_READ_ROLLBACK=PASS; no mutation', flush=True)
+        if publication_commit:
+            # Only one inert job and its one consume audit row; existing
+            # request and ACK were seeded before the native phase.
+            count = docker(
+                'exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM audit_events'
+            )
+            require(count == '3')
+            jobs = docker(
+                'exec',
+                dbid,
+                'psql',
+                '-U',
+                'postgres',
+                '-d',
+                'kaori',
+                '-Atc',
+                "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL",
+            )
+            require(jobs == '1')
+            actual = docker(
+                'exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM job_executions'
+            )
+            require(actual == '1')
+            # Confirm exactly three immutable public files in the isolated
+            # attempt directory; actual readonly role verified signatures.
+            inspect = checked(
+                [
+                    *common,
+                    '--user',
+                    '0:0',
+                    '--mount',
+                    f'type=volume,source={volume},target=/fixture-state,volume-nocopy,readonly',
+                    image,
+                    '-B',
+                    '-c',
+                    "from pathlib import Path;import sys,stat,os; p=Path('/fixture-state')/sys.argv[1]/'worker-combined-technical/attempts'; assert set(x.name for x in p.iterdir())=={sys.argv[2]}; a=p/sys.argv[2]/'authority'; assert set(x.name for x in a.iterdir())=={'authority.json','measurement.json','intent.json'}; assert all(x.stat().st_uid==0 and stat.S_IMODE(x.stat().st_mode)==0o644 and not x.is_symlink() and os.statvfs(x).f_flag & os.ST_RDONLY for x in a.iterdir()); print('EXACT')",
+                    project,
+                    packet['nonce'],
+                ]
+            )
+            require(inspect.strip() == b'EXACT')
+            print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
+        else:
+            require(not re.search(r'statement: (INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE)\b', runtime, re.I))
+            require(
+                docker(
+                    'exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM audit_events'
+                )
+                == ('2' if positive else '0')
+            )
+            print('ACTUAL_NATIVE_TLS_VERIFY_FULL_LOCKED_READ_ROLLBACK=PASS; no mutation', flush=True)
     finally:
         if dbid:
             row = json.loads(docker('inspect', '--type', 'container', dbid))[0]
             require(row['Id'] == dbid and row['Config']['Labels'][LABEL] == project and row['Image'] == PG)
             require(docker('rm', '-f', dbid) == dbid)
+        if native_provider is not None:
+            native_provider.close()
         require(not docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + label))
+        if actual_signing:
+            from hashlib import sha256
+
+            nonce = sha256(b'kaori.combined.public-release.v1\0' + packet['nonce'].encode('ascii')).hexdigest()
+            require(project + '-result-identity-' + nonce not in docker('volume', 'ls', '-q').splitlines())
         if network:
             row = json.loads(docker('network', 'inspect', network))[0]
             require(row['Id'] == network and row['Labels'][LABEL] == project and not row['Containers'])
@@ -404,12 +799,19 @@ def host(image, controller_image, source):
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1] == 'host' and len(sys.argv) == 5:
-            host(*sys.argv[2:])
+        if sys.argv[1] in ('host', 'host-positive', 'host-publication', 'host-native-signing') and len(sys.argv) == 5:
+            host(
+                *sys.argv[2:],
+                positive=sys.argv[1] != 'host',
+                publication_commit=sys.argv[1] in ('host-publication', 'host-native-signing'),
+                actual_signing=sys.argv[1] == 'host-native-signing',
+            )
         elif sys.argv[1] == 'init':
             init()
         elif sys.argv[1] == 'controller':
             controller()
+        elif sys.argv[1] == 'seed-positive':
+            seed_positive()
         else:
             raise ValueError()
     except Exception as exc:

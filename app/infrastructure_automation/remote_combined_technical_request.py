@@ -30,7 +30,7 @@ from app.infrastructure_automation.remote_result_handoff import _timestamp
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.remote_technical_context import TechnicalDnsRequirement
 from app.infrastructure_automation.remote_technical_result_binding import technical_targets_fingerprint
-from app.infrastructure_automation.security_review import is_local_super_checker
+from app.infrastructure_automation.security_review import LOCAL_SUPER_CHECKER_PERMISSIONS, is_local_super_checker
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution
 from app.models.user import User
@@ -119,9 +119,14 @@ def _eligible_maker(actor_id: int) -> bool:
 
 
 def _eligible_checker(checker_id: int) -> bool:
-    if not _actor(checker_id) or not lock_explicit_permissions(checker_id, {'roles.manage', 'users.manage'}):
+    if not _actor(checker_id) or not lock_explicit_permissions(checker_id, set(LOCAL_SUPER_CHECKER_PERMISSIONS)):
         return False
-    user = db.session.get(User, checker_id, populate_existing=True, with_for_update=True)
+    # Permission admission already locks the user's active role and every
+    # required membership. Lock only User here: its joined nullable role
+    # relationship cannot be included in PostgreSQL's unqualified FOR UPDATE.
+    user = db.session.execute(
+        select(User).where(User.id == checker_id).with_for_update(of=User).execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     return is_local_super_checker(user)
 
 

@@ -62,6 +62,21 @@ def seed():
         for k in ('review', 'measurement', 'admission', 'transition')
     }
 
+    if packet.get('publication_commit') is True:
+        # Explicit independent disposable oracle only; never used in any
+        # production entrypoint or mounted into owner/reviewer roles.
+        oracle = Path('/fixture-oracle')
+        require(oracle.is_dir() and not list(oracle.iterdir()))
+        names = (
+            ('observer', 'provenance')
+            if packet.get('actual_signing') is True
+            else ('observer', 'provenance', 'admission', 'transition')
+        )
+        for name in names:
+            f = oracle / (name + '.pem')
+            f.write_bytes(roots[name].private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+            f.chmod(0o600)
+
     def private(key):
         return key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
 
@@ -73,8 +88,46 @@ def seed():
             key.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
         ).hexdigest()
 
-    def raw_root(key):
-        return key.public_key().public_bytes_raw()
+    native_pins = {}
+    if packet.get('actual_signing') is True:
+        from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+            KV2HTTPTransport,
+            KV2TransportPolicy,
+        )
+        from scripts.devcontainer import provision_native_startup as native
+
+        require(packet.get('publication_commit') is True and os.getenv('KAORI_LOCAL_RECOVERY_TARGET') == b.project)
+        token = packet.pop('fixture_bao_root')
+        transport = KV2HTTPTransport(
+            endpoint='https://secret-store:8200',
+            policy=KV2TransportPolicy(
+                provider_label='OpenBao',
+                allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+                ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            ),
+        )
+        for factory, purposes in (
+            (plan_worker_custody_enrollment, ('review', 'measurement')),
+            (plan_runtime_authority_enrollment, ('admission', 'transition')),
+        ):
+            plan = factory(
+                project=b.project, cluster_id=b.cluster, **{k + '_key': workload[k].public_key() for k in purposes}
+            )
+            # Only this generated disposable root and exact fixture plan.
+            pins = native.provision_worker_custody(
+                transport=transport,
+                root=token,
+                plan=plan,
+                authority_current=lambda fp: fp == plan.fingerprint,
+            )
+            require(set(pins) == set(purposes))
+            native_pins.update({k: bytes.fromhex(v) for k, v in pins.items()})
+        del token
+
+    def root_value(name):
+        if name in native_pins:
+            return native_pins[name]
+        return roots[name].public_key().public_bytes_raw()
 
     def write(path, data):
         require(path.is_relative_to(root))
@@ -124,7 +177,7 @@ def seed():
                 'image': b.image,
                 'plan_fingerprint': plan.fingerprint,
                 'intake_sha256': sha256(intake).hexdigest(),
-                'pins': {k: raw_root(roots[k]).hex() for k in purposes},
+                'pins': {k: root_value(k).hex() for k in purposes},
             }
         )
         write(root / name / 'intake.json', intake)
@@ -136,11 +189,11 @@ def seed():
         b.cluster,
         b.connection_id,
         b.native_source,
-        *(raw_root(roots[k]) for k in ('reviewer', 'observer', 'provenance')),
+        *(root_value(k) for k in ('reviewer', 'observer', 'provenance')),
         ref(workload['review']),
         ref(workload['measurement']),
-        raw_root(roots['review']),
-        raw_root(roots['measurement']),
+        root_value('review'),
+        root_value('measurement'),
     )
     write(root / 'worker-deployment-principals/registration/appointment.json', _encode(p))
     write(root / 'worker-deployment-principals/reviewer/identity.pem', private(roots['reviewer']))
@@ -165,8 +218,11 @@ def seed():
             }
         ),
     )
-    for path in ('ca/ca.crt', 'public-ca.crt'):
-        write(root / path, b'fixture-only-no-server')
+    write(root / 'ca/ca.crt', b'fixture-only-no-server')
+    write(
+        root / 'public-ca.crt',
+        Path('/fixture-ca.crt').read_bytes() if packet.get('actual_signing') is True else b'fixture-only-no-server',
+    )
     for path in state.rglob('*'):
         os.chown(path, 1000, 1000)
         path.chmod(0o700 if path.is_dir() else 0o600)
@@ -177,7 +233,7 @@ def seed():
         ('transition', 'transition-root.pub'),
     ):
         path = authority / name
-        path.write_bytes(raw_root(roots[k]).hex().encode('ascii') + b'\n')
+        path.write_bytes(root_value(k).hex().encode('ascii') + b'\n')
         path.chmod(0o444)
     authority.chmod(0o755)
     if packet.get('include_publication') is True:
