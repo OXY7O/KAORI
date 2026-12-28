@@ -1058,3 +1058,39 @@ qualification. Actual independent DNS, clock-reference, network-path and
 privilege witnesses and canonical full-result admission remain required.
 No installed grants, credential, issuer, trust, source, worker or execution
 authority changed; no merge, deploy or Apply.
+
+### Qualification limit: deployment-binding latency and Plan separation
+
+An additional native disposable start stress run modeled 25 ms of uncached
+deployment-binding latency per check, with an exact immutable release-file
+rehash. The run performed 420 checks across the complete native transaction;
+the two purpose signatures and one result-key Transit signature verified,
+but the result-key custody age reached 4.417 s and the parent refused at
+`worker-start`. Independent signed local removal and fixture cleanup passed.
+This is not a measurement of the installed deployment binding, nor a reason
+to extend the five-second challenge, 60-second freshness or 90-second
+attempt authority. It is evidence that the nominal 1.003 s margin is not
+sufficient for the production-shaped path. No live retry is warranted.
+
+The technical result is intentionally a distinct operation and result type.
+The existing review-only Plan admission reads only the newest canonical
+`automation_kubespray_host_preflight` result with exact
+`automation_kubespray_host_preflight_v1` kind and independently verified
+current inventory, host access, source/EE and parser-receipt bindings.
+A combined partial result, even containing three observed and qualified
+hosts, cannot substitute for that record; targeted regression tests cover
+operation mismatch, result type mismatch, and the combined partial summary.
+The UI must continue to distinguish recorded observations from Full
+Preflight and Plan readiness, preserving the next eligible action and
+withholding execution authority.
+
+The strengthened independent stress diagnostic repeated only the disposable
+fixture with a new durable-state assertion. With 422 checks at the same
+25 ms model, projection 0.794 s, purpose signing 17.224 s and result-key
+custody age 4.231 s, the parent again refused at `worker-start`. The new
+assertions passed: independent signed local removal, no replacement or
+material-use audit row, one unfinished canonical job with no result,
+exact native signature counters, and disposal of the fixture. Diagnostic
+exit 0 represents verified containment, not successful worker start or
+Preflight. The existing five-second start boundary was not modified.
+Targeted Plan boundary tests: 57 passed, Ruff check and format passed.

@@ -175,6 +175,8 @@ def test_verified_worker_evidence_is_still_only_ready_for_review() -> None:
         {'job_type': 'inventory'},
         {'queue_name': 'default'},
         {'operation': 'automation_localhost_host_facts'},
+        {'operation': 'automation_kubespray_combined_technical_preflight'},
+        {'result_type': 'automation_kubespray_combined_technical_preflight_v1'},
         {'result_type': 'automation_read_only_host_facts'},
         {'status': 'failed'},
         {'completed_at': _NOW - timedelta(minutes=16)},
@@ -197,6 +199,29 @@ def test_unrelated_stale_or_unattested_jobs_cannot_qualify_a_plan(change) -> Non
     assert report.state == 'blocked'
     assert report.verified_gates == 1
     assert report.facts_job_public_id is None
+
+
+def test_combined_three_host_partial_result_never_qualifies_a_plan() -> None:
+    result = {
+        'kind': 'combined_technical_observations_partial_v1',
+        'status': 'partially_succeeded',
+        'observed_hosts': 3,
+        'os_supported_hosts': 3,
+        'capacity_qualified_hosts': 3,
+        'full_preflight_verified': False,
+        'execution_authorized': False,
+        'remote_cessation_verified': False,
+    }
+    combined_job = _job(
+        operation='automation_kubespray_combined_technical_preflight',
+        result_type='automation_kubespray_combined_technical_preflight_v1',
+        status='succeeded',
+        result_summary_json=result,
+    )
+    report = build_kubespray_preflight(_connection(), jobs=[combined_job], now=_NOW)
+    assert report.state == 'blocked'
+    assert report.facts_job_public_id is None
+    assert report.verified_gates == 1
 
 
 @pytest.mark.parametrize(

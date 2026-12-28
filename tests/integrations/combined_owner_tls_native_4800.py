@@ -327,6 +327,24 @@ def controller():
     p = parse_appointment(bytes.fromhex(q['appointment']))
     require(p.project == b.project and p.cluster == b.cluster and p.connection_id == b.connection_id)
     b = replace(b, appointment=bytes.fromhex(q['appointment']))
+    delay = q.get('stress_bound_ms', 0)
+    checks = 0
+    if delay:
+        from hashlib import sha256
+
+        require(type(delay) is int and 0 < delay <= 100 and q.get('parent_start') is True)
+        source = Path('/workspace/kaori/.devcontainer/automation-worker-release.json')
+        expected = sha256(source.read_bytes()).digest()
+
+        def bound_current():
+            nonlocal checks
+            checks += 1
+            require(sha256(source.read_bytes()).digest() == expected)
+            # Model additional uncached deployment-binding latency, not a
+            # claim that actual installed workspace/Debug checks are qualified.
+            time.sleep(delay / 1000)
+
+        b = replace(b, require_current=bound_current)
     label = LABEL + '=' + b.project
     role = (
         positive_owner_group(
@@ -402,6 +420,7 @@ def controller():
                             publisher,
                             material_stage=q.get('material_stage') is True,
                             full_collect=q.get('full_collect') is True,
+                            stress_bound=bool(delay),
                         )
                     else:
                         open_and_start(value, worker, observer, role, p, projection, publisher)
@@ -439,6 +458,8 @@ def controller():
         decision_clean = native_decisions is None or native_decisions.close(datetime.now(UTC) + timedelta(seconds=45))
         release_clean = public_release is None or public_release.close()
         owner_clean = role.close(datetime.now(UTC) + timedelta(seconds=45))
+        if delay:
+            print(f'ACTUAL_NATIVE_FIXTURE_BOUND_STRESS=delay_ms:{delay}; checks:{checks}', flush=True)
         require(worker_clean and publisher_clean and owner_clean and decision_clean and release_clean)
         print('ACTUAL_NATIVE_TLS_ROLE_CLEANUP=PASS', flush=True)
 
@@ -455,6 +476,7 @@ def host(
     parent_start=False,
     material_stage=False,
     full_collect=False,
+    stress_bound_ms=0,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -485,6 +507,7 @@ def host(
         'parent_start': parent_start,
         'material_stage': material_stage,
         'full_collect': full_collect,
+        'stress_bound_ms': stress_bound_ms,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -892,7 +915,8 @@ def host(
         result = subprocess.run(command, input=payload(), capture_output=True, timeout=260 if worker_start else 180)
         for line in result.stdout.decode().splitlines():
             if (
-                re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
+                re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_BOUND_STRESS=delay_ms:[0-9]+; checks:[0-9]+', line)
+                or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line)
                 or re.fullmatch(
                     r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
@@ -970,6 +994,22 @@ def host(
                         == '3'
                     )
                 print('ACTUAL_NATIVE_TLS_SIX_REVISIONS_AND_MATERIAL_MARKER=PASS', flush=True)
+            elif stress_bound_ms:
+                # The write may have committed just before the worker refused
+                # its confirmation. Read back durable state independently.
+                require(count in ('3', '4'))
+                blocked = docker(
+                    'exec',
+                    dbid,
+                    'psql',
+                    '-U',
+                    'postgres',
+                    '-d',
+                    'kaori',
+                    '-Atc',
+                    "SELECT count(*) FROM audit_events WHERE target_type IN ('automation_combined_technical_replacement','automation_combined_technical_material_use')",
+                )
+                require(blocked == '0')
             else:
                 require(count == ('4' if worker_start else '3'))
             jobs = docker(
@@ -984,6 +1024,8 @@ def host(
                 (
                     "SELECT count(*) FROM job_executions WHERE status='partially_succeeded' AND attempt_count=1 AND started_at IS NOT NULL AND completed_at IS NOT NULL"
                     if full_collect
+                    else "SELECT count(*) FROM job_executions WHERE status IN ('queued','running') AND completed_at IS NULL AND result_summary_json IS NULL"
+                    if stress_bound_ms
                     else "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
                     if worker_start
                     else "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL"
@@ -1013,10 +1055,11 @@ def host(
             )
             require(inspect.strip() == b'EXACT')
             if worker_start:
-                require(
-                    b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout
-                    and b'ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS' in result.stdout
-                )
+                require(b'ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS' in result.stdout)
+                if stress_bound_ms:
+                    print('ACTUAL_NATIVE_TLS_STRESS_NO_MATERIAL_OR_RESULT=PASS', flush=True)
+                else:
+                    require(b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout)
                 if full_collect:
                     summary = json.loads(
                         docker(
@@ -1045,7 +1088,7 @@ def host(
                     )
                     native_provider.verify_exact_material_read(packet['material_witness']['path'])
                     print('ACTUAL_NATIVE_TLS_COMBINED_PARTIAL_RESULT_COMMITTED=PASS; hosts=3', flush=True)
-                else:
+                elif not stress_bound_ms:
                     print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
             else:
                 print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
@@ -1099,6 +1142,7 @@ if __name__ == '__main__':
                 'host-parent-start',
                 'host-parent-material',
                 'host-parent-full',
+                'host-parent-start-stress',
             )
             and len(sys.argv) == 5
         ):
@@ -1113,6 +1157,7 @@ if __name__ == '__main__':
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
+                    'host-parent-start-stress',
                 ),
                 actual_signing=sys.argv[1]
                 in (
@@ -1121,12 +1166,21 @@ if __name__ == '__main__':
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
+                    'host-parent-start-stress',
                 ),
                 worker_start=sys.argv[1]
-                in ('host-worker-start', 'host-parent-start', 'host-parent-material', 'host-parent-full'),
-                parent_start=sys.argv[1] in ('host-parent-start', 'host-parent-material', 'host-parent-full'),
+                in (
+                    'host-worker-start',
+                    'host-parent-start',
+                    'host-parent-material',
+                    'host-parent-full',
+                    'host-parent-start-stress',
+                ),
+                parent_start=sys.argv[1]
+                in ('host-parent-start', 'host-parent-material', 'host-parent-full', 'host-parent-start-stress'),
                 material_stage=sys.argv[1] in ('host-parent-material', 'host-parent-full'),
                 full_collect=sys.argv[1] == 'host-parent-full',
+                stress_bound_ms=25 if sys.argv[1] == 'host-parent-start-stress' else 0,
             )
         elif sys.argv[1] == 'init':
             init()

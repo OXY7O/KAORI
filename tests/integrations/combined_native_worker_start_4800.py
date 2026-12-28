@@ -202,6 +202,7 @@ def qualify_parent_start(
     *,
     material_stage=False,
     full_collect=False,
+    stress_bound=False,
 ):
     """Exercise the real native parent sequence; refuse at test-only material boundary."""
     from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
@@ -292,6 +293,13 @@ def qualify_parent_start(
             and result.stage == 'complete'
             and result.local_removed
             and result.result_fingerprint is not None
+        )
+    elif stress_bound:
+        require(
+            not material_stage
+            and result.status == 'incomplete'
+            and result.stage in ('worker-start', 'credential-replacement')
+            and result.local_removed
         )
     else:
         require(
