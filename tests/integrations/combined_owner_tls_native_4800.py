@@ -243,9 +243,10 @@ def seed_positive():
     print(json.dumps({'request_fp': requested.request_fingerprint, 'ack': acknowledged.acknowledgement_fingerprint}))
 
 
-def positive_owner_group(b, reservation, request_fp, witness, label):
+def positive_owner_group(b, reservation, request_fp, witness, label, *, native_readback=False):
     from types import MethodType
 
+    from scripts.devcontainer.worker_combined_technical_docker_readback import NativeRoleReadback
     from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup
     from scripts.devcontainer.worker_combined_technical_prepared_launch import _qualify_fixed_role, prepared_role_args
 
@@ -253,6 +254,7 @@ def positive_owner_group(b, reservation, request_fp, witness, label):
         b,
         reservation,
         request_fp,
+        readback_factory=NativeRoleReadback if native_readback else None,
         docker=lambda *a: docker(a[0], '--label', label, *a[1:]) if a[0] == 'create' else docker(*a),
     )
     wrapper = (
@@ -300,7 +302,9 @@ def controller():
     b = replace(b, appointment=bytes.fromhex(q['appointment']))
     label = LABEL + '=' + b.project
     role = (
-        positive_owner_group(b, reservation, q['request_fp'], q['witness'], label)
+        positive_owner_group(
+            b, reservation, q['request_fp'], q['witness'], label, native_readback=q.get('worker_start') is True
+        )
         if q.get('positive') is True
         else PreparedCombinedRoleGroup(
             b,
@@ -346,12 +350,25 @@ def controller():
                 from tests.integrations.combined_native_publication_commit_4800 import publish_from_current_projection
 
                 value = publish_from_current_projection(
-                    b, p, reservation, projection, role, publisher, native_decisions=native_decisions
+                    b,
+                    p,
+                    reservation,
+                    projection,
+                    role,
+                    publisher,
+                    native_decisions=native_decisions,
+                    prepare_only=q.get('parent_start') is True,
                 )
                 if worker is not None:
-                    from tests.integrations.combined_native_worker_start_4800 import open_and_start
+                    from tests.integrations.combined_native_worker_start_4800 import (
+                        open_and_start,
+                        qualify_parent_start,
+                    )
 
-                    open_and_start(value, worker, observer, role, p, projection, publisher)
+                    if q.get('parent_start') is True:
+                        qualify_parent_start(*value, worker, observer, role, projection, publisher)
+                    else:
+                        open_and_start(value, worker, observer, role, p, projection, publisher)
             return
         nonce = uuid4().hex * 2
         raw = request_wire(scope)
@@ -399,6 +416,7 @@ def host(
     publication_commit=False,
     actual_signing=False,
     worker_start=False,
+    parent_start=False,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -426,6 +444,7 @@ def host(
         'include_decisions': actual_signing,
         'actual_signing': actual_signing,
         'worker_start': worker_start,
+        'parent_start': parent_start,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -781,9 +800,13 @@ def host(
             ]
         result = subprocess.run(command, input=payload(), capture_output=True, timeout=260 if worker_start else 180)
         for line in result.stdout.decode().splitlines():
-            if re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line) or re.fullmatch(
-                r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
-                line,
+            if (
+                re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
+                or re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line)
+                or re.fullmatch(
+                    r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
+                    line,
+                )
             ):
                 print(line, flush=True)
         if result.returncode:
@@ -794,10 +817,16 @@ def host(
             b'ACTUAL_NATIVE_TLS_POSITIVE_PROJECTION=PASS' if positive else b'ACTUAL_NATIVE_TLS_MISSING_REQUEST=PASS'
         )
         if actual_signing and b'ACTUAL_NATIVE_FIXTURE_PURPOSE_SIGNING=PASS' in result.stdout:
-            native_provider.verify_exact_signatures()
+            native_provider.verify_exact_signatures(
+                result_key=b'ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS' in result.stdout
+            )
         require(result.returncode == 0 and expected in result.stdout)
         if publication_commit:
-            require(b'ACTUAL_NATIVE_FIXTURE_PUBLICATION_COMMITTED=PASS' in result.stdout)
+            require(
+                b'ACTUAL_NATIVE_FIXTURE_PARENT_SEQUENCE=PASS' in result.stdout
+                if parent_start
+                else b'ACTUAL_NATIVE_FIXTURE_PUBLICATION_COMMITTED=PASS' in result.stdout
+            )
         raw = subprocess.run(['docker', 'logs', dbid], capture_output=True, check=True)
         log = (raw.stdout[len(before.stdout) :] + raw.stderr[len(before.stderr) :]).decode(errors='replace')
         runtime = '\n'.join(line for line in log.splitlines() if '|kaori_runtime|kaori|' in line)
@@ -897,15 +926,25 @@ def host(
 if __name__ == '__main__':
     try:
         if (
-            sys.argv[1] in ('host', 'host-positive', 'host-publication', 'host-native-signing', 'host-worker-start')
+            sys.argv[1]
+            in (
+                'host',
+                'host-positive',
+                'host-publication',
+                'host-native-signing',
+                'host-worker-start',
+                'host-parent-start',
+            )
             and len(sys.argv) == 5
         ):
             host(
                 *sys.argv[2:],
                 positive=sys.argv[1] != 'host',
-                publication_commit=sys.argv[1] in ('host-publication', 'host-native-signing', 'host-worker-start'),
-                actual_signing=sys.argv[1] in ('host-native-signing', 'host-worker-start'),
-                worker_start=sys.argv[1] == 'host-worker-start',
+                publication_commit=sys.argv[1]
+                in ('host-publication', 'host-native-signing', 'host-worker-start', 'host-parent-start'),
+                actual_signing=sys.argv[1] in ('host-native-signing', 'host-worker-start', 'host-parent-start'),
+                worker_start=sys.argv[1] in ('host-worker-start', 'host-parent-start'),
+                parent_start=sys.argv[1] == 'host-parent-start',
             )
         elif sys.argv[1] == 'init':
             init()

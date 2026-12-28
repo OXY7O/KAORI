@@ -274,8 +274,12 @@ class GateBinding:
 
     def verify_provider(self) -> None:
         self.validate()
-        network = _inspect(self.network_id, 'network')
-        provider = _inspect(self.provider_id)
+        self.verify_provider_rows(_inspect(self.network_id, 'network'), _inspect(self.provider_id))
+
+    def verify_provider_rows(self, network: dict, provider: dict) -> None:
+        self.validate()
+        if network.get('Id') != self.network_id or provider.get('Id') != self.provider_id:
+            raise _deny()
         labels = provider['Config']['Labels']
         attached = provider['NetworkSettings']['Networks'][self.project + '_default']
         if (
@@ -422,6 +426,50 @@ class ResultNetworkGate:
         ):
             raise _deny()
         return row, rules
+
+    def capture_closed_pair(self, worker_id):
+        """Two complete closed kernel/provider/gate/worker snapshots.
+
+        Batch native container inspection in each round. First inspect the
+        identities then read the kernel; second read the kernel then inspect
+        identities. Both rounds validate the same immutable namespace, and
+        the caller independently qualifies the two worker rows. No mutation.
+        """
+        identifier = self.identifier
+        b = self.binding
+        b.validate()
+        ids = (b.provider_id, identifier, worker_id)
+        if self._active or any(type(i) is not str or _ID.fullmatch(i) is None for i in ids) or len(set(ids)) != 3:
+            raise _deny()
+
+        def snapshot(*, kernel_first):
+            if self._active or self.identifier != identifier:
+                raise _deny()
+
+            def kernel():
+                value = json.loads(_docker('exec', identifier, 'nft', '-j', 'list', 'table', 'inet', _TABLE))
+                if not matches_readback(value, ()):
+                    raise _deny()
+                return value
+
+            rules = kernel() if kernel_first else None
+            network = _inspect(b.network_id, 'network')
+            rows = json.loads(_docker('container', 'inspect', *ids))
+            if type(rows) is not list or len(rows) != len(ids):
+                raise _deny()
+            indexed = {row['Id']: row for row in rows}
+            if set(indexed) != set(ids):
+                raise _deny()
+            b.verify_provider_rows(network, indexed[b.provider_id])
+            if not matches_gate_container(b, indexed[identifier], identifier):
+                raise _deny()
+            if not kernel_first:
+                rules = kernel()
+            if self._active or self.identifier != identifier:
+                raise _deny()
+            return indexed[identifier], rules, indexed[worker_id]
+
+        return snapshot(kernel_first=False), snapshot(kernel_first=True)
 
     def activate(self, hosts: Sequence[EndpointHost], *, deadline: datetime) -> Endpoints:
         """Only after committed material-use readback; one exact deadline, no retry."""

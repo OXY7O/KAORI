@@ -300,3 +300,87 @@ def test_combined_observer_removal_after_expiry_requires_exact_fresh_absence(pre
             now=now,
             original=created,
         )
+
+
+@pytest.mark.parametrize('fault', [None, 'worker-second', 'provider-second', 'kernel-second', 'gate-second'])
+def test_closed_capture_batches_two_independent_snapshots(prepared, monkeypatch, fault):
+    """The protected host still reads worker, gate, provider and kernel twice."""
+    import json
+    from copy import deepcopy
+
+    from scripts.devcontainer import worker_result_network as network_service
+
+    args, _, _, _, captures, _ = prepared
+    spec, binding = args['spec'], args['gate']
+    worker_id = 'd' * 64
+    gate_id = spec.namespace.removeprefix('container:')
+    counters = {'network': 0, 'worker': 0, 'gate': 0, 'provider': 0, 'rules': 0, 'calls': 0}
+    mode = 'created'
+
+    def read_row(identifier):
+        if identifier == worker_id:
+            counters['worker'] += 1
+            row = deepcopy(captures['created' if mode == 'created' else 'running']['worker_row'])
+            if mode == 'running' and fault == 'worker-second' and counters['worker'] == 2:
+                row['State']['Pid'] = 0
+            return row
+        if identifier == gate_id:
+            counters['gate'] += 1
+            row = deepcopy(captures['created']['gate_row'])
+            if mode == 'running' and fault == 'gate-second' and counters['gate'] == 2:
+                row['HostConfig']['ReadonlyRootfs'] = False
+            return row
+        assert identifier == binding.provider_id
+        counters['provider'] += 1
+        address = binding.provider_address
+        if mode == 'running' and fault == 'provider-second' and counters['provider'] == 2:
+            address = '172.30.0.99'
+        return {
+            'Id': identifier,
+            'Config': {
+                'Labels': {'com.docker.compose.project': binding.project, 'com.docker.compose.service': 'secret-store'}
+            },
+            'State': {'Running': True},
+            'NetworkSettings': {
+                'Networks': {binding.project + '_default': {'NetworkID': binding.network_id, 'IPAddress': address}}
+            },
+        }
+
+    def docker(*argv, **_):
+        counters['calls'] += 1
+        if argv[:2] == ('network', 'inspect'):
+            counters['network'] += 1
+            assert argv[2:] == (binding.network_id,)
+            return json.dumps(
+                [
+                    {
+                        'Id': binding.network_id,
+                        'Name': binding.project + '_default',
+                        'Driver': 'bridge',
+                        'Scope': 'local',
+                        'Labels': {'com.docker.compose.project': binding.project},
+                    }
+                ]
+            )
+        if argv[:2] == ('container', 'inspect'):
+            return json.dumps([read_row(identifier) for identifier in argv[2:]])
+        assert argv[:3] == ('exec', gate_id, 'nft')
+        counters['rules'] += 1
+        result = expected_readback(())
+        if mode == 'running' and fault == 'kernel-second' and counters['rules'] == 2:
+            result = {}
+        return json.dumps(result)
+
+    monkeypatch.setattr(network_service, '_docker', docker)
+    gate = network_service.ResultNetworkGate(binding)
+    gate.identifier = gate_id
+    created = service.capture_combined_created(spec, gate, worker_id)
+    mode = 'running'
+    counters = dict.fromkeys(counters, 0)
+    if fault is not None:
+        with pytest.raises(ValueError):
+            service.capture_combined_opened(spec, gate, worker_id, created=created)
+        return
+    opened = service.capture_combined_opened(spec, gate, worker_id, created=created)
+    assert opened['running']['worker_row']['State']['Running'] is True
+    assert counters == {'network': 2, 'worker': 2, 'gate': 2, 'provider': 2, 'rules': 2, 'calls': 6}

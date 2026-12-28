@@ -278,7 +278,11 @@ class PreparedCombinedSupervisor:
         self.broker_pin = read_broker_pin()
         if self.pinset is None or self.broker_pin is None:
             raise _deny()
-        self.owner = PreparedCombinedRoleGroup(bound, reservation, request_fingerprint, clock=clock)
+        from scripts.devcontainer.worker_combined_technical_docker_readback import NativeRoleReadback
+
+        self.owner = PreparedCombinedRoleGroup(
+            bound, reservation, request_fingerprint, clock=clock, readback_factory=NativeRoleReadback
+        )
         self.decisions = PreparedNativeDecisionGroup(
             bound, reservation, request_fingerprint, public_release=registry.public_release, clock=clock
         )

@@ -86,6 +86,7 @@ class PreparedCombinedRoleGroup:
         docker=_docker,
         attach=_attach,
         clock=lambda: datetime.now(UTC),
+        readback_factory=None,
     ):
         if type(bound) is not BoundLedger or not valid_reservation(reservation) or not _digest(request_fingerprint):
             raise _deny()
@@ -103,6 +104,8 @@ class PreparedCombinedRoleGroup:
         self.cleanup_refusals = {}
         self.request_attempted = False
         self.request_bound = False
+        self.readback_factory = readback_factory
+        self.native_readback = None
 
     def _remaining(self, deadline):
         seconds = (deadline - self.clock()).total_seconds()
@@ -151,9 +154,12 @@ class PreparedCombinedRoleGroup:
 
     def _check(self, phase):
         self.bound.require_current()
-        if self._list() != set(self.ids.values()):
-            raise _deny()
-        rows = self._rows(tuple(self.ids.values()))
+        if phase == 'running' and self.native_readback is not None:
+            rows = self.native_readback.snapshot(tuple(self.ids.values()))
+        else:
+            if self._list() != set(self.ids.values()):
+                raise _deny()
+            rows = self._rows(tuple(self.ids.values()))
         if not all(self._qualified(role, rows[ident], phase) for role, ident in self.ids.items()):
             raise _deny()
 
@@ -226,6 +232,14 @@ class PreparedCombinedRoleGroup:
                     if self.key_pipes[role].receive(deadline) != json.loads(expected):
                         raise _deny()
             self._check('running')
+            if self.readback_factory is not None:
+                # CLI launch/inspection remains the initial independent
+                # qualification. Cross-check the direct readback on the
+                # same exact generation before any fresh authority.
+                if self.roles != ORDER or self.nonce_label != 'kaori.combined.launch-nonce':
+                    raise _deny()
+                self.native_readback = self.readback_factory(self.docker, self.reservation.nonce)
+                self._check('running')
             self._remaining(deadline)
             self.started = True
             self.owner_exchange = PreparedCombinedOwnerExchange(

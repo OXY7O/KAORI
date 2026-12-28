@@ -190,10 +190,82 @@ def open_and_start(value, worker, observer, owner, p, projection, publisher):
     )
 
 
+def qualify_parent_start(intent, authority, read_pins, worker, observer, owner, projection, publisher):
+    """Exercise the real native parent sequence; refuse at test-only material boundary."""
+    from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
+    from scripts.devcontainer.worker_combined_technical_parent import CombinedOwnerReply, run_combined_preflight
+
+    class ClosedOnlyPorts(CombinedNativePorts):
+        def open(self, reservation, attempt):
+            opened = super().open(reservation, attempt)
+            print(
+                f'ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
+                flush=True,
+            )
+            return opened
+
+        def start(self, opened):
+            outcome = super().start(opened)
+            if outcome.status == 'committed':
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_WORKER_START_COMMIT=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
+                    flush=True,
+                )
+            return outcome
+
+        def read_started(self, opened):
+            already = self.start_confirmed
+            value = super().read_started(opened)
+            if value is not None and self.start_confirmed and not already:
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
+                    flush=True,
+                )
+            return value
+
+        def replace(self, opened, started):
+            require(self.start_confirmed and self.started == started and worker.gate.closed_namespace())
+            require(not worker.material_opened)
+            print('ACTUAL_NATIVE_FIXTURE_PARENT_CLOSED_BOUNDARY=PASS', flush=True)
+            return CombinedOwnerReply('refused')
+
+        def material(self, *_):
+            raise ValueError('Disposable closed-only fixture never opens material')
+
+        def collect(self, *_):
+            raise ValueError('Disposable closed-only fixture never collects')
+
+    ports = ClosedOnlyPorts(
+        worker.bound,
+        worker.reservation,
+        projection,
+        intent.binding,
+        authority,
+        owner,
+        publisher,
+        observer,
+        worker,
+        read_pins=read_pins,
+        current=owner.binding_current,
+        clock=lambda: datetime.now(UTC),
+    )
+    result = run_combined_preflight(
+        intent.binding,
+        projection.target.targets,
+        worker.reservation,
+        ports,
+        worker_image_digest=worker.image_id,
+    )
+    print('ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=' + result.status + '; stage=' + result.stage, flush=True)
+    require(result.status == 'incomplete' and result.stage == 'credential-replacement' and result.local_removed)
+    require(not result.execution_authorized and not result.full_preflight_verified and not worker.material_opened)
+    print('ACTUAL_NATIVE_FIXTURE_PARENT_SEQUENCE=PASS', flush=True)
+
+
 def close_worker(worker, observer):
     try:
         if worker.create_attempted:
-            proof = worker.remove(observer)
+            proof = worker.removed_proof if worker.removal_attempted else worker.remove(observer)
             if proof is not None:
                 print('ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS', flush=True)
             # A refusal before an independent created proof cannot produce

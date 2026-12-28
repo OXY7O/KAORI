@@ -169,10 +169,18 @@ def review_combined_technical_posture(
             if now >= job.expires_at:
                 return CombinedTechnicalPosture(
                     'blocked',
-                    'Attempt Expired',
+                    'Attempt Window Expired',
                     'blocked',
-                    'The latest attempt ended without a committed result.',
-                    'Review evidence and the current prerequisites before a new attempt.',
+                    'No verified result was recorded; cleanup is not proven by expiry.',
+                    'Review attempt evidence and reconcile cleanup before a new attempt.',
+                )
+            if job.status == 'cancel_requested':
+                return CombinedTechnicalPosture(
+                    'pending',
+                    'Cancellation Pending',
+                    'pending',
+                    'Cancellation was requested; cleanup is not yet confirmed.',
+                    'Wait for verified cleanup; do not start another attempt.',
                 )
             return CombinedTechnicalPosture(
                 'pending',
@@ -186,8 +194,8 @@ def review_combined_technical_posture(
                 'blocked',
                 'Preflight Incomplete',
                 'blocked',
-                'The latest attempt did not commit; older results are not reused.',
-                'Review the recorded job outcome before a new attempt.',
+                'No verified result from the latest attempt; older results are not reused.',
+                'Review the recorded job outcome and reconcile cleanup before a new attempt.',
             )
         summary = job.result_summary_json
         if (

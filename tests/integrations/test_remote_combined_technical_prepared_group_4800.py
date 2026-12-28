@@ -154,3 +154,31 @@ def test_owner_exchange_never_exceeds_original_handshake_deadline(expected):
     with pytest.raises(ValueError):
         exchange.exchange('combined-request-prove', b'fixture', 30, '2' * 64)
     assert calls == [limit]
+
+
+@pytest.mark.parametrize('fault', ['read-error', 'role-drift'])
+def test_native_readback_failure_never_falls_back(expected, fault):
+    daemon = Daemon(expected)
+    value = group.PreparedCombinedRoleGroup(*expected, docker=daemon)
+    value.create(deadline())
+    for role, ident in value.ids.items():
+        row, _ = inspection(*expected, role, 'running')
+        row['Id'] = ident
+        daemon.rows[ident] = row
+
+    class Readback:
+        def snapshot(self, ids):
+            assert ids == tuple(value.ids.values())
+            if fault == 'read-error':
+                raise ValueError('readback refused')
+            rows = deepcopy(daemon.rows)
+            rows[value.ids['owner']]['HostConfig']['Privileged'] = True
+            return rows
+
+    value.started = True
+    value.native_readback = Readback()
+    before = len(daemon.commands)
+    assert not value.binding_current() and value.failed
+    assert len(daemon.commands) == before
+    assert not value.binding_current()
+    assert len(daemon.commands) == before

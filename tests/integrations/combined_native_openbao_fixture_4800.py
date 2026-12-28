@@ -155,7 +155,7 @@ class DisposableNativeProvider:
         require(self.directory is not None)
         return Path(self.directory.name) / 'server.crt'
 
-    def verify_exact_signatures(self):
+    def verify_exact_signatures(self, *, result_key=False):
         # Audit records are synthetic, but never print raw provider logs.
         result = subprocess.run(
             ['docker', 'exec', self.cid, 'cat', '/openbao/audit/audit.jsonl'], capture_output=True, timeout=20
@@ -177,6 +177,26 @@ class DisposableNativeProvider:
             and all(not r.get('error') for r in responses)
         )
         print('ACTUAL_NATIVE_V4_PURPOSE_TRANSIT_AUDIT=PASS; signatures=2', flush=True)
+        if result_key:
+            prefix = 'kaori-worker-authority-' + self.project.rsplit('-', 1)[-1] + '/sign/'
+            expected = prefix + 'runtime-measurement'
+            requests = [
+                r
+                for r in rows
+                if r.get('type') == 'request' and r.get('request', {}).get('path', '').startswith(prefix)
+            ]
+            responses = [
+                r
+                for r in rows
+                if r.get('type') == 'response' and r.get('request', {}).get('path', '').startswith(prefix)
+            ]
+            require(
+                len(requests) == len(responses) == 1
+                and requests[0]['request']['path'] == expected
+                and responses[0]['request']['path'] == expected
+                and not responses[0].get('error')
+            )
+            print('ACTUAL_NATIVE_V4_RESULT_KEY_TRANSIT_AUDIT=PASS; signatures=1', flush=True)
 
     def close(self):
         self.root = None

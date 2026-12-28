@@ -50,7 +50,6 @@ from scripts.devcontainer.worker_result_network import (
     GateBinding,
     ResultNetworkGate,
     _docker,
-    _inspect,
     matches_gate_container,
     matches_readback,
 )
@@ -286,15 +285,11 @@ def capture_combined_created(spec: CombinedWorkerLaunchContract, gate: ResultNet
         spec.launch_nonce,
     ):
         raise _deny()
-    if gate.closed_namespace() != spec.namespace or not qualify_combined_container(
-        spec, _inspect(identifier), identifier, phase='created'
-    ):
+    if spec.namespace != 'container:' + str(gate.identifier):
         raise _deny()
-    gate_row, rules = gate.capture_closed()
-    worker_row = _inspect(identifier)
-    if gate.closed_namespace() != spec.namespace or not qualify_combined_container(
-        spec, worker_row, identifier, phase='created'
-    ):
+    first, second = gate.capture_closed_pair(identifier)
+    gate_row, rules, worker_row = second
+    if not all(qualify_combined_container(spec, row[2], identifier, phase='created') for row in (first, second)):
         raise _deny()
     now = datetime.now(UTC)
     capture = {
@@ -314,16 +309,11 @@ def capture_combined_opened(
     spec: CombinedWorkerLaunchContract, gate: ResultNetworkGate, identifier: str, *, created: dict
 ) -> dict:
     """Observe worker-local offer process running while the same gate stays closed."""
-    if (
-        not qualify_combined_container(spec, _inspect(identifier), identifier, phase='running_closed')
-        or gate.closed_namespace() != spec.namespace
-    ):
+    if spec.namespace != 'container:' + str(gate.identifier):
         raise _deny()
-    gate_row, rules = gate.capture_closed()
-    worker_row = _inspect(identifier)
-    if gate.closed_namespace() != spec.namespace or not qualify_combined_container(
-        spec, worker_row, identifier, phase='running_closed'
-    ):
+    first, second = gate.capture_closed_pair(identifier)
+    gate_row, rules, worker_row = second
+    if not all(qualify_combined_container(spec, row[2], identifier, phase='running_closed') for row in (first, second)):
         raise _deny()
     now = datetime.now(UTC)
     running = {

@@ -340,3 +340,26 @@ def test_latest_combined_attempt_refresh_renders_actual_state_not_older_success(
     assert 'Preflight Incomplete' in blocked and 'Review the recorded job outcome' in blocked
     assert 'Partial Evidence Recorded' not in blocked and '3/3' not in blocked
     assert blocked == render()
+
+
+def test_pending_cancel_and_expiry_do_not_claim_cleanup():
+    from app.infrastructure_automation.remote_combined_technical_posture import review_combined_technical_posture
+
+    binding = _binding()
+    connection = SimpleNamespace(
+        id=binding.connection_id, integration_type='configuration_automation', provider_key='ansible'
+    )
+    job = SimpleNamespace(**_job_fields(binding, _NOW))
+    ordinary = review_combined_technical_posture(connection, job, now=_NOW)
+    assert ordinary.label == 'Preflight In Progress'
+    job.status = 'cancel_requested'
+    cancelled = review_combined_technical_posture(connection, job, now=_NOW)
+    assert cancelled.label == 'Cancellation Pending'
+    assert 'cleanup is not yet confirmed' in cancelled.description
+    assert 'do not start another attempt' in cancelled.next_action
+    expired = review_combined_technical_posture(connection, job, now=job.expires_at)
+    assert expired.state == 'blocked' and expired.label == 'Attempt Window Expired'
+    assert 'cleanup is not proven by expiry' in expired.description
+    assert 'reconcile' in expired.next_action
+    assert expired.execution_authorized is False and expired.full_preflight_verified is False
+    assert binding.job_public_id not in str(expired.presentation())

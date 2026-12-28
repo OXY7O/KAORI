@@ -940,3 +940,53 @@ owner read and a 1.1-second reviewer exchange. Five fresh owner readbacks
 must still fit the original start protocol. Preserve five-second start
 freshness, 60-second measurement freshness and 90-second once-only attempt.
 No retry against the installed X300 environment, no merge, deploy or Apply.
+
+### Native v4 bounded parent start qualification and recovery posture
+
+The post-fix native diagnostic accepted the exact selected EE identity and
+the reviewer, but reached the original start deadline at 5.030 seconds
+before all mandatory fresh owner reads completed. The protected host had
+32 separate daemon commands in one running-closed capture. Two exact
+paired rounds now read the same provider, gate, worker and kernel rules:
+first identities then kernel, second kernel then identities. The existing
+independent observer still verifies the exact signed capture. The fixed
+protected owner role qualifies its already-existing canonical local Docker
+socket against the CLI at startup, then obtains each exact four-role
+snapshot via bounded GET-only list-by-nonce and full-ID inspect. The socket
+identity and every role predicate are checked anew; no cached currentness,
+additional socket in a worker, credential, fallback, or mutation endpoint.
+Clock, scope, independent owner/reviewer proof count and all original
+authority deadlines are unchanged.
+
+Disposable native timing: offer age fell from 2.107 seconds to 0.690,
+result-key custody completed at age 3.468 seconds, start commit and
+independent readback passed, exact removal passed. A second qualification
+used the real combined parent and actual native ports through worker
+start. The fixture deliberately refuses only the following credential
+replacement boundary, never opens material, and verifies local removal.
+Result-key custody at 3.684 seconds; protected start commit at 4.864
+seconds (within the unchanged five-second window), readback/worker
+confirmation at 5.529 seconds. Provider audit independently verified
+exactly two admission/transition signatures and one runtime-measurement
+result-key signature. One started disposable job, no material use,
+signed worker removal, and exact closure of all fixture roles, provider,
+PostgreSQL, network and volumes passed.
+
+The completed broad isolated PostgreSQL, combined, legacy launch, UI and
+authentication regression passed 822 tests, zero skips, with fixture cleanup.
+All fifteen changed source/fixture/test paths passed Ruff.
+
+The parent timing margin is still narrow (0.136 seconds to the start
+commit deadline); installed X300 deployment locks, source/workspace/Debug
+currentness and cold resource contention are not represented by the
+synthetic fixture binding. This is not evidence of live readiness. Keep
+native credential replacement, broker, facts and final result qualification
+separate and require production-shaped headroom before a live retry.
+Do not silently relax the 5/60/90-second boundaries.
+
+The projected UI now distinguishes Cancellation Pending and Attempt Window
+Expired from active collection. Expiry never proves local or remote
+cleanup; the concise next action explicitly requests reconciliation before
+a further attempt rather than reusing historical success or suggesting an
+unnecessary login. No manual CLI, new actor permission, approval prompt,
+or rerun is added. Full Preflight and Plan remain unverified.

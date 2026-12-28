@@ -220,7 +220,9 @@ role.main()
     return group, release
 
 
-def publish_from_current_projection(b, p, reservation, projection, owner, publisher, *, native_decisions=None):
+def publish_from_current_projection(
+    b, p, reservation, projection, owner, publisher, *, native_decisions=None, prepare_only=False
+):
     scope = {'request_fingerprint': projection.decision.request.request_fingerprint}
 
     def read_pins():
@@ -285,6 +287,9 @@ def publish_from_current_projection(b, p, reservation, projection, owner, publis
         )
         require(authority is not None)
         print('ACTUAL_NATIVE_FIXTURE_SIGNED_AUTHORITY=PASS; seconds=%.3f' % (time.monotonic() - start), flush=True)
+
+    if prepare_only:
+        return intent, authority, read_pins
 
     # No repeated write: the native owner commits and independently re-reads.
     def call(operation):

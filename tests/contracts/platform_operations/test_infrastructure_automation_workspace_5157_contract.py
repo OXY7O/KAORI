@@ -321,8 +321,22 @@ def test_selected_source_only_connection_renders_lifecycle_only():
                 'blocked',
                 'blocked',
                 'Preflight Incomplete',
-                'The latest attempt did not commit; older results are not reused.',
-                'Review the recorded job outcome before a new attempt.',
+                'No verified result from the latest attempt; older results are not reused.',
+                'Review the recorded job outcome and reconcile cleanup before a new attempt.',
+            ),
+            (
+                'pending',
+                'pending',
+                'Cancellation Pending',
+                'Cancellation was requested; cleanup is not yet confirmed.',
+                'Wait for verified cleanup; do not start another attempt.',
+            ),
+            (
+                'blocked',
+                'blocked',
+                'Attempt Window Expired',
+                'No verified result was recorded; cleanup is not proven by expiry.',
+                'Review attempt evidence and reconcile cleanup before a new attempt.',
             ),
         ):
             combined.update(state=state, tone=tone, label=label, description=message, next_action=next_action)
