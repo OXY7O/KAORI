@@ -1722,3 +1722,14 @@ def test_live_preflight_host_action_exact_noninteractive_bundle():
     assert args[-2:]==['worker-remote-preflight','2']
     with pytest.raises(RuntimeError):
         HOST['operator_args']('/var/run/docker.sock','a'*64,'controller:sha','worker-remote-preflight',None)
+
+
+
+def test_live_preflight_operator_mounts_only_exact_public_issuer_readonly():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'controller:sha', 'worker-remote-preflight', '2')
+    mounts = [args[i + 1] for i, value in enumerate(args) if value == '--mount']
+    issuer = f'type=volume,source={PROJECT}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly'
+    assert mounts.count(issuer) == 1
+    assert not any('issuer-authority' in v for v in HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-ledger-observe', '2'
+    ))

@@ -41,6 +41,7 @@ class RefusalStage(StrEnum):
     RESULT_START_PROOF = 'result-start-proof'
     MATERIAL_STAGE = 'material-stage'
     MATERIAL_READ = 'material-read'
+    MATERIAL_PLAN_VALIDATION = 'material-plan-validation'
     MATERIAL_GATE = 'material-gate'
     MATERIAL_PROOF = 'material-proof'
     FACTS_RECEIVE = 'facts-receive'

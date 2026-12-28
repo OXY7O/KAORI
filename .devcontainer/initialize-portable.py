@@ -286,6 +286,9 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
+    if action == 'worker-remote-preflight':
+        # Only the controller's public material-plan verifier needs this existing authority.
+        args += ['--mount', f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly']
     if action in {'install', 'start', 'worker-custody-prepare', 'runtime-authority-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-attachment-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
     elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight'}:
