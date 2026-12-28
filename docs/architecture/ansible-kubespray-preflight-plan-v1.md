@@ -679,10 +679,14 @@ nonces/writes and cross-attempt/launch drift, and retires on unverified
 write. Its separate bounded private pipe supports the nested typed result
 frames without increasing legacy pipe limits. An independent exact daemon
 inspection contract covers all four prepared reviewer/owner/key-reviewer/
-measurement-custody role configurations. Synthetic tests carry the complete
+measurement-custody role configurations. The disposable native CREATED-role
+inspection fixture checks all four actual Docker daemon rows with synthetic
+empty authority mounts, fixture-only volume remap and an internal network.
+It never starts a role or accesses installed authority; exact cleanup is
+required. Synthetic tests carry the complete
 prepared role-pair through the actual disposable application database, exact
 six revision writes, metadata marker, and partial result readback; actual
-native role launches, independent native signer/writer, performance and
+running role qualification, independent native signer/writer, performance and
 linked supervisor remain unqualified. No user-facing Run may be enabled
 from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
