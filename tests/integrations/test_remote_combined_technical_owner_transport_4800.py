@@ -233,7 +233,7 @@ def test_parent_owner_dispatch_never_retries_after_unknown_commit(candidate, mon
         assert (result is not None) == (fault not in ('invalid-proof', 'wrong-binding'))
 
 
-@pytest.mark.parametrize('role', ['combined-owner', 'combined-start'])
+@pytest.mark.parametrize('role', ['combined-owner', 'combined-start', 'combined-post'])
 def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate, role):
     from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 
@@ -267,3 +267,10 @@ def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate, role
     assert any('/setup-db/postgresql-runtime.json' in arg for arg in reader)
     assert any('remote-combined-technical-source' in arg and 'readonly' in arg for arg in reader)
     assert not any('/principal-role/identity.pem' in arg for arg in reader)
+    if role == 'combined-post':
+        review = ledger_job(**common, operation='combined-post-review', db_version=None, review_scope=None)
+        assert 'none' in review and any('/principal-role/identity.pem' in arg for arg in review)
+        assert not any(
+            'setup-db' in arg or 'worker-authority-custody/' in arg or 'remote-combined-technical-source' in arg
+            for arg in review
+        )

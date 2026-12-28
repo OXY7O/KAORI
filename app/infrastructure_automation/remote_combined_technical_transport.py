@@ -338,19 +338,22 @@ def _context(row: dict) -> CombinedTechnicalContextSnapshot:
     )
 
 
-def _replacement(row: dict, started: CombinedStartedAttempt) -> CombinedCredentialReplacementEvidence:
-    if set(row) != {'review', 'reviewer_signature', 'replacement_fingerprint', 'marker_fingerprint'}:
-        raise _deny()
-    r = _fields(row['review'], CombinedCredentialReplacementReview)
+def _replacement_review(row):
+    r = _fields(row, CombinedCredentialReplacementReview)
     members = tuple(
         _ReplacementMember(**{**_fields(m, _ReplacementMember), 'expires_at': _timestamp(m['expires_at'])})
         for m in r['members']
     )
-    review = CombinedCredentialReplacementReview(
+    return CombinedCredentialReplacementReview(
         _context(r['predecessor']), members, r['fingerprint'], _timestamp(r['expires_at'])
     )
+
+
+def _replacement(row: dict, started: CombinedStartedAttempt) -> CombinedCredentialReplacementEvidence:
+    if set(row) != {'review', 'reviewer_signature', 'replacement_fingerprint', 'marker_fingerprint'}:
+        raise _deny()
     return CombinedCredentialReplacementEvidence(
-        review,
+        _replacement_review(row['review']),
         started,
         _bytes(row['reviewer_signature'], length=64),
         row['replacement_fingerprint'],

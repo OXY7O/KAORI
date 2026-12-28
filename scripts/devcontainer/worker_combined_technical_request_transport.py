@@ -125,7 +125,7 @@ def decode_request_result(raw, p, scope, *, nonce, now):
         return None
 
 
-def collect_current_combined_request(bound, scope, *, clock=None, exchange=None):
+def collect_current_combined_request(bound, scope, *, clock=None, exchange=None, capture_current=None):
     """One protected reviewer/owner round-trip from an existing exact binding.
 
     Source-only transport registration. Never opens live work or creates
@@ -163,7 +163,9 @@ def collect_current_combined_request(bound, scope, *, clock=None, exchange=None)
             nonce=nonce,
         )
 
-        def native_exchange(operation, body, timeout):
+        def native_exchange(operation, body, timeout, expected_nonce):
+            if expected_nonce != nonce:
+                return None
             signer = operation == 'combined-request-prove'
             argv = [
                 'docker',
@@ -180,7 +182,7 @@ def collect_current_combined_request(bound, scope, *, clock=None, exchange=None)
         dispatch = exchange or native_exchange
         bound.require_current()
         raw = request_wire(scope)
-        proof_raw = dispatch('combined-request-prove', raw, 20)
+        proof_raw = dispatch('combined-request-prove', raw, 20, nonce)
         proof = decode_read_proof(proof_raw, expected_nonce=nonce)
         if proof is None or not verify_role_proof(
             p,
@@ -194,7 +196,7 @@ def collect_current_combined_request(bound, scope, *, clock=None, exchange=None)
         ):
             return None
         bound.require_current()
-        result = dispatch('combined-request-read', read_request_packet(raw, proof), 40)
+        result = dispatch('combined-request-read', read_request_packet(raw, proof), 40, nonce)
         actual = decode_request_result(result, p, scope, nonce=nonce, now=clock())
         bound.require_current()
         if actual is None or not verify_role_proof(
@@ -208,6 +210,8 @@ def collect_current_combined_request(bound, scope, *, clock=None, exchange=None)
             now=clock(),
         ):
             return None
+        if capture_current is not None:
+            capture_current(nonce, result)
         return actual
     except Exception:
         return None

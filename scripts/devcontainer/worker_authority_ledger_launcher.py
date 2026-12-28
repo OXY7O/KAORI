@@ -72,6 +72,9 @@ def ledger_job(
             'combined-owner-run',
             'combined-start-prove',
             'combined-start-run',
+            'combined-post-prove',
+            'combined-post-run',
+            'combined-post-review',
         )
         and type(connection_id) is int
         and 0 < connection_id <= 999999999
@@ -92,6 +95,8 @@ def ledger_job(
             'combined-request-prove',
             'combined-owner-prove',
             'combined-start-prove',
+            'combined-post-prove',
+            'combined-post-review',
         )
         else project + '_default',
     )
@@ -110,6 +115,8 @@ def ledger_job(
         'combined-request-prove',
         'combined-owner-prove',
         'combined-start-prove',
+        'combined-post-prove',
+        'combined-post-review',
     ):
         require(db_version is None and review_scope is None, 'Signer never receives database scope')
         if operation in (
@@ -120,6 +127,8 @@ def ledger_job(
             'combined-request-prove',
             'combined-owner-prove',
             'combined-start-prove',
+            'combined-post-prove',
+            'combined-post-review',
         ):
             args += ['--interactive']
         args += [
@@ -169,7 +178,7 @@ def ledger_job(
                 '--mount',
                 f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',
             ]
-        if operation in ('combined-request-read', 'combined-owner-run', 'combined-start-run'):
+        if operation in ('combined-request-read', 'combined-owner-run', 'combined-start-run', 'combined-post-run'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-remote-combined-technical-source,target=/run/kaori/remote-combined-technical-source,volume-nocopy,readonly',
@@ -188,7 +197,15 @@ def ledger_job(
         }
         for key, value in sorted(env.items()):
             args += ['-e', key + '=' + value]
-    if operation in ('combined-owner-prove', 'combined-owner-run', 'combined-start-prove', 'combined-start-run'):
+    if operation in (
+        'combined-owner-prove',
+        'combined-owner-run',
+        'combined-start-prove',
+        'combined-start-run',
+        'combined-post-prove',
+        'combined-post-run',
+        'combined-post-review',
+    ):
         # Only installed public files; no custody or provider private identity.
         args += [
             '--mount',

@@ -253,14 +253,16 @@ def invoke_verified_combined_owner(
         observed = decode_outcome(result, p, raw, nonce=nonce, now=clock(), read_pins=read_pins)
         bound.require_current()
         if observed is not None and proof_current():
-            if capture_current is not None and request.operation != write_operation and observed.status == 'current':
+            writes = {write_operation} if type(write_operation) is str else write_operation
+            if capture_current is not None and request.operation not in writes and observed.status == 'current':
                 capture_current(nonce, result)
             return observed
         raise ValueError('Unverified owner transport')
     except Exception:
         if not dispatched:
             return refused
-        if request is not None and request.operation != write_operation:
+        writes = {write_operation} if type(write_operation) is str else write_operation
+        if request is not None and request.operation not in writes:
             return outcome_type('read-unverified')
         if observed is not None and observed.status in ('committed', 'committed-unverified'):
             return outcome_type('committed-unverified', observed.fingerprint)

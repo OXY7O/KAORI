@@ -660,10 +660,31 @@ dispatch remain to be qualified with realistic five-second handshake timing.
 We do not extend the original 60-second measurement/90-second attempt bound
 to compensate for role startup.
 
-Remaining replacement/material/result owner transports must carry forward
-the exact durable start/launch and signed local closure. Actual native signer,
-root writer and linked supervisor remain unqualified; no user-facing Run may
-be enabled from these partial contracts.
+The source-level post-start owner transport now carries the exact committed
+start/launch into independent six-revision replacement review/authorization,
+the one-use metadata-only material marker/plan, and signed result closure.
+A single bound post-start client obtains an independently current review,
+uses the appointed reviewer to sign the exact replacement statement, and
+reads each committed marker before the next phase. It never reads SSH key
+material. The terminal owner independently re-derives the signed partial
+result from the exact durable completion, original launch and removal,
+start/replacement/material markers and audit notification. Historical
+terminal readback can reconcile the exact completion after attempt expiry
+without reopening material or extending authority.
+
+The prepared v4 DB/reviewer session is bound once to an actual canonical
+request projection, one consumed attempt and one launch reservation. It
+accepts only fixed phase-scoped proof/read/write frames, rejects duplicate
+nonces/writes and cross-attempt/launch drift, and retires on unverified
+write. Its separate bounded private pipe supports the nested typed result
+frames without increasing legacy pipe limits. An independent exact daemon
+inspection contract covers all four prepared reviewer/owner/key-reviewer/
+measurement-custody role configurations. Synthetic tests carry the complete
+prepared role-pair through the actual disposable application database, exact
+six revision writes, metadata marker, and partial result readback; actual
+native role launches, independent native signer/writer, performance and
+linked supervisor remain unqualified. No user-facing Run may be enabled
+from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS
 query. No live X300 attempt, Full Preflight, Plan admission, or Apply is

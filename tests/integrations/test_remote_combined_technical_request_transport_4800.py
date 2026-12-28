@@ -195,7 +195,8 @@ def test_parent_request_exchange_is_exact_and_never_retries(native, monkeypatch,
         current,
     )
 
-    def exchange(op, body, timeout):
+    def exchange(op, body, timeout, actual_nonce):
+        assert actual_nonce == nonce
         calls.append(op)
         if op == 'combined-request-prove':
             proof = transport.prove_request_read(p, keys['reviewer'], nonce=nonce, raw=body, now=clock())

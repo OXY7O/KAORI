@@ -293,6 +293,9 @@ def stage_combined_technical_result(
                     'integration_instance_id': binding.connection_id,
                     'job_execution_id': job.id,
                     'result_fingerprint': fingerprint,
+                    'start_fingerprint': authority.material_receipt.start_fingerprint,
+                    'material_fingerprint': authority.material_receipt.fingerprint,
+                    'replacement_fingerprint': authority.material_receipt.replacement_fingerprint,
                     'execution_authorized': False,
                     'full_preflight_verified': False,
                     **(
