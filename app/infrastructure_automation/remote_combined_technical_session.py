@@ -142,6 +142,9 @@ class CombinedWorkerSession:
         self._fresh_start_used = False
         self._fresh_start_context = None
         self._fresh_start_proof = None
+        self._fresh_confirmation = None
+        self._fresh_reservation = None
+        self._fresh_acceptance_used = False
 
     def offer(self) -> CombinedKeyOffer:
         return self._offer
@@ -202,10 +205,40 @@ class CombinedWorkerSession:
                 raise _deny()
             self._receipt(start.authority, now)
             self._authority = start.authority
+            self._fresh_confirmation = confirmation
+            self._fresh_reservation = reservation
             return True
         except Exception:
             self.discard()
             return False
+
+    def prove_fresh_acceptance(self, *, now):
+        """A worker-local one-shot signature over the exact verified confirmation."""
+        from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+            FreshWorkerAcceptance,
+            fresh_worker_acceptance_statement,
+        )
+        from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
+
+        if (
+            self._key is None
+            or self._authority is None
+            or self._fresh_confirmation is None
+            or self._fresh_acceptance_used
+        ):
+            return None
+        self._fresh_acceptance_used = True
+        try:
+            start = CombinedFreshWorkerStart(self._fresh_start_context, self._fresh_start_proof)
+            if start.authority != self._authority:
+                raise _deny()
+            statement = fresh_worker_acceptance_statement(
+                start, self._fresh_reservation, self._fresh_confirmation, accepted_at=now
+            )
+            return FreshWorkerAcceptance(now, self._key.sign(statement))
+        except Exception:
+            self.discard()
+            return None
 
     def ready_for_native(
         self,

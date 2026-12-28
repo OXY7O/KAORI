@@ -30,7 +30,7 @@ from scripts.devcontainer.worker_authority_principals import RoleProof
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof, encode_read_proof
 
 MAX_PACKET = 2 * MAX_FRESH_REQUEST + 16384
-ACTIONS = {'reserve': _ROLE_OPERATION, 'start': _ROLE_OPERATION}
+ACTIONS = {'reserve': _ROLE_OPERATION, 'start': _ROLE_OPERATION, 'confirm': _ROLE_OPERATION}
 
 
 def fresh_owner_packet(raw, proof):
@@ -111,6 +111,28 @@ def decode_fresh_owner_outcome(raw, p, body, *, nonce, now, read_pins):
                     or not value.reserved_at <= now < value.expires_at
                 ):
                     return None
+            elif request.operation == 'confirm':
+                from app.infrastructure_automation.remote_combined_technical_controller import CombinedStartedAttempt
+
+                row = _fields(value, CombinedStartedAttempt)
+                value = CombinedStartedAttempt(
+                    _attempt(row['attempt']),
+                    row['task_id'],
+                    _timestamp(row['started_at']),
+                    row['start_fingerprint'],
+                    row['execution_authorized'],
+                    row['mutation_authorized'],
+                )
+                expected = request.confirmation.started
+                if (
+                    value
+                    != CombinedStartedAttempt(
+                        expected.attempt, expected.task_id, expected.started_at, expected.start_fingerprint
+                    )
+                    or value.start_fingerprint != ref
+                    or now >= request.reservation.expires_at
+                ):
+                    return None
             else:
                 row = _fields(value, FreshStartedAttempt)
                 value = FreshStartedAttempt(
@@ -173,7 +195,7 @@ def invoke_fresh_owner(bound, raw, *, read_pins, exchange, clock=None, capture_c
         decode_outcome=decode_fresh_owner_outcome,
         prove_operation='combined-fresh-owner-prove',
         run_operation='combined-fresh-owner-run',
-        write_operation=('reserve', 'start'),
+        write_operation=('reserve', 'start', 'confirm'),
         outcome_type=VerifiedOwnerOutcome,
         max_packet=MAX_PACKET,
     )

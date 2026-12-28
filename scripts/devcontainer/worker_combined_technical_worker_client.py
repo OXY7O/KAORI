@@ -48,11 +48,20 @@ class CombinedWorkerClient:
         binding_current,
         clock=lambda: datetime.now(UTC),
         split_receipt=False,
+        split_collect=False,
     ):
-        if type(mounted) is not MountedCombinedAuthority or not _digest(broker_pin) or type(split_receipt) is not bool:
+        if (
+            type(mounted) is not MountedCombinedAuthority
+            or not _digest(broker_pin)
+            or type(split_receipt) is not bool
+            or type(split_collect) is not bool
+            or (split_collect and not split_receipt)
+        ):
             raise _deny()
         self.split_receipt = split_receipt
+        self.split_collect = split_collect
         self.fresh_context = self.fresh_reservation = self.fresh_proof = None
+        self.fresh_acceptance = None
         self.mounted, self.pipe, self.project, self.broker_pin = mounted, pipe, project, broker_pin
         self.binding_current, self.clock = binding_current, clock
         self.deadline = mounted.attempt.consumed.expires_at
@@ -69,7 +78,9 @@ class CombinedWorkerClient:
             raise _deny()
         try:
             self._current()
-            if self.pipe.receive(self.deadline) != worker_ready(self.mounted, split_receipt=self.split_receipt):
+            if self.pipe.receive(self.deadline) != worker_ready(
+                self.mounted, split_receipt=self.split_receipt, split_collect=self.split_collect
+            ):
                 raise _deny()
             self._current()
             self.phase = 'ready'
@@ -171,6 +182,7 @@ class CombinedWorkerClient:
         if not self.split_receipt or self.phase != 'fresh-proved':
             return False
         from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+            decode_fresh_worker_acceptance,
             fresh_worker_confirmation_wire,
             verify_fresh_worker_confirmation,
         )
@@ -190,13 +202,35 @@ class CombinedWorkerClient:
                 raise _deny()
             raw = fresh_worker_confirmation_wire(confirmation)
             self.pipe.send({'kind': 'combined-fresh-confirmed', 'wire': raw.hex()}, deadline)
-            if self.pipe.receive(deadline) != {
-                'kind': 'combined-fresh-start-accepted',
-                'start_fingerprint': confirmation.started.start_fingerprint,
-            }:
+            frame = self.pipe.receive(deadline)
+            if (
+                set(frame) != {'kind', 'start_fingerprint', 'wire'}
+                or frame['kind'] != 'combined-fresh-start-accepted'
+                or frame['start_fingerprint'] != confirmation.started.start_fingerprint
+            ):
+                raise _deny()
+            acceptance = decode_fresh_worker_acceptance(
+                _bytes(frame['wire'], maximum=65536),
+                start=start,
+                reservation=reservation,
+                confirmation=confirmation,
+                now=self.clock(),
+            )
+            if acceptance is None:
                 raise _deny()
             self._current(deadline)
-            self.phase = 'fresh-started-closed'
+            self.fresh_acceptance = acceptance
+            if self.split_collect:
+                from app.infrastructure_automation.remote_combined_technical_controller import CombinedStartedAttempt
+
+                record = confirmation.started
+                self.start = start
+                self.started = CombinedStartedAttempt(
+                    record.attempt, record.task_id, record.started_at, record.start_fingerprint
+                )
+                self.phase = 'started'
+            else:
+                self.phase = 'fresh-started-closed'
             return True
         except Exception:
             self.phase = 'failed'

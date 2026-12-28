@@ -384,3 +384,48 @@ def test_closed_capture_batches_two_independent_snapshots(prepared, monkeypatch,
     opened = service.capture_combined_opened(spec, gate, worker_id, created=created)
     assert opened['running']['worker_row']['State']['Running'] is True
     assert counters == {'network': 2, 'worker': 2, 'gate': 2, 'provider': 2, 'rules': 2, 'calls': 6}
+
+
+def test_fresh_collect_mode_cannot_substitute_closed_worker(prepared):
+    args, reservation, *_ = prepared
+    spec, binding = args['spec'], args['binding']
+    closed = service.combined_launch_contract(
+        binding,
+        project=spec.project,
+        checkout=spec.checkout,
+        reservation=reservation,
+        broker_pin=spec.broker_pin,
+        namespace=spec.namespace,
+        image_id=spec.image_id,
+        image_env=spec.image_env,
+        split_receipt=True,
+    )
+    full = service.combined_launch_contract(
+        binding,
+        project=spec.project,
+        checkout=spec.checkout,
+        reservation=reservation,
+        broker_pin=spec.broker_pin,
+        namespace=spec.namespace,
+        image_id=spec.image_id,
+        image_env=spec.image_env,
+        split_receipt=True,
+        split_collect=True,
+    )
+    assert full.command[-1] == 'split-collect-v1'
+    assert closed.command[-1] == 'split-receipt-v1'
+    assert service.qualify_combined_container(full, inspection(full), 'd' * 64, phase='created')
+    assert not service.qualify_combined_container(full, inspection(closed), 'd' * 64, phase='created')
+    assert not service.qualify_combined_container(closed, inspection(full), 'd' * 64, phase='created')
+    with pytest.raises(ValueError):
+        service.combined_launch_contract(
+            binding,
+            project=spec.project,
+            checkout=spec.checkout,
+            reservation=reservation,
+            broker_pin=spec.broker_pin,
+            namespace=spec.namespace,
+            image_id=spec.image_id,
+            image_env=spec.image_env,
+            split_collect=True,
+        )

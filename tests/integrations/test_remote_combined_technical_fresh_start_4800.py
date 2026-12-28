@@ -502,3 +502,66 @@ def test_fixed_fresh_worker_runtime_pipe_never_opens_material(opened, monkeypatc
         assert not calls
     finally:
         ch.close()
+
+
+@pytest.mark.parametrize('fault', [None, 'bad-worker-signature', 'wrong-acceptance-time', 'late-acceptance'])
+def test_worker_signed_acceptance_required_before_canonical_material_currentness(opened, fault):
+    from app.infrastructure_automation import remote_combined_technical_confirmed_start as confirm
+    from app.infrastructure_automation import remote_combined_technical_controller as ctl
+    from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as wire
+    from app.infrastructure_automation import remote_combined_technical_start_admission as ledger
+
+    candidate, original, worker, _, _ = opened
+    session, _, _, _, request, authority, _, keys = candidate
+    context, _, _ = context_with_receipt(opened)
+    now = context.offer_issued_at + timedelta(seconds=6)
+    args = dict(binding=context.binding, targets=request.target.targets, read_current=lambda: authority)
+    with session.begin():
+        reserved = ledger.stage_fresh_start_reservation(**args, context=context, nonce='9' * 64, clock=lambda: now)
+    assert reserved is not None
+    now += timedelta(seconds=1)
+    challenge = fresh.issue_fresh_start_challenge(context, nonce=reserved.nonce, reviewer=keys['reviewer'], now=now)
+    proof = worker.respond_fresh_start(
+        context, challenge, expected_authority=authority, expected_attempt=context.attempt, now=now
+    )
+    start = ledger.CombinedFreshWorkerStart(context, proof)
+    with session.begin():
+        started = ledger.stage_fresh_worker_start(**args, start=start, expected_reservation=reserved, clock=lambda: now)
+    assert started is not None
+    confirmation = wire.issue_fresh_worker_confirmation(start, reserved, started, reviewer=keys['reviewer'], now=now)
+    assert worker.accept_fresh_start(
+        confirmation, reservation=reserved, expected_authority=authority, expected_attempt=context.attempt, now=now
+    )
+    if fault == 'late-acceptance':
+        assert worker.prove_fresh_acceptance(now=challenge.expires_at) is None
+        return
+    acceptance = worker.prove_fresh_acceptance(now=now)
+    assert acceptance is not None
+    assert worker.prove_fresh_acceptance(now=now) is None
+    if fault == 'bad-worker-signature':
+        acceptance = replace(acceptance, signature=b'x' * 64)
+    elif fault == 'wrong-acceptance-time':
+        acceptance = replace(acceptance, accepted_at=challenge.expires_at)
+    confirmed = confirm.ConfirmedFreshWorkerStart(start, reserved, confirmation, acceptance)
+    # Historical worker start alone is not sufficient authority for material.
+    with session.begin():
+        assert ctl.current_combined_worker(**args, start=confirmed, now=now) is None
+    with session.begin():
+        result = confirm.stage_confirmed_fresh_start(**args, confirmed=confirmed, clock=lambda: now)
+        assert (result is not None) is (fault is None)
+    now = challenge.expires_at + timedelta(seconds=1)
+    with session.begin():
+        actual = ctl.current_combined_worker(**args, start=confirmed, now=now)
+        assert (actual is not None) is (fault is None)
+    if fault is None:
+        assert actual.start_fingerprint == started.start_fingerprint
+        assert type(actual) is ctl.CombinedStartedAttempt
+        with session.begin():
+            assert confirm.stage_confirmed_fresh_start(**args, confirmed=confirmed, clock=lambda: now) is None
+        with session.begin():
+            assert (
+                ctl.current_combined_worker(
+                    **args, start=replace(confirmed, acceptance=replace(acceptance, signature=b'x' * 64)), now=now
+                )
+                is None
+            )

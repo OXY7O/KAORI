@@ -374,8 +374,10 @@ def test_prepared_v4_owner_pipe_bounded_large_frame_does_not_change_legacy_cap()
 
 
 @pytest.mark.parametrize('pair', [True], indirect=True)
-@pytest.mark.parametrize('fault', [None, 'reserve-response-drift', 'legacy-fallback', 'confirm-replay'])
-def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault):
+@pytest.mark.parametrize(
+    'fault', [None, 'reserve-response-drift', 'legacy-fallback', 'confirm-replay', 'accept-replay']
+)
+def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatch):
     from app.bootstrap import combined_technical_fresh_start_request as fresh_operator
     from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as fresh_wire
     from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
@@ -497,3 +499,105 @@ def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault):
         with pytest.raises(ValueError):
             exchange('combined-fresh-confirm-review', review_body, 20, '6' * 64)
         assert reviewer.closed
+        return
+    from app.infrastructure_automation.remote_combined_technical_confirmed_start import ConfirmedFreshWorkerStart
+    from app.infrastructure_automation.remote_combined_technical_controller import current_combined_worker
+
+    accepted = worker.prove_fresh_acceptance(now=clock())
+    assert accepted is not None
+    confirmed = ConfirmedFreshWorkerStart(
+        CombinedFreshWorkerStart(context, response), reserved.value, confirmation, accepted
+    )
+    with db.begin():
+        assert (
+            current_combined_worker(
+                binding=context.binding, targets=targets, read_current=lambda: authority, start=confirmed, now=clock()
+            )
+            is None
+        )
+    confirm_body = fresh_operator.fresh_owner_request_wire(
+        'confirm',
+        context,
+        targets,
+        nonce=reserved.value.nonce,
+        reservation=reserved.value,
+        proof=response,
+        confirmation=confirmation,
+        acceptance=accepted,
+    )
+    committed = fresh_owner.invoke_fresh_owner(bound, confirm_body, read_pins=read_pins, clock=clock, exchange=exchange)
+    assert committed.status == 'committed'
+    with db.begin():
+        actual = current_combined_worker(
+            binding=context.binding, targets=targets, read_current=lambda: authority, start=confirmed, now=clock()
+        )
+        assert actual == committed.value and actual.start_fingerprint == started.value.start_fingerprint
+    if fault == 'accept-replay':
+        assert (
+            fresh_owner.invoke_fresh_owner(
+                bound, confirm_body, read_pins=read_pins, clock=clock, exchange=exchange
+            ).status
+            == 'refused'
+        )
+        assert reviewer.closed
+        return
+
+    values = {'binding': intent.binding, 'targets': targets, 'read_current': lambda: authority}
+    state = [authority, keys['runtime'], keys['reviewer']]
+    prepare_replacement_fixture(db, values, state, clock(), attempt, committed.value, monkeypatch)
+    basis = post_operator.fresh_poststart_basis(confirmed, targets)
+    client = CombinedPostStartClient(bound, basis, committed.value, read_pins=read_pins, exchange=exchange, clock=clock)
+    opened = CombinedOpenedWorker(confirmed, obs)
+    replaced = client.replace(opened, committed.value)
+    assert replaced.status == 'committed' and client.read_replacement(opened) == replaced.value
+    proof = replaced.value
+    plan = _plan(values, proof, clock(), state)
+    monkeypatch.setattr(material, 'resolve_current_combined_material_plan', lambda **kw: plan)
+    monkeypatch.setattr(
+        worker_transport,
+        'resolve_deployment_authority',
+        lambda scope, **kw: plan.native.deployment if scope == plan.native.deployment.scope else None,
+    )
+    marked = client.material(opened, proof)
+    assert marked.status == 'committed' and client.read_material(opened) == (plan, marked.value)
+    from app.infrastructure_automation.remote_combined_technical_broker import verify_combined_material_read_proof
+
+    reviewer.read_broker_pin = lambda: '9' * 64
+    nonce = uuid4().hex * 2
+    current_proof = client.material_current_proof(opened, plan, marked.value, proof, broker_pin='9' * 64, nonce=nonce)
+    assert current_proof is not None and verify_combined_material_read_proof(
+        current_proof,
+        binding=intent.binding,
+        targets=targets,
+        plan=plan,
+        receipt=marked.value,
+        replacement=proof,
+        reviewer_key=p.reviewer_key,
+        project=p.project,
+        broker_public_sha256='9' * 64,
+        nonce=nonce,
+        now=clock(),
+    )
+    result_wire = worker.finish(
+        _feed(_combined()).finish(status='successful', rc=0), read_current=lambda: confirmed.authority, clock=clock
+    )
+    assert result_wire is not None
+    removed = replace(
+        obs,
+        phase='removed',
+        native_capture_ref='e' * 64,
+        observed_at=clock(),
+        expires_at=clock() + timedelta(seconds=40),
+        signature=b'',
+    )
+    removed = replace(
+        removed,
+        signature=keys['observer'].sign(
+            lifecycle_statement(
+                intent.binding, attempt, removed, observer_ref=authority.evidence.observer_authority_ref
+            )
+        ),
+    )
+    result = client.commit_result(opened, marked.value, result_wire, removed)
+    assert result.status == 'committed' and client.read_result(result.value).result_fingerprint == result.value
+    assert reviewer.closed and owner.closed and client.closed

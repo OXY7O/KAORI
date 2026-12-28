@@ -18,9 +18,16 @@ from hashlib import sha256
 
 from app.bootstrap.combined_technical_fresh_start_request import decode_fresh_owner_request
 from app.bootstrap.combined_technical_owner_operator import decode_admission_request
-from app.bootstrap.combined_technical_poststart_operator import WRITES, decode_poststart_request, poststart_request_wire
+from app.bootstrap.combined_technical_poststart_operator import (
+    WRITES,
+    _fresh_basis_wire,
+    decode_poststart_request,
+    poststart_request_wire,
+)
 from app.bootstrap.combined_technical_start_operator import decode_start_owner_request
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import ConfirmedFreshWorkerStart
+from app.infrastructure_automation.remote_combined_technical_controller import CombinedStartedAttempt
 from app.infrastructure_automation.remote_combined_technical_lifecycle import (
     CombinedLaunchReservation,
     valid_reservation,
@@ -142,6 +149,9 @@ class CombinedOwnerRoleSession:
         self.fresh_challenge = None
         self.fresh_start_request = None
         self.fresh_confirmed = False
+        self.fresh_confirmation = None
+        self.fresh_accept_request = None
+        self.fresh_accept_committed = False
         self.p, self.reservation, self.request_fingerprint, self.role = p, reservation, request_fingerprint, role
         self.read_pins, self.binding_current, self.clock = read_pins, binding_current, clock
         self.projection = None
@@ -229,9 +239,27 @@ class CombinedOwnerRoleSession:
         self.start = basis.start
 
     def _post(self, req, body):
-        self._start(req.basis)
-        if 'start' not in self.writes or self.started is not None and self.started != req.started:
-            raise _deny()
+        if self.split_receipt:
+            if (
+                type(req.basis.start) is not ConfirmedFreshWorkerStart
+                or self.fresh_accept_request is None
+                or _fresh_basis_wire(req.basis) != self.fresh_accept_request[1]
+                or self.role == 'owner'
+                and not self.fresh_accept_committed
+            ):
+                raise _deny()
+            self._binding(req.basis.admission)
+            value = req.basis.start.confirmation.started
+            expected = CombinedStartedAttempt(value.attempt, value.task_id, value.started_at, value.start_fingerprint)
+            if req.started != expected or self.start is not None and self.start != req.basis.start:
+                raise _deny()
+            self.start = req.basis.start
+        else:
+            if type(req.basis.start) is ConfirmedFreshWorkerStart:
+                raise _deny()
+            self._start(req.basis)
+            if 'start' not in self.writes or self.started is not None and self.started != req.started:
+                raise _deny()
         self.started = req.started
         op = req.operation
         if op == 'review-replacement':
@@ -315,6 +343,20 @@ class CombinedOwnerRoleSession:
                 self.fresh_reserve_request = nonce, body
                 self.fresh_context = req.context
                 self.writes.add('fresh-reserve')
+            elif req.operation == 'confirm':
+                if (
+                    self.fresh_accept_request is not None
+                    or self.fresh_start_request is None
+                    or req.context != self.fresh_context
+                    or req.reservation != self.fresh_reservation_value
+                    or owner
+                    and req.confirmation.started != self.started
+                    or not owner
+                    and (not self.fresh_confirmed or req.confirmation != self.fresh_confirmation)
+                ):
+                    raise _deny()
+                self.fresh_accept_request = nonce, body
+                self.writes.add('fresh-confirm')
             else:
                 if (
                     self.fresh_start_request is not None
@@ -448,8 +490,6 @@ class CombinedOwnerRoleSession:
                 raise _deny()
             return req.operation
         if operation.startswith('combined-post-'):
-            if self.split_receipt:
-                raise _deny()
             packet = post_transport._decode_packet(raw, nonce) if owner else None
             body = packet[0] if packet is not None else raw if not owner else b''
             req = decode_poststart_request(body, self.p, read_pins=self.read_pins, now=now, require_fresh=True)
@@ -495,6 +535,7 @@ class CombinedOwnerRoleSession:
                         self.fresh_reservation_value, self.fresh_challenge = value, review
                     else:
                         self.fresh_confirmed = True
+                        self.fresh_confirmation = review
                 elif operation == 'combined-publication-review':
                     from scripts.devcontainer.worker_combined_technical_writer_transport import (
                         PublicationReviewerSession,
@@ -577,7 +618,7 @@ class CombinedOwnerRoleSession:
                     # Owner uncertainty/refusal on a write permanently retires
                     # the role session. Its exact response still reaches parent.
                     if (
-                        kind in ('consume', 'start', 'fresh-reserve', 'fresh-start', *WRITES)
+                        kind in ('consume', 'start', 'fresh-reserve', 'fresh-start', 'fresh-confirm', *WRITES)
                         and row['status'] != 'committed'
                     ):
                         self.closed = True
@@ -603,6 +644,8 @@ class CombinedOwnerRoleSession:
                             self.attempt = outcome.value
                         elif kind == 'fresh-reserve':
                             self.fresh_reservation_value = outcome.value
+                        elif kind == 'fresh-confirm':
+                            self.fresh_accept_committed = True
                         elif kind in ('start', 'read-start', 'fresh-start'):
                             self.started = outcome.value
                         elif kind in ('replace', 'read-replacement'):

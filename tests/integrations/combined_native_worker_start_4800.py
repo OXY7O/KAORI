@@ -74,6 +74,7 @@ main()
         read_broker_pin=read_broker_public_pin,
         current=owner.binding_current,
         split_receipt=q.get('split_start_only') is True,
+        split_collect=q.get('split_start_only') is True and q.get('full_collect') is True,
     )
     try:
         gate.__enter__()
@@ -185,7 +186,7 @@ def open_split_receipt_only(value, worker, observer, owner, p):
     )
 
 
-def open_split_fresh_start(value, worker, observer, owner, p):
+def open_split_fresh_start(value, worker, observer, owner, p, *, full_collect=False):
     import secrets
 
     from app.bootstrap.combined_technical_fresh_start_request import fresh_owner_request_wire
@@ -282,6 +283,65 @@ def open_split_fresh_start(value, worker, observer, owner, p):
         print(f'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS; seconds={elapsed:.3f}', flush=True)
     finally:
         owner.exchange_deadline = None
+    if not full_collect:
+        return
+
+    from app.bootstrap.combined_technical_poststart_operator import fresh_poststart_basis
+    from app.infrastructure_automation.remote_combined_technical_confirmed_start import ConfirmedFreshWorkerStart
+    from scripts.devcontainer.worker_combined_technical_parent import CombinedOpenedWorker
+    from scripts.devcontainer.worker_combined_technical_poststart_client import CombinedPostStartClient
+
+    acceptance = worker.client.fresh_acceptance
+    require(acceptance is not None and worker.gate.closed_namespace() and not worker.material_opened)
+    confirmed = ConfirmedFreshWorkerStart(start, reserved.value, confirmation, acceptance)
+    body = fresh_owner_request_wire(
+        'confirm',
+        context,
+        value.targets,
+        nonce=reserved.value.nonce,
+        reservation=reserved.value,
+        proof=proof,
+        confirmation=confirmation,
+        acceptance=acceptance,
+    )
+    committed = invoke_fresh_owner(worker.bound, body, read_pins=read_pins, exchange=owner.exchange)
+    require(committed.status == 'committed' and committed.value is not None)
+    require(worker.gate.closed_namespace() and not worker.material_opened)
+    print('ACTUAL_NATIVE_FIXTURE_FRESH_ACCEPTANCE_COMMITTED=PASS', flush=True)
+    post = CombinedPostStartClient(
+        worker.bound,
+        fresh_poststart_basis(confirmed, value.targets),
+        committed.value,
+        read_pins=read_pins,
+        exchange=owner.exchange,
+    )
+    opened = CombinedOpenedWorker(confirmed, observation)
+    replacement = post.replace(opened, committed.value)
+    require(replacement.status == 'committed' and post.read_replacement(opened) == replacement.value)
+    print('ACTUAL_NATIVE_FIXTURE_REPLACEMENT_COMMITTED=PASS', flush=True)
+    marked = post.material(opened, replacement.value)
+    require(marked.status == 'committed')
+    material = post.read_material(opened)
+    require(material is not None and material[1] == marked.value)
+    require(worker.gate.closed_namespace() and not worker.material_opened)
+    print('ACTUAL_NATIVE_FIXTURE_MATERIAL_READBACK_CLOSED=PASS', flush=True)
+    plan, receipt = material
+    wire = worker.collect(
+        plan,
+        receipt,
+        replacement.value,
+        read_proof=lambda nonce: post.material_current_proof(
+            opened, plan, receipt, replacement.value, broker_pin=worker.broker_pin, nonce=nonce
+        ),
+    )
+    require(wire is not None)
+    print('ACTUAL_NATIVE_FIXTURE_COMBINED_NATIVE_COLLECTION=PASS', flush=True)
+    removal = worker.remove(observer)
+    require(removal is not None)
+    result = post.commit_result(opened, receipt, wire, removal)
+    require(result.status == 'committed' and post.read_result(result.value).result_fingerprint == result.value)
+    margin = (value.attempt.consumed.expires_at - datetime.now(UTC)).total_seconds()
+    print(f'ACTUAL_NATIVE_FIXTURE_FRESH_FULL_RESULT=PASS; remaining_seconds={margin:.3f}', flush=True)
 
 
 def open_and_start(value, worker, observer, owner, p, projection, publisher):

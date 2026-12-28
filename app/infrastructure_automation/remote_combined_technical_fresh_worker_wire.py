@@ -236,3 +236,70 @@ def decode_fresh_worker_confirmation(raw, *, start, reservation, now):
         )
     except Exception:
         return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FreshWorkerAcceptance:
+    accepted_at: datetime
+    signature: bytes
+
+
+def fresh_worker_acceptance_statement(start, reservation, confirmation, *, accepted_at):
+    if not verify_fresh_worker_confirmation(confirmation, start=start, reservation=reservation, now=accepted_at):
+        raise ValueError('Fresh worker acceptance refused')
+    return canonical_statement(
+        {
+            'schema': 'kaori.automation.combined_fresh_worker_acceptance.v1',
+            'binding': start.context.binding.statement(),
+            'consumption_fingerprint': start.context.attempt.consumption_fingerprint,
+            'launch_nonce': start.context.reservation.nonce,
+            'challenge_nonce': reservation.nonce,
+            'reservation_fingerprint': reservation.fingerprint,
+            'start_fingerprint': confirmation.started.start_fingerprint,
+            'confirmation_fingerprint': sha256(fresh_worker_confirmation_wire(confirmation)).hexdigest(),
+            'accepted_at': accepted_at.isoformat(),
+            'expires_at': start.proof.challenge.expires_at.isoformat(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
+    )
+
+
+def verify_historical_worker_acceptance(acceptance, *, start, reservation, confirmation, now):
+    """Verify signed acceptance at its original time; does not establish current authority."""
+    try:
+        if type(acceptance) is not FreshWorkerAcceptance or acceptance.accepted_at > now:
+            return False
+        statement = fresh_worker_acceptance_statement(
+            start, reservation, confirmation, accepted_at=acceptance.accepted_at
+        )
+        Ed25519PublicKey.from_public_bytes(start.context.offer.public_key).verify(acceptance.signature, statement)
+        return True
+    except Exception:
+        return False
+
+
+def fresh_worker_acceptance_wire(acceptance):
+    return canonical_statement(
+        {'schema': 'kaori.automation.combined_fresh_worker_accepted.v1', 'acceptance': _data(acceptance)}
+    )
+
+
+def decode_fresh_worker_acceptance(raw, *, start, reservation, confirmation, now):
+    try:
+        row = _obj(raw, {'acceptance'}, limit=_MAX, schema='kaori.automation.combined_fresh_worker_accepted.v1')
+        value = _fields(row['acceptance'], FreshWorkerAcceptance)
+        accepted = FreshWorkerAcceptance(_timestamp(value['accepted_at']), _bytes(value['signature'], length=64))
+        return (
+            accepted
+            if (
+                now < start.proof.challenge.expires_at
+                and fresh_worker_acceptance_wire(accepted) == raw
+                and verify_historical_worker_acceptance(
+                    accepted, start=start, reservation=reservation, confirmation=confirmation, now=now
+                )
+            )
+            else None
+        )
+    except Exception:
+        return None

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING
@@ -439,6 +439,19 @@ def _start_record(
     start: CombinedWorkerStartEvidence,
     now: datetime,
 ) -> dict:
+    from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+        ConfirmedFreshWorkerStart,
+        confirmed_start_record,
+    )
+
+    if type(start) is ConfirmedFreshWorkerStart:
+        if (
+            start.context.binding != binding
+            or start.context.attempt != attempt
+            or start.context.authority != replace(authority, replacement_evidence=None)
+        ):
+            raise _deny()
+        return confirmed_start_record(start, now)
     if (
         type(start) is not CombinedWorkerStartEvidence
         or type(start.offer) is not CombinedKeyOffer
@@ -639,6 +652,15 @@ def current_combined_worker(
     now: datetime,
 ) -> CombinedStartedAttempt | None:
     """Read exact durable consumption, start and current separate authority."""
+    from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+        ConfirmedFreshWorkerStart,
+        current_confirmed_fresh_worker,
+    )
+
+    if type(start) is ConfirmedFreshWorkerStart:
+        return current_confirmed_fresh_worker(
+            binding=binding, targets=targets, read_current=read_current, start=start, now=now
+        )
     try:
         current = _read_attempt(binding=binding, targets=targets, read_current=read_current, now=now, start=start)
         if current is None:

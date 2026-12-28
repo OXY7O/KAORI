@@ -337,7 +337,11 @@ def controller():
     if delay:
         from hashlib import sha256
 
-        require(type(delay) is int and 0 < delay <= 100 and q.get('parent_start') is True)
+        require(
+            type(delay) is int
+            and 0 < delay <= 100
+            and (q.get('parent_start') is True or q.get('split_start_only') is True)
+        )
         source = Path('/workspace/kaori/.devcontainer/automation-worker-release.json')
         expected = sha256(source.read_bytes()).digest()
 
@@ -424,7 +428,9 @@ def controller():
                     )
 
                     if q.get('split_start_only') is True:
-                        open_split_fresh_start(value, worker, observer, role, p)
+                        open_split_fresh_start(
+                            value, worker, observer, role, p, full_collect=q.get('full_collect') is True
+                        )
                     elif q.get('split_receipt_only') is True:
                         open_split_receipt_only(value, worker, observer, role, p)
                     elif q.get('parent_start') is True:
@@ -635,7 +641,7 @@ def host(
                     gate_image='sha256:6d05459403a1f1e3c153f2ef42cbc3e0473ebfb4f921f24577d36203d3a14a16',
                 )
         if material_stage:
-            require(parent_start and actual_signing and native_provider is not None)
+            require((parent_start or split_start_only) and actual_signing and native_provider is not None)
             issuer_seed = [
                 *common,
                 '--user',
@@ -692,7 +698,7 @@ def host(
                 'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
             ]
             if full_collect:
-                require(material_stage and parent_start)
+                require(material_stage and (parent_start or split_start_only))
                 seed[seed.index(image) : seed.index(image)] = [
                     '--mount',
                     f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
@@ -939,6 +945,7 @@ def host(
                 re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_BOUND_STRESS=delay_ms:[0-9]+; checks:[0-9]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_FRESH_OWNER_OUTCOME=[a-z-]+', line)
+                or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_FRESH_FULL_RESULT=PASS; remaining_seconds=-?[0-9.]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line)
                 or re.fullmatch(
                     r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
@@ -982,6 +989,21 @@ def host(
             )
             if material_stage:
                 require(int(count) >= 6)
+                if split_start_only:
+                    require(
+                        docker(
+                            'exec',
+                            dbid,
+                            'psql',
+                            '-U',
+                            'postgres',
+                            '-d',
+                            'kaori',
+                            '-Atc',
+                            "SELECT count(*) FROM audit_events WHERE target_type='automation_combined_fresh_worker_confirmed'",
+                        )
+                        == '1'
+                    )
                 for target in (
                     'automation_combined_technical_replacement',
                     'automation_combined_technical_material_use',
@@ -1016,7 +1038,7 @@ def host(
                         == '3'
                     )
                 print('ACTUAL_NATIVE_TLS_SIX_REVISIONS_AND_MATERIAL_MARKER=PASS', flush=True)
-            elif stress_bound_ms:
+            elif stress_bound_ms and not split_start_only:
                 # The write may have committed just before the worker refused
                 # its confirmation. Read back durable state independently.
                 require(count in ('3', '4'))
@@ -1077,7 +1099,7 @@ def host(
                     "SELECT count(*) FROM job_executions WHERE status='partially_succeeded' AND attempt_count=1 AND started_at IS NOT NULL AND completed_at IS NOT NULL"
                     if full_collect
                     else "SELECT count(*) FROM job_executions WHERE status IN ('queued','running') AND completed_at IS NULL AND result_summary_json IS NULL"
-                    if stress_bound_ms
+                    if stress_bound_ms and not split_start_only
                     else "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
                     if worker_start and not split_receipt_only
                     else "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL"
@@ -1111,7 +1133,7 @@ def host(
                 if split_receipt_only:
                     require(b'ACTUAL_NATIVE_SPLIT_RECEIPT_ONLY=PASS' in result.stdout)
                     print('ACTUAL_NATIVE_TLS_SPLIT_RECEIPT_NO_START_OR_MATERIAL=PASS', flush=True)
-                elif stress_bound_ms:
+                elif stress_bound_ms and not split_start_only:
                     print('ACTUAL_NATIVE_TLS_STRESS_NO_MATERIAL_OR_RESULT=PASS', flush=True)
                 else:
                     require(b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout)
@@ -1198,6 +1220,9 @@ if __name__ == '__main__':
                 'host-worker-start',
                 'host-split-receipt',
                 'host-split-fresh-start',
+                'host-split-fresh-start-stress',
+                'host-split-fresh-full',
+                'host-split-fresh-full-stress',
                 'host-parent-start',
                 'host-parent-material',
                 'host-parent-full',
@@ -1215,6 +1240,9 @@ if __name__ == '__main__':
                     'host-worker-start',
                     'host-split-receipt',
                     'host-split-fresh-start',
+                    'host-split-fresh-start-stress',
+                    'host-split-fresh-full',
+                    'host-split-fresh-full-stress',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1226,6 +1254,9 @@ if __name__ == '__main__':
                     'host-worker-start',
                     'host-split-receipt',
                     'host-split-fresh-start',
+                    'host-split-fresh-start-stress',
+                    'host-split-fresh-full',
+                    'host-split-fresh-full-stress',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1236,6 +1267,9 @@ if __name__ == '__main__':
                     'host-worker-start',
                     'host-split-receipt',
                     'host-split-fresh-start',
+                    'host-split-fresh-start-stress',
+                    'host-split-fresh-full',
+                    'host-split-fresh-full-stress',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1243,11 +1277,27 @@ if __name__ == '__main__':
                 ),
                 parent_start=sys.argv[1]
                 in ('host-parent-start', 'host-parent-material', 'host-parent-full', 'host-parent-start-stress'),
-                material_stage=sys.argv[1] in ('host-parent-material', 'host-parent-full'),
-                full_collect=sys.argv[1] == 'host-parent-full',
-                stress_bound_ms=25 if sys.argv[1] == 'host-parent-start-stress' else 0,
+                material_stage=sys.argv[1]
+                in (
+                    'host-parent-material',
+                    'host-parent-full',
+                    'host-split-fresh-full',
+                    'host-split-fresh-full-stress',
+                ),
+                full_collect=sys.argv[1]
+                in ('host-parent-full', 'host-split-fresh-full', 'host-split-fresh-full-stress'),
+                stress_bound_ms=25
+                if sys.argv[1]
+                in ('host-parent-start-stress', 'host-split-fresh-start-stress', 'host-split-fresh-full-stress')
+                else 0,
                 split_receipt_only=sys.argv[1] == 'host-split-receipt',
-                split_start_only=sys.argv[1] == 'host-split-fresh-start',
+                split_start_only=sys.argv[1]
+                in (
+                    'host-split-fresh-start',
+                    'host-split-fresh-start-stress',
+                    'host-split-fresh-full',
+                    'host-split-fresh-full-stress',
+                ),
             )
         elif sys.argv[1] == 'init':
             init()

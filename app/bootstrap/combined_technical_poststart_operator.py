@@ -14,6 +14,8 @@ from hashlib import sha256
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select
 
+from app.bootstrap.combined_technical_fresh_start_request import decode_fresh_owner_request, fresh_owner_request_wire
+from app.bootstrap.combined_technical_owner_operator import CombinedAdmissionRequest
 from app.bootstrap.combined_technical_owner_transaction import VerifiedOwnerOutcome, run_verified_owner_transaction
 from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
 from app.bootstrap.combined_technical_start_operator import (
@@ -28,6 +30,10 @@ from app.extensions.db import db
 from app.infrastructure_automation import remote_combined_technical_material as material
 from app.infrastructure_automation import remote_combined_technical_replacement as replacement
 from app.infrastructure_automation import remote_combined_technical_stage as stage
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+    ConfirmedFreshWorkerStart,
+    historical_confirmation_marker_matches,
+)
 from app.infrastructure_automation.remote_combined_technical_controller import (
     _ACTION as ADMISSION_ACTION,
 )
@@ -48,6 +54,7 @@ from app.infrastructure_automation.remote_combined_technical_lifecycle import (
 )
 from app.infrastructure_automation.remote_combined_technical_result import verify_combined_technical_handoff
 from app.infrastructure_automation.remote_combined_technical_source import review_combined_technical_source_candidate
+from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
 from app.infrastructure_automation.remote_combined_technical_transport import (
     MAX_COMBINED_RESULT_WIRE,
     CombinedWorkerIntake,
@@ -121,6 +128,49 @@ def _proof_data(value):
     return data
 
 
+def fresh_poststart_basis(confirmed, targets):
+    if type(confirmed) is not ConfirmedFreshWorkerStart:
+        raise ValueError('Exact confirmed fresh start required')
+    c = confirmed.context
+    return CombinedStartOwnerRequest(
+        'read-start', CombinedAdmissionRequest('read', c.binding, targets, c.authority), c.attempt, confirmed
+    )
+
+
+def _fresh_basis_wire(basis):
+    s = basis.start
+    return fresh_owner_request_wire(
+        'confirm',
+        s.context,
+        basis.admission.targets,
+        nonce=s.reservation.nonce,
+        reservation=s.reservation,
+        proof=s.start.proof,
+        confirmation=s.confirmation,
+        acceptance=s.acceptance,
+    )
+
+
+def _decode_fresh_basis(raw, p, *, read_pins, now):
+    try:
+        if type(raw) is not bytes or not 0 < len(raw) <= 230000:
+            return None
+        row = json.loads(raw)
+        accepted_at = _timestamp(row['acceptance']['accepted_at'])
+        if accepted_at > now:
+            return None
+        req = decode_fresh_owner_request(raw, p, read_pins=read_pins, now=accepted_at)
+        if req is None or req.operation != 'confirm':
+            return None
+        confirmed = ConfirmedFreshWorkerStart(
+            CombinedFreshWorkerStart(req.context, req.proof), req.reservation, req.confirmation, req.acceptance
+        )
+        basis = fresh_poststart_basis(confirmed, req.targets)
+        return basis if _fresh_basis_wire(basis) == raw else None
+    except Exception:
+        return None
+
+
 def poststart_request_wire(
     operation,
     basis,
@@ -136,10 +186,19 @@ def poststart_request_wire(
     if operation not in POST_ACTIONS:
         raise ValueError('Exact post-start owner operation required')
     a = basis.admission
-    body = start_owner_request_wire('read-start', a.binding, a.targets, a.authority, basis.attempt, basis.start)
+    split = type(basis.start) is ConfirmedFreshWorkerStart
+    body = (
+        _fresh_basis_wire(basis)
+        if split
+        else start_owner_request_wire('read-start', a.binding, a.targets, a.authority, basis.attempt, basis.start)
+    )
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_poststart_owner_request.v1',
+            'schema': (
+                'kaori.automation.combined_fresh_poststart_owner_request.v1'
+                if split
+                else 'kaori.automation.combined_poststart_owner_request.v1'
+            ),
             'operation': operation,
             'basis': body.hex(),
             'started': started_wire(started).hex(),
@@ -171,6 +230,15 @@ def _historical_time(basis):
 
 def decode_poststart_request(raw, p, *, read_pins, now, require_fresh=False):
     try:
+        if type(raw) is not bytes or not 0 < len(raw) <= MAX_POST_REQUEST:
+            return None
+        schema = json.loads(raw)['schema']
+        if schema not in (
+            'kaori.automation.combined_poststart_owner_request.v1',
+            'kaori.automation.combined_fresh_poststart_owner_request.v1',
+        ):
+            return None
+        split = schema == 'kaori.automation.combined_fresh_poststart_owner_request.v1'
         row = _obj(
             raw,
             {
@@ -186,17 +254,23 @@ def decode_poststart_request(raw, p, *, read_pins, now, require_fresh=False):
                 *FLAGS,
             },
             limit=MAX_POST_REQUEST,
-            schema='kaori.automation.combined_poststart_owner_request.v1',
+            schema=schema,
         )
         operation = row['operation']
         if operation not in POST_ACTIONS or any(row[k] is not False for k in FLAGS):
             return None
         # Terminal reconciliation is a historical read, not an active grant.
         basis_raw = _bytes(row['basis'], maximum=230000)
-        check_at = _historical_time(basis_raw) if operation == 'read-result' else now
-        if check_at > now:
-            return None
-        basis = decode_start_owner_request(basis_raw, p, read_pins=read_pins, now=check_at)
+        if split:
+            basis = _decode_fresh_basis(basis_raw, p, read_pins=read_pins, now=now)
+            if basis is None or operation != 'read-result' and now >= basis.attempt.consumed.expires_at:
+                return None
+            check_at = basis.start.acceptance.accepted_at if operation == 'read-result' else now
+        else:
+            check_at = _historical_time(basis_raw) if operation == 'read-result' else now
+            if check_at > now:
+                return None
+            basis = decode_start_owner_request(basis_raw, p, read_pins=read_pins, now=check_at)
         if basis is None or basis.operation != 'read-start':
             return None
         started = decode_started_wire(_bytes(row['started']), basis, now=check_at)
@@ -445,6 +519,10 @@ def _terminal_readback(request):
                 or markers[0].metadata_json != {**record, 'record_fingerprint': marker_ref}
             ):
                 return None
+        if type(request.basis.start) is ConfirmedFreshWorkerStart and not historical_confirmation_marker_matches(
+            request.basis.start, job.completed_at
+        ):
+            return None
         rows = material._rows(binding)
         if len(rows) != 1 or rows[0].actor_user_id != binding.actor_id or rows[0].action != material._ACTION:
             return None

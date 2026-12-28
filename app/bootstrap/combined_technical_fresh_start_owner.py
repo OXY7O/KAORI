@@ -77,3 +77,33 @@ def run_fresh_start_owner(
         fingerprint=lambda value: value.start_fingerprint,
         before_commit=lambda value: clock() < min(deadline, value.attempt.consumed.expires_at),
     )
+
+
+def run_confirmed_fresh_owner(*, binding, targets, read_current, confirmed, clock, begin, authorize, source_current):
+    from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+        ConfirmedFreshWorkerStart,
+        current_confirmed_fresh_worker,
+        stage_confirmed_fresh_start,
+    )
+
+    if type(confirmed) is not ConfirmedFreshWorkerStart:
+        return VerifiedOwnerOutcome('refused')
+    args = dict(binding=binding, targets=targets, read_current=read_current)
+
+    def read():
+        now = clock()
+        if now >= confirmed.reservation.expires_at:
+            return None
+        value = current_confirmed_fresh_worker(**args, start=confirmed, now=now)
+        return value if clock() < confirmed.reservation.expires_at else None
+
+    return run_verified_owner_transaction(
+        session=db.session(),
+        begin=begin,
+        authorize=authorize,
+        source_current=source_current,
+        read=read,
+        stage=lambda: stage_confirmed_fresh_start(**args, confirmed=confirmed, clock=clock),
+        fingerprint=lambda value: value.start_fingerprint,
+        before_commit=lambda value: clock() < min(confirmed.reservation.expires_at, value.attempt.consumed.expires_at),
+    )

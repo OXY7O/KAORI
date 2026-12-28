@@ -89,9 +89,12 @@ class CombinedNativeWorker:
         current,
         clock=lambda: datetime.now(UTC),
         split_receipt=False,
+        split_collect=False,
     ):
         if (
             type(split_receipt) is not bool
+            or type(split_collect) is not bool
+            or (split_collect and not split_receipt)
             or type(gate) is not ResultNetworkGate
             or not valid_reservation(reservation)
             or not _digest(broker_pin)
@@ -100,6 +103,7 @@ class CombinedNativeWorker:
         ):
             raise _deny()
         self.split_receipt = split_receipt
+        self.split_collect = split_collect
         self.bound, self.gate, self.reservation = bound, gate, reservation
         self.p = parse_appointment(bound.appointment)
         if (self.p.project, self.p.connection_id, self.p.cluster) != (
@@ -177,6 +181,7 @@ class CombinedNativeWorker:
             image_id=self.image_id,
             image_env=self.image_env,
             split_receipt=self.split_receipt,
+            split_collect=self.split_collect,
         )
         read_identity_volume(self.bound.project, self.reservation.nonce)
         if _docker('ps', '-aq', '--no-trunc', '--filter', 'label=kaori.result.launch-nonce=' + self.reservation.nonce):
@@ -205,6 +210,7 @@ class CombinedNativeWorker:
             binding_current=self.current,
             clock=self.clock,
             split_receipt=self.split_receipt,
+            split_collect=self.split_collect,
         )
         self.client.ready()
         if self.gate.closed_namespace() != self.spec.namespace:

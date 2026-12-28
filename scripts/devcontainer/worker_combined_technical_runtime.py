@@ -70,11 +70,15 @@ def _send(stream: BinaryIO, frame: dict) -> None:
     stream.flush()
 
 
-def worker_ready(mounted, *, split_receipt=False):
+def worker_ready(mounted, *, split_receipt=False, split_collect=False):
     # Readiness is public evidence only. No local key offer or material
     # request exists before the later exact bounded intake.
     return {
-        'kind': 'combined-fresh-worker-ready' if split_receipt else 'combined-worker-ready',
+        'kind': 'combined-fresh-collect-worker-ready'
+        if split_collect
+        else 'combined-fresh-worker-ready'
+        if split_receipt
+        else 'combined-worker-ready',
         'reservation': asdict(mounted.reservation),
         'consumption_fingerprint': mounted.attempt.consumption_fingerprint,
         'authority_sha256': sha256(
@@ -97,6 +101,7 @@ def run_combined_worker_protocol(
     read_current_mount: Callable[[], MountedCombinedAuthority | None],
     prewarmed: bool = False,
     split_receipt: bool = False,
+    split_collect: bool = False,
 ) -> int:
     """Fixed private protocol; never accepts a command, signer or arbitrary source.
 
@@ -108,6 +113,8 @@ def run_combined_worker_protocol(
     try:
         if (
             type(split_receipt) is not bool
+            or type(split_collect) is not bool
+            or (split_collect and not split_receipt)
             or split_receipt
             and not prewarmed
             or type(mounted) is not MountedCombinedAuthority
@@ -121,7 +128,7 @@ def run_combined_worker_protocol(
         if prewarmed:
             if clock() >= mounted.attempt.consumed.expires_at:
                 raise _deny()
-            _send(writer, worker_ready(mounted, split_receipt=split_receipt))
+            _send(writer, worker_ready(mounted, split_receipt=split_receipt, split_collect=split_collect))
         intake_frame = _receive(reader, 'combined-intake', {'wire'})
         intake = decode_combined_intake(
             _bytes(intake_frame['wire'], maximum=32768),
@@ -155,6 +162,7 @@ def run_combined_worker_protocol(
             from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
                 decode_fresh_worker_challenge,
                 decode_fresh_worker_confirmation,
+                fresh_worker_acceptance_wire,
                 fresh_worker_response_wire,
             )
             from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
@@ -195,33 +203,43 @@ def run_combined_worker_protocol(
             current()
             if clock() >= challenge.expires_at:
                 raise _deny()
+            acceptance = session.prove_fresh_acceptance(now=clock())
+            current()
+            if acceptance is None or clock() >= challenge.expires_at:
+                raise _deny()
             _send(
                 writer,
                 {
                     'kind': 'combined-fresh-start-accepted',
                     'start_fingerprint': confirmation.started.start_fingerprint,
+                    'wire': fresh_worker_acceptance_wire(acceptance).hex(),
                 },
             )
-            # Closed-start qualification only. No material parser or legacy
-            # fallback runs in the split mode until the downstream contract
-            # is integrated with this exact committed start.
-            return 0
-        start_frame = _receive(reader, 'combined-start-confirmed', {'wire'})
-        current()
-        accepted = decode_combined_start(
-            _bytes(start_frame['wire'], maximum=65536), intake, authority, local_offer=offer, now=clock()
-        )
-        if accepted is None:
-            raise _deny()
-        start, started = accepted
-        statement = combined_start_statement(
-            intake.binding, intake.task_id, start.authority, intake.started_at, expires
-        )
-        if not session.accept_start(
-            statement, start.reviewer_signature, read_current=lambda: start.authority, now=clock()
-        ):
-            raise _deny()
-        _send(writer, {'kind': 'combined-start-accepted', 'start_fingerprint': started.start_fingerprint})
+            if not split_collect:
+                return 0
+            from app.infrastructure_automation.remote_combined_technical_controller import CombinedStartedAttempt
+
+            record = confirmation.started
+            started = CombinedStartedAttempt(
+                record.attempt, record.task_id, record.started_at, record.start_fingerprint
+            )
+        else:
+            start_frame = _receive(reader, 'combined-start-confirmed', {'wire'})
+            current()
+            accepted = decode_combined_start(
+                _bytes(start_frame['wire'], maximum=65536), intake, authority, local_offer=offer, now=clock()
+            )
+            if accepted is None:
+                raise _deny()
+            start, started = accepted
+            statement = combined_start_statement(
+                intake.binding, intake.task_id, start.authority, intake.started_at, expires
+            )
+            if not session.accept_start(
+                statement, start.reviewer_signature, read_current=lambda: start.authority, now=clock()
+            ):
+                raise _deny()
+            _send(writer, {'kind': 'combined-start-accepted', 'start_fingerprint': started.start_fingerprint})
         material_frame = _receive(reader, 'combined-material', {'wire'})
         current()
         decoded = decode_combined_material(
@@ -314,6 +332,7 @@ def run_combined_namespace(
     read_current_mount: Callable[[], MountedCombinedAuthority | None],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     split_receipt: bool = False,
+    split_collect: bool = False,
 ) -> Never:
     """Private PID-init watchdog bound to original mounted once-only attempt.
 
@@ -368,6 +387,7 @@ def run_combined_namespace(
             read_current_mount=read_current_mount,
             prewarmed=True,
             split_receipt=split_receipt,
+            split_collect=split_collect,
         ),
         active=active,
     )
@@ -402,7 +422,8 @@ def main() -> Never:
     _worker_tmpfs_root()
     require_result_worker_identity()
     split_receipt = len(sys.argv) == 7
-    if split_receipt and sys.argv[6] != 'split-receipt-v1':
+    split_collect = split_receipt and sys.argv[6] == 'split-collect-v1'
+    if split_receipt and sys.argv[6] not in ('split-receipt-v1', 'split-collect-v1'):
         raise _deny()
     project, connection, task_id, launch_nonce, broker_pin = sys.argv[1:6]
     reservation = CombinedLaunchReservation(task_id, launch_nonce)
@@ -455,6 +476,7 @@ def main() -> Never:
         broker_public_sha256=broker_pin,
         read_current_mount=read_mounted,
         split_receipt=split_receipt,
+        split_collect=split_collect,
     )
 
 

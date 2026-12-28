@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from app.bootstrap.combined_technical_fresh_start_owner import run_fresh_reservation_owner, run_fresh_start_owner
+from app.bootstrap.combined_technical_fresh_start_owner import (
+    run_confirmed_fresh_owner,
+    run_fresh_reservation_owner,
+    run_fresh_start_owner,
+)
 from app.bootstrap.combined_technical_owner_operator import (
     admission_request_wire,
     attempt_wire,
@@ -21,6 +25,15 @@ from app.bootstrap.combined_technical_owner_transaction import VerifiedOwnerOutc
 from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+    ConfirmedFreshWorkerStart,
+    confirmed_start_record,
+)
+from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+    FreshWorkerAcceptance,
+    FreshWorkerConfirmation,
+    _started,
+)
 from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
 from app.infrastructure_automation.remote_combined_technical_session import CombinedKeyOffer
 from app.infrastructure_automation.remote_combined_technical_source import review_combined_technical_source_candidate
@@ -67,6 +80,8 @@ class FreshOwnerRequest:
     nonce: str
     reservation: FreshStartReservation | None
     proof: CombinedFreshStartProof | None
+    confirmation: FreshWorkerConfirmation | None = None
+    acceptance: FreshWorkerAcceptance | None = None
 
     @property
     def binding(self):
@@ -77,14 +92,21 @@ class FreshOwnerRequest:
         return self.context.authority
 
 
-def fresh_owner_request_wire(operation, context, targets, *, nonce, reservation=None, proof=None):
-    if operation not in ('reserve', 'start') or not _digest(nonce):
+def fresh_owner_request_wire(
+    operation, context, targets, *, nonce, reservation=None, proof=None, confirmation=None, acceptance=None
+):
+    if operation not in ('reserve', 'start', 'confirm') or not _digest(nonce):
         raise ValueError('Exact fresh owner operation required')
     if operation == 'reserve':
         if reservation is not None or proof is not None:
             raise ValueError('Reserve request must not contain start proof')
     elif type(reservation) is not FreshStartReservation or type(proof) is not CombinedFreshStartProof:
         raise ValueError('Exact fresh proof and reservation required')
+    if operation == 'confirm':
+        if type(confirmation) is not FreshWorkerConfirmation or type(acceptance) is not FreshWorkerAcceptance:
+            raise ValueError('Exact worker acceptance required')
+    elif confirmation is not None or acceptance is not None:
+        raise ValueError('Only confirmation write may carry worker acceptance')
     return canonical_statement(
         {
             'schema': 'kaori.automation.combined_fresh_start_owner_request.v1',
@@ -99,6 +121,8 @@ def fresh_owner_request_wire(operation, context, targets, *, nonce, reservation=
             'nonce': nonce,
             'reservation': _data(reservation) if reservation is not None else None,
             'proof': _data(proof) if proof is not None else None,
+            'confirmation': _data(confirmation) if confirmation is not None else None,
+            'acceptance': _data(acceptance) if acceptance is not None else None,
             **_FLAGS,
         }
     )
@@ -120,13 +144,15 @@ def decode_fresh_owner_request(raw, p, *, read_pins, now, require_fresh=True):
                 'nonce',
                 'reservation',
                 'proof',
+                'confirmation',
+                'acceptance',
                 *_FLAGS,
             },
             limit=MAX_FRESH_REQUEST,
             schema='kaori.automation.combined_fresh_start_owner_request.v1',
         )
         if (
-            row['operation'] not in ('reserve', 'start')
+            row['operation'] not in ('reserve', 'start', 'confirm')
             or not _digest(row['nonce'])
             or any(row[k] is not False for k in _FLAGS)
         ):
@@ -150,8 +176,8 @@ def decode_fresh_owner_request(raw, p, *, read_pins, now, require_fresh=True):
             _bytes(row['receipt'], maximum=16384),
         )
         _context(context, now)
-        reservation = proof = None
-        if row['operation'] == 'start':
+        reservation = proof = confirmation = acceptance = None
+        if row['operation'] in ('start', 'confirm'):
             r = _fields(row['reservation'], FreshStartReservation)
             reservation = FreshStartReservation(
                 r['nonce'], r['fingerprint'], _timestamp(r['reserved_at']), _timestamp(r['expires_at'])
@@ -167,12 +193,35 @@ def decode_fresh_owner_request(raw, p, *, read_pins, now, require_fresh=True):
             proof = CombinedFreshStartProof(challenge, _bytes(signed['signature'], length=64))
             if reservation.nonce != row['nonce'] or not _digest(reservation.fingerprint):
                 return None
-            _fresh_start_record(CombinedFreshWorkerStart(context, proof), reservation, now)
-        elif row['reservation'] is not None or row['proof'] is not None:
+            start = CombinedFreshWorkerStart(context, proof)
+            if row['operation'] == 'start':
+                if row['confirmation'] is not None or row['acceptance'] is not None:
+                    return None
+                _fresh_start_record(start, reservation, now)
+            else:
+                f = _fields(row['confirmation'], FreshWorkerConfirmation)
+                confirmation = FreshWorkerConfirmation(
+                    _started(f['started']), _timestamp(f['confirmed_at']), _bytes(f['reviewer_signature'], length=64)
+                )
+                g = _fields(row['acceptance'], FreshWorkerAcceptance)
+                acceptance = FreshWorkerAcceptance(_timestamp(g['accepted_at']), _bytes(g['signature'], length=64))
+                if now >= reservation.expires_at:
+                    return None
+                confirmed_start_record(ConfirmedFreshWorkerStart(start, reservation, confirmation, acceptance), now)
+        elif any(row[k] is not None for k in ('reservation', 'proof', 'confirmation', 'acceptance')):
             return None
-        result = FreshOwnerRequest(row['operation'], context, admission.targets, row['nonce'], reservation, proof)
+        result = FreshOwnerRequest(
+            row['operation'], context, admission.targets, row['nonce'], reservation, proof, confirmation, acceptance
+        )
         expected = fresh_owner_request_wire(
-            result.operation, context, result.targets, nonce=result.nonce, reservation=reservation, proof=proof
+            result.operation,
+            context,
+            result.targets,
+            nonce=result.nonce,
+            reservation=reservation,
+            proof=proof,
+            confirmation=confirmation,
+            acceptance=acceptance,
         )
         return result if expected == raw else None
     except Exception:
@@ -180,7 +229,11 @@ def decode_fresh_owner_request(raw, p, *, read_pins, now, require_fresh=True):
 
 
 def fresh_owner_ref(p, raw, operation):
-    if operation not in ('reserve', 'start') or type(raw) is not bytes or not 0 < len(raw) <= MAX_FRESH_REQUEST:
+    if (
+        operation not in ('reserve', 'start', 'confirm')
+        or type(raw) is not bytes
+        or not 0 < len(raw) <= MAX_FRESH_REQUEST
+    ):
         raise ValueError('Exact fresh owner intent required')
     return sha256(
         canonical_statement(
@@ -208,7 +261,7 @@ def prove_fresh_owner(p, key, *, raw, nonce, now, read_pins):
             request.context.observation.expires_at,
             request.context.attempt.consumed.expires_at,
         )
-        if request.proof is not None:
+        if request.operation == 'start':
             expiry = min(expiry, request.proof.challenge.expires_at)
         statement = role_statement(
             p,
@@ -279,6 +332,16 @@ def run_bound_fresh_owner(p, verified_native, raw, reviewer, *, nonce, read_pins
         )
         if initial.operation == 'reserve':
             return run_fresh_reservation_owner(**args, context=initial.context, nonce=initial.nonce)
+        if initial.operation == 'confirm':
+            return run_confirmed_fresh_owner(
+                **args,
+                confirmed=ConfirmedFreshWorkerStart(
+                    CombinedFreshWorkerStart(initial.context, initial.proof),
+                    initial.reservation,
+                    initial.confirmation,
+                    initial.acceptance,
+                ),
+            )
         return run_fresh_start_owner(
             **args,
             start=CombinedFreshWorkerStart(initial.context, initial.proof),

@@ -23,10 +23,15 @@ from app.infrastructure_automation.remote_combined_technical_binding import (
     COMBINED_TECHNICAL_RESULT_TYPE,
     CombinedTechnicalResultBinding,
 )
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import (
+    ConfirmedFreshWorkerStart,
+    confirmed_start_record,
+)
 from app.infrastructure_automation.remote_combined_technical_controller import (
     CombinedControllerAuthority,
     CombinedWorkerStartEvidence,
 )
+from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import fresh_worker_acceptance_wire
 from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
 from app.infrastructure_automation.remote_combined_technical_lifecycle import (
     CombinedLifecycleObservation,
@@ -129,7 +134,7 @@ def _authority_identity(
         or len(authority.reviewer_start_signature) != 64
         or authority.context.fingerprint(targets) != binding.target_review_fingerprint
         or type(authority.controller_authority) is not CombinedControllerAuthority
-        or type(authority.worker_start) is not CombinedWorkerStartEvidence
+        or type(authority.worker_start) not in (CombinedWorkerStartEvidence, ConfirmedFreshWorkerStart)
         or type(authority.material_receipt) is not CombinedMaterialUseReceipt
         or authority.worker_start.authority != authority.worker_authority
         or authority.worker_start.reviewer_signature != authority.reviewer_start_signature
@@ -160,6 +165,15 @@ def _authority_identity(
                 'worker_parameter': authority.worker_authority.parameter_fingerprint,
                 'worker_task': authority.worker_authority.task_id,
                 'reviewer_start_signature': authority.reviewer_start_signature.hex(),
+                **(
+                    {
+                        'fresh_worker_acceptance': sha256(
+                            fresh_worker_acceptance_wire(authority.worker_start.acceptance)
+                        ).hexdigest()
+                    }
+                    if type(authority.worker_start) is ConfirmedFreshWorkerStart
+                    else {}
+                ),
                 'material': authority.material_receipt.fingerprint,
                 'local_lifecycle_ref': authority.local_lifecycle_ref,
                 'witnesses': witnesses,
@@ -208,7 +222,6 @@ def _summary(
     if job.started_at is None or job.expires_at is None:
         raise _deny()
     worker = authority.worker_authority
-    statement = combined_start_statement(binding, job.celery_task_id, worker, job.started_at, job.expires_at)
     root_key = Ed25519PublicKey.from_public_bytes(worker.root_public_key)
     receipt = verify_combined_technical_key_receipt(
         worker.receipt_wire,
@@ -220,7 +233,13 @@ def _summary(
     )
     if receipt.expires_at != job.expires_at or receipt.result_key == worker.reviewer_public_key:
         raise _deny()
-    Ed25519PublicKey.from_public_bytes(worker.reviewer_public_key).verify(authority.reviewer_start_signature, statement)
+    if type(authority.worker_start) is ConfirmedFreshWorkerStart:
+        confirmed_start_record(authority.worker_start, now)
+    else:
+        statement = combined_start_statement(binding, job.celery_task_id, worker, job.started_at, job.expires_at)
+        Ed25519PublicKey.from_public_bytes(worker.reviewer_public_key).verify(
+            authority.reviewer_start_signature, statement
+        )
     return qualify_combined_technical_summary(
         wire,
         context=authority.context,
