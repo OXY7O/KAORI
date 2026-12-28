@@ -325,3 +325,32 @@ before worker initialization. Missing composition fails closed. A Plan resolves 
 exact provider without native I/O; the observed document is requalified before committing
 its receipt. No raw transport, execution authority, or provider fallback is exposed by the
 inventory operation handle.
+
+### Passive technical network candidate (#4800, #5163)
+
+The separately qualified technical source profile v2 is recorded by
+OXY7O/kaori-operations PR #15; the disabled passive collector is proposed
+in PR #16. The existing partial facts v1 operation, historical JobExecution
+projection and canonical eight-plus-two gates remain unchanged.
+
+The pure `technical_network_observation.assess_passive_network` candidate
+consumes the exact three canonical registered asset/IPv4 references and
+normalized per-host observed address/prefix and route records. It requires
+distinct canonical asset identities and endpoints, exact host membership,
+bounded complete observed lists, canonical private IPv4 cluster CIDRs,
+non-default route evidence for the intended endpoint, and no duplicated
+addresses across hosts. Missing, malformed, cross-host, incomplete or
+extra-field observations remain Unknown. Any observed interface or route
+overlap with pod/service networks blocks. A successful assessment returns
+`observed_nonoverlap` only, never network reachability, trust, clock,
+privilege, full preflight, Plan or execution authorization; the output
+does not contain raw host addresses or networks.
+
+This is an unwired, deterministic evidence evaluator. The future signed
+canonical collector/worker boundary must derive its inputs from exact
+committed inventory and trusted scoped native observations; callers and
+browser JSON cannot attest those inputs. Source/EE qualification,
+collector currentness, DNS/clock/required ports, privilege and CRI/CNI
+qualification, independent decision and canonical commit remain separate.
+No provider calls, JobExecution writes, gate changes, repin, deployment
+or real-host qualification is introduced by this candidate.
