@@ -112,8 +112,14 @@ def collect_worker_material(
                 return False
             nonce = secrets.token_hex(32)
             proof = current_authorization(nonce)
+            # The independent reviewer signs after receiving our nonce. Verify at
+            # receipt time, not the earlier request time, and recheck both bounds.
+            received_at = clock()
             return (
-                proof is not None
+                received_at >= now
+                and valid_result_context(p, context, now=received_at)
+                and _valid(plan, context, now=received_at)
+                and proof is not None
                 and proof.nonce == nonce
                 and verify_role_proof(
                     p,
@@ -123,7 +129,7 @@ def collect_worker_material(
                     operation='authorize-material-read',
                     content_ref=_material_ref(context, plan, receipt),
                     nonce=nonce,
-                    now=now,
+                    now=received_at,
                 )
             )
 

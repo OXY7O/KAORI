@@ -1,7 +1,9 @@
 """Exact-version SSH material broker, synthetic provider and worker identities only."""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from time import sleep
 from uuid import uuid4
 
 import pytest
@@ -138,7 +140,20 @@ def test_material_plan_is_exact_and_private(material_plan, drift):
         assert '192.168.1.' not in str(operator._use_scope(plan, ctx))
 
 
-@pytest.mark.parametrize('failure', ['none', 'wrong_proof', 'wrong_namespace', 'stale'])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'none',
+        'delayed',
+        'real_clock',
+        'wrong_proof',
+        'wrong_namespace',
+        'stale',
+        'expired_during_response',
+        'future_proof',
+        'clock_rollback',
+    ],
+)
 def test_worker_material_is_only_after_current_signed_use_marker(material_plan, monkeypatch, failure):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -164,33 +179,54 @@ def test_worker_material_is_only_after_current_signed_use_marker(material_plan, 
 
     def read(*_, **kw):
         calls.append('read')
-        assert kw['authority_current']()
+        # The native read asks for currentness eight times, in addition to
+        # the initial and final worker checks. Exercise every nonce exchange.
+        for _ in range(8):
+            assert kw['authority_current']()
         return marker
 
     monkeypatch.setattr(worker, 'acquire_material_broker_issuer', acquire)
     monkeypatch.setattr(worker, 'read_material_with_issuer', read)
     count = 0
+    observed = now
 
     def current(nonce):
-        nonlocal count
+        nonlocal count, observed
         count += 1
+        if failure == 'real_clock':
+            sleep(0.05)
+            observed = datetime.now(UTC)
+        if failure in ('delayed', 'expired_during_response'):
+            observed += timedelta(milliseconds=350)
+        issued = observed + timedelta(seconds=1) if failure == 'future_proof' else observed
         if failure == 'stale' and count > 1:
             return None
-        challenge = worker.authorize_material_read(p, keys['reviewer'], ctx, plan, receipt, nonce=nonce, now=now)
+        challenge = worker.authorize_material_read(p, keys['reviewer'], ctx, plan, receipt, nonce=nonce, now=issued)
+        if failure == 'expired_during_response':
+            observed = plan.expires_at
+        if failure == 'clock_rollback':
+            observed -= timedelta(milliseconds=350)
         if failure == 'wrong_proof':
             assert challenge is not None
             challenge = replace(challenge, signature=keys['observer'].sign(challenge.statement))
         return challenge
 
     out = worker.collect_worker_material(
-        p, ctx, plan, receipt, expected_broker_public_sha256='f' * 64, current_authorization=current, clock=lambda: now
+        p,
+        ctx,
+        plan,
+        receipt,
+        expected_broker_public_sha256='f' * 64,
+        current_authorization=current,
+        clock=(lambda: datetime.now(UTC)) if failure == 'real_clock' else (lambda: observed),
     )
-    if failure == 'none':
+    if failure in ('none', 'delayed', 'real_clock'):
         assert out is not None and len(out) == 3
         assert all(h.credential is marker for h in out) and calls == ['token', 'read']
+        assert count == 10
     else:
         assert out is None
-        if failure in ('wrong_proof', 'wrong_namespace'):
+        if failure in ('wrong_proof', 'wrong_namespace', 'expired_during_response', 'future_proof', 'clock_rollback'):
             assert calls == []
 
 
