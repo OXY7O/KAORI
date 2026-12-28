@@ -1955,6 +1955,13 @@ def test_checker_issuer_approval_has_role_specific_guidance_and_preserves_post_c
     assert 'Use the Checker inspection token and public signature.' in html
     assert 'Independent Review' in html
     assert 'data-kaori-issuer-approval-fields' in html
+    # Both controls need equal, shrinkable widths using the shipped flex utility.
+    from re import search
+
+    assert search(r'<div class="min-w-0 flex-1">\s*<label for="inspection-token"', html)
+    assert search(r'<div class="min-w-0 flex-1">\s*<input type="hidden" name="challenge"', html)
+    assert 'lg:flex-row lg:items-end' in html
+    assert 'lg:w-auto' in html
     assert 'name="operation" value="approve"' in html
     assert 'name="challenge" value="' + 'a' * 64 + '"' in html
     assert 'name="inspection_token"' in html and 'type="password"' in html
