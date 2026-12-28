@@ -198,6 +198,32 @@ class DisposableNativeProvider:
             )
             print('ACTUAL_NATIVE_V4_RESULT_KEY_TRANSIT_AUDIT=PASS; signatures=1', flush=True)
 
+    def verify_exact_material_read(self, path):
+        """Inspect only the generated provider audit; never expose raw records."""
+        require(re.fullmatch(r'ssh-enrollment/[a-f0-9-]{36}', path) is not None)
+        result = subprocess.run(
+            ['docker', 'exec', self.cid, 'cat', '/openbao/audit/audit.jsonl'], capture_output=True, timeout=20
+        )
+        require(result.returncode == 0)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        data_path = 'kaori-automation/data/' + path
+        requests = [
+            r
+            for r in rows
+            if r.get('type') == 'request'
+            and r.get('request', {}).get('path') == data_path
+            and r.get('request', {}).get('operation') == 'read'
+        ]
+        responses = [
+            r
+            for r in rows
+            if r.get('type') == 'response'
+            and r.get('request', {}).get('path') == data_path
+            and r.get('request', {}).get('operation') == 'read'
+        ]
+        require(len(requests) == len(responses) == 1 and not responses[0].get('error'))
+        print('DISPOSABLE_V4_EXACT_NATIVE_MATERIAL_READ_AUDIT=PASS; reads=1', flush=True)
+
     def close(self):
         self.root = None
         if self.cid:

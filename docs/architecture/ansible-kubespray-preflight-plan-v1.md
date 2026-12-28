@@ -1018,3 +1018,43 @@ or caching authority. Broad disposable PostgreSQL, auth/UI and legacy
 regression: 823 passed, zero skips, cleanup passed. Native timing after
 this additional readback optimization still needs a production-shaped
 qualification. No installed X300 changes, merge, deploy or Apply.
+
+### Native v4 complete isolated partial-result chain
+
+The next explicitly disposable native fixture used a newly initialized
+in-memory TLS OpenBao provider, synthetic exact KV version and initial-only
+broker identity, generated three SSH hosts on the same private internal
+fixture network, actual pinned selected EE, and accepted Operations source
+2acdce2bafd68ea8a63e806fa21909251a412aa8. Only public fixture metadata and
+independently signed public issuer receipt crossed the owner/worker
+boundary. The synthetic private SSH key remained inside the disposable
+provider and isolated result worker; the kernel gate permitted only that
+provider and the three generated host addresses/ports. No host from the
+installed environment was used.
+
+The actual native parent/worker completed the original once-only attempt:
+projection 0.594 s, purpose signing 12.300 s, result-key custody at offer
+age 3.098 s, protected start commit 3.997 s (1.003 s nominal margin against
+the unchanged five-second check), independent start readback and worker
+confirmation 4.409 s. Actual six-revision replacement, material marker
+and independently reconstructed plan verified before material acquisition.
+Actual native broker and combined passive read-only Runner collection
+succeeded; the parent recorded `partial_recorded / complete`, independently
+signed local removal, and committed a redacted PostgreSQL result with
+three observed hosts. Native audit verified the exact two admission/
+transition signatures, one result-key Transit signature, and exactly
+one native KV data read. All generated SSH hosts, roles, gate, provider,
+PostgreSQL, network and volumes were retired and no fixture container
+remained. The earlier host-side fixture import error was corrected by
+keeping its disposable SSH lifecycle helper standard-library-only.
+
+This is a successful same-attempt native **partial** result on synthetic
+isolated hosts, not X300/live readiness, independent Full Preflight or
+a generated Plan. The target, credential predecessor eligibility and public
+issuer enrollment are explicitly synthetic. Actual source/workspace/Debug
+binding currentness is not measured by the fixture's no-op binding port;
+the 1.003 s nominal margin requires additional production-shaped delay
+qualification. Actual independent DNS, clock-reference, network-path and
+privilege witnesses and canonical full-result admission remain required.
+No installed grants, credential, issuer, trust, source, worker or execution
+authority changed; no merge, deploy or Apply.

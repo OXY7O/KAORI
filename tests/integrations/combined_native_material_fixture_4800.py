@@ -356,6 +356,104 @@ def install_material_witness(raw, target):
     material.resolve_current_combined_material_plan = plan
 
 
+def provision_disposable_broker(packet, bound, broker, root_token):
+    """Fixture-only native KV version and broker enrollment; no real credential.
+
+    Runs only in the existing labelled disposable seed container with its
+    generated memory-backed OpenBao root. Return public SSH key and version
+    selector only; worker retrieves the synthetic private key via its actual
+    isolated one-use broker path later.
+    """
+    from app.bootstrap.ssh_material_broker import install_material_broker, material_broker_install_fingerprint
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+    from app.secrets_pki.issuer_authority import resolve_deployment_authority
+    from app.secrets_pki.native_credential_reader import NativeCredentialSelection
+
+    require(
+        packet.get('full_collect') is True
+        and packet.get('material_stage') is True
+        and packet['project'] == bound.project
+    )
+    require(os.getenv('KAORI_LOCAL_RECOVERY_TARGET') == bound.project and packet['cluster'] == bound.cluster)
+    require(
+        packet['volume'].startswith('kaori-qa-prepared-') and packet['checkout'].startswith('/tmp/kaori-combined-app-')
+    )
+    witness = packet['material_witness']
+    scope = CredentialIssuerScope(**witness['scope'])
+    deployment = resolve_deployment_authority(scope, now=datetime.now(UTC))
+    require(
+        deployment is not None
+        and deployment.evidence_ref == witness['issuer_evidence_ref']
+        and deployment.transit.cluster_id == bound.cluster
+    )
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
+    )
+    status, health = transport._request('/v1/sys/health')
+    require(status == 200 and health.get('cluster_id') == bound.cluster)
+    status, mounts = transport._request('/v1/sys/mounts', token=root_token)
+    require(status == 200 and 'kaori-automation/' not in mounts.get('data', mounts))
+    status, _ = transport._request(
+        '/v1/sys/mounts/kaori-automation',
+        method='POST',
+        token=root_token,
+        payload={'type': 'kv', 'options': {'version': '2'}},
+    )
+    require(status in (200, 204))
+    path = witness['path']
+    require(re.fullmatch(r'ssh-enrollment/[a-f0-9-]{36}', path) is not None)
+    key = Ed25519PrivateKey.generate()
+    status, _ = transport._request(
+        '/v1/kaori-automation/data/' + path,
+        method='POST',
+        token=root_token,
+        payload={
+            'options': {'cas': 0},
+            'data': {
+                'schema': 'kaori.secrets.kv2.ssh_private_key.v1',
+                'username': 'fixture',
+                'private_key': key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()
+                ).decode('ascii'),
+            },
+        },
+    )
+    require(status in (200, 204))
+    status, response = transport._request('/v1/kaori-automation/metadata/' + path, token=root_token)
+    require(status == 200 and response['data']['current_version'] == 1)
+    created = (
+        datetime.fromisoformat(response['data']['versions']['1']['created_time'].replace('Z', '+00:00'))
+        .astimezone(UTC)
+        .isoformat()
+    )
+    row = witness['selector']
+    selector = ProviderCredentialVersionSelector(
+        **{**row, 'credential': CredentialVersionSelector(**{**row['credential'], 'provider_created_time': created})}
+    )
+    selection = NativeCredentialSelection(selector, deployment, path)
+    fingerprint = material_broker_install_fingerprint(selection, project=bound.project, public_key=broker.public_key())
+    plan = install_material_broker(
+        selection,
+        project=bound.project,
+        public_key=broker.public_key(),
+        transport=transport,
+        bootstrap_root=root_token,
+        authority_current=lambda value: value == fingerprint,
+    )
+    require(plan is not None)
+    return {
+        'selector': asdict(selector),
+        'ssh_public': key.public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode('ascii'),
+    }
+
+
 if __name__ == '__main__':
     import sys
 

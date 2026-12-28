@@ -123,12 +123,15 @@ def install_witness(raw):
     assert (row['actor'],row['checker'],row['connection'])==(1,2,2)
     until=datetime.fromisoformat(row['expires_at'])
     targets=tuple(RemoteFactsTarget(f'kaori-{i}',f'00000000-0000-4000-8000-00000000000{i}','control_plane' if i==1 else 'worker') for i in (1,2,3))
+    members=row.get('material',{}).get('members',[])
+    endpoints={m['assignment']:(m['address'],m['port']) for m in members if 'address' in m and 'port' in m}
+    assert not endpoints or (set(endpoints)=={1,2,3} and all(port==2222 for _,port in endpoints.values()))
     def target(*,actor_id,connection_id,now,source,dns_policy_ref=None,dns_requirements=()):
         if (actor_id,connection_id)!=(1,2) or now>=until or dns_policy_ref is not None or dns_requirements:
             return None
         ctx=TechnicalReviewContext(connection_id=2,target_authority_ref='a'*64,host_registry_fingerprint='6'*64,
             host_access_fingerprint='7'*64,inventory_store_binding='8'*64,
-            members=tuple(TechnicalInventoryMember(t.asset_id,t.role,f'172.20.10.{i}',22) for i,t in enumerate(targets,1)),
+            members=tuple(TechnicalInventoryMember(t.asset_id,t.role,*endpoints.get(i,(f'172.20.10.{i}',22))) for i,t in enumerate(targets,1)),
             pod_cidr='10.233.64.0/18',service_cidr='10.233.0.0/18')
         ee=selected_ee_release().manifest_digest
         ctx=replace(ctx,target_authority_ref=combined_target_authority_ref(actor_id=1,connection_id=2,
@@ -398,6 +401,7 @@ def controller():
                             projection,
                             publisher,
                             material_stage=q.get('material_stage') is True,
+                            full_collect=q.get('full_collect') is True,
                         )
                     else:
                         open_and_start(value, worker, observer, role, p, projection, publisher)
@@ -450,6 +454,7 @@ def host(
     worker_start=False,
     parent_start=False,
     material_stage=False,
+    full_collect=False,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -479,6 +484,7 @@ def host(
         'worker_start': worker_start,
         'parent_start': parent_start,
         'material_stage': material_stage,
+        'full_collect': full_collect,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -532,6 +538,7 @@ def host(
     network = None
     dbid = None
     native_provider = None
+    fixture_hosts = []
     try:
         require(not (volumes & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines())))
         for name in sorted(volumes):
@@ -640,6 +647,12 @@ def host(
                 '-e',
                 'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
             ]
+            if full_collect:
+                require(material_stage and parent_start)
+                seed[seed.index(image) : seed.index(image)] = [
+                    '--mount',
+                    f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+                ]
             seeded = subprocess.run(
                 seed,
                 input=json.dumps({**packet, 'fixture_bao_root': native_provider.root}).encode(),
@@ -655,8 +668,24 @@ def host(
             print('DISPOSABLE_V4_NATIVE_CUSTODY_PROVISION=PASS; public pins only', flush=True)
         else:
             generated = json.loads(checked(seed, data=payload(), timeout=60))
-        require(set(generated) == {'appointment', 'broker_pin'})
+        require(
+            set(generated)
+            == ({'appointment', 'broker_pin', 'collection'} if full_collect else {'appointment', 'broker_pin'})
+        )
         packet.update(generated)
+        if full_collect:
+            from tests.integrations.combined_native_ssh_fixture_host_4800 import start_disposable_ssh_hosts
+
+            require(set(generated['collection']) == {'selector', 'ssh_public'})
+            packet['material_witness']['selector'] = generated['collection']['selector']
+            start_disposable_ssh_hosts(
+                project,
+                network,
+                generated['collection']['ssh_public'],
+                packet['material_witness']['members'],
+                fixture_hosts,
+            )
+            print('DISPOSABLE_V4_NATIVE_BROKER_AND_THREE_HOSTS_READY=PASS', flush=True)
         init_args = [
             *common,
             '--user',
@@ -953,7 +982,9 @@ def host(
                 'kaori',
                 '-Atc',
                 (
-                    "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
+                    "SELECT count(*) FROM job_executions WHERE status='partially_succeeded' AND attempt_count=1 AND started_at IS NOT NULL AND completed_at IS NOT NULL"
+                    if full_collect
+                    else "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
                     if worker_start
                     else "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL"
                 ),
@@ -986,7 +1017,36 @@ def host(
                     b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout
                     and b'ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS' in result.stdout
                 )
-                print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
+                if full_collect:
+                    summary = json.loads(
+                        docker(
+                            'exec',
+                            dbid,
+                            'psql',
+                            '-U',
+                            'postgres',
+                            '-d',
+                            'kaori',
+                            '-Atc',
+                            'SELECT result_summary_json::text FROM job_executions',
+                        )
+                    )
+                    require(
+                        summary['observed_hosts'] == 3
+                        and all(
+                            summary[key] is False
+                            for key in (
+                                'full_preflight_verified',
+                                'execution_authorized',
+                                'mutation_authorized',
+                                'remote_cessation_verified',
+                            )
+                        )
+                    )
+                    native_provider.verify_exact_material_read(packet['material_witness']['path'])
+                    print('ACTUAL_NATIVE_TLS_COMBINED_PARTIAL_RESULT_COMMITTED=PASS; hosts=3', flush=True)
+                else:
+                    print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
             else:
                 print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
         else:
@@ -999,6 +1059,10 @@ def host(
             )
             print('ACTUAL_NATIVE_TLS_VERIFY_FULL_LOCKED_READ_ROLLBACK=PASS; no mutation', flush=True)
     finally:
+        if fixture_hosts:
+            from tests.integrations.combined_native_ssh_fixture_host_4800 import cleanup_disposable_ssh_hosts
+
+            cleanup_disposable_ssh_hosts(project, network, fixture_hosts)
         if dbid:
             row = json.loads(docker('inspect', '--type', 'container', dbid))[0]
             require(row['Id'] == dbid and row['Config']['Labels'][LABEL] == project and row['Image'] == PG)
@@ -1034,6 +1098,7 @@ if __name__ == '__main__':
                 'host-worker-start',
                 'host-parent-start',
                 'host-parent-material',
+                'host-parent-full',
             )
             and len(sys.argv) == 5
         ):
@@ -1047,12 +1112,21 @@ if __name__ == '__main__':
                     'host-worker-start',
                     'host-parent-start',
                     'host-parent-material',
+                    'host-parent-full',
                 ),
                 actual_signing=sys.argv[1]
-                in ('host-native-signing', 'host-worker-start', 'host-parent-start', 'host-parent-material'),
-                worker_start=sys.argv[1] in ('host-worker-start', 'host-parent-start', 'host-parent-material'),
-                parent_start=sys.argv[1] in ('host-parent-start', 'host-parent-material'),
-                material_stage=sys.argv[1] == 'host-parent-material',
+                in (
+                    'host-native-signing',
+                    'host-worker-start',
+                    'host-parent-start',
+                    'host-parent-material',
+                    'host-parent-full',
+                ),
+                worker_start=sys.argv[1]
+                in ('host-worker-start', 'host-parent-start', 'host-parent-material', 'host-parent-full'),
+                parent_start=sys.argv[1] in ('host-parent-start', 'host-parent-material', 'host-parent-full'),
+                material_stage=sys.argv[1] in ('host-parent-material', 'host-parent-full'),
+                full_collect=sys.argv[1] == 'host-parent-full',
             )
         elif sys.argv[1] == 'init':
             init()

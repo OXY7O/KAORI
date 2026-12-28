@@ -122,7 +122,8 @@ def seed():
             )
             require(set(pins) == set(purposes))
             native_pins.update({k: bytes.fromhex(v) for k, v in pins.items()})
-        del token
+        if packet.get('full_collect') is not True:
+            del token
 
     def root_value(name):
         if name in native_pins:
@@ -202,6 +203,14 @@ def seed():
     write(root / 'ssh-material-broker/public-pin', ref(broker).encode('ascii') + b'\n')
     if packet.get('worker_start') is True:
         write(root / 'ssh-material-broker/identity.pem', private(broker))
+    collection = None
+    if packet.get('full_collect') is True:
+        from tests.integrations.combined_native_material_fixture_4800 import provision_disposable_broker
+
+        require(packet.get('actual_signing') is True)
+        collection = provision_disposable_broker(packet, b, broker, token)
+        del token
+
     if packet.get('include_decisions') is True:
         write(root / 'worker-deployment-principals/observer/identity.pem', private(roots['observer']))
     if packet.get('include_publication') is True:
@@ -242,7 +251,15 @@ def seed():
         attempts = root / 'worker-combined-technical/attempts'
         attempts.mkdir(parents=True, mode=0o755)
         attempts.parent.chmod(0o755)
-    print(json.dumps({'appointment': _encode(p).hex(), 'broker_pin': ref(broker)}))
+    print(
+        json.dumps(
+            {
+                'appointment': _encode(p).hex(),
+                'broker_pin': ref(broker),
+                **({'collection': collection} if collection is not None else {}),
+            }
+        )
+    )
 
 
 def controller():

@@ -191,7 +191,17 @@ def open_and_start(value, worker, observer, owner, p, projection, publisher):
 
 
 def qualify_parent_start(
-    intent, authority, read_pins, worker, observer, owner, projection, publisher, *, material_stage=False
+    intent,
+    authority,
+    read_pins,
+    worker,
+    observer,
+    owner,
+    projection,
+    publisher,
+    *,
+    material_stage=False,
+    full_collect=False,
 ):
     """Exercise the real native parent sequence; refuse at test-only material boundary."""
     from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
@@ -247,6 +257,11 @@ def qualify_parent_start(
             require(material_stage and worker.gate.closed_namespace() and not worker.material_opened)
             require(self.read_material(opened) == (plan, receipt))
             print('ACTUAL_NATIVE_FIXTURE_MATERIAL_READBACK_CLOSED=PASS', flush=True)
+            if full_collect:
+                wire = super().collect(opened, plan, receipt, replacement)
+                if wire is not None:
+                    print('ACTUAL_NATIVE_FIXTURE_COMBINED_NATIVE_COLLECTION=PASS', flush=True)
+                return wire
             return None
 
     ports = ClosedOnlyPorts(
@@ -271,12 +286,24 @@ def qualify_parent_start(
         worker_image_digest=worker.image_id,
     )
     print('ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=' + result.status + '; stage=' + result.stage, flush=True)
+    if full_collect:
+        require(
+            result.status == 'partial_recorded'
+            and result.stage == 'complete'
+            and result.local_removed
+            and result.result_fingerprint is not None
+        )
+    else:
+        require(
+            result.status == 'incomplete'
+            and result.stage == ('read-only-collection' if material_stage else 'credential-replacement')
+            and result.local_removed
+        )
     require(
-        result.status == 'incomplete'
-        and result.stage == ('read-only-collection' if material_stage else 'credential-replacement')
-        and result.local_removed
+        not result.execution_authorized
+        and not result.full_preflight_verified
+        and worker.material_opened is full_collect
     )
-    require(not result.execution_authorized and not result.full_preflight_verified and not worker.material_opened)
     print('ACTUAL_NATIVE_FIXTURE_PARENT_SEQUENCE=PASS', flush=True)
 
 
