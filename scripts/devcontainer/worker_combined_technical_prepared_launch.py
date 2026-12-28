@@ -19,25 +19,28 @@ from scripts.devcontainer.worker_result_launch import WorkerMount
 ROLES = frozenset(('owner', 'reviewer', 'key-reviewer', 'measurement-custody'))
 
 
-def prepared_role_args(bound, reservation, request_fingerprint, role):
+def prepared_role_args(bound, reservation, request_fingerprint, role, *, split_receipt=False):
     if (
         type(bound) is not BoundLedger
         or not valid_reservation(reservation)
         or not _digest(request_fingerprint)
         or role not in ROLES
+        or type(split_receipt) is not bool
     ):
         raise ValueError('Exact prepared combined role required')
     if role in ('owner', 'reviewer'):
         return prewarmed_owner_job(bound, reservation, request_fingerprint, role)
     if role == 'key-reviewer':
-        return combined_key_reviewer_job(bound, reservation)
-    return combined_key_custody_job(bound, reservation)
+        return combined_key_reviewer_job(bound, reservation, split_receipt=split_receipt)
+    return combined_key_custody_job(bound, reservation, split_receipt=split_receipt)
 
 
-def qualify_prepared_role(bound, reservation, request_fingerprint, role, identifier, image_env, row, *, phase):
+def qualify_prepared_role(
+    bound, reservation, request_fingerprint, role, identifier, image_env, row, *, phase, split_receipt=False
+):
     """Independent daemon inspection, not self-reported command evidence."""
     try:
-        args = prepared_role_args(bound, reservation, request_fingerprint, role)
+        args = prepared_role_args(bound, reservation, request_fingerprint, role, split_receipt=split_receipt)
         return _qualify_fixed_role(bound.image, args, identifier, image_env, row, phase=phase)
     except Exception:
         return False

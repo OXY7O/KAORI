@@ -344,3 +344,22 @@ def test_registry_role_public_tools_only_and_exact_provenance_identity(expected,
         release_digest='e' * 64,
         phase=phase,
     )
+
+
+@pytest.mark.parametrize('role', ['key-reviewer', 'measurement-custody'])
+def test_split_receipt_role_identity_cannot_qualify_as_legacy(expected, role):
+    bound, reservation, fp = expected
+
+    def args_fn(*args):
+        return service.prepared_role_args(*args, split_receipt=True)
+
+    row, env = inspection(bound, reservation, fp, role, 'running', args_fn=args_fn)
+    assert row['Config']['Cmd'][-1] == 'split-receipt-v1'
+    assert service.qualify_prepared_role(
+        bound, reservation, fp, role, 'd' * 64, env, row, phase='running', split_receipt=True
+    )
+    assert not service.qualify_prepared_role(bound, reservation, fp, role, 'd' * 64, env, row, phase='running')
+    legacy, env = inspection(bound, reservation, fp, role, 'running')
+    assert not service.qualify_prepared_role(
+        bound, reservation, fp, role, 'd' * 64, env, legacy, phase='running', split_receipt=True
+    )

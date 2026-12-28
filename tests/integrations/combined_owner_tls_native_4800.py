@@ -258,7 +258,9 @@ def seed_positive():
     print(json.dumps({'request_fp': requested.request_fingerprint, 'ack': acknowledged.acknowledgement_fingerprint}))
 
 
-def positive_owner_group(b, reservation, request_fp, witness, label, *, native_readback=False):
+def positive_owner_group(
+    b, reservation, request_fp, witness, label, *, native_readback=False, split_receipt_only=False
+):
     from types import MethodType
 
     from scripts.devcontainer.worker_combined_technical_docker_readback import NativeRoleReadback
@@ -270,6 +272,7 @@ def positive_owner_group(b, reservation, request_fp, witness, label, *, native_r
         reservation,
         request_fp,
         readback_factory=NativeRoleReadback if native_readback else None,
+        split_receipt=split_receipt_only,
         docker=lambda *a: docker(a[0], '--label', label, *a[1:]) if a[0] == 'create' else docker(*a),
     )
     wrapper = (
@@ -290,7 +293,9 @@ def positive_owner_group(b, reservation, request_fp, witness, label, *, native_r
         )
 
     def role_args(self, name):
-        args = prepared_role_args(self.bound, self.reservation, self.request_fingerprint, name)
+        args = prepared_role_args(
+            self.bound, self.reservation, self.request_fingerprint, name, split_receipt=self.split_receipt
+        )
         if name == 'owner':
             pos = args.index(self.bound.image)
             require(
@@ -348,7 +353,13 @@ def controller():
     label = LABEL + '=' + b.project
     role = (
         positive_owner_group(
-            b, reservation, q['request_fp'], q['witness'], label, native_readback=q.get('worker_start') is True
+            b,
+            reservation,
+            q['request_fp'],
+            q['witness'],
+            label,
+            native_readback=q.get('worker_start') is True,
+            split_receipt_only=q.get('split_receipt_only') is True,
         )
         if q.get('positive') is True
         else PreparedCombinedRoleGroup(
@@ -407,10 +418,13 @@ def controller():
                 if worker is not None:
                     from tests.integrations.combined_native_worker_start_4800 import (
                         open_and_start,
+                        open_split_receipt_only,
                         qualify_parent_start,
                     )
 
-                    if q.get('parent_start') is True:
+                    if q.get('split_receipt_only') is True:
+                        open_split_receipt_only(value, worker, observer, role, p)
+                    elif q.get('parent_start') is True:
                         qualify_parent_start(
                             *value,
                             worker,
@@ -477,6 +491,7 @@ def host(
     material_stage=False,
     full_collect=False,
     stress_bound_ms=0,
+    split_receipt_only=False,
 ):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
@@ -508,6 +523,7 @@ def host(
         'material_stage': material_stage,
         'full_collect': full_collect,
         'stress_bound_ms': stress_bound_ms,
+        'split_receipt_only': split_receipt_only,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -1011,7 +1027,7 @@ def host(
                 )
                 require(blocked == '0')
             else:
-                require(count == ('4' if worker_start else '3'))
+                require(count == ('4' if worker_start and not split_receipt_only else '3'))
             jobs = docker(
                 'exec',
                 dbid,
@@ -1027,7 +1043,7 @@ def host(
                     else "SELECT count(*) FROM job_executions WHERE status IN ('queued','running') AND completed_at IS NULL AND result_summary_json IS NULL"
                     if stress_bound_ms
                     else "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
-                    if worker_start
+                    if worker_start and not split_receipt_only
                     else "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL"
                 ),
             )
@@ -1056,7 +1072,10 @@ def host(
             require(inspect.strip() == b'EXACT')
             if worker_start:
                 require(b'ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS' in result.stdout)
-                if stress_bound_ms:
+                if split_receipt_only:
+                    require(b'ACTUAL_NATIVE_SPLIT_RECEIPT_ONLY=PASS' in result.stdout)
+                    print('ACTUAL_NATIVE_TLS_SPLIT_RECEIPT_NO_START_OR_MATERIAL=PASS', flush=True)
+                elif stress_bound_ms:
                     print('ACTUAL_NATIVE_TLS_STRESS_NO_MATERIAL_OR_RESULT=PASS', flush=True)
                 else:
                     require(b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout)
@@ -1088,7 +1107,7 @@ def host(
                     )
                     native_provider.verify_exact_material_read(packet['material_witness']['path'])
                     print('ACTUAL_NATIVE_TLS_COMBINED_PARTIAL_RESULT_COMMITTED=PASS; hosts=3', flush=True)
-                elif not stress_bound_ms:
+                elif not stress_bound_ms and not split_receipt_only:
                     print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
             else:
                 print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
@@ -1139,6 +1158,7 @@ if __name__ == '__main__':
                 'host-publication',
                 'host-native-signing',
                 'host-worker-start',
+                'host-split-receipt',
                 'host-parent-start',
                 'host-parent-material',
                 'host-parent-full',
@@ -1154,6 +1174,7 @@ if __name__ == '__main__':
                     'host-publication',
                     'host-native-signing',
                     'host-worker-start',
+                    'host-split-receipt',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1163,6 +1184,7 @@ if __name__ == '__main__':
                 in (
                     'host-native-signing',
                     'host-worker-start',
+                    'host-split-receipt',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1171,6 +1193,7 @@ if __name__ == '__main__':
                 worker_start=sys.argv[1]
                 in (
                     'host-worker-start',
+                    'host-split-receipt',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1181,6 +1204,7 @@ if __name__ == '__main__':
                 material_stage=sys.argv[1] in ('host-parent-material', 'host-parent-full'),
                 full_collect=sys.argv[1] == 'host-parent-full',
                 stress_bound_ms=25 if sys.argv[1] == 'host-parent-start-stress' else 0,
+                split_receipt_only=sys.argv[1] == 'host-split-receipt',
             )
         elif sys.argv[1] == 'init':
             init()

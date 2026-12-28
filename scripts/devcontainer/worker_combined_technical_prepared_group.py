@@ -17,13 +17,19 @@ from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_combined_technical_lifecycle import valid_reservation
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
-from scripts.devcontainer.worker_combined_technical_key_delivery import _deadline
+from scripts.devcontainer.worker_combined_technical_key_delivery import (
+    CombinedKeyContext,
+    CombinedReceiptPreparationContext,
+    _deadline,
+    _receipt_deadline,
+)
 from scripts.devcontainer.worker_combined_technical_key_transport import (
     MAX_FRAME,
     collect_current_key_owner_reply,
     prewarmed_ready,
     role_finished,
     run_prepared_key_pair,
+    run_prepared_split_key_pair,
 )
 from scripts.devcontainer.worker_combined_technical_owner_session_client import (
     CombinedOwnerRoleClient,
@@ -87,9 +93,13 @@ class PreparedCombinedRoleGroup:
         attach=_attach,
         clock=lambda: datetime.now(UTC),
         readback_factory=None,
+        split_receipt=False,
     ):
         if type(bound) is not BoundLedger or not valid_reservation(reservation) or not _digest(request_fingerprint):
             raise _deny()
+        if type(split_receipt) is not bool:
+            raise _deny()
+        self.split_receipt = split_receipt
         self.bound, self.reservation, self.request_fingerprint = bound, reservation, request_fingerprint
         self.docker, self.attach, self.clock = docker, attach, clock
         self.ids = {}
@@ -138,7 +148,9 @@ class PreparedCombinedRoleGroup:
         return by_id
 
     def _role_args(self, role):
-        return prepared_role_args(self.bound, self.reservation, self.request_fingerprint, role)
+        return prepared_role_args(
+            self.bound, self.reservation, self.request_fingerprint, role, split_receipt=self.split_receipt
+        )
 
     def _qualified(self, role, row, phase):
         return qualify_prepared_role(
@@ -150,6 +162,7 @@ class PreparedCombinedRoleGroup:
             self.image_env,
             row,
             phase=phase,
+            split_receipt=self.split_receipt,
         )
 
     def _check(self, phase):
@@ -228,7 +241,11 @@ class PreparedCombinedRoleGroup:
                 if role in self.clients:
                     self.clients[role].ready(deadline)
                 else:
-                    expected = prewarmed_ready(self.reservation, 'reviewer' if role == 'key-reviewer' else role)
+                    expected = prewarmed_ready(
+                        self.reservation,
+                        'reviewer' if role == 'key-reviewer' else role,
+                        split_receipt=self.split_receipt,
+                    )
                     if self.key_pipes[role].receive(deadline) != json.loads(expected):
                         raise _deny()
             self._check('running')
@@ -286,6 +303,16 @@ class PreparedCombinedRoleGroup:
             raise
 
     def result_key(self, p, pins, roots, context, *, read_pins):
+        if self.split_receipt or type(context) is not CombinedKeyContext:
+            return None
+        return self._result_key(p, pins, roots, context, read_pins=read_pins)
+
+    def result_receipt(self, p, pins, roots, context, *, read_pins):
+        if not self.split_receipt or type(context) is not CombinedReceiptPreparationContext:
+            return None
+        return self._result_key(p, pins, roots, context, read_pins=read_pins)
+
+    def _result_key(self, p, pins, roots, context, *, read_pins):
         if (
             self.key_used
             or not self.binding_current()
@@ -295,7 +322,7 @@ class PreparedCombinedRoleGroup:
             return None
         self.key_used = True
         try:
-            deadline = _deadline(context)
+            deadline = _receipt_deadline(context) if self.split_receipt else _deadline(context)
             self._remaining(deadline)
             self.exchange_deadline = deadline
             reviewer = _FramedKeyPipe(self.key_pipes['key-reviewer'], deadline)
@@ -305,7 +332,8 @@ class PreparedCombinedRoleGroup:
                 reviewer.write(raw + b'\n')
                 return reviewer.readline(MAX_FRAME + 2)[:-1]
 
-            value = run_prepared_key_pair(
+            pair = run_prepared_split_key_pair if self.split_receipt else run_prepared_key_pair
+            value = pair(
                 p,
                 pins,
                 roots,
@@ -335,7 +363,9 @@ class PreparedCombinedRoleGroup:
         elif role in self.key_pipes and (not self.key_used or self.key_finished) and not self.failed:
             pipe = self.key_pipes[role]
             pipe.send({'finish': asdict(self.reservation)}, deadline)
-            expected = role_finished(self.reservation, 'reviewer' if role == 'key-reviewer' else role)
+            expected = role_finished(
+                self.reservation, 'reviewer' if role == 'key-reviewer' else role, split_receipt=self.split_receipt
+            )
             if pipe.receive(deadline) != json.loads(expected) or not pipe.finish(deadline):
                 raise _deny()
 

@@ -43,12 +43,18 @@ from scripts.devcontainer.worker_combined_technical_authority import (
 )
 from scripts.devcontainer.worker_combined_technical_key_delivery import (
     CombinedKeyContext,
+    CombinedReceiptPreparationContext,
     CombinedResultKeyCandidate,
     _deadline,
+    _qualify_receipt_context,
+    _receipt_deadline,
+    authorize_split_result_key,
     prepare_combined_result_key,
+    prepare_split_result_key,
     qualify_key_context,
     result_key_ref,
     sign_combined_result_key,
+    sign_split_result_key,
 )
 from scripts.devcontainer.worker_ledger_transport import decode_read_proof, encode_read_proof
 
@@ -66,13 +72,38 @@ class ApprovedCombinedResultKey:
     authorization: RoleProof
 
 
-def key_context_wire(value):
-    if type(value) is not CombinedKeyContext:
+def _mode(value, split_receipt):
+    if type(split_receipt) is not bool or type(value) is not (
+        CombinedReceiptPreparationContext if split_receipt else CombinedKeyContext
+    ):
         raise _deny()
+
+
+def _schema(suffix, split_receipt):
+    if type(split_receipt) is not bool:
+        raise _deny()
+    return (
+        'kaori.automation.' + ('combined_split_receipt_' if split_receipt else 'combined_result_key_') + suffix + '.v1'
+    )
+
+
+def _mode_deadline(value, split_receipt):
+    _mode(value, split_receipt)
+    return _receipt_deadline(value) if split_receipt else _deadline(value)
+
+
+def _mode_qualify(p, pins, roots, value, *, now, read_current, split_receipt):
+    _mode(value, split_receipt)
+    qualify = _qualify_receipt_context if split_receipt else qualify_key_context
+    return qualify(p, pins, roots, value, now=now, read_current=read_current)
+
+
+def key_context_wire(value, *, split_receipt=False):
+    _mode(value, split_receipt)
     metadata, measurement, intent = combined_authority_files(value.mounted)
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_context.v1',
+            'schema': _schema('context', split_receipt),
             'authority': metadata.hex(),
             'measurement': measurement.hex(),
             'intent': intent.hex(),
@@ -84,13 +115,13 @@ def key_context_wire(value):
     )
 
 
-def decode_key_context(raw, p, pins, roots, *, reservation, now):
+def decode_key_context(raw, p, pins, roots, *, reservation, now, split_receipt=False):
     try:
         row = _obj(
             raw,
             {'authority', 'measurement', 'intent', 'reservation', 'offer', 'started_at', 'observation'},
             limit=120000,
-            schema='kaori.automation.combined_result_key_context.v1',
+            schema=_schema('context', split_receipt),
         )
         if row['reservation'] != asdict(reservation):
             return None
@@ -107,7 +138,8 @@ def decode_key_context(raw, p, pins, roots, *, reservation, now):
         if mounted is None:
             return None
         o = _fields(row['offer'], CombinedKeyOffer)
-        context = CombinedKeyContext(
+        context_type = CombinedReceiptPreparationContext if split_receipt else CombinedKeyContext
+        context = context_type(
             mounted,
             CombinedKeyOffer(_bytes(o['public_key'], length=32), _bytes(o['signature'], length=64)),
             _timestamp(row['started_at']),
@@ -116,8 +148,10 @@ def decode_key_context(raw, p, pins, roots, *, reservation, now):
         return (
             context
             if (
-                qualify_key_context(p, pins, roots, context, now=now, read_current=lambda: mounted.attempt)
-                and key_context_wire(context) == raw
+                _mode_qualify(
+                    p, pins, roots, context, now=now, read_current=lambda: mounted.attempt, split_receipt=split_receipt
+                )
+                and key_context_wire(context, split_receipt=split_receipt) == raw
             )
             else None
         )
@@ -125,27 +159,33 @@ def decode_key_context(raw, p, pins, roots, *, reservation, now):
         return None
 
 
-def approved_key_wire(value):
+def approved_key_wire(value, *, split_receipt=False):
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_approved.v1',
-            'context': key_context_wire(value.context).hex(),
+            'schema': _schema('approved', split_receipt),
+            'context': key_context_wire(value.context, split_receipt=split_receipt).hex(),
             'candidate': _data(value.candidate),
             'authorization': encode_read_proof(value.authorization).hex(),
         }
     )
 
 
-def decode_approved_key(raw, p, pins, roots, *, reservation, now):
+def decode_approved_key(raw, p, pins, roots, *, reservation, now, split_receipt=False):
     try:
         row = _obj(
             raw,
             {'context', 'candidate', 'authorization'},
             limit=MAX_FRAME,
-            schema='kaori.automation.combined_result_key_approved.v1',
+            schema=_schema('approved', split_receipt),
         )
         context = decode_key_context(
-            _bytes(row['context'], maximum=120000), p, pins, roots, reservation=reservation, now=now
+            _bytes(row['context'], maximum=120000),
+            p,
+            pins,
+            roots,
+            reservation=reservation,
+            now=now,
+            split_receipt=split_receipt,
         )
         if context is None:
             return None
@@ -153,8 +193,9 @@ def decode_approved_key(raw, p, pins, roots, *, reservation, now):
         candidate = CombinedResultKeyCandidate(
             _bytes(c['statement']), _timestamp(c['issued_at']), _timestamp(c['expires_at'])
         )
+        prepare = prepare_split_result_key if split_receipt else prepare_combined_result_key
         if (
-            prepare_combined_result_key(
+            prepare(
                 p,
                 pins,
                 roots,
@@ -180,18 +221,18 @@ def decode_approved_key(raw, p, pins, roots, *, reservation, now):
         ):
             return None
         result = ApprovedCombinedResultKey(context, candidate, proof)
-        return result if approved_key_wire(result) == raw else None
+        return result if approved_key_wire(result, split_receipt=split_receipt) == raw else None
     except Exception:
         return None
 
 
-def current_attempt_ref(p, value):
+def current_attempt_ref(p, value, *, split_receipt=False):
     return sha256(
         canonical_statement(
             {
-                'schema': 'kaori.automation.combined_result_key_current_attempt.v1',
+                'schema': _schema('current_attempt', split_receipt),
                 'appointment': appointment_fingerprint(p),
-                'context_sha256': sha256(key_context_wire(value)).hexdigest(),
+                'context_sha256': sha256(key_context_wire(value, split_receipt=split_receipt)).hexdigest(),
                 'consumption_fingerprint': value.mounted.attempt.consumption_fingerprint,
                 'execution_authorized': False,
                 'mutation_authorized': False,
@@ -200,54 +241,54 @@ def current_attempt_ref(p, value):
     ).hexdigest()
 
 
-def confirm_current_attempt(p, pins, roots, value, reviewer, *, nonce, now, read_current):
+def confirm_current_attempt(p, pins, roots, value, reviewer, *, nonce, now, read_current, split_receipt=False):
     try:
-        if reviewer.public_key().public_bytes_raw() != p.reviewer_key or not qualify_key_context(
-            p, pins, roots, value, now=now, read_current=read_current
+        if reviewer.public_key().public_bytes_raw() != p.reviewer_key or not _mode_qualify(
+            p, pins, roots, value, now=now, read_current=read_current, split_receipt=split_receipt
         ):
             return None
         statement = role_statement(
             p,
             role='reviewer',
             operation='confirm-combined-attempt-current',
-            content_ref=current_attempt_ref(p, value),
+            content_ref=current_attempt_ref(p, value, split_receipt=split_receipt),
             nonce=nonce,
             issued_at=now,
-            expires_at=_deadline(value),
+            expires_at=_mode_deadline(value, split_receipt),
         )
         return RoleProof(statement, reviewer.sign(statement), nonce)
     except Exception:
         return None
 
 
-def current_attempt_response(nonce, proof):
+def current_attempt_response(nonce, proof, *, split_receipt=False):
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_current_response.v1',
+            'schema': _schema('current_response', split_receipt),
             'nonce': nonce,
             'proof': encode_read_proof(proof).hex(),
         }
     )
 
 
-def verify_current_attempt_response(raw, p, pins, roots, value, *, nonce, now):
+def verify_current_attempt_response(raw, p, pins, roots, value, *, nonce, now, split_receipt=False):
     try:
-        row = _obj(
-            raw, {'nonce', 'proof'}, limit=32768, schema='kaori.automation.combined_result_key_current_response.v1'
-        )
+        row = _obj(raw, {'nonce', 'proof'}, limit=32768, schema=_schema('current_response', split_receipt))
         proof = decode_read_proof(_bytes(row['proof']), expected_nonce=nonce)
         if (
             row['nonce'] != nonce
             or proof is None
-            or current_attempt_response(nonce, proof) != raw
-            or not qualify_key_context(p, pins, roots, value, now=now, read_current=lambda: value.mounted.attempt)
+            or current_attempt_response(nonce, proof, split_receipt=split_receipt) != raw
+            or not _mode_qualify(
+                p, pins, roots, value, now=now, read_current=lambda: value.mounted.attempt, split_receipt=split_receipt
+            )
             or not verify_role_proof(
                 p,
                 proof.statement,
                 proof.signature,
                 role='reviewer',
                 operation='confirm-combined-attempt-current',
-                content_ref=current_attempt_ref(p, value),
+                content_ref=current_attempt_ref(p, value, split_receipt=split_receipt),
                 nonce=nonce,
                 now=now,
             )
@@ -277,34 +318,34 @@ def _send(writer, wire):
     writer.flush()
 
 
-def prewarmed_ready(reservation, role='measurement-custody'):
+def prewarmed_ready(reservation, role='measurement-custody', *, split_receipt=False):
     if not valid_reservation(reservation) or role not in ('measurement-custody', 'reviewer'):
         raise _deny()
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_role_ready.v1',
+            'schema': _schema('role_ready', split_receipt),
             'role': role,
             'reservation': asdict(reservation),
         }
     )
 
 
-def role_finished(reservation, role):
+def role_finished(reservation, role, *, split_receipt=False):
     if not valid_reservation(reservation) or role not in ('measurement-custody', 'reviewer'):
         raise _deny()
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_role_finished.v1',
+            'schema': _schema('role_finished', split_receipt),
             'role': role,
             'reservation': asdict(reservation),
         }
     )
 
 
-def _finish_role(reservation, role, reader, writer):
+def _finish_role(reservation, role, reader, writer, *, split_receipt=False):
     if _line(reader) != canonical_statement({'finish': asdict(reservation)}):
         raise _deny()
-    _send(writer, role_finished(reservation, role))
+    _send(writer, role_finished(reservation, role, split_receipt=split_receipt))
 
 
 def serve_prewarmed_combined_custody(
@@ -318,16 +359,19 @@ def serve_prewarmed_combined_custody(
     binding_current,
     clock=lambda: datetime.now(UTC),
     hold_terminal=False,
+    split_receipt=False,
 ):
     """Prewarm without accessing OpenBao; one approved packet, no retry."""
     if not binding_current():
         raise _deny()
-    _send(writer, prewarmed_ready(reservation))
+    _send(writer, prewarmed_ready(reservation, split_receipt=split_receipt))
     first = _line(reader)
     if hold_terminal and first == canonical_statement({'finish': asdict(reservation)}):
-        _send(writer, role_finished(reservation, 'measurement-custody'))
+        _send(writer, role_finished(reservation, 'measurement-custody', split_receipt=split_receipt))
         return
-    value = decode_approved_key(first, p, pins, roots, reservation=reservation, now=clock())
+    value = decode_approved_key(
+        first, p, pins, roots, reservation=reservation, now=clock(), split_receipt=split_receipt
+    )
     if value is None or not binding_current():
         raise _deny()
     seen = set()
@@ -343,18 +387,19 @@ def serve_prewarmed_combined_custody(
             writer,
             canonical_statement(
                 {
-                    'schema': 'kaori.automation.combined_result_key_current_challenge.v1',
+                    'schema': _schema('current_challenge', split_receipt),
                     'nonce': nonce,
-                    'context_ref': current_attempt_ref(p, value.context),
+                    'context_ref': current_attempt_ref(p, value.context, split_receipt=split_receipt),
                 }
             ),
         )
         current = verify_current_attempt_response(
-            _line(reader), p, pins, roots, value.context, nonce=nonce, now=clock()
+            _line(reader), p, pins, roots, value.context, nonce=nonce, now=clock(), split_receipt=split_receipt
         )
         return current if binding_current() else None
 
-    receipt = sign_combined_result_key(
+    sign = sign_split_result_key if split_receipt else sign_combined_result_key
+    receipt = sign(
         p,
         pins,
         roots,
@@ -369,23 +414,29 @@ def serve_prewarmed_combined_custody(
         raise _deny()
     _send(
         writer,
-        canonical_statement({'schema': 'kaori.automation.combined_result_key_signed.v1', 'receipt': receipt.hex()}),
+        canonical_statement({'schema': _schema('signed', split_receipt), 'receipt': receipt.hex()}),
     )
     if hold_terminal:
-        _finish_role(reservation, 'measurement-custody', reader, writer)
+        _finish_role(reservation, 'measurement-custody', reader, writer, split_receipt=split_receipt)
 
 
-def reviewer_frame(operation, owner_nonce, owner_reply, *, challenge=None, context=None, receipt=None):
-    if operation not in ('authorize', 'current', 'start') or not _digest(owner_nonce) or type(owner_reply) is not bytes:
+def reviewer_frame(
+    operation, owner_nonce, owner_reply, *, challenge=None, context=None, receipt=None, split_receipt=False
+):
+    if (
+        operation not in (('authorize', 'current') if split_receipt else ('authorize', 'current', 'start'))
+        or not _digest(owner_nonce)
+        or type(owner_reply) is not bytes
+    ):
         raise _deny()
     return canonical_statement(
         {
-            'schema': 'kaori.automation.combined_result_key_reviewer_request.v1',
+            'schema': _schema('reviewer_request', split_receipt),
             'operation': operation,
             'owner_nonce': owner_nonce,
             'owner_reply': owner_reply.hex(),
             'challenge': challenge,
-            'context': key_context_wire(context).hex() if context is not None else None,
+            'context': key_context_wire(context, split_receipt=split_receipt).hex() if context is not None else None,
             'receipt': receipt.hex() if receipt is not None else None,
         }
     )
@@ -414,11 +465,14 @@ class CombinedKeyReviewerSession:
     transport, not API or user request bytes. Each frame consumes its readback.
     """
 
-    def __init__(self, p, pins, roots, reservation, key, *, binding_current, clock):
+    def __init__(self, p, pins, roots, reservation, key, *, binding_current, clock, split_receipt=False):
         if not valid_reservation(reservation) or key.public_key().public_bytes_raw() != p.reviewer_key:
             raise _deny()
         self.p, self.pins, self.roots, self.reservation, self.key = p, pins, roots, reservation, key
         self.binding_current, self.clock = binding_current, clock
+        if type(split_receipt) is not bool:
+            raise _deny()
+        self.split_receipt = split_receipt
         self.context = None
         self.owner_nonces = set()
         self.challenges = set()
@@ -440,9 +494,11 @@ class CombinedKeyReviewerSession:
                 raw,
                 {'operation', 'owner_nonce', 'owner_reply', 'challenge', 'context', 'receipt'},
                 limit=MAX_FRAME,
-                schema='kaori.automation.combined_result_key_reviewer_request.v1',
+                schema=_schema('reviewer_request', self.split_receipt),
             )
             operation = 'authorize' if self.phase == 0 else 'current' if 1 <= self.phase <= 3 else 'start'
+            if self.split_receipt and operation == 'start':
+                raise _deny()
             if (
                 row['operation'] != operation
                 or not _digest(row['owner_nonce'])
@@ -458,6 +514,7 @@ class CombinedKeyReviewerSession:
                     self.roots,
                     reservation=self.reservation,
                     now=now,
+                    split_receipt=self.split_receipt,
                 )
                 if self.context is None:
                     raise _deny()
@@ -487,6 +544,7 @@ class CombinedKeyReviewerSession:
                     challenge=challenge,
                     context=self.context if operation == 'authorize' else None,
                     receipt=receipt,
+                    split_receipt=self.split_receipt,
                 )
                 != raw
             ):
@@ -497,10 +555,12 @@ class CombinedKeyReviewerSession:
                 return attempt if self.binding_current() else None
 
             if operation == 'authorize':
-                candidate = prepare_combined_result_key(
+                prepare = prepare_split_result_key if self.split_receipt else prepare_combined_result_key
+                authorize = authorize_split_result_key if self.split_receipt else authorize_combined_result_key
+                candidate = prepare(
                     self.p, self.pins, self.roots, self.context, issued_at=now, now=now, read_current=current
                 )
-                proof = authorize_combined_result_key(
+                proof = authorize(
                     self.p,
                     self.pins,
                     self.roots,
@@ -513,7 +573,9 @@ class CombinedKeyReviewerSession:
                 )
                 if proof is None:
                     raise _deny()
-                response = approved_key_wire(ApprovedCombinedResultKey(self.context, candidate, proof))
+                response = approved_key_wire(
+                    ApprovedCombinedResultKey(self.context, candidate, proof), split_receipt=self.split_receipt
+                )
             elif operation == 'current':
                 proof = confirm_current_attempt(
                     self.p,
@@ -524,10 +586,13 @@ class CombinedKeyReviewerSession:
                     nonce=challenge,
                     now=now,
                     read_current=current,
+                    split_receipt=self.split_receipt,
                 )
                 if proof is None:
                     raise _deny()
-                response = current_attempt_response(challenge, proof)
+                response = current_attempt_response(challenge, proof, split_receipt=self.split_receipt)
+                if self.split_receipt and self.phase == 3:
+                    self.closed = True
             else:
                 value = authorize_combined_worker_start(
                     self.p, self.pins, self.roots, self.context, receipt, self.key, now=now, read_current=current
@@ -538,7 +603,7 @@ class CombinedKeyReviewerSession:
                     {'schema': 'kaori.automation.combined_observed_start_review.v1', 'start': _data(value)}
                 )
                 self.closed = True
-            if not self.binding_current() or self.clock() >= _deadline(self.context):
+            if not self.binding_current() or self.clock() >= _mode_deadline(self.context, self.split_receipt):
                 raise _deny()
             self.phase += 1
             return response
@@ -559,22 +624,23 @@ def serve_prewarmed_combined_reviewer(
     binding_current,
     clock=lambda: datetime.now(UTC),
     hold_terminal=False,
+    split_receipt=False,
 ):
     if not binding_current():
         raise _deny()
     session = CombinedKeyReviewerSession(
-        p, pins, roots, reservation, reviewer, binding_current=binding_current, clock=clock
+        p, pins, roots, reservation, reviewer, binding_current=binding_current, clock=clock, split_receipt=split_receipt
     )
-    _send(writer, prewarmed_ready(reservation, 'reviewer'))
+    _send(writer, prewarmed_ready(reservation, 'reviewer', split_receipt=split_receipt))
     first = _line(reader)
     if hold_terminal and first == canonical_statement({'finish': asdict(reservation)}):
-        _send(writer, role_finished(reservation, 'reviewer'))
+        _send(writer, role_finished(reservation, 'reviewer', split_receipt=split_receipt))
         return
     _send(writer, session.accept(first))
-    for _ in range(4):
+    for _ in range(3 if split_receipt else 4):
         _send(writer, session.accept(_line(reader)))
     if hold_terminal:
-        _finish_role(reservation, 'reviewer', reader, writer)
+        _finish_role(reservation, 'reviewer', reader, writer, split_receipt=split_receipt)
 
 
 def collect_current_key_owner_reply(bound, context, *, read_pins, clock, exchange=None):
@@ -596,7 +662,18 @@ def collect_current_key_owner_reply(bound, context, *, read_pins, clock, exchang
 
 
 def run_prepared_key_pair(
-    p, pins, roots, context, *, reviewer_exchange, custody_reader, custody_writer, read_owner, binding_current, clock
+    p,
+    pins,
+    roots,
+    context,
+    *,
+    reviewer_exchange,
+    custody_reader,
+    custody_writer,
+    read_owner,
+    binding_current,
+    clock,
+    split_receipt=False,
 ):
     """Bridge one prewarmed reviewer and custody role; actual role inspection/launch belongs to supervisor.
 
@@ -607,11 +684,12 @@ def run_prepared_key_pair(
     from app.infrastructure_automation.remote_combined_technical_transport import _worker_start
 
     try:
+        _mode(context, split_receipt)
         used_owner = set()
         used_challenge = set()
 
         def review(operation, *, challenge=None, context_value=None, receipt=None):
-            if not binding_current() or clock() >= _deadline(context):
+            if not binding_current() or clock() >= _mode_deadline(context, split_receipt):
                 raise _deny()
             reply = read_owner()
             if reply is None:
@@ -624,13 +702,23 @@ def run_prepared_key_pair(
                 raise _deny()
             used_owner.add(nonce)
             return reviewer_exchange(
-                reviewer_frame(operation, nonce, wire, challenge=challenge, context=context_value, receipt=receipt)
+                reviewer_frame(
+                    operation,
+                    nonce,
+                    wire,
+                    challenge=challenge,
+                    context=context_value,
+                    receipt=receipt,
+                    split_receipt=split_receipt,
+                )
             )
 
         nonce = secrets.token_hex(32)
         used_challenge.add(nonce)
         approved = review('authorize', challenge=nonce, context_value=context)
-        value = decode_approved_key(approved, p, pins, roots, reservation=context.mounted.reservation, now=clock())
+        value = decode_approved_key(
+            approved, p, pins, roots, reservation=context.mounted.reservation, now=clock(), split_receipt=split_receipt
+        )
         if value is None or value.context != context or value.authorization.nonce != nonce:
             raise _deny()
         _send(custody_writer, approved)
@@ -640,28 +728,53 @@ def run_prepared_key_pair(
                 raw,
                 {'nonce', 'context_ref'},
                 limit=4096,
-                schema='kaori.automation.combined_result_key_current_challenge.v1',
+                schema=_schema('current_challenge', split_receipt),
             )
             challenge = row['nonce']
             if (
                 not _digest(challenge)
                 or challenge in used_challenge
-                or row['context_ref'] != current_attempt_ref(p, context)
+                or row['context_ref'] != current_attempt_ref(p, context, split_receipt=split_receipt)
             ):
                 raise _deny()
             used_challenge.add(challenge)
             response = review('current', challenge=challenge)
             if (
-                verify_current_attempt_response(response, p, pins, roots, context, nonce=challenge, now=clock())
+                verify_current_attempt_response(
+                    response, p, pins, roots, context, nonce=challenge, now=clock(), split_receipt=split_receipt
+                )
                 != context.mounted.attempt
             ):
                 raise _deny()
             _send(custody_writer, response)
         receipt = _bytes(
-            _obj(
-                _line(custody_reader), {'receipt'}, limit=32768, schema='kaori.automation.combined_result_key_signed.v1'
-            )['receipt']
+            _obj(_line(custody_reader), {'receipt'}, limit=32768, schema=_schema('signed', split_receipt))['receipt']
         )
+        if split_receipt:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+            from app.infrastructure_automation.remote_combined_technical_key import (
+                verify_combined_technical_key_receipt,
+            )
+
+            m = context.mounted
+            verified = verify_combined_technical_key_receipt(
+                receipt,
+                binding=m.binding,
+                root_key=Ed25519PublicKey.from_public_bytes(p.runtime_root),
+                not_before=context.started_at,
+                not_after=m.attempt.consumed.expires_at,
+                now=clock(),
+            )
+            if (
+                verified.result_key != context.offer.public_key
+                or verified.expires_at != m.attempt.consumed.expires_at
+                or verified.issued_at < context.observation.observed_at
+                or not binding_current()
+                or clock() >= _mode_deadline(context, True)
+            ):
+                raise _deny()
+            return receipt
         response = review('start', receipt=receipt)
         start = _worker_start(
             _obj(response, {'start'}, limit=65536, schema='kaori.automation.combined_observed_start_review.v1')['start']
@@ -673,7 +786,7 @@ def run_prepared_key_pair(
             or start.started_at != context.started_at
             or start.authority.receipt_wire != receipt
             or not binding_current()
-            or clock() >= _deadline(context)
+            or clock() >= _mode_deadline(context, split_receipt)
             or not _start_record(m.binding, m.attempt, m.authority, start, clock())
         ):
             raise _deny()
@@ -682,7 +795,11 @@ def run_prepared_key_pair(
         return None
 
 
-def _combined_key_job(bound, reservation, role):
+def run_prepared_split_key_pair(*args, **kwargs):
+    return run_prepared_key_pair(*args, **kwargs, split_receipt=True)
+
+
+def _combined_key_job(bound, reservation, role, *, split_receipt=False):
     """Fixed source-level prewarm role construction; caller must inspect exact container before starting."""
     from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, RUNTIME_RELATIVE, _binding, _job, _mount
     from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
@@ -691,6 +808,7 @@ def _combined_key_job(bound, reservation, role):
         type(bound) is not BoundLedger
         or not valid_reservation(reservation)
         or role not in ('measurement-custody', 'reviewer')
+        or type(split_receipt) is not bool
     ):
         raise _deny()
     _binding(bound.project, bound.cluster, bound.source, bound.image)
@@ -762,15 +880,16 @@ def _combined_key_job(bound, reservation, role):
         str(bound.connection_id),
         reservation.task_id,
         reservation.nonce,
+        *(['split-receipt-v1'] if split_receipt else []),
     ]
 
 
-def combined_key_custody_job(bound, reservation):
-    return _combined_key_job(bound, reservation, 'measurement-custody')
+def combined_key_custody_job(bound, reservation, *, split_receipt=False):
+    return _combined_key_job(bound, reservation, 'measurement-custody', split_receipt=split_receipt)
 
 
-def combined_key_reviewer_job(bound, reservation):
-    return _combined_key_job(bound, reservation, 'reviewer')
+def combined_key_reviewer_job(bound, reservation, *, split_receipt=False):
+    return _combined_key_job(bound, reservation, 'reviewer', split_receipt=split_receipt)
 
 
 def main():
@@ -781,9 +900,12 @@ def main():
     from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
     from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context, _role_key
 
-    if len(sys.argv) != 6 or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists():
+    if len(sys.argv) not in (6, 7) or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists():
         raise _deny()
-    role, project, connection, task, nonce = sys.argv[1:]
+    split_receipt = len(sys.argv) == 7
+    if split_receipt and sys.argv[6] != 'split-receipt-v1':
+        raise _deny()
+    role, project, connection, task, nonce = sys.argv[1:6]
     if role not in ('measurement-custody', 'reviewer') or _KEY.exists() != (role == 'reviewer'):
         raise _deny()
     reservation = CombinedLaunchReservation(task, nonce)
@@ -839,10 +961,18 @@ def main():
             sys.stdout.buffer,
             binding_current=current,
             hold_terminal=True,
+            split_receipt=split_receipt,
         )
     else:
         serve_prewarmed_combined_custody(
-            p, *pins, reservation, sys.stdin.buffer, sys.stdout.buffer, binding_current=current, hold_terminal=True
+            p,
+            *pins,
+            reservation,
+            sys.stdin.buffer,
+            sys.stdout.buffer,
+            binding_current=current,
+            hold_terminal=True,
+            split_receipt=split_receipt,
         )
 
 

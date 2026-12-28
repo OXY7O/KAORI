@@ -177,7 +177,16 @@ def test_combined_prewarm_custody_command_has_no_db_reviewer_or_writer(opened):
 
 
 @pytest.mark.parametrize(
-    'fault', [None, 'reused-owner-reply', 'reviewer-fault', 'deadline-before-sign', 'deadline-before-start']
+    'fault',
+    [
+        None,
+        'reused-owner-reply',
+        'reviewer-fault',
+        'deadline-before-sign',
+        'deadline-before-start',
+        'split-positive',
+        'split-replay',
+    ],
 )
 def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, monkeypatch, fault):
     from queue import Empty, Queue
@@ -190,6 +199,15 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
 
     candidate, context, _, _, _ = opened
     session, p, pins, roots, req, authority, intent, keys = candidate
+    split = fault in ('split-positive', 'split-replay')
+    if split:
+        import time
+        from datetime import timedelta
+
+        time.sleep(max(0, (context.started_at + timedelta(seconds=6) - clock()).total_seconds()))
+        context = key_service.CombinedReceiptPreparationContext(
+            context.mounted, context.offer, context.started_at, context.observation
+        )
     reservation = context.mounted.reservation
     calls = []
     errors = []
@@ -247,7 +265,7 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
 
     def read_owner():
         nonlocal deadline_reached
-        if fault == 'reused-owner-reply' and owner_reads:
+        if fault in ('reused-owner-reply', 'split-replay') and owner_reads:
             return owner_reads[0]
         reply = transport.collect_current_key_owner_reply(
             bound, context, read_pins=read_pins, clock=test_clock, exchange=exchange
@@ -261,7 +279,14 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
         return reply
 
     reviewer = transport.CombinedKeyReviewerSession(
-        p, pins, roots, reservation, keys['reviewer'], binding_current=lambda: True, clock=test_clock
+        p,
+        pins,
+        roots,
+        reservation,
+        keys['reviewer'],
+        binding_current=lambda: True,
+        clock=test_clock,
+        split_receipt=split,
     )
 
     def review(raw):
@@ -295,7 +320,15 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
     def serve():
         try:
             transport.serve_prewarmed_combined_custody(
-                p, pins, roots, reservation, custody, custody, binding_current=lambda: True, clock=test_clock
+                p,
+                pins,
+                roots,
+                reservation,
+                custody,
+                custody,
+                binding_current=lambda: True,
+                clock=test_clock,
+                split_receipt=split,
             )
         except Exception as exc:
             errors.append(type(exc).__name__)
@@ -303,8 +336,9 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
     thread = Thread(target=serve, daemon=True)
     thread.start()
     try:
-        assert transport._line(parent) == transport.prewarmed_ready(reservation)
-        start = transport.run_prepared_key_pair(
+        assert transport._line(parent) == transport.prewarmed_ready(reservation, split_receipt=split)
+        pair = transport.run_prepared_split_key_pair if split else transport.run_prepared_key_pair
+        start = pair(
             p,
             pins,
             roots,
@@ -320,7 +354,27 @@ def test_complete_prepared_key_pair_reads_real_current_owner_each_phase(opened, 
         incoming.put(b'')
         thread.join(timeout=3)
     assert not thread.is_alive()
-    if fault is None:
+    if fault == 'split-positive':
+        assert type(start) is bytes
+        assert calls == ['sign'] and len(owner_reads) == 4 and len({x[0] for x in owner_reads}) == 4
+        assert reviewer.closed and not errors and not session.in_transaction()
+        assert clock() > context.started_at + timedelta(seconds=5)
+        assert (
+            key_service.authorize_combined_worker_start(
+                p,
+                pins,
+                roots,
+                context,
+                start,
+                keys['reviewer'],
+                now=clock(),
+                read_current=lambda: context.mounted.attempt,
+            )
+            is None
+        )
+        with pytest.raises(ValueError):
+            reviewer.accept(b'{}')
+    elif fault is None:
         assert start is not None and start.observation == context.observation
         assert calls == ['sign'] and len(owner_reads) == 5 and len({x[0] for x in owner_reads}) == 5
         assert reviewer.closed and not errors and not session.in_transaction()

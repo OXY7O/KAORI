@@ -147,6 +147,43 @@ def profile_key_pair(started_at):
         owner_module.run_prepared_key_pair = original
 
 
+def open_split_receipt_only(value, worker, observer, owner, p):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
+    from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedReceiptPreparationContext
+    from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+
+    def read_pins():
+        return read_native_owner_pins(p, worker.bound.image)
+
+    started_at, offer, observation = worker.open(value, observer)
+    sleep = (started_at + timedelta(seconds=6) - datetime.now(UTC)).total_seconds()
+    if sleep > 0:
+        time.sleep(sleep)
+    begin = time.monotonic()
+    pins = read_pins()
+    require(pins is not None)
+    context = CombinedReceiptPreparationContext(value, offer, started_at, observation)
+    receipt = owner.result_receipt(p, *pins, context, read_pins=read_pins)
+    require(type(receipt) is bytes)
+    verified = verify_combined_technical_key_receipt(
+        receipt,
+        binding=value.binding,
+        root_key=Ed25519PublicKey.from_public_bytes(p.runtime_root),
+        not_before=started_at,
+        not_after=value.attempt.consumed.expires_at,
+        now=datetime.now(UTC),
+    )
+    require(verified.result_key == offer.public_key and verified.issued_at >= started_at + timedelta(seconds=5))
+    require(worker.gate.closed_namespace() and not worker.material_opened and worker.client.phase == 'offered')
+    print('ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds=%.3f' % (time.monotonic() - begin), flush=True)
+    print(
+        f'ACTUAL_NATIVE_SPLIT_RECEIPT_ONLY=PASS; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}s',
+        flush=True,
+    )
+
+
 def open_and_start(value, worker, observer, owner, p, projection, publisher):
     from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedKeyContext
     from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
