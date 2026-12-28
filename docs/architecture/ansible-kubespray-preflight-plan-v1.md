@@ -445,3 +445,27 @@ the historical facts JobExecution. Only a complete independently qualified
 result may be introduced to the existing eight-gate full-preflight contract
 and then the immutable review-only Plan. Both governance gates and Apply
 remain independent. No live runtime or gate changes are introduced here.
+
+### Same-attempt combined technical observations (candidate)
+
+The combined source is separate from previous facts-only and passive observation
+sources. The fixed serial batch collects setup, network/clock/identity
+observations, and operating-system prerequisites for each canonical member.
+The private stream joins both normalized results by the same alias, asset,
+role, and observed effective UID, requires three unchanged successes per member
+and a complete zero-change recap, rejects missing root capacity, and discards
+results on failure or cancellation. Historical facts cannot be inserted as
+fresh observations. A network-disabled container may not report its overlay
+root in Ansible mount facts; that environment is an explicit negative test,
+not permission to fill absent real host facts.
+
+No key issuance, runtime dispatch, or full result gate is connected by this
+candidate. The subsequent integration must bind the accepted combined source
+revision, a separately scoped one-time authority and signed joined result,
+with independent current clock, DNS, network-path policy, and privileged
+identity evidence. Connect through the existing KAORI controller and worker,
+not by asking an operator to run each source or review step from a terminal.
+Keep the immutable Plan unavailable until canonical full preflight evidence is
+committed. Routine UI operations should present a single clear progress
+state, an actionable sanitized failure, and require only the actual scoped
+authorization boundary; no repeated sign-in or proof renewals for source work.
