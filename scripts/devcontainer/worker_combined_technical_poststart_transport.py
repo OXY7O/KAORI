@@ -115,6 +115,8 @@ def execute_poststart_owner(p, native, *, nonce, raw, read_pins):
 
 
 def _fingerprint(operation, value):
+    if operation == 'read-confirmed-start':
+        return value.start_fingerprint
     if operation == 'review-replacement':
         return value.fingerprint
     if operation in ('replace', 'read-replacement'):

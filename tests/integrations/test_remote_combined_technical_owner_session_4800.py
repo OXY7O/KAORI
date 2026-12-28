@@ -548,6 +548,7 @@ def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatc
     basis = post_operator.fresh_poststart_basis(confirmed, targets)
     client = CombinedPostStartClient(bound, basis, committed.value, read_pins=read_pins, exchange=exchange, clock=clock)
     opened = CombinedOpenedWorker(confirmed, obs)
+    assert client.read_started(opened) == committed.value
     replaced = client.replace(opened, committed.value)
     assert replaced.status == 'committed' and client.read_replacement(opened) == replaced.value
     proof = replaced.value

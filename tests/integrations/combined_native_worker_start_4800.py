@@ -415,7 +415,7 @@ def qualify_parent_start(
 
     class ClosedOnlyPorts(CombinedNativePorts):
         def open(self, reservation, attempt):
-            if stress_bound:
+            if stress_bound and not self.split_receipt:
                 original = owner.result_key
 
                 def profiled_key(p, pins, roots, context, *, read_pins):
@@ -445,6 +445,13 @@ def qualify_parent_start(
                     flush=True,
                 )
             if outcome.status == 'committed':
+                if self.split_receipt:
+                    accepted = self.confirmed_opened.start
+                    elapsed = (
+                        accepted.acceptance.accepted_at - accepted.start.proof.challenge.issued_at
+                    ).total_seconds()
+                    require(0 <= elapsed < 5)
+                    print(f'ACTUAL_NATIVE_FIXTURE_FRESH_ACCEPTANCE_COMMITTED=PASS; seconds={elapsed:.3f}', flush=True)
                 print(
                     f'ACTUAL_NATIVE_FIXTURE_WORKER_START_COMMIT=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
                     flush=True,
@@ -490,6 +497,50 @@ def qualify_parent_start(
                 return wire
             return None
 
+    # Measure the actual unchanged canonical call boundary, without logging
+    # private bodies, signatures, credentials or host metadata.
+    def measured(name, method):
+        def call(self, *args, **kwargs):
+            before = time.monotonic()
+            try:
+                value = method(self, *args, **kwargs)
+                status = (
+                    'ok'
+                    if value is not None and getattr(value, 'status', 'current') in ('committed', 'current')
+                    else 'refused'
+                )
+                return value
+            except Exception:
+                status = 'error'
+                raise
+            finally:
+                left = (self.attempt.consumed.expires_at - datetime.now(UTC)).total_seconds() if self.attempt else -1
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_PARENT_TIMING={name}; status={status}; seconds={time.monotonic() - before:.3f}; remaining={left:.3f}',
+                    flush=True,
+                )
+
+        return call
+
+    if owner.split_receipt:
+        for name in (
+            'read_authority',
+            'admit',
+            'read_attempt',
+            'open',
+            'start',
+            'read_started',
+            'replace',
+            'read_replacement',
+            'material',
+            'read_material',
+            'collect',
+            'remove',
+            'commit_result',
+            'read_result',
+        ):
+            setattr(ClosedOnlyPorts, name, measured(name, getattr(ClosedOnlyPorts, name)))
+
     ports = ClosedOnlyPorts(
         worker.bound,
         worker.reservation,
@@ -513,6 +564,9 @@ def qualify_parent_start(
     )
     print('ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=' + result.status + '; stage=' + result.stage, flush=True)
     if full_collect:
+        if ports.split_receipt and result.status == 'partial_recorded':
+            remaining = (ports.attempt.consumed.expires_at - datetime.now(UTC)).total_seconds()
+            print(f'ACTUAL_NATIVE_FIXTURE_FRESH_FULL_RESULT=PASS; remaining_seconds={remaining:.3f}', flush=True)
         require(
             result.status == 'partial_recorded'
             and result.stage == 'complete'

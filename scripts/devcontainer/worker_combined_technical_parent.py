@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.infrastructure_automation.remote_combined_technical_admission import verify_combined_attempt_admission
 from app.infrastructure_automation.remote_combined_technical_binding import CombinedTechnicalResultBinding
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import ConfirmedFreshWorkerStart
 from app.infrastructure_automation.remote_combined_technical_controller import (
     CombinedControllerAuthority,
     CombinedStagedAttempt,
@@ -44,6 +45,8 @@ from app.infrastructure_automation.remote_combined_technical_material import (
 )
 from app.infrastructure_automation.remote_combined_technical_replacement import CombinedCredentialReplacementEvidence
 from app.infrastructure_automation.remote_combined_technical_result import verify_combined_technical_handoff
+from app.infrastructure_automation.remote_combined_technical_session import CombinedWorkerAuthority
+from app.infrastructure_automation.remote_combined_technical_start_proof import CombinedFreshStartContext, _context
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 
@@ -55,8 +58,39 @@ class CombinedOwnerReply[T]:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class CombinedPreparedFreshStart:
+    """Receipt and observed offer only; not start authority."""
+
+    context: CombinedFreshStartContext
+
+    @property
+    def authority(self):
+        c = self.context
+        return CombinedWorkerAuthority(
+            c.binding.statement()['parameter_fingerprint'],
+            c.reservation.task_id,
+            c.authority.result_root_key,
+            c.receipt_wire,
+            c.authority.reviewer_key,
+            c.authority.reviewer_authority_ref,
+        )
+
+    @property
+    def started_at(self):
+        return self.context.offer_issued_at
+
+    @property
+    def offer(self):
+        return self.context.offer
+
+    @property
+    def observation(self):
+        return self.context.observation
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class CombinedOpenedWorker:
-    start: CombinedWorkerStartEvidence
+    start: CombinedWorkerStartEvidence | CombinedPreparedFreshStart | ConfirmedFreshWorkerStart
     observation: CombinedLifecycleObservation
 
 
@@ -257,6 +291,13 @@ def run_combined_preflight(
                 binding, attempt, opened.observation, reservation, initial, phase='created', now=clock()
             )
         ):
+            raise _deny()
+        if type(opened.start) is CombinedPreparedFreshStart:
+            c = opened.start.context
+            if c.binding != binding or c.attempt != attempt or c.authority != initial or c.reservation != reservation:
+                raise _deny()
+            _context(c, clock())
+        elif type(opened.start) is not CombinedWorkerStartEvidence:
             raise _deny()
         current()
         stage = 'worker-start'

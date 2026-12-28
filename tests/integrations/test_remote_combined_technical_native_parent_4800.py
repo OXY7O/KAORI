@@ -106,7 +106,7 @@ class FixtureChannel:
             s.close()
 
 
-def captures(value, p, started_at, offer):
+def captures(value, p, started_at, offer, *, split=False):
     reservation = value.reservation
     release = selected_ee_release()
     spec = combined_launch_contract(
@@ -118,6 +118,8 @@ def captures(value, p, started_at, offer):
         namespace='container:' + 'c' * 64,
         image_id=release.config_digest,
         image_env=('PATH=/usr/bin',),
+        split_receipt=split,
+        split_collect=split,
     )
     gate = GateBinding(p.project, 'e' * 64, 'f' * 64, '172.30.0.2', 'sha256:' + '1' * 64, reservation.nonce)
     gate_row = {
@@ -167,11 +169,13 @@ def captures(value, p, started_at, offer):
     )
 
 
+@pytest.mark.parametrize('pair', [False, True], indirect=True)
 @pytest.mark.parametrize('fault', [None, 'lost-publication-readback'])
 def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, tmp_path, monkeypatch, fault):
     candidate, reservation, reviewer, owner, bound, read_pins, exchange, calls = pair
     db, p, pins, roots, req, authority, intent, keys = candidate
     reviewer.read_broker_pin = lambda: PIN
+    split = reviewer.split_receipt
     values = {'binding': intent.binding, 'targets': req.target.targets, 'read_current': lambda: authority}
     state = [authority, keys['runtime'], keys['reviewer']]
     channels = []
@@ -179,10 +183,36 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
     monkeypatch.setattr(writer, '_writer_mount', lambda project: project == p.project)
 
     class FixtureOwner:
+        split_receipt = split
+        exchange_deadline = None
+
         def exchange(self, *args):
             return exchange(*args)
 
+        def result_receipt(self, p0, pins0, roots0, context, *, read_pins):
+            assert split
+
+            def current():
+                result = owner_transport.invoke_combined_admission_owner(
+                    bound,
+                    admission_request_wire('read', intent.binding, req.target.targets, authority),
+                    read_pins=read_pins,
+                    clock=clock,
+                    exchange=exchange,
+                )
+                return result.value if result.status == 'current' else None
+
+            measured = key_service.prepare_split_result_key(
+                p, pins, roots, context, issued_at=clock(), now=clock(), read_current=current
+            )
+            assert measured is not None
+            return canonical_statement(
+                {'payload': json.loads(measured.statement), 'signature': keys['runtime'].sign(measured.statement).hex()}
+            )
+
         def result_key(self, p0, pins0, roots0, context, *, read_pins):
+            assert not split
+
             def current():
                 result = owner_transport.invoke_combined_admission_owner(
                     bound,
@@ -260,6 +290,8 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
     )
 
     class FixtureWorker:
+        split_receipt = split
+        split_collect = split
         broker_pin = PIN
         removed_proof = None
         opened = False
@@ -290,24 +322,54 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
                     clock=clock,
                     read_current_mount=lambda: value,
                     prewarmed=True,
+                    split_receipt=split,
+                    split_collect=split,
                 )
             )
             channels.append(ch)
             self.client = CombinedWorkerClient(
-                value, ch, project=p.project, broker_pin=PIN, binding_current=lambda: True, clock=clock
+                value,
+                ch,
+                project=p.project,
+                broker_pin=PIN,
+                binding_current=lambda: True,
+                clock=clock,
+                split_receipt=split,
+                split_collect=split,
             )
             self.client.ready()
             started_at, offer = self.client.offer()
-            self.spec, self.gate, capture = captures(value, p, started_at, offer)
+            self.spec, self.gate, capture = captures(value, p, started_at, offer, split=split)
             proof = decode_observation(
                 observer.accept(created_wire(value, self.spec, self.gate, 'd' * 64, offer, started_at, capture))
             )
             assert proof is not None
             return started_at, offer, proof
 
+        def fresh_challenge(self, context, reservation, challenge):
+            assert split
+            return self.client.fresh_challenge(context, reservation, challenge)
+
+        def confirm_fresh_start(self, start, reservation, confirmation):
+            from app.infrastructure_automation.remote_combined_technical_controller import CombinedStartedAttempt
+
+            assert split
+            result = self.client.confirm_fresh_start(start, reservation, confirmation)
+            assert result
+            record = confirmation.started
+            self._prepare_replacement(
+                CombinedStartedAttempt(record.attempt, record.task_id, record.started_at, record.start_fingerprint)
+            )
+            return result
+
         def confirm_start(self, start, started):
+            assert not split
             result = self.client.confirm_start(start, started)
             assert result
+            self._prepare_replacement(started)
+            return result
+
+        def _prepare_replacement(self, started):
             prepare_replacement_fixture(db, values, state, clock(), self.value.attempt, started, monkeypatch)
             cached = []
 
@@ -324,7 +386,6 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
                 return cached[0]
 
             monkeypatch.setattr(material, 'resolve_current_combined_material_plan', resolve)
-            return result
 
         def collect(self, plan, receipt, replacement, *, read_proof):
             wire = self.client.collect(plan, receipt, replacement, read_proof=read_proof)

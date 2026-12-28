@@ -10,19 +10,33 @@ reconciled, not repeated. Result remains partial technical evidence only.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from secrets import token_hex
 
+from app.bootstrap.combined_technical_fresh_start_request import fresh_owner_request_wire
 from app.bootstrap.combined_technical_owner_operator import admission_request_wire
+from app.bootstrap.combined_technical_poststart_operator import fresh_poststart_basis
 from app.bootstrap.combined_technical_start_operator import decode_start_owner_request, start_owner_request_wire
 from app.infrastructure_automation.remote_combined_technical_admission import verify_combined_attempt_admission
+from app.infrastructure_automation.remote_combined_technical_confirmed_start import ConfirmedFreshWorkerStart
 from app.infrastructure_automation.remote_combined_technical_controller import (
     CombinedStagedAttempt,
     CombinedStartedAttempt,
 )
+from app.infrastructure_automation.remote_combined_technical_fresh_worker_wire import (
+    decode_fresh_worker_challenge,
+    decode_fresh_worker_confirmation,
+)
+from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
+from app.infrastructure_automation.remote_combined_technical_start_proof import CombinedFreshStartContext, _context
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
 from scripts.devcontainer.worker_authority_principals import parse_appointment
 from scripts.devcontainer.worker_combined_technical_authority import MountedCombinedAuthority
 from scripts.devcontainer.worker_combined_technical_decision_group import PreparedNativeDecisionGroup
-from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedKeyContext
+from scripts.devcontainer.worker_combined_technical_fresh_owner_transport import fresh_review_frame, invoke_fresh_owner
+from scripts.devcontainer.worker_combined_technical_key_delivery import (
+    CombinedKeyContext,
+    CombinedReceiptPreparationContext,
+)
 from scripts.devcontainer.worker_combined_technical_lifecycle_role import PreparedLifecycleObserver
 from scripts.devcontainer.worker_combined_technical_native_worker import CombinedNativeWorker, qualify_public_volumes
 from scripts.devcontainer.worker_combined_technical_owner_transport import invoke_combined_admission_owner
@@ -30,6 +44,7 @@ from scripts.devcontainer.worker_combined_technical_parent import (
     CombinedOpenedWorker,
     CombinedOwnerReply,
     CombinedParentOutcome,
+    CombinedPreparedFreshStart,
     run_combined_preflight,
 )
 from scripts.devcontainer.worker_combined_technical_poststart_client import CombinedPostStartClient
@@ -70,6 +85,14 @@ class CombinedNativePorts:
             authority,
         )
         self.owner, self.publication, self.observer, self.worker = owner, publication, observer, worker
+        if (
+            type(owner.split_receipt) is not bool
+            or owner.split_receipt != worker.split_receipt
+            or worker.split_collect != owner.split_receipt
+        ):
+            raise _deny()
+        self.split_receipt = owner.split_receipt
+        self.confirmed_opened = None
         self.read_pins, self.current, self.clock = read_pins, current, clock
         self.targets = projection.target.targets
         self.scope = {'request_fingerprint': projection.decision.request.request_fingerprint}
@@ -154,12 +177,25 @@ class CombinedNativePorts:
         pins = self.read_pins()
         if pins is None:
             raise _deny()
-        start = self.owner.result_key(
-            parse_appointment(self.bound.appointment),
-            *pins,
-            CombinedKeyContext(value, offer, started_at, observation),
-            read_pins=self.read_pins,
-        )
+        if self.split_receipt:
+            receipt = self.owner.result_receipt(
+                parse_appointment(self.bound.appointment),
+                *pins,
+                CombinedReceiptPreparationContext(value, offer, started_at, observation),
+                read_pins=self.read_pins,
+            )
+            context = CombinedFreshStartContext(
+                self.binding, attempt, self.authority, reservation, offer, started_at, observation, receipt
+            )
+            _context(context, self.clock())
+            start = CombinedPreparedFreshStart(context)
+        else:
+            start = self.owner.result_key(
+                parse_appointment(self.bound.appointment),
+                *pins,
+                CombinedKeyContext(value, offer, started_at, observation),
+                read_pins=self.read_pins,
+            )
         if start is None or start.observation != observation or start.offer != offer:
             raise _deny()
         self.opened = CombinedOpenedWorker(start, observation)
@@ -169,14 +205,136 @@ class CombinedNativePorts:
         if self.start_attempted or opened != self.opened or self.attempt is None or not self.current():
             return CombinedOwnerReply('refused')
         self.start_attempted = True
+        if self.split_receipt:
+            return self._start_fresh(opened)
         outcome = self._start('start')
         if outcome.status == 'committed' and type(outcome.value) is CombinedStartedAttempt:
             self.started = outcome.value
         return CombinedOwnerReply(outcome.status, outcome.value)
 
+    def _start_fresh(self, opened):
+        if type(opened.start) is not CombinedPreparedFreshStart or not self.current():
+            return CombinedOwnerReply('refused')
+        context = opened.start.context
+        value = MountedCombinedAuthority(self.authority, self.binding, self.targets, self.attempt, self.reservation)
+        captures = []
+        try:
+            self.owner.exchange_deadline = min(context.observation.expires_at, context.attempt.consumed.expires_at)
+            body = fresh_owner_request_wire('reserve', context, self.targets, nonce=token_hex(32))
+            reserved = invoke_fresh_owner(
+                self.bound,
+                body,
+                read_pins=self.read_pins,
+                clock=self.clock,
+                exchange=self.owner.exchange,
+                capture_committed=lambda nonce, response: captures.append((nonce, response)),
+            )
+            if reserved.status != 'committed':
+                return CombinedOwnerReply(reserved.status)
+            if len(captures) != 1:
+                raise _deny()
+            nonce, reply = captures.pop()
+            wire = self.owner.exchange(
+                'combined-fresh-challenge-review',
+                fresh_review_frame('challenge', body, nonce, reply),
+                20,
+                token_hex(32),
+            )
+            decoded = decode_fresh_worker_challenge(
+                wire, mounted=value, offer=context.offer, offer_issued_at=context.offer_issued_at, now=self.clock()
+            )
+            if decoded is None or decoded[:2] != (context, reserved.value):
+                raise _deny()
+            challenge = decoded[2]
+            self.owner.exchange_deadline = challenge.expires_at
+            proof = self.worker.fresh_challenge(context, reserved.value, challenge)
+            if proof is None or self.clock() >= challenge.expires_at:
+                raise _deny()
+            body = fresh_owner_request_wire(
+                'start',
+                context,
+                self.targets,
+                nonce=reserved.value.nonce,
+                reservation=reserved.value,
+                proof=proof,
+            )
+            started = invoke_fresh_owner(
+                self.bound,
+                body,
+                read_pins=self.read_pins,
+                clock=self.clock,
+                exchange=self.owner.exchange,
+                capture_committed=lambda nonce, response: captures.append((nonce, response)),
+            )
+            if started.status != 'committed' or len(captures) != 1:
+                raise _deny()
+            nonce, reply = captures.pop()
+            wire = self.owner.exchange(
+                'combined-fresh-confirm-review',
+                fresh_review_frame('confirm', body, nonce, reply),
+                20,
+                token_hex(32),
+            )
+            start = CombinedFreshWorkerStart(context, proof)
+            confirmation = decode_fresh_worker_confirmation(
+                wire, start=start, reservation=reserved.value, now=self.clock()
+            )
+            if (
+                confirmation is None
+                or confirmation.started != started.value
+                or not self.worker.confirm_fresh_start(start, reserved.value, confirmation)
+            ):
+                raise _deny()
+            acceptance = self.worker.client.fresh_acceptance
+            if acceptance is None or self.clock() >= challenge.expires_at or not self.current():
+                raise _deny()
+            confirmed = ConfirmedFreshWorkerStart(start, reserved.value, confirmation, acceptance)
+            self.owner.exchange_deadline = min(reserved.value.expires_at, self.attempt.consumed.expires_at)
+            body = fresh_owner_request_wire(
+                'confirm',
+                context,
+                self.targets,
+                nonce=reserved.value.nonce,
+                reservation=reserved.value,
+                proof=proof,
+                confirmation=confirmation,
+                acceptance=acceptance,
+            )
+            committed = invoke_fresh_owner(
+                self.bound,
+                body,
+                read_pins=self.read_pins,
+                clock=self.clock,
+                exchange=self.owner.exchange,
+            )
+            if committed.status != 'committed' or type(committed.value) is not CombinedStartedAttempt:
+                raise _deny()
+            self.started = committed.value
+            self.confirmed_opened = CombinedOpenedWorker(confirmed, opened.observation)
+            self.post = CombinedPostStartClient(
+                self.bound,
+                fresh_poststart_basis(confirmed, self.targets),
+                self.started,
+                read_pins=self.read_pins,
+                exchange=self.owner.exchange,
+                clock=self.clock,
+            )
+            return CombinedOwnerReply('committed', self.started)
+        except Exception:
+            # A reserved nonce or committed start must never be retried.
+            return CombinedOwnerReply('committed-unverified')
+        finally:
+            self.owner.exchange_deadline = None
+
     def read_started(self, opened):
         if opened != self.opened or self.started is None or not self.current():
             return None
+        if self.split_receipt:
+            if self.post is None or self.confirmed_opened is None:
+                return None
+            result = self.post.read_started(self.confirmed_opened)
+            self.start_confirmed = result == self.started
+            return result if self.start_confirmed else None
         outcome = self._start('read-start')
         if outcome.status != 'current' or outcome.value != self.started:
             return None
@@ -202,19 +360,38 @@ class CombinedNativePorts:
             )
         return outcome.value
 
+    def _post_opened(self, opened):
+        if opened != self.opened:
+            return None
+        return self.confirmed_opened if self.split_receipt else opened
+
     def replace(self, opened, started):
         return (
-            self.post.replace(opened, started) if self.post and self.start_confirmed else CombinedOwnerReply('refused')
+            self.post.replace(self._post_opened(opened), started)
+            if self.post and self.start_confirmed and self._post_opened(opened) is not None
+            else CombinedOwnerReply('refused')
         )
 
     def read_replacement(self, opened):
-        return self.post.read_replacement(opened) if self.post else None
+        return (
+            self.post.read_replacement(self._post_opened(opened))
+            if self.post and self._post_opened(opened) is not None
+            else None
+        )
 
     def material(self, opened, replacement):
-        return self.post.material(opened, replacement) if self.post else CombinedOwnerReply('refused')
+        return (
+            self.post.material(self._post_opened(opened), replacement)
+            if self.post and self._post_opened(opened) is not None
+            else CombinedOwnerReply('refused')
+        )
 
     def read_material(self, opened):
-        return self.post.read_material(opened) if self.post else None
+        return (
+            self.post.read_material(self._post_opened(opened))
+            if self.post and self._post_opened(opened) is not None
+            else None
+        )
 
     def collect(self, opened, plan, receipt, replacement):
         if self.post is None or opened != self.opened or self.read_material(opened) != (plan, receipt):
@@ -224,7 +401,7 @@ class CombinedNativePorts:
             receipt,
             replacement,
             read_proof=lambda nonce: self.post.material_current_proof(
-                opened, plan, receipt, replacement, broker_pin=self.worker.broker_pin, nonce=nonce
+                self._post_opened(opened), plan, receipt, replacement, broker_pin=self.worker.broker_pin, nonce=nonce
             ),
         )
 
@@ -236,7 +413,11 @@ class CombinedNativePorts:
     def commit_result(self, opened, receipt, wire, removal):
         if self.post is None or removal != self.worker.removed_proof or not self.current():
             return CombinedOwnerReply('refused')
-        return self.post.commit_result(opened, receipt, wire, removal)
+        return (
+            self.post.commit_result(self._post_opened(opened), receipt, wire, removal)
+            if self._post_opened(opened) is not None
+            else CombinedOwnerReply('refused')
+        )
 
     def read_result(self, fingerprint):
         return self.post.read_result(fingerprint) if self.post else None
@@ -281,7 +462,12 @@ class PreparedCombinedSupervisor:
         from scripts.devcontainer.worker_combined_technical_docker_readback import NativeRoleReadback
 
         self.owner = PreparedCombinedRoleGroup(
-            bound, reservation, request_fingerprint, clock=clock, readback_factory=NativeRoleReadback
+            bound,
+            reservation,
+            request_fingerprint,
+            clock=clock,
+            readback_factory=NativeRoleReadback,
+            split_receipt=True,
         )
         self.decisions = PreparedNativeDecisionGroup(
             bound, reservation, request_fingerprint, public_release=registry.public_release, clock=clock
@@ -303,6 +489,8 @@ class PreparedCombinedSupervisor:
             read_broker_pin=read_broker_pin,
             current=self.current,
             clock=clock,
+            split_receipt=True,
+            split_collect=True,
         )
         self.groups = (self.owner, self.decisions, self.publication, self.observer)
         self.projection = None

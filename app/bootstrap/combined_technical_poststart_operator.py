@@ -81,6 +81,7 @@ from scripts.devcontainer.worker_authority_principals import (
 
 MAX_POST_REQUEST = 950000
 POST_ACTIONS = {
+    'read-confirmed-start': 'read-combined-start-owner',
     'review-replacement': 'review-combined-replacement',
     'replace': 'authorize-combined-replacement-owner',
     'read-replacement': 'read-combined-replacement-owner',
@@ -257,7 +258,11 @@ def decode_poststart_request(raw, p, *, read_pins, now, require_fresh=False):
             schema=schema,
         )
         operation = row['operation']
-        if operation not in POST_ACTIONS or any(row[k] is not False for k in FLAGS):
+        if (
+            operation not in POST_ACTIONS
+            or (operation == 'read-confirmed-start' and not split)
+            or any(row[k] is not False for k in FLAGS)
+        ):
             return None
         # Terminal reconciliation is a historical read, not an active grant.
         basis_raw = _bytes(row['basis'], maximum=230000)
@@ -285,7 +290,7 @@ def decode_poststart_request(raw, p, *, read_pins, now, require_fresh=False):
         }
         expected = (
             set()
-            if operation == 'review-replacement'
+            if operation in ('review-replacement', 'read-confirmed-start')
             else {'review', 'reviewer_signature'}
             if operation == 'replace'
             else {'replacement'}
@@ -619,6 +624,10 @@ def run_combined_poststart_owner(p, verified_native, raw, reviewer, *, nonce, re
 
         args = dict(binding=a.binding, targets=a.targets, read_current=authority, start=start)
 
+        def confirmed_read():
+            current = current_combined_worker(**args, now=datetime.now(UTC))
+            return current if current == req.started else None
+
         def review():
             current = current_combined_worker(**args, now=datetime.now(UTC))
             if current != req.started:
@@ -686,6 +695,7 @@ def run_combined_poststart_owner(p, verified_native, raw, reviewer, *, nonce, re
             return CombinedTerminalReadback(a.binding.job_public_id, ref)
 
         read, write, fingerprint = {
+            'read-confirmed-start': (confirmed_read, None, lambda value: value.start_fingerprint),
             'review-replacement': (review, None, lambda value: value.fingerprint),
             'replace': (replacement_read, replace_stage, lambda value: value.marker_fingerprint),
             'read-replacement': (replacement_read, None, lambda value: value.marker_fingerprint),
@@ -709,7 +719,9 @@ def run_combined_poststart_owner(p, verified_native, raw, reviewer, *, nonce, re
 
 
 def poststart_value_wire(operation, value):
-    if operation == 'review-replacement':
+    if operation == 'read-confirmed-start':
+        payload = started_wire(value).hex()
+    elif operation == 'review-replacement':
         payload = _data(value)
     elif operation in ('replace', 'read-replacement'):
         payload = _proof_data(value)
@@ -740,7 +752,11 @@ def decode_poststart_value(raw, request, *, now):
             return None
         a = request.basis.admission
         v = row['value']
-        if op == 'review-replacement':
+        if op == 'read-confirmed-start':
+            value = decode_started_wire(_bytes(v), request.basis, now=now)
+            if value is None or value != request.started:
+                return None
+        elif op == 'review-replacement':
             value = _replacement_review(v)
             replacement.combined_replacement_statement(a.binding, value, request.started)
             if now >= value.expires_at:

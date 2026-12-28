@@ -63,6 +63,15 @@ class CombinedPostStartClient:
     def _opened(self, opened):
         return opened.start == self.basis.start and opened.observation == self.basis.start.observation
 
+    def read_started(self, opened):
+        if self.closed or self.phase != 'replacement' or not self._opened(opened):
+            return None
+        result = self._owner(self._request('read-confirmed-start'))
+        if result.status != 'current' or result.value != self.started:
+            self.closed = True
+            return None
+        return result.value
+
     def replace(self, opened, started):
         if self.closed or self.phase != 'replacement' or started != self.started or not self._opened(opened):
             return CombinedOwnerReply('refused', None)
