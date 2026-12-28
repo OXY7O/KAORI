@@ -469,3 +469,21 @@ Keep the immutable Plan unavailable until canonical full preflight evidence is
 committed. Routine UI operations should present a single clear progress
 state, an actionable sanitized failure, and require only the actual scoped
 authorization boundary; no repeated sign-in or proof renewals for source work.
+
+The accepted combined source is Operations commit 2acdce2bafd68ea8a63e806fa21909251a412aa8
+and its exact eight-file review fingerprint is
+1bf2b09e80e1a3b9410bcf9d73fa90abe502281852512a0cc332ef0758c8e953.
+It remains disabled. Distinct worker-local key offer, independent reviewer
+start proof, receipt, combined result and independent witness schemas bind
+one job/actor/attempt/source, retain the 90-second attempt window, and reject
+prior facts and v3 authority. A private target context reader rederives
+membership, receipt and access prerequisites using the existing locked
+canonical scope, without repinning the inventory source. The transaction
+consumer rechecks that context and reviewer proof before and after audit,
+and stores only a redacted partial result; generic job creation and
+lifecycle are reserved. No canonical live key issuer, combined material
+broker appointment, qualified native independent observer, or dispatch
+entrypoint is included. A prospective network-policy observation is not
+live port reachability; a privilege eligibility witness is not Apply
+authority. The old full gate remains unchanged until the actual independently
+admitted producer and canonical full result contract are reviewed.
