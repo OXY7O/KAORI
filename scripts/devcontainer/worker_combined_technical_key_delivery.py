@@ -64,6 +64,11 @@ class CombinedKeyContext:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class CombinedReceiptPreparationContext(CombinedKeyContext):
+    """Distinct source-only custody phase; never a legacy start context."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class CombinedResultKeyCandidate:
     statement: bytes
     issued_at: datetime
@@ -80,9 +85,27 @@ def _deadline(value):
     )
 
 
+def _receipt_deadline(value):
+    if type(value) is CombinedReceiptPreparationContext:
+        return min(value.observation.expires_at, value.mounted.attempt.consumed.expires_at)
+    if type(value) is CombinedKeyContext:
+        return _deadline(value)
+    raise _deny()
+
+
 def qualify_key_context(p, pins, roots, value, *, now, read_current):
+    return type(value) is CombinedKeyContext and _qualify_receipt_context(
+        p, pins, roots, value, now=now, read_current=read_current
+    )
+
+
+def _qualify_receipt_context(p, pins, roots, value, *, now, read_current):
     try:
-        if type(value) is not CombinedKeyContext or type(now) is not datetime or now.utcoffset() != timedelta(0):
+        if (
+            type(value) not in (CombinedKeyContext, CombinedReceiptPreparationContext)
+            or type(now) is not datetime
+            or now.utcoffset() != timedelta(0)
+        ):
             return False
         mounted = value.mounted
         release = selected_ee_release()
@@ -98,11 +121,12 @@ def qualify_key_context(p, pins, roots, value, *, now, read_current):
             or value.observation.worker_image_digest not in (release.manifest_digest, release.config_digest)
             or mounted.reservation != value.observation.reservation
             or value.offer.public_key != value.observation.offer_key
+            or value.observation.observed_at >= value.started_at + _START_WINDOW
             or not mounted.attempt.consumed.consumed_at
             <= value.started_at
             <= value.observation.observed_at
             <= now
-            < _deadline(value)
+            < _receipt_deadline(value)
             or decode_mounted_combined_authority(
                 *combined_authority_files(mounted),
                 p=p,
@@ -147,12 +171,24 @@ def qualify_key_context(p, pins, roots, value, *, now, read_current):
 
 
 def prepare_combined_result_key(p, pins, roots, value, *, issued_at, now, read_current):
+    if type(value) is not CombinedKeyContext:
+        return None
+    return _prepare_result_key(p, pins, roots, value, issued_at=issued_at, now=now, read_current=read_current)
+
+
+def prepare_split_result_key(p, pins, roots, value, *, issued_at, now, read_current):
+    if type(value) is not CombinedReceiptPreparationContext:
+        return None
+    return _prepare_result_key(p, pins, roots, value, issued_at=issued_at, now=now, read_current=read_current)
+
+
+def _prepare_result_key(p, pins, roots, value, *, issued_at, now, read_current):
     try:
         if (
-            not qualify_key_context(p, pins, roots, value, now=now, read_current=read_current)
+            not _qualify_receipt_context(p, pins, roots, value, now=now, read_current=read_current)
             or type(issued_at) is not datetime
             or issued_at.utcoffset() != timedelta(0)
-            or not value.observation.observed_at <= issued_at <= now < _deadline(value)
+            or not value.observation.observed_at <= issued_at <= now < _receipt_deadline(value)
         ):
             return None
         m = value.mounted
@@ -177,7 +213,11 @@ def result_key_ref(p, value, candidate):
     return sha256(
         canonical_statement(
             {
-                'schema': 'kaori.automation.combined_result_key_authorization.v1',
+                'schema': (
+                    'kaori.automation.combined_split_receipt_authorization.v1'
+                    if type(value) is CombinedReceiptPreparationContext
+                    else 'kaori.automation.combined_result_key_authorization.v1'
+                ),
                 'appointment': appointment_fingerprint(p),
                 'binding': m.binding.statement(),
                 'consumption_fingerprint': m.attempt.consumption_fingerprint,
@@ -204,12 +244,28 @@ def result_key_ref(p, value, candidate):
 
 
 def authorize_combined_result_key(p, pins, roots, value, candidate, reviewer, *, nonce, now, read_current):
+    if type(value) is not CombinedKeyContext:
+        return None
+    return _authorize_result_key(
+        p, pins, roots, value, candidate, reviewer, nonce=nonce, now=now, read_current=read_current
+    )
+
+
+def authorize_split_result_key(p, pins, roots, value, candidate, reviewer, *, nonce, now, read_current):
+    if type(value) is not CombinedReceiptPreparationContext:
+        return None
+    return _authorize_result_key(
+        p, pins, roots, value, candidate, reviewer, nonce=nonce, now=now, read_current=read_current
+    )
+
+
+def _authorize_result_key(p, pins, roots, value, candidate, reviewer, *, nonce, now, read_current):
     try:
         if (
             not isinstance(reviewer, Ed25519PrivateKey)
             or reviewer.public_key().public_bytes_raw() != p.reviewer_key
             or type(candidate) is not CombinedResultKeyCandidate
-            or prepare_combined_result_key(
+            or _prepare_result_key(
                 p, pins, roots, value, issued_at=candidate.issued_at, now=now, read_current=read_current
             )
             != candidate
@@ -222,7 +278,7 @@ def authorize_combined_result_key(p, pins, roots, value, candidate, reviewer, *,
             content_ref=result_key_ref(p, value, candidate),
             nonce=nonce,
             issued_at=now,
-            expires_at=_deadline(value),
+            expires_at=_receipt_deadline(value),
         )
         return RoleProof(statement, reviewer.sign(statement), nonce)
     except Exception:
@@ -230,6 +286,22 @@ def authorize_combined_result_key(p, pins, roots, value, candidate, reviewer, *,
 
 
 def sign_combined_result_key(p, pins, roots, value, candidate, authorization, *, nonce, clock, read_current):
+    if type(value) is not CombinedKeyContext:
+        raise _deny()
+    return _sign_result_key(
+        p, pins, roots, value, candidate, authorization, nonce=nonce, clock=clock, read_current=read_current
+    )
+
+
+def sign_split_result_key(p, pins, roots, value, candidate, authorization, *, nonce, clock, read_current):
+    if type(value) is not CombinedReceiptPreparationContext:
+        raise _deny()
+    return _sign_result_key(
+        p, pins, roots, value, candidate, authorization, nonce=nonce, clock=clock, read_current=read_current
+    )
+
+
+def _sign_result_key(p, pins, roots, value, candidate, authorization, *, nonce, clock, read_current):
     """Independently re-derive exact receipt, verify native pin twice, one sign."""
     try:
 
@@ -239,7 +311,7 @@ def sign_combined_result_key(p, pins, roots, value, candidate, authorization, *,
                 type(authorization) is not RoleProof
                 or authorization.nonce != nonce
                 or type(candidate) is not CombinedResultKeyCandidate
-                or prepare_combined_result_key(
+                or _prepare_result_key(
                     p, pins, roots, value, issued_at=candidate.issued_at, now=now, read_current=read_current
                 )
                 != candidate
@@ -255,6 +327,19 @@ def sign_combined_result_key(p, pins, roots, value, candidate, authorization, *,
                 )
             ):
                 raise _deny()
+            if type(value) is CombinedReceiptPreparationContext:
+                now = clock()
+                if now >= _receipt_deadline(value) or not verify_role_proof(
+                    p,
+                    authorization.statement,
+                    authorization.signature,
+                    role='reviewer',
+                    operation='authorize-combined-result-key',
+                    content_ref=result_key_ref(p, value, candidate),
+                    nonce=nonce,
+                    now=now,
+                ):
+                    raise _deny()
             return now
 
         check()

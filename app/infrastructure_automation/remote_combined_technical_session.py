@@ -139,9 +139,39 @@ class CombinedWorkerSession:
             public, self._key.sign(combined_key_offer_statement(binding, task_id, public, not_before, not_after))
         )
         self._authority: CombinedWorkerAuthority | None = None
+        self._fresh_start_used = False
 
     def offer(self) -> CombinedKeyOffer:
         return self._offer
+
+    def respond_fresh_start(self, context, challenge, *, expected_authority, expected_attempt, now):
+        """One-shot possession evidence; does not admit material or assign authority."""
+        from app.infrastructure_automation.remote_combined_technical_start_proof import (
+            CombinedFreshStartContext,
+            CombinedFreshStartProof,
+            fresh_start_response_statement,
+        )
+
+        if self._key is None or self._authority is not None or self._fresh_start_used:
+            return None
+        self._fresh_start_used = True
+        try:
+            if (
+                type(context) is not CombinedFreshStartContext
+                or context.binding != self._binding
+                or context.reservation.task_id != self._task_id
+                or context.offer != self._offer
+                or context.offer_issued_at != self._not_before
+                or context.attempt.consumed.expires_at != self._not_after
+                or context.authority != expected_authority
+                or context.attempt != expected_attempt
+            ):
+                raise _deny()
+            statement = fresh_start_response_statement(context, challenge, now=now)
+            return CombinedFreshStartProof(challenge, self._key.sign(statement))
+        except Exception:
+            self.discard()
+            return None
 
     def ready_for_native(
         self,
@@ -196,7 +226,7 @@ class CombinedWorkerSession:
         read_current: Callable[[], CombinedWorkerAuthority | None],
         now: datetime,
     ) -> bool:
-        if self._key is None or self._authority is not None:
+        if self._key is None or self._authority is not None or self._fresh_start_used:
             return False
         try:
             authority = read_current()

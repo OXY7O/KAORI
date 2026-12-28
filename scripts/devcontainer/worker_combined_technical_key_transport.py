@@ -67,6 +67,8 @@ class ApprovedCombinedResultKey:
 
 
 def key_context_wire(value):
+    if type(value) is not CombinedKeyContext:
+        raise _deny()
     metadata, measurement, intent = combined_authority_files(value.mounted)
     return canonical_statement(
         {
