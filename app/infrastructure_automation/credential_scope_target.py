@@ -20,6 +20,7 @@ from app.infrastructure_automation.host_enrollment import get_scoped_host_assign
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
@@ -127,6 +128,19 @@ def exact_source_only_credential_draft_current(
         else (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
     )
     if target.source_revision != source or target.operation_key != operation:
+        return False
+    return _exact_reference_current(policy, target, now=now, source_only_draft=True)
+
+
+def exact_combined_remote_draft_current(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> bool:
+    """Exact disabled v4 selector only; never an approval or transport permit."""
+    if (
+        not local_security_review_enabled()
+        or target.source_revision != TECHNICAL_CANDIDATE_SHA
+        or target.operation_key != TECHNICAL_PLAYBOOK
+    ):
         return False
     return _exact_reference_current(policy, target, now=now, source_only_draft=True)
 

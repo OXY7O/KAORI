@@ -15,6 +15,7 @@ from sqlalchemy.orm import lazyload
 
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
@@ -31,6 +32,7 @@ def locked_credential_policy_history(
     assignment_id: int,
     relevant_at: datetime,
     remote_only: bool = False,
+    combined_remote_only: bool = False,
     exclude_policy_id: str | None = None,
 ) -> list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] | None:
     """Full immutable cohort, batched latest revision locks; caller owns transaction.
@@ -40,7 +42,12 @@ def locked_credential_policy_history(
     The bound applies to active or draft intervals that have not ended at the
     caller's evaluation boundary, including future-dated records.
     """
-    if not isinstance(relevant_at, datetime) or relevant_at.utcoffset() is None:
+    if (
+        not isinstance(relevant_at, datetime)
+        or relevant_at.utcoffset() is None
+        or type(combined_remote_only) is not bool
+        or (remote_only and combined_remote_only)
+    ):
         return None
     query = (
         select(ScopeAccessPolicy)
@@ -62,6 +69,11 @@ def locked_credential_policy_history(
         query = query.where(
             AutomationCredentialScopeTarget.source_revision == REMOTE_CANDIDATE_SHA,
             AutomationCredentialScopeTarget.operation_key == REMOTE_PLAYBOOK,
+        )
+    if combined_remote_only:
+        query = query.where(
+            AutomationCredentialScopeTarget.source_revision == TECHNICAL_CANDIDATE_SHA,
+            AutomationCredentialScopeTarget.operation_key == TECHNICAL_PLAYBOOK,
         )
     if exclude_policy_id is not None:
         query = query.where(ScopeAccessPolicy.id != exclude_policy_id)

@@ -16,6 +16,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     CurrentCredentialGrant,
     RemoteCredentialDraftReview,
+    review_combined_source_only_remote_credential_draft,
     review_current_credential_grant,
     review_remote_credential_draft,
     review_source_only_credential_grant,
@@ -102,6 +103,19 @@ def _read_source_only_access_bundle(
     )
 
 
+def _read_combined_source_only_access_bundle(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> _AccessBundle | None:
+    return _read_access_bundle(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=True,
+        combined_remote_candidate=True,
+    )
+
+
 def _review_remote_access_evidence(
     *,
     actor_user_id: int,
@@ -130,10 +144,17 @@ def _read_access_bundle(
     now: datetime,
     source_only: bool,
     expected_reference_fingerprint: str | None = None,
+    combined_remote_candidate: bool = False,
 ) -> _AccessBundle | None:
     """Require one active credential grant AND current independently verified host trust."""
+    if combined_remote_candidate and not source_only:
+        return None
     grant_reader = review_source_only_credential_grant if source_only else review_current_credential_grant
-    draft_reader = review_source_only_remote_credential_draft if source_only else review_remote_credential_draft
+    draft_reader = (
+        review_combined_source_only_remote_credential_draft
+        if combined_remote_candidate
+        else (review_source_only_remote_credential_draft if source_only else review_remote_credential_draft)
+    )
     trust_reader = review_source_only_console_trust if source_only else review_current_console_trust
     grant = grant_reader(actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now)
     if grant is None:
@@ -172,9 +193,13 @@ def _read_access_bundle(
         canonical_statement(
             {
                 'schema': (
-                    'kaori.automation.source_only_access_preparation.v1'
-                    if source_only
-                    else 'kaori.automation.remote_access_evidence.v2'
+                    'kaori.automation.combined_source_only_access_preparation.v1'
+                    if combined_remote_candidate
+                    else (
+                        'kaori.automation.source_only_access_preparation.v1'
+                        if source_only
+                        else 'kaori.automation.remote_access_evidence.v2'
+                    )
                 ),
                 'actor_id': actor_user_id,
                 'connection_id': connection_id,

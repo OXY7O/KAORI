@@ -487,3 +487,30 @@ entrypoint is included. A prospective network-policy observation is not
 live port reachability; a privilege eligibility witness is not Apply
 authority. The old full gate remains unchanged until the actual independently
 admitted producer and canonical full result contract are reviewed.
+
+#### Source-only controller and worker continuity
+
+The private controller now binds admission consumption and queue time to the
+same verified one-use attempt, stages an inert job, then validates the distinct
+worker-local result-key offer and independent reviewer start. The exact v4
+credential replacement is separately signed and atomically replaces only the
+six reviewed revisions; old facts grants cannot be selected as v4 grants.
+Post-replacement canonical readback and the one-use committed material marker
+are required before an operation-specific, nonce-bound physical broker proof.
+The broker uses the existing exact-version native reader only within this
+separate proof boundary, and the isolated worker adapter requires the accepted
+source and fixed technical group, private ephemeral SSH files, and supervised
+Runner. The result transaction must re-read the current material marker and
+the exact worker/start binding before and after audit, not re-evaluate the
+superseded local credential as though it were still active. It remains a
+partial technical result. No runtime entrypoint, deployment, native producer
+identity provisioning, remote access or Full Preflight admission is included.
+
+Disposable PostgreSQL qualification exercises the actual transaction owners
+with synthetic upstream authority/readback, not live X300 credentials or
+independent provider evidence. Native clock, DNS, prospective network policy
+and privilege witness producer integration, real native broker/worker handoff,
+canonical full-result contract, and single-operation UI qualification remain
+separate prerequisites for any live candidate. Unknown evidence must not be
+reported as verified. Existing live facts evidence and the existing full gate
+remain unchanged.

@@ -25,6 +25,7 @@ from app.access.scoped_grants import (
 )
 from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import (
+    resolve_combined_remote_draft_credential_evidence,
     resolve_current_credential_evidence,
     resolve_remote_draft_credential_evidence,
     resolve_source_only_credential_evidence,
@@ -33,12 +34,14 @@ from app.infrastructure_automation.credential_policy_history import locked_crede
 from app.infrastructure_automation.credential_scope_target import (
     CREDENTIAL_USE_PERMISSION,
     READ_ONLY_FACTS_OPERATION,
+    exact_combined_remote_draft_current,
     exact_credential_target_current,
     exact_remote_credential_draft_current,
     exact_source_only_credential_draft_current,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import (
     begin_security_review_transaction,
@@ -113,6 +116,29 @@ def request_remote_credential_grant_draft(
     )
 
 
+def request_combined_remote_credential_grant_draft(
+    *,
+    actor_user_id: int,
+    principal_user_id: int,
+    intent: CredentialGrantIntent,
+    validity: ScopeGrantValidity,
+    reason_code: str,
+) -> ScopeAccessPolicy:
+    """Distinct exact v4 draft only. It cannot use the existing approval or facts evaluator."""
+    if not local_security_review_enabled():
+        raise ScopedGrantRejected('Combined remote credential draft is unavailable.')
+    return _request_credential_grant(
+        actor_user_id=actor_user_id,
+        principal_user_id=principal_user_id,
+        intent=intent,
+        validity=validity,
+        reason_code=reason_code,
+        remote_candidate=True,
+        allow_source_only_preparation=True,
+        combined_remote_candidate=True,
+    )
+
+
 def _request_credential_grant(
     *,
     actor_user_id: int,
@@ -122,10 +148,15 @@ def _request_credential_grant(
     reason_code: str,
     remote_candidate: bool,
     allow_source_only_preparation: bool,
+    combined_remote_candidate: bool = False,
 ) -> ScopeAccessPolicy:
     committed = False
     try:
-        if type(allow_source_only_preparation) is not bool:
+        if (
+            type(allow_source_only_preparation) is not bool
+            or type(combined_remote_candidate) is not bool
+            or (combined_remote_candidate and not (remote_candidate and allow_source_only_preparation))
+        ):
             raise ScopedGrantRejected('Grant intent is invalid.')
         if allow_source_only_preparation:
             begin_security_review_transaction()
@@ -191,14 +222,26 @@ def _request_credential_grant(
         target.secret_identity_id = representation.secret_identity_id
         target.secret_representation_id = representation.id
         target.secret_version = binding.secret_version
-        target.source_revision = REMOTE_CANDIDATE_SHA if remote_candidate else SOURCE_CANDIDATE_SHA
+        target.source_revision = (
+            TECHNICAL_CANDIDATE_SHA
+            if combined_remote_candidate
+            else (REMOTE_CANDIDATE_SHA if remote_candidate else SOURCE_CANDIDATE_SHA)
+        )
         target.profile_key = PROFILE_KEY
-        target.operation_key = REMOTE_PLAYBOOK if remote_candidate else READ_ONLY_FACTS_OPERATION
+        target.operation_key = (
+            TECHNICAL_PLAYBOOK
+            if combined_remote_candidate
+            else (REMOTE_PLAYBOOK if remote_candidate else READ_ONLY_FACTS_OPERATION)
+        )
         qualify_target = exact_remote_credential_draft_current if remote_candidate else exact_credential_target_current
         qualified = (
-            exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate)
-            if allow_source_only_preparation
-            else qualify_target(policy, target, now=now)
+            exact_combined_remote_draft_current(policy, target, now=now)
+            if combined_remote_candidate
+            else (
+                exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate)
+                if allow_source_only_preparation
+                else qualify_target(policy, target, now=now)
+            )
         )
         if not qualified:
             raise ScopedGrantRejected('Grant target is unavailable.')
@@ -623,8 +666,32 @@ def review_source_only_remote_credential_draft(
     )
 
 
+def review_combined_source_only_remote_credential_draft(
+    *,
+    actor_user_id: int,
+    connection_id: int,
+    assignment_id: int,
+    now: datetime,
+) -> RemoteCredentialDraftReview | None:
+    """Current disabled v4 draft only, never the earlier facts operation draft."""
+    return _review_remote_credential_draft(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=True,
+        combined_remote_candidate=True,
+    )
+
+
 def _review_remote_credential_draft(
-    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime, source_only: bool
+    *,
+    actor_user_id: int,
+    connection_id: int,
+    assignment_id: int,
+    now: datetime,
+    source_only: bool,
+    combined_remote_candidate: bool = False,
 ) -> RemoteCredentialDraftReview | None:
     """Qualify one exact current remote draft without activating or using it.
 
@@ -646,7 +713,8 @@ def _review_remote_credential_draft(
         connection_id=connection_id,
         assignment_id=assignment_id,
         relevant_at=now,
-        remote_only=True,
+        remote_only=not combined_remote_candidate,
+        **({'combined_remote_only': True} if combined_remote_candidate else {}),
     )
     if cohort is None:
         return None
@@ -689,9 +757,13 @@ def _review_remote_credential_draft(
     if target is None:
         return None
     evidence = (
-        resolve_source_only_credential_evidence(policy, target, now=now, remote_candidate=True)
-        if source_only
-        else resolve_remote_draft_credential_evidence(policy, target, now=now)
+        resolve_combined_remote_draft_credential_evidence(policy, target, now=now)
+        if combined_remote_candidate
+        else (
+            resolve_source_only_credential_evidence(policy, target, now=now, remote_candidate=True)
+            if source_only
+            else resolve_remote_draft_credential_evidence(policy, target, now=now)
+        )
     )
     if evidence is None or not evidence.issued_at <= now < revision.effective_until <= evidence.expires_at:
         return None

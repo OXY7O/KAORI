@@ -1,32 +1,23 @@
 """Candidate-only transaction staging; disposable PostgreSQL, never a live application DB."""
 
-import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
+from test_remote_combined_technical_controller_4800 import controller as controller
+from test_remote_combined_technical_material_4800 import material_owner as material_owner
+from test_remote_combined_technical_replacement_owner_4800 import replacement_owner as replacement_owner
 from test_remote_combined_technical_result_4800 import _binding
 from test_remote_combined_technical_stream_4800 import _combined, _feed
-from test_remote_technical_context_summary_4800 import _context
-from test_remote_technical_signed_handoff_4800 import _NOW, _TARGETS, _envelope
+from test_remote_technical_signed_handoff_4800 import _NOW, _TARGETS
 
+from app.infrastructure_automation import remote_combined_technical_material as material
 from app.infrastructure_automation import remote_combined_technical_stage as service
 from app.infrastructure_automation.remote_combined_technical_binding import COMBINED_TECHNICAL_RESULT_OPERATION
-from app.infrastructure_automation.remote_combined_technical_context import CombinedTechnicalContextSnapshot
 from app.infrastructure_automation.remote_combined_technical_session import (
-    CombinedWorkerAuthority,
-    CombinedWorkerSession,
     combined_start_statement,
-)
-from app.infrastructure_automation.remote_combined_technical_source import (
-    TECHNICAL_CANDIDATE_SHA,
-    CombinedTechnicalSourceReview,
-    combined_technical_source_fingerprint,
-    combined_technical_source_policy_blobs,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.job import JobExecution
@@ -73,101 +64,52 @@ def test_candidate_job_matches_only_exact_technical_scope():
 
 
 @pytest.fixture
-def postgres_fixture(monkeypatch):
-    if os.getenv('KAORI_QA_POSTGRES_RESULT_ATTEMPT') != '1':
-        pytest.skip('Requires disposable PostgreSQL CI fixture')
-    from app import create_app
-    from app.extensions.db import db
-    from app.models.integration import IntegrationInstance
-    from app.models.user import User
-
-    app = create_app('testing')
-    with app.app_context():
-        assert db.engine.dialect.name == 'postgresql'
-        now = datetime.now(UTC)
-        unique = uuid4().hex
-        session = db.session()
-        with session.begin():
-            user = User(username=f'qa-{unique}', email=f'{unique}@example.invalid')
-            connection = IntegrationInstance(
-                integration_type='configuration_automation',
-                provider_key='ansible',
-                adapter_key='ansible',
-                name=f'qa-{unique}',
-                enabled=False,
-            )
-            session.add_all([user, connection])
-            session.flush()
-            context = replace(_context(), connection_id=connection.id)
-            binding = replace(
-                _binding(),
-                actor_id=user.id,
-                connection_id=connection.id,
-                job_public_id=str(uuid4()),
-                target_review_fingerprint=context.fingerprint(_TARGETS),
-            )
-            job = JobExecution(**_job_fields(binding, now))
-            session.add(job)
-            session.flush()
-            job_id, task_id = job.id, job.celery_task_id
-        root, reviewer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
-        started = now - timedelta(seconds=1)
-        expires = now + timedelta(seconds=40)
-        worker = CombinedWorkerSession(binding, _TARGETS, task_id, started, expires)
-        offer = worker.offer()
-        receipt = _envelope(
-            {
-                'schema': 'kaori.automation.combined_technical_result_key.v1',
-                'purpose': 'combined_technical_observation_result',
-                'state': 'active',
-                'binding': binding.statement(),
-                'public_key': offer.public_key.hex(),
-                'issued_at': now.isoformat(),
-                'expires_at': expires.isoformat(),
-            },
-            root,
-        )
-        owner = CombinedWorkerAuthority(
-            binding.statement()['parameter_fingerprint'],
-            task_id,
-            root.public_key().public_bytes_raw(),
+def postgres_fixture(material_owner):
+    session, values, state, now, start, proof, _plan = material_owner
+    binding = values['binding']
+    worker = state[3]
+    with session.begin():
+        receipt = material.stage_combined_material_use(**values, start=start, now=now + timedelta(seconds=4))
+        assert receipt is not None
+        job_id = session.execute(
+            select(JobExecution.id).where(JobExecution.public_id == binding.job_public_id)
+        ).scalar_one()
+    statement = combined_start_statement(
+        binding, start.authority.task_id, start.authority, start.started_at, proof.started.attempt.consumed.expires_at
+    )
+    assert worker.accept_start(
+        statement, start.reviewer_signature, read_current=lambda: start.authority, now=start.started_at
+    )
+    wire = worker.finish(
+        _feed(_combined()).finish(status='successful', rc=0),
+        read_current=lambda: start.authority,
+        clock=lambda: datetime.now(UTC),
+    )
+    assert wire is not None
+    active = [
+        service.CombinedTechnicalStageAuthority(
+            proof.review.predecessor.context,
+            binding.attempt_authority_fingerprint,
+            start.authority,
+            start.reviewer_signature,
+            state[0].source,
+            state[0],
+            start,
             receipt,
-            reviewer.public_key().public_bytes_raw(),
-            'e' * 64,
         )
-        statement = combined_start_statement(binding, task_id, owner, started, expires)
-        proof = reviewer.sign(statement)
-        assert worker.accept_start(statement, proof, read_current=lambda: owner, now=now)
-        wire = worker.finish(
-            _feed(_combined()).finish(status='successful', rc=0),
-            read_current=lambda: owner,
-            clock=lambda: now,
-        )
-        assert wire is not None
-        profile, policy = combined_technical_source_policy_blobs()
-        source = CombinedTechnicalSourceReview(
-            TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
-        )
-        # Explicit fixture-only canonical readback. Context drift is covered separately;
-        # this test exercises actual locked PostgreSQL writes, not provider authority.
-        target_snapshot = CombinedTechnicalContextSnapshot(
-            context, _TARGETS, context.fingerprint(_TARGETS), source.revision, 'a' * 40, expires
-        )
-        monkeypatch.setattr(service, 'read_combined_technical_context', lambda **kwargs: target_snapshot)
-        active = [
-            service.CombinedTechnicalStageAuthority(
-                context, binding.attempt_authority_fingerprint, owner, proof, source
-            )
-        ]
-        kwargs = {
+    ]
+    yield (
+        session,
+        {
             'job_id': job_id,
-            'task_id': task_id,
+            'task_id': start.authority.task_id,
             'binding': binding,
             'targets': _TARGETS,
             'wire': wire,
             'read_current_authority': lambda: active[0],
-        }
-        yield session, kwargs, active
+        },
+        active,
+    )
 
 
 def _state(session, job_id):
@@ -310,7 +252,7 @@ def test_postgres_combined_commit_refuses_missing_or_tampered_start_proof(postgr
 
 def test_postgres_rejects_canonical_target_drift_after_audit(postgres_fixture, monkeypatch):
     session, kwargs, _active = postgres_fixture
-    original = service.read_combined_technical_context
+    original = service.current_combined_material_use
     calls = 0
 
     def current(**values):
@@ -318,7 +260,7 @@ def test_postgres_rejects_canonical_target_drift_after_audit(postgres_fixture, m
         calls += 1
         return original(**values) if calls == 1 else None
 
-    monkeypatch.setattr(service, 'read_combined_technical_context', current)
+    monkeypatch.setattr(service, 'current_combined_material_use', current)
     with session.begin():
         with pytest.raises(AutomationPilotDenied):
             service.stage_combined_technical_result(**kwargs)

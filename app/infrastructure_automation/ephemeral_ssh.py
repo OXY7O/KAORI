@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.common.secret_provider_contracts import SSHCredentialMaterial
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_GROUP
 from app.infrastructure_automation.remote_preflight_source import REMOTE_GROUP
 from app.infrastructure_automation.ssh_host_key import qualify_ed25519_host_key
 
@@ -153,7 +154,9 @@ def _write_private_file(path: Path, content: bytes) -> None:
         os.close(fd)
 
 
-def _prepare(root: Path, targets: tuple[SSHMaterialTarget, ...]) -> EphemeralSSHFiles:
+def _prepare(
+    root: Path, targets: tuple[SSHMaterialTarget, ...], *, _combined_candidate: bool = False
+) -> EphemeralSSHFiles:
     known_hosts = root / 'known_hosts'
     config = root / 'ssh_config'
     inventory = root / 'inventory.ini'
@@ -220,7 +223,8 @@ def _prepare(root: Path, targets: tuple[SSHMaterialTarget, ...]) -> EphemeralSSH
     _write_private_file(config, ('\n'.join(configs) + '\n').encode('ascii'))
     # No host/user/key variables or provider inputs are interpolated into
     # Ansible inventory. Only validated aliases from this exact SSH bundle.
-    inventory_lines = [f'[{REMOTE_GROUP}]', *sorted(target.alias for target in targets)]
+    group = TECHNICAL_GROUP if _combined_candidate is True else REMOTE_GROUP
+    inventory_lines = [f'[{group}]', *sorted(target.alias for target in targets)]
     _write_private_file(inventory, ('\n'.join(inventory_lines) + '\n').encode('ascii'))
     return EphemeralSSHFiles(config, known_hosts, inventory)
 

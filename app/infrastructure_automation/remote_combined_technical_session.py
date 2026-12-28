@@ -143,6 +143,35 @@ class CombinedWorkerSession:
     def offer(self) -> CombinedKeyOffer:
         return self._offer
 
+    def ready_for_native(
+        self,
+        *,
+        binding: CombinedTechnicalResultBinding,
+        targets: tuple[RemoteFactsTarget, ...],
+        task_id: str,
+        read_current: Callable[[], CombinedWorkerAuthority | None],
+        now: datetime,
+    ) -> bool:
+        """Verify the exact accepted start without exposing the worker-local key."""
+        try:
+            current = read_current()
+            return (
+                self._key is not None
+                and self._authority is not None
+                and binding == self._binding
+                and targets == self._targets
+                and task_id == self._task_id
+                and current == self._authority
+                and current is not None
+                and self._receipt(current, now) is not None
+            )
+        except Exception:
+            return False
+
+    def discard(self) -> None:
+        """Consume local signer on any failed or abandoned collection."""
+        self._key = None
+
     def _receipt(self, authority: CombinedWorkerAuthority, now: datetime):
         combined_start_statement(self._binding, self._task_id, authority, self._not_before, self._not_after)
         if authority.reviewer_public_key == self._offer.public_key:

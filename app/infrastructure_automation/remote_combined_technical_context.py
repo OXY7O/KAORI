@@ -8,13 +8,19 @@ reviewer, witness and result authority. No provider, source repin or job write.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.kubernetes.inventory_receipt import plan_inventory_store_binding
+from app.infrastructure_automation.host_registry import preview_inventory_intent
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.kubernetes.inventory_receipt import (
+    committed_inventory_receipt_review,
+    plan_inventory_store_binding,
+)
+from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.remote_combined_technical_source import (
     TECHNICAL_CANDIDATE_SHA,
     CombinedTechnicalSourceReview,
@@ -24,7 +30,7 @@ from app.infrastructure_automation.remote_combined_technical_source import (
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_preflight_target import (
     _lock_remote_target_assignments,
-    _review_source_only_runtime_scope,
+    _review_combined_source_only_runtime_scope,
 )
 from app.infrastructure_automation.remote_technical_context import (
     TechnicalDnsRequirement,
@@ -42,6 +48,7 @@ class CombinedTechnicalContextSnapshot:
     context_fingerprint: str
     source_revision: str
     inventory_source_revision: str
+    execution_environment_digest: str
     expires_at: datetime
     execution_authorized: bool = False
     mutation_authorized: bool = False
@@ -73,7 +80,7 @@ def read_combined_technical_context(
             or source.mutation_authorized is not False
         ):
             return None
-        scope = _review_source_only_runtime_scope(actor_id=actor_id, connection_id=connection_id, now=now)
+        scope = _review_combined_source_only_runtime_scope(actor_id=actor_id, connection_id=connection_id, now=now)
         if scope is None or not scope._same_transaction():
             return None
         intent = scope.intent
@@ -150,7 +157,100 @@ def read_combined_technical_context(
         if not scope._same_transaction():
             return None
         return CombinedTechnicalContextSnapshot(
-            context, targets, fingerprint, source.revision, intent.source_sha, intent.expires_at
+            context, targets, fingerprint, source.revision, intent.source_sha, intent.ee_digest, intent.expires_at
         )
+    except Exception:
+        return None
+
+
+def _read_replaced_combined_context(
+    *,
+    prior: CombinedTechnicalContextSnapshot,
+    source: CombinedTechnicalSourceReview,
+    now: datetime,
+    replacement_expires_at: datetime,
+) -> CombinedTechnicalContextSnapshot | None:
+    """Private post-transition inventory rederivation.
+
+    The caller must independently prove the complete committed v4 replacement
+    and its unchanged predecessor reference before invoking this reader. It
+    cannot authorize material or use the superseded local grant.
+    """
+    try:
+        profile, policy = combined_technical_source_policy_blobs()
+        if (
+            type(prior) is not CombinedTechnicalContextSnapshot
+            or type(source) is not CombinedTechnicalSourceReview
+            or source.revision != prior.source_revision
+            or source.revision != TECHNICAL_CANDIDATE_SHA
+            or source.fingerprint != combined_technical_source_fingerprint()
+            or source.profile_blob != profile
+            or source.policy_blob != policy
+            or source.execution_authorized is not False
+            or source.mutation_authorized is not False
+            or prior.execution_authorized is not False
+            or prior.mutation_authorized is not False
+            or now >= min(prior.expires_at, replacement_expires_at)
+            or prior.context.fingerprint(prior.targets) != prior.context_fingerprint
+        ):
+            return None
+        connection_id = prior.context.connection_id
+        connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
+        assignments = _lock_remote_target_assignments(connection_id)
+        if (
+            connection is None
+            or assignments is None
+            or not is_source_only_inventory_preparation(connection)
+            or connection.environment != 'development'
+            or not isinstance(connection.metadata_json, dict)
+        ):
+            return None
+        metadata = connection.metadata_json
+        if (
+            committed_source_state(metadata) != 'checked'
+            or metadata.get('source_sha') != prior.inventory_source_revision
+            or metadata.get('execution_environment_digest') != prior.execution_environment_digest
+        ):
+            return None
+        preview = preview_inventory_intent(connection, assignments)
+        receipt = metadata.get('local_inventory_store_receipt')
+        verified = committed_inventory_receipt_review(connection)
+        if (
+            not isinstance(receipt, dict)
+            or verified.state != 'historical_aligned'
+            or verified.parser_verified is not True
+            or verified.fingerprint != receipt.get('fingerprint')
+            or preview.host_count != 3
+            or preview.inventory_fingerprint != prior.context.host_registry_fingerprint
+        ):
+            return None
+        targets = tuple(RemoteFactsTarget(f'kaori-{a.id}', a.host_id, a.role) for a in assignments)
+        if targets != prior.targets:
+            return None
+        inventory = plan_inventory_store_binding(
+            receipt,
+            connection_id=connection_id,
+            now=now,
+            facts={
+                'repository': metadata.get('source_repository'),
+                'source_sha': prior.inventory_source_revision,
+                'host_registry_fingerprint': preview.inventory_fingerprint,
+                'pod_cidr': receipt.get('pod_cidr'),
+                'service_cidr': receipt.get('service_cidr'),
+            },
+        )
+        if inventory != prior.context.inventory_store_binding:
+            return None
+        context = replace(
+            prior.context,
+            members=tuple(
+                TechnicalInventoryMember(a.host_id, a.role, a.host.address, a.host.ssh_port) for a in assignments
+            ),
+            pod_cidr=receipt['pod_cidr'],
+            service_cidr=receipt['service_cidr'],
+        )
+        if context.fingerprint(targets) != prior.context_fingerprint:
+            return None
+        return replace(prior, context=context, expires_at=min(prior.expires_at, replacement_expires_at))
     except Exception:
         return None

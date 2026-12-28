@@ -22,8 +22,15 @@ from app.infrastructure_automation.remote_combined_technical_binding import (
     COMBINED_TECHNICAL_RESULT_OPERATION,
     CombinedTechnicalResultBinding,
 )
-from app.infrastructure_automation.remote_combined_technical_context import read_combined_technical_context
+from app.infrastructure_automation.remote_combined_technical_controller import (
+    CombinedControllerAuthority,
+    CombinedWorkerStartEvidence,
+)
 from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
+from app.infrastructure_automation.remote_combined_technical_material import (
+    CombinedMaterialUseReceipt,
+    current_combined_material_use,
+)
 from app.infrastructure_automation.remote_combined_technical_session import (
     CombinedWorkerAuthority,
     combined_start_statement,
@@ -51,6 +58,9 @@ class CombinedTechnicalStageAuthority:
     worker_authority: CombinedWorkerAuthority
     reviewer_start_signature: bytes
     source_review: CombinedTechnicalSourceReview
+    controller_authority: CombinedControllerAuthority
+    worker_start: CombinedWorkerStartEvidence
+    material_receipt: CombinedMaterialUseReceipt
     clock_reference_wire: bytes | None = None
     clock_observer_key: Ed25519PublicKey | None = None
     clock_reference_authority_ref: str | None = None
@@ -111,6 +121,12 @@ def _authority_identity(
         or type(authority.reviewer_start_signature) is not bytes
         or len(authority.reviewer_start_signature) != 64
         or authority.context.fingerprint(targets) != binding.target_review_fingerprint
+        or type(authority.controller_authority) is not CombinedControllerAuthority
+        or type(authority.worker_start) is not CombinedWorkerStartEvidence
+        or type(authority.material_receipt) is not CombinedMaterialUseReceipt
+        or authority.worker_start.authority != authority.worker_authority
+        or authority.worker_start.reviewer_signature != authority.reviewer_start_signature
+        or authority.controller_authority.source != authority.source_review
         or type(authority.witnesses) is not tuple
     ):
         raise _deny()
@@ -137,6 +153,7 @@ def _authority_identity(
                 'worker_parameter': authority.worker_authority.parameter_fingerprint,
                 'worker_task': authority.worker_authority.task_id,
                 'reviewer_start_signature': authority.reviewer_start_signature.hex(),
+                'material': authority.material_receipt.fingerprint,
                 'witnesses': witnesses,
                 'clock_wire': sha256(authority.clock_reference_wire).hexdigest()
                 if authority.clock_reference_wire
@@ -150,30 +167,25 @@ def _authority_identity(
     ).hexdigest()
 
 
-def _require_current_target(
+def _require_current_material(
     authority: CombinedTechnicalStageAuthority,
     binding: CombinedTechnicalResultBinding,
     targets: tuple[RemoteFactsTarget, ...],
     now: datetime,
+    read_current_authority: Callable[[], CombinedTechnicalStageAuthority | None],
 ) -> None:
-    current = read_combined_technical_context(
-        actor_id=binding.actor_id,
-        connection_id=binding.connection_id,
+    def read_current():
+        current = read_current_authority()
+        return current.controller_authority if current is not None else None
+
+    current = current_combined_material_use(
+        binding=binding,
+        targets=targets,
+        start=authority.worker_start,
         now=now,
-        source=authority.source_review,
-        dns_policy_ref=authority.context.dns_policy_ref,
-        dns_requirements=authority.context.dns_requirements,
+        read_current=read_current,
     )
-    if (
-        current is None
-        or current.context != authority.context
-        or current.targets != targets
-        or current.context_fingerprint != binding.target_review_fingerprint
-        or current.source_revision != authority.source_review.revision
-        or current.expires_at <= now
-        or current.execution_authorized is not False
-        or current.mutation_authorized is not False
-    ):
+    if current is None or current[1] != authority.material_receipt:
         raise _deny()
 
 
@@ -246,7 +258,7 @@ def stage_combined_technical_result(
         identity = _authority_identity(authority, binding, targets)
         if authority is None:
             raise _deny()
-        _require_current_target(authority, binding, targets, datetime.now(UTC))
+        _require_current_material(authority, binding, targets, datetime.now(UTC), read_current_authority)
         job = session.execute(
             select(JobExecution)
             .where(JobExecution.id == job_id)
@@ -283,7 +295,7 @@ def stage_combined_technical_result(
             if current is None or _authority_identity(current, binding, targets) != identity:
                 raise _deny()
             final_now = datetime.now(UTC)
-            _require_current_target(current, binding, targets, final_now)
+            _require_current_material(current, binding, targets, final_now, read_current_authority)
             _match_combined_technical_attempt(job, task_id=task_id, binding=binding, now=final_now)
             if _summary(current, job, binding, targets, wire, final_now) != summary:
                 raise _deny()

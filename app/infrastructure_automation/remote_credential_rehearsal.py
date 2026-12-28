@@ -24,6 +24,7 @@ from app.infrastructure_automation.remote_credential_admission import (
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
+    _ReplacementMember,
     review_remote_credential_transition,
 )
 from app.infrastructure_automation.security_review import begin_security_review_transaction
@@ -89,13 +90,24 @@ def _stage_replacement_revisions_and_audit(
     checker_id: int,
     now: datetime,
 ) -> None:
-    policy_ids = {
-        identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
-    }
+    _stage_exact_replacement_members(session, review.members, maker_id, checker_id, now)
+
+
+def _stage_exact_replacement_members(
+    session: Session,
+    members: tuple[_ReplacementMember, ...],
+    maker_id: int,
+    checker_id: int,
+    now: datetime,
+    *,
+    _combined_candidate: bool = False,
+) -> None:
+    """Private SQL-only writer; the caller must independently qualify exact scope and admission."""
+    policy_ids = {identity for member in members for identity in (member.local_policy_id, member.remote_policy_id)}
     if len(policy_ids) != 6:
         raise _deny()
     staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
-    for member in sorted(review.members, key=lambda item: item.assignment_id):
+    for member in sorted(members, key=lambda item: item.assignment_id):
         local = session.get(ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True)
         remote = session.get(ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True)
         if local is None or remote is None:
@@ -150,7 +162,11 @@ def _stage_replacement_revisions_and_audit(
             event_type='access_scope_grant_revoked' if revoked else 'access_scope_grant_approved',
             status='success',
             title='Scoped Grant Revoked' if revoked else 'Scoped Grant Approved',
-            message='Rollback-only credential replacement rehearsal; no execution permission.',
+            message=(
+                'Exact combined read-only candidate credential replacement; no execution permission.'
+                if _combined_candidate
+                else 'Rollback-only credential replacement rehearsal; no execution permission.'
+            ),
             metadata={
                 'actor_user_id': checker_id,
                 'policy_ref': policy.id,

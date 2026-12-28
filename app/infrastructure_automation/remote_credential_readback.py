@@ -16,11 +16,15 @@ from sqlalchemy import select, text, tuple_
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.credential_evidence import resolve_source_only_credential_evidence
+from app.infrastructure_automation.credential_evidence import (
+    resolve_combined_remote_draft_credential_evidence,
+    resolve_source_only_credential_evidence,
+)
 from app.infrastructure_automation.credential_policy_history import locked_credential_policy_history
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_attempt_authority import ConsumedAttemptAuthority, consumed_attempt_current
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _identity,
@@ -132,6 +136,8 @@ def _readback_targets_match(
     member: _ReplacementMember,
     actor_id: int,
     connection_id: int,
+    *,
+    _combined_candidate: bool = False,
 ) -> bool:
     return not (
         local_target.policy_id != local.id
@@ -146,7 +152,12 @@ def _readback_targets_match(
         or local_target.profile_key != PROFILE_KEY
         or (local_target.source_revision, local_target.operation_key)
         != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
-        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+        or (remote_target.source_revision, remote_target.operation_key)
+        != (
+            (TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK)
+            if _combined_candidate
+            else (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+        )
     )
 
 
@@ -196,6 +207,7 @@ def _review_replaced_member(
     checker_id: int,
     connection_id: int,
     now: datetime,
+    _combined_candidate: bool = False,
 ) -> _ReplacementReadback | None:
     cohort = locked_credential_policy_history(
         actor_id=actor_id, connection_id=connection_id, assignment_id=member.assignment_id, relevant_at=now
@@ -214,7 +226,16 @@ def _review_replaced_member(
     if rows is None:
         return None
     local_target, remote_target, old_local, old_remote = rows
-    if not _readback_targets_match(local, remote, local_target, remote_target, member, actor_id, connection_id):
+    if not _readback_targets_match(
+        local,
+        remote,
+        local_target,
+        remote_target,
+        member,
+        actor_id,
+        connection_id,
+        _combined_candidate=_combined_candidate,
+    ):
         return None
 
     latest = {policy.id: revision for policy, revision in cohort}
@@ -232,7 +253,11 @@ def _review_replaced_member(
         return None
     # The draft proof reader qualifies only the fixed remote selector and
     # independent typed provider evidence, not the policy's lifecycle state.
-    proof = resolve_source_only_credential_evidence(remote, remote_target, now=now, remote_candidate=True)
+    proof = (
+        resolve_combined_remote_draft_credential_evidence(remote, remote_target, now=now)
+        if _combined_candidate
+        else resolve_source_only_credential_evidence(remote, remote_target, now=now, remote_candidate=True)
+    )
     # Console trust is independent of local grant activation. The local
     # predecessor is used only for its exact immutable reference selector.
     trust = review_source_only_console_trust(local, local_target, now=now)
@@ -250,7 +275,9 @@ def _review_replaced_member(
     fingerprint = sha256(
         canonical_statement(
             {
-                'schema': 'kaori.automation.remote_credential_replacement_readback_member.v1',
+                'schema': 'kaori.automation.combined_credential_replacement_readback_member.v1'
+                if _combined_candidate
+                else 'kaori.automation.remote_credential_replacement_readback_member.v1',
                 'predecessor_fingerprint': member.fingerprint,
                 'actor_id': actor_id,
                 'checker_id': checker_id,

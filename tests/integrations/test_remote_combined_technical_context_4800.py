@@ -46,6 +46,9 @@ def records(target_records, monkeypatch):
         'cluster_id': '00000000-0000-4000-8000-000000000099',
     }
     monkeypatch.setattr(service, 'db', target_service.db)
+    monkeypatch.setattr(
+        target_service, '_read_combined_source_only_access_bundle', target_service._read_source_only_access_bundle
+    )
     profile, policy = combined_technical_source_policy_blobs()
     source = CombinedTechnicalSourceReview(
         TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
