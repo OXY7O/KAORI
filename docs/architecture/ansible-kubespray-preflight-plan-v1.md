@@ -712,8 +712,50 @@ cleanup refusal was independently reconciled before this new fixture.
 No installed source, live custody, provider material or VM touched. These
 results establish process readiness but not actual owner database TLS
 readback, native OpenBao signing, or the five-second key delivery timing.
-Independent native observer/provenance/decision signer/writer, connected
-worker lifecycle/broker and the complete supervisor remain unqualified.
+The next source checkpoint adds fixed prewarmed v4 measurement observer,
+decision reviewer, admission and transition role transports and a separate
+publication writer/readback role pair. The exact current owner projection,
+signed paired observation and registry proofs are canonically decoded. The
+decision reviewer accepts only two measurement currentness challenges,
+one fixed authorization for each distinct purpose and three fresh current
+checks per purpose. Each check is tied to its own protected owner readback,
+the immutable context, purpose and nonce. The observer and reviewer have
+no custody or database key or network; each native decision signer sees only
+its own protected purpose identity. The role supervisor binds these to the
+same already-prepared owner group and original authenticated freshness bound;
+prewarm never changes 60/90-second authority or the five-second start window.
+No arbitrary signing statement or cold fallback is admitted.
+
+The create-only public writer uses the existing appointed reviewer session
+after exact committed consumption and before start. One publication
+authorization and three nonce-bound committed owner readback proofs are
+required. The root writer sees one fixed writable attempts parent,
+DAC_OVERRIDE only, no DB, signer or provider credential; the separate
+nonroot readback role sees that parent readonly and derives only the exact
+nonce directory. It checks root-owned no-symlink directories and exact
+three bounded immutable files, independently decodes the authority and
+re-reads it. The host group will report publication only after independent
+readback; uncertainty is reconciliation, never another write.
+Actual Docker qualification detected the root-writer-only normalized
+CAP_DAC_OVERRIDE and omitted default false ReadOnly field; the narrow
+qualifier now permits those two equivalent representations only for the
+specific writer target. An earlier CREATED-only fixture was independently
+reconciled without starting it.
+
+Actual isolated native fixture: eight production role entrypoints reached
+RUNNING readiness (four owner/key roles and four decision roles); separate
+root writer/readonly reader two exact CREATED daemon rows and no start.
+The final stress fixture overlapped broad tests: respective group prewarm
+20.813/38.004 seconds; earlier isolated eight-role prewarm 11.012/16.213
+seconds. Synthetic reviewer scope proof verified and all exact temporary
+container/network/volume cleanup PASS. No DB/OpenBao network endpoint or
+signing in the native readiness fixture. Source integration uses real
+disposable PostgreSQL current-owner reads, synthetic Transit keys, and
+actual isolated root filesystem publication/readback with replay and fault
+tests. Actual native DB TLS, purpose-scoped OpenBao signing, root writer
+running/readback and realistic complete-chain timing remain unqualified.
+Independent native observer/provenance capture, connected worker lifecycle/
+broker and complete supervisor are not yet registered or qualified.
 No user-facing Run may be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS

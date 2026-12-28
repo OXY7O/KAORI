@@ -74,6 +74,9 @@ class _FramedKeyPipe:
 
 
 class PreparedCombinedRoleGroup:
+    roles = ORDER
+    nonce_label = 'kaori.combined.launch-nonce'
+
     def __init__(
         self,
         bound,
@@ -98,6 +101,8 @@ class PreparedCombinedRoleGroup:
         self.owner_exchange = None
         self.exchange_deadline = None
         self.cleanup_refusals = {}
+        self.request_attempted = False
+        self.request_bound = False
 
     def _remaining(self, deadline):
         seconds = (deadline - self.clock()).total_seconds()
@@ -111,7 +116,7 @@ class PreparedCombinedRoleGroup:
             '--quiet',
             '--no-trunc',
             '--filter',
-            'label=kaori.combined.launch-nonce=' + self.reservation.nonce,
+            'label=' + self.nonce_label + '=' + self.reservation.nonce,
         )
         ids = result.splitlines() if result else []
         if any(not _digest(x) for x in ids) or len(set(ids)) != len(ids):
@@ -128,6 +133,9 @@ class PreparedCombinedRoleGroup:
         if set(by_id) != set(identifiers):
             raise _deny()
         return by_id
+
+    def _role_args(self, role):
+        return prepared_role_args(self.bound, self.reservation, self.request_fingerprint, role)
 
     def _qualified(self, role, row, phase):
         return qualify_prepared_role(
@@ -162,12 +170,12 @@ class PreparedCombinedRoleGroup:
             if len(rows) != 1 or rows[0]['Id'] != self.bound.image or type(rows[0]['Config']['Env']) is not list:
                 raise _deny()
             self.image_env = tuple(rows[0]['Config']['Env'])
-            for role in ORDER:
+            for role in self.roles:
                 self._remaining(deadline)
                 self.bound.require_current()
                 if self._list() != set(self.ids.values()):
                     raise _deny()
-                args = prepared_role_args(self.bound, self.reservation, self.request_fingerprint, role)
+                args = self._role_args(role)
                 identifier = self.docker(*args)
                 if not _digest(identifier) or identifier in self.ids.values():
                     raise _deny()
@@ -194,7 +202,7 @@ class PreparedCombinedRoleGroup:
             raise _deny()
         try:
             self._check('created')
-            for role in ORDER:
+            for role in self.roles:
                 self._remaining(deadline)
                 self.bound.require_current()
                 identifier = self.ids[role]
@@ -209,7 +217,7 @@ class PreparedCombinedRoleGroup:
                     )
                 else:
                     self.key_pipes[role] = ResultPipe(process, frame_max=MAX_FRAME)
-            for role in ORDER:
+            for role in self.roles:
                 self._remaining(deadline)
                 if role in self.clients:
                     self.clients[role].ready(deadline)
@@ -235,15 +243,18 @@ class PreparedCombinedRoleGroup:
         if (
             not self.binding_current()
             or self.owner_exchange is None
+            or self.request_attempted
             or scope != {'request_fingerprint': self.request_fingerprint}
         ):
             return None
         try:
+            self.request_attempted = True
             self._remaining(deadline)
             self.exchange_deadline = deadline
             value = self.owner_exchange.bind_request(self.bound, scope, deadline)
             if value is None:
                 raise _deny()
+            self.request_bound = True
             return value
         except Exception:
             self.failed = True
@@ -304,6 +315,16 @@ class PreparedCombinedRoleGroup:
         finally:
             self.exchange_deadline = None
 
+    def _finish_running(self, role, deadline):
+        if role in self.clients and not self.failed:
+            self.clients[role].finish(deadline)
+        elif role in self.key_pipes and (not self.key_used or self.key_finished) and not self.failed:
+            pipe = self.key_pipes[role]
+            pipe.send({'finish': asdict(self.reservation)}, deadline)
+            expected = role_finished(self.reservation, 'reviewer' if role == 'key-reviewer' else role)
+            if pipe.receive(deadline) != json.loads(expected) or not pipe.finish(deadline):
+                raise _deny()
+
     def close(self, deadline):
         # Always reconcile exact known IDs independently. Do not stop a role
         # with drift; never delete by labels alone or retry a lost create.
@@ -311,7 +332,7 @@ class PreparedCombinedRoleGroup:
             return False
         self.closed = True
         success = True
-        for role in reversed(ORDER):
+        for role in reversed(self.roles):
             identifier = self.ids.get(role)
             if identifier is None:
                 continue
@@ -325,14 +346,7 @@ class PreparedCombinedRoleGroup:
                 if phase == 'running':
                     stage = 'terminal-handshake'
                     try:
-                        if role in self.clients and not self.failed:
-                            self.clients[role].finish(deadline)
-                        elif role in self.key_pipes and (not self.key_used or self.key_finished) and not self.failed:
-                            pipe = self.key_pipes[role]
-                            pipe.send({'finish': asdict(self.reservation)}, deadline)
-                            expected = role_finished(self.reservation, 'reviewer' if role == 'key-reviewer' else role)
-                            if pipe.receive(deadline) != json.loads(expected) or not pipe.finish(deadline):
-                                raise _deny()
+                        self._finish_running(role, deadline)
                     except Exception:
                         # A failed terminal handshake never authorizes
                         # further calls. Reconcile the exact managed role.

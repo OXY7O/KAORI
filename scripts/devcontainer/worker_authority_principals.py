@@ -47,6 +47,8 @@ _OPERATIONS = {
             'authorize-result-key',
             'authorize-combined-result-key',
             'confirm-combined-attempt-current',
+            'confirm-combined-decision-current',
+            'confirm-combined-publication-current',
             'authorize-combined-start-owner',
             'read-combined-start-owner',
             'review-combined-replacement',

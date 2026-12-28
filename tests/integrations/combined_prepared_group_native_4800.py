@@ -142,6 +142,8 @@ def seed():
     )
     write(root / 'worker-deployment-principals/registration/appointment.json', _encode(p))
     write(root / 'worker-deployment-principals/reviewer/identity.pem', private(roots['reviewer']))
+    if packet.get('include_decisions') is True:
+        write(root / 'worker-deployment-principals/observer/identity.pem', private(roots['observer']))
     # Startup reader validates only the protected native envelope. This
     # isolated network has no db or secret-store service; never call either.
     write(
@@ -171,6 +173,10 @@ def seed():
         path.write_bytes(raw_root(roots[k]).hex().encode('ascii') + b'\n')
         path.chmod(0o444)
     authority.chmod(0o755)
+    if packet.get('include_publication') is True:
+        attempts = root / 'worker-combined-technical/attempts'
+        attempts.mkdir(parents=True, mode=0o755)
+        attempts.parent.chmod(0o755)
     print(_encode(p).hex())
 
 
@@ -178,7 +184,9 @@ def controller():
     from dataclasses import replace
 
     from scripts.devcontainer.worker_authority_principals import parse_appointment, verify_role_proof
+    from scripts.devcontainer.worker_combined_technical_decision_group import PreparedNativeDecisionGroup
     from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup
+    from scripts.devcontainer.worker_combined_technical_publication_group import PreparedPublicationGroup
     from scripts.devcontainer.worker_combined_technical_request_transport import request_read_ref, request_wire
     from scripts.devcontainer.worker_ledger_transport import decode_read_proof
 
@@ -194,6 +202,26 @@ def controller():
         packet['request_fp'],
         docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
     )
+    decisions = (
+        PreparedNativeDecisionGroup(
+            b,
+            reservation,
+            packet['request_fp'],
+            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+        )
+        if packet.get('include_decisions') is True
+        else None
+    )
+    publication = (
+        PreparedPublicationGroup(
+            b,
+            reservation,
+            packet['request_fp'],
+            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+        )
+        if packet.get('include_publication') is True
+        else None
+    )
     start = time.monotonic()
     try:
         deadline = datetime.now(UTC) + timedelta(seconds=75)
@@ -204,6 +232,30 @@ def controller():
         print(
             'ACTUAL_PREPARED_GROUP_RUNNING_READY=PASS; roles=4; seconds=%.3f' % (time.monotonic() - start), flush=True
         )
+        if decisions is not None:
+            started = time.monotonic()
+            decisions.create(deadline)
+            print('ACTUAL_PREPARED_GROUP_DECISION_CREATED=PASS; roles=4', flush=True)
+            decisions.start(deadline)
+            require(
+                decisions.binding_current()
+                and native.binding_current()
+                and not (set(decisions.ids.values()) & set(native.ids.values()))
+            )
+            print(
+                'ACTUAL_PREPARED_GROUP_DECISION_RUNNING_READY=PASS; roles=4; seconds=%.3f'
+                % (time.monotonic() - started),
+                flush=True,
+            )
+        if publication is not None:
+            publication.create(deadline)
+            require(
+                all(
+                    publication._rows((ident,))[ident]['State']['Status'] == 'created'
+                    for ident in publication.ids.values()
+                )
+            )
+            print('ACTUAL_PREPARED_GROUP_PUBLICATION_CREATED=PASS; roles=2; not started', flush=True)
         nonce = uuid4().hex * 2
         scope = {'request_fingerprint': packet['request_fp']}
         proof = decode_read_proof(
@@ -224,6 +276,28 @@ def controller():
         )
         print('ACTUAL_PREPARED_GROUP_SYNTHETIC_REVIEWER_PROOF=PASS; no DB or OpenBao contact', flush=True)
     finally:
+        publication_clean = True
+        if publication is not None:
+            publication_clean = publication.close(datetime.now(UTC) + timedelta(seconds=45))
+            if publication_clean:
+                print('ACTUAL_PREPARED_GROUP_PUBLICATION_CLEANUP=PASS', flush=True)
+            else:
+                print(
+                    'FIXTURE_REFUSED_AT='
+                    + ','.join(role + ':' + stage for role, stage in publication.cleanup_refusals.items()),
+                    file=sys.stderr,
+                )
+        decision_clean = True
+        if decisions is not None:
+            decision_clean = decisions.close(datetime.now(UTC) + timedelta(seconds=45))
+            if decision_clean:
+                print('ACTUAL_PREPARED_GROUP_DECISION_CLEANUP=PASS; no signing', flush=True)
+            else:
+                print(
+                    'FIXTURE_REFUSED_AT='
+                    + ','.join(role + ':' + stage for role, stage in decisions.cleanup_refusals.items()),
+                    file=sys.stderr,
+                )
         clean = native.close(datetime.now(UTC) + timedelta(seconds=45))
         if not clean:
             print(
@@ -232,9 +306,26 @@ def controller():
             )
         require(clean)
         print('ACTUAL_PREPARED_GROUP_CONTAINER_CLEANUP=PASS', flush=True)
+        require(decision_clean and publication_clean)
 
 
-def host(image, controller_image):
+def derive_decisions():
+    from scripts.devcontainer.worker_combined_technical_decision_role import ROLES, decision_role_args
+
+    packet = json.loads(sys.stdin.buffer.read())
+    b, reservation, _ = isolated_contract(packet, 'owner')
+    print(json.dumps({role: decision_role_args(b, reservation, packet['request_fp'], role) for role in ROLES}))
+
+
+def derive_publication():
+    from scripts.devcontainer.worker_combined_technical_publication_role import ROLES, publication_role_args
+
+    packet = json.loads(sys.stdin.buffer.read())
+    b, reservation, _ = isolated_contract(packet, 'owner')
+    print(json.dumps({role: publication_role_args(b, reservation, role) for role in ROLES}))
+
+
+def host(image, controller_image, include_decisions=False, include_publication=False):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
     require(str(root).startswith('/tmp/kaori-combined-app-'))
@@ -251,6 +342,8 @@ def host(image, controller_image):
         'task_id': str(uuid4()),
         'nonce': uuid4().hex * 2,
         'request_fp': uuid4().hex * 2,
+        'include_decisions': include_decisions,
+        'include_publication': include_publication,
     }
     common = [
         'docker',
@@ -278,6 +371,18 @@ def host(image, controller_image):
         )
     )
     require(set(args) == set(ROLES))
+    if include_decisions:
+        decision_args = json.loads(
+            checked([*common, image, '-B', '-m', MODULE, 'derive-decisions'], data=json.dumps(packet).encode())
+        )
+        require(set(decision_args) == {'measurement', 'reviewer', 'admission', 'transition'})
+        args.update({'decision-' + k: v for k, v in decision_args.items()})
+    if include_publication:
+        pub_args = json.loads(
+            checked([*common, image, '-B', '-m', MODULE, 'derive-publication'], data=json.dumps(packet).encode())
+        )
+        require(set(pub_args) == {'writer', 'readback'})
+        args.update({'publication-' + k: v for k, v in pub_args.items()})
     volumes = set()
     for command in args.values():
         for i, arg in enumerate(command):
@@ -347,7 +452,9 @@ def host(image, controller_image):
             for line in result.stderr.decode().splitlines():
                 if re.fullmatch(r'FIXTURE_REFUSED_AT=[A-Za-z0-9_.:,<>-]+', line):
                     print(line, flush=True)
-        require(result.returncode == 0 and len(markers) == 4)
+        require(
+            result.returncode == 0 and len(markers) == (9 if include_publication else 7 if include_decisions else 4)
+        )
     finally:
         # Only the generated fixture namespace is checked; if an unknown
         # role remains, preserve it and its state for reconciliation.
@@ -369,8 +476,17 @@ if __name__ == '__main__':
             seed()
         elif sys.argv[1] == 'group':
             controller()
-        elif sys.argv[1] == 'host' and len(sys.argv) == 4:
-            host(sys.argv[2], sys.argv[3])
+        elif sys.argv[1] == 'derive-decisions':
+            derive_decisions()
+        elif sys.argv[1] == 'derive-publication':
+            derive_publication()
+        elif sys.argv[1] in ('host', 'host-both', 'host-all') and len(sys.argv) == 4:
+            host(
+                sys.argv[2],
+                sys.argv[3],
+                include_decisions=sys.argv[1] in ('host-both', 'host-all'),
+                include_publication=sys.argv[1] == 'host-all',
+            )
         else:
             raise ValueError()
     except Exception as exc:

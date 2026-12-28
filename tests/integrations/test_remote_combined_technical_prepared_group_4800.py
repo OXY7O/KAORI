@@ -110,6 +110,10 @@ def test_mutated_current_role_not_removed(expected):
         'scripts.devcontainer.worker_combined_technical_owner_session',
         'scripts.devcontainer.worker_combined_technical_key_transport',
         'scripts.devcontainer.worker_combined_technical_prepared_group',
+        'scripts.devcontainer.worker_combined_technical_decision_role',
+        'scripts.devcontainer.worker_combined_technical_decision_group',
+        'scripts.devcontainer.worker_combined_technical_publication_role',
+        'scripts.devcontainer.worker_combined_technical_publication_group',
     ],
 )
 def test_native_entrypoint_imports_in_fresh_interpreter(module):

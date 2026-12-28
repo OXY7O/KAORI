@@ -38,8 +38,8 @@ def expected():
     return bound, CombinedLaunchReservation(str(uuid4()), '7' * 64), '8' * 64
 
 
-def inspection(bound, reservation, request_fp, role, phase):
-    args = service.prepared_role_args(bound, reservation, request_fp, role)
+def inspection(bound, reservation, request_fp, role, phase, args_fn=service.prepared_role_args):
+    args = args_fn(bound, reservation, request_fp, role)
     mounts = []
     env = {'PATH': '/usr/bin', 'TZ': 'UTC'}
     labels = {}
@@ -131,3 +131,84 @@ def test_prepared_exact_role_capture_passes_and_every_drift_denies(expected, rol
         drift = deepcopy(row)
         mutate(drift)
         assert not qualify(drift), key
+
+
+@pytest.mark.parametrize('role', ['measurement', 'reviewer', 'admission', 'transition'])
+@pytest.mark.parametrize('phase', ['created', 'running', 'exited'])
+def test_independent_native_decision_role_mounts_and_drift(expected, role, phase):
+    from scripts.devcontainer.worker_combined_technical_decision_role import decision_role_args, qualify_decision_role
+
+    bound, reservation, fp = expected
+    args = decision_role_args(bound, reservation, fp, role)
+    row, env = inspection(bound, reservation, fp, role, phase, args_fn=decision_role_args)
+    assert qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, row, phase=phase)
+    assert not any('setup-db' in arg or 'remote-combined-technical-source' in arg for arg in args)
+    if role in ('measurement', 'reviewer'):
+        assert args[args.index('--network') + 1] == 'none'
+        assert not any('/worker-authority-custody/' in arg for arg in args)
+        identity = 'observer' if role == 'measurement' else 'reviewer'
+        assert any('/' + identity + '/identity.pem' in arg for arg in args)
+    else:
+        assert args[args.index('--network') + 1] == bound.project + '_default'
+        assert not any('/principal-role/identity.pem' in arg for arg in args)
+        assert sum('/worker-authority-custody/' in arg for arg in args) == 1
+        assert any('/worker-authority-custody/' + role + '.pem' in arg for arg in args)
+    for mutate in (
+        lambda r: r['Config']['Labels'].update({'kaori.combined.owner-role': 'reviewer'}),
+        lambda r: r['HostConfig'].update(Privileged=True),
+        lambda r: r['Mounts'][0].update(RW=True),
+        lambda r: r['Config']['Cmd'].append('extra'),
+    ):
+        drift = deepcopy(row)
+        mutate(drift)
+        assert not qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, drift, phase=phase)
+
+
+@pytest.mark.parametrize('role', ['writer', 'readback'])
+@pytest.mark.parametrize('phase', ['created', 'running', 'exited'])
+def test_publication_role_root_writer_only_exact_single_rw_mount(expected, role, phase):
+    from scripts.devcontainer.worker_combined_technical_publication_role import (
+        publication_role_args,
+        qualify_publication_role,
+    )
+
+    bound, reservation, fp = expected
+    args = publication_role_args(bound, reservation, role)
+    row, env = inspection(
+        bound, reservation, fp, role, phase, args_fn=lambda b, r, f, k: publication_role_args(b, r, k)
+    )
+    if role == 'writer':
+        row['Config']['User'] = '0:0'
+        row['HostConfig']['CapAdd'] = ['DAC_OVERRIDE']
+        for mount in row['HostConfig']['Mounts']:
+            if mount['Target'] == '/run/kaori/combined-authority-writer':
+                mount['ReadOnly'] = False
+        for mount in row['Mounts']:
+            if mount['Destination'] == '/run/kaori/combined-authority-writer':
+                mount['RW'] = True
+        assert sum(arg.startswith('type=') and 'readonly' not in arg for arg in args) == 1
+    else:
+        assert all('readonly' in arg for arg in args if arg.startswith('type='))
+    assert args[args.index('--network') + 1] == 'none'
+    assert not any(
+        'setup-db' in arg or '/principal-role/identity.pem' in arg or '/worker-authority-custody/' in arg
+        for arg in args
+    )
+    assert qualify_publication_role(bound, reservation, role, 'd' * 64, env, row, phase=phase)
+    if role == 'writer':
+        native = deepcopy(row)
+        native['HostConfig']['CapAdd'] = ['CAP_DAC_OVERRIDE']
+        for mount in native['HostConfig']['Mounts']:
+            if mount['Target'] == '/run/kaori/combined-authority-writer':
+                mount.pop('ReadOnly')
+        assert qualify_publication_role(bound, reservation, role, 'd' * 64, env, native, phase=phase)
+        for mount in native['HostConfig']['Mounts']:
+            if mount['Target'] == '/run/kaori/combined-authority-writer':
+                mount['ReadOnly'] = None
+        assert not qualify_publication_role(bound, reservation, role, 'd' * 64, env, native, phase=phase)
+    drift = deepcopy(row)
+    drift['Mounts'][0]['RW'] = True
+    assert not qualify_publication_role(bound, reservation, role, 'd' * 64, env, drift, phase=phase)
+    drift = deepcopy(row)
+    drift['HostConfig']['CapAdd'] = ['SYS_ADMIN']
+    assert not qualify_publication_role(bound, reservation, role, 'd' * 64, env, drift, phase=phase)

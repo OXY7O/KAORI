@@ -37,6 +37,7 @@ _REVIEW = frozenset(
     (
         'combined-request-prove',
         'combined-owner-prove',
+        'combined-publication-review',
         'combined-start-prove',
         'combined-post-review',
         'combined-post-prove',
@@ -114,6 +115,8 @@ class CombinedOwnerRoleSession:
         self.replacement = None
         self.receipt = None
         self.result_read_body = None
+        self.publication = None
+        self.admission_reads = {}
         self.seen = set()
         self.writes = set()
         self.closed = False
@@ -172,6 +175,8 @@ class CombinedOwnerRoleSession:
         if (
             'consume' not in self.writes
             or basis.start.observation.reservation != self.reservation
+            or self.publication is not None
+            and not self.publication.closed
             or self.attempt is not None
             and self.attempt != basis.attempt
             or self.start is not None
@@ -242,6 +247,34 @@ class CombinedOwnerRoleSession:
             return 'request'
         if self.projection is None:
             raise _deny()
+        if operation == 'combined-publication-review':
+            from app.bootstrap.combined_technical_owner_operator import admission_request_wire
+            from app.infrastructure_automation.remote_combined_technical_transport import _bytes, _obj
+            from scripts.devcontainer.worker_combined_technical_writer_transport import MAX_CONTEXT, decode_publication
+            from scripts.devcontainer.worker_combined_technical_writer_transport import MAX_FRAME as PUBLICATION_MAX
+
+            if owner or 'consume' not in self.writes or 'start' in self.writes:
+                raise _deny()
+            row = _obj(
+                raw,
+                {'operation', 'context', 'owner_nonce', 'owner_reply', 'nonce'},
+                limit=PUBLICATION_MAX,
+                schema='kaori.automation.combined_publication_review_request.v1',
+            )
+            pins = self.read_pins()
+            if pins is None or row['nonce'] != nonce:
+                raise _deny()
+            value = decode_publication(
+                _bytes(row['context'], maximum=MAX_CONTEXT), self.p, *pins, reservation=self.reservation, now=now
+            )
+            if value is None or self.attempt is not None and self.attempt != value.attempt:
+                raise _deny()
+            self._binding(value)
+            expected = admission_request_wire('read', value.binding, value.targets, value.authority)
+            if self.admission_reads.pop(row['owner_nonce'], None) != sha256(expected).hexdigest():
+                raise _deny()
+            self.attempt = value.attempt
+            return 'publication-review'
         if operation == 'combined-post-review':
             row = json.loads(raw)
             body = bytes.fromhex(row['request'])
@@ -267,6 +300,8 @@ class CombinedOwnerRoleSession:
                 self.writes.add('consume')
             elif 'consume' not in self.writes:
                 raise _deny()
+            if not owner and req.operation == 'read':
+                self.admission_reads[nonce] = sha256(body).hexdigest()
             return req.operation
         if operation.startswith('combined-start-'):
             packet = start_transport._decode_packet(raw, nonce) if owner else None
@@ -315,7 +350,22 @@ class CombinedOwnerRoleSession:
                     or native is not None
                 ):
                     raise _deny()
-                if operation == 'combined-post-review':
+                if operation == 'combined-publication-review':
+                    from scripts.devcontainer.worker_combined_technical_writer_transport import (
+                        PublicationReviewerSession,
+                    )
+
+                    if self.publication is None:
+                        self.publication = PublicationReviewerSession(
+                            self.p,
+                            *self.read_pins(),
+                            self.reservation,
+                            reviewer,
+                            binding_current=self.binding_current,
+                            clock=self.clock,
+                        )
+                    result = self.publication.accept(body)
+                elif operation == 'combined-post-review':
                     result = post_transport.approve_replacement_review(
                         self.p, reviewer, body, now=now, read_pins=self.read_pins
                     )

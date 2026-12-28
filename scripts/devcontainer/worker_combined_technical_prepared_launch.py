@@ -37,6 +37,15 @@ def prepared_role_args(bound, reservation, request_fingerprint, role):
 def qualify_prepared_role(bound, reservation, request_fingerprint, role, identifier, image_env, row, *, phase):
     """Independent daemon inspection, not self-reported command evidence."""
     try:
+        args = prepared_role_args(bound, reservation, request_fingerprint, role)
+        return _qualify_fixed_role(bound.image, args, identifier, image_env, row, phase=phase)
+    except Exception:
+        return False
+
+
+def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publication_writer=False):
+    # Only concrete role wrappers derive and pass the canonical args.
+    try:
         if (
             not _digest(identifier)
             or type(image_env) is not tuple
@@ -44,7 +53,6 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
             or any(type(x) is not str or '=' not in x for x in image_env)
         ):
             return False
-        args = prepared_role_args(bound, reservation, request_fingerprint, role)
         cfg, host, state = row['Config'], row['HostConfig'], row['State']
         env = dict(x.split('=', 1) for x in image_env)
         if len(env) != len(image_env):
@@ -62,7 +70,13 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
                 continue
             flags = args[i + 1].split(',')
             fields = dict(x.split('=', 1) for x in flags if '=' in x)
-            if 'readonly' not in flags or fields.get('type') not in ('bind', 'volume'):
+            writable = publication_writer and fields.get('target') == '/run/kaori/combined-authority-writer'
+            if (
+                (('readonly' not in flags) != writable)
+                or fields.get('type') not in ('bind', 'volume')
+                or writable
+                and fields['type'] != 'volume'
+            ):
                 return False
             mounts.append(WorkerMount(fields['type'], fields['source'], fields['target'], fields.get('volume-subpath')))
         if (
@@ -81,21 +95,34 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
                 if conf.get('BindOptions', {}) not in ({}, {'Propagation': 'rprivate'}):
                     return False
                 conf = {k: v for k, v in conf.items() if k != 'BindOptions'}
-            if conf != m.host_config() or actual['Type'] != m.kind or actual['RW'] is not False:
+            writable = publication_writer and m.target == '/run/kaori/combined-authority-writer'
+            expected = m.host_config()
+            expected['ReadOnly'] = not writable
+            # Docker omits default false ReadOnly only on the exact
+            # permitted writable writer target. An explicit null or other
+            # value is not equivalent to false; all other mounts require true.
+            if writable and 'ReadOnly' not in conf:
+                conf = {**conf, 'ReadOnly': False}
+            if conf != expected or actual['Type'] != m.kind or actual['RW'] is not writable:
                 return False
             if actual['Name' if m.kind == 'volume' else 'Source'] != m.source:
                 return False
         # No cross-role label/mount, no extra inherited provider or DB secret,
         # no privileged capabilities or mutable source, no shared PID/IPC.
-        role_label = 'kaori.combined.owner-role' if role in ('owner', 'reviewer') else 'kaori.combined.result-key-role'
-        other_label = (
-            'kaori.combined.result-key-role'
-            if role_label == 'kaori.combined.owner-role'
-            else 'kaori.combined.owner-role'
-        )
         labels_expected = {k: v for k, v in labels.items() if v}
         actual_labels = cfg['Labels']
-        if any(actual_labels.get(k) != v for k, v in labels_expected.items()) or actual_labels.get(other_label):
+        protected = {
+            'kaori.combined.owner-role',
+            'kaori.combined.result-key-role',
+            'kaori.combined.launch-nonce',
+            'kaori.combined.decision-role',
+            'kaori.combined.decision-nonce',
+            'kaori.combined.publication-role',
+            'kaori.combined.publication-nonce',
+        }
+        if any(actual_labels.get(k) != v for k, v in labels_expected.items()) or any(
+            actual_labels.get(k) for k in protected - set(labels_expected)
+        ):
             return False
         if any(
             actual_labels.get(k)
@@ -114,17 +141,17 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
         live = phase == 'running'
         return (
             row['Id'] == identifier
-            and row['Image'] == bound.image
-            and cfg['Image'] == bound.image
+            and row['Image'] == image
+            and cfg['Image'] == image
             and state['Status'] == phase
             and state['Running'] is live
             and type(state['Pid']) is int
             and (state['Pid'] > 0 if live else state['Pid'] == 0)
             and not any(state.get(k) for k in ('Paused', 'Restarting', 'Dead'))
             and (phase == 'exited' or not state.get('OOMKilled'))
-            and cfg['User'] == '1000:1000'
+            and cfg['User'] == ('0:0' if publication_writer else '1000:1000')
             and cfg['Entrypoint'] == ['python']
-            and cfg['Cmd'] == args[args.index(bound.image) + 1 :]
+            and cfg['Cmd'] == args[args.index(image) + 1 :]
             and cfg['WorkingDir'] == '/workspace/kaori'
             and cfg['Healthcheck']['Test'] == ['NONE']
             and cfg['OpenStdin'] is True
@@ -137,7 +164,9 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
             and host['Privileged'] is False
             and host['ReadonlyRootfs'] is True
             and host['CapDrop'] == ['ALL']
-            and not host['CapAdd']
+            and (
+                host['CapAdd'] in (['DAC_OVERRIDE'], ['CAP_DAC_OVERRIDE']) if publication_writer else not host['CapAdd']
+            )
             and host['SecurityOpt'] == ['no-new-privileges:true']
             and host['RestartPolicy'] == {'Name': 'no', 'MaximumRetryCount': 0}
             and host['AutoRemove'] is False
