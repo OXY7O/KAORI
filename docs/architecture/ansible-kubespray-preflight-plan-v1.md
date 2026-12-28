@@ -770,13 +770,57 @@ native Docker readiness fixture refused a rewritten daemon bind for the
 measurement release directory; that never-started synthetic role and its
 fixture resources were independently reconciled. Exact individual public
 file mounts replace the directory bind without weakening mount inspection.
-The second native readiness fixture still refused measurement initial inspection;
-mount translation remains a blocker and no third unchanged attempt is allowed.
-The synthetic fixture was independently reconciled. Broad disposable PG and
-contract tests passed 775; final mount-delta regression passed 36 tests.
-Actual native DB TLS readback, native purpose signing, registry network
-verification, running root publication, exact gate/worker/broker material
-and remote facts remain unqualified; this is no live registration.
+The second native readiness fixture still refused measurement initial
+inspection; both opaque file-bind aliases were independently reconciled.
+The following source checkpoint replaces those binds with a domain-separated,
+attempt-owned public volume, reusing the existing create-only writer and
+independent readonly readback for just two release files. The measurement and
+provenance command each binds the exact combined byte digest and subpaths;
+the role independently verifies root ownership, mode, readonly mount and
+current bytes. The registry owns the shared release volume through retirement
+of measurement consumers. Its separate public verifier volume accepts only
+the existing hash-pinned gh and cosign binaries at their exact measured
+lengths, then independently reads back the root-owned executable files
+before any registry role is created. No unchecked path alias, tool source,
+credential, Docker socket or arbitrary executable is passed to the role.
+A first corrected native fixture reached eight owner/decision roles and the
+lifecycle observer; provenance refused another rewritten tools directory bind.
+Its known created-only residual was independently reconciled. The pinned
+public volume resolves both independent bind errors without relaxing
+container inspection; the initial bounded binary copy refused correctly
+because the already pinned cosign is 141,178,082 bytes, not under 128 MiB.
+The exact length check replaced the erroneous generic cap.
+
+Broad exact shared disposable PostgreSQL/UX/auth regression suite: 788
+passed, no skips, database/network cleanup passed. All twelve changed
+Python source/fixture paths passed Ruff and formatting; isolated targeted
+mount/identity regressions passed 49, with one PG-only observation test
+skipped in that targeted run and covered in the broad run.
+
+Actual isolated native fixture with the final public volumes: nine production
+role entrypoints reached RUNNING readiness (four owner/key, four decision,
+one lifecycle observer), and three others were independently inspected
+CREATED (root writer, readonly reader, provenance), not started. Under
+concurrent QA load owner/decision/observer prewarm took 38.994/14.569/11.709
+seconds respectively. Public tools were prepared before that prewarm.
+All exact temporary roles, public volumes, networks and private fixture
+volumes were retired; no native signing or provider contact. A separate
+actual native TLS PostgreSQL fixture with a nonsuperuser synthetic runtime
+account, the exact readonly accepted Operations source and full server name/
+CA verification proved the protected owner/reviewer missing-request read
+(3.417 seconds), real advisory lock, actual audit SELECT and ROLLBACK; zero
+audit rows, no mutation, complete fixture cleanup. Existing positive
+disposable PG owner tests use synthetic upstream target witnesses; positive
+native TLS request projection is still not qualified. An additional isolated
+native writer/readback fixture ran both publication entrypoints to READY in
+10.099 seconds using only a test-only substitution of the uniquely generated
+volume name for the production constant, with the real mountinfo, uid,
+capability, readonly and public pin checks. Both exact roles finished and
+were retired, the attempts directory remained empty, and all fixture
+volumes were removed. Native authority publication with committed owner
+readback and an independent actual reread is not yet proven. Actual native
+purpose signing, registry network verification, exact gate/worker/broker
+material and remote facts remain unqualified; this is no live registration.
 No user-facing Run may be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS

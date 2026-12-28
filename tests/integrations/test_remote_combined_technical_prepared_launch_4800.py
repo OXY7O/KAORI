@@ -139,14 +139,35 @@ def test_independent_native_decision_role_mounts_and_drift(expected, role, phase
     from scripts.devcontainer.worker_combined_technical_decision_role import decision_role_args, qualify_decision_role
 
     bound, reservation, fp = expected
-    args = decision_role_args(bound, reservation, fp, role)
-    row, env = inspection(bound, reservation, fp, role, phase, args_fn=decision_role_args)
-    assert qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, row, phase=phase)
+    from scripts.devcontainer.worker_combined_technical_public_release import release_volume_name
+
+    pins = 'e' * 64 if role == 'measurement' else None
+    args = decision_role_args(bound, reservation, fp, role, release_digest=pins)
+    row, env = inspection(
+        bound,
+        reservation,
+        fp,
+        role,
+        phase,
+        args_fn=lambda b, r, f, k: decision_role_args(b, r, f, k, release_digest=pins),
+    )
+    assert qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, row, phase=phase, release_digest=pins)
     assert not any('setup-db' in arg or 'remote-combined-technical-source' in arg for arg in args)
-    assert not any('target=/workspace/kaori/.devcontainer,' in arg for arg in args)
+    assert not any('type=bind,' in arg and '/.devcontainer' in arg for arg in args)
     for name in ('automation-worker-image', 'automation-worker-release.json'):
-        assert any('target=/workspace/kaori/.devcontainer/' + name + ',readonly' in arg for arg in args) == (
-            role == 'measurement'
+        mount = (
+            f'type=volume,source={release_volume_name(bound.project, reservation.nonce)},'
+            f'target=/workspace/kaori/.devcontainer/{name},volume-subpath={name},volume-nocopy,readonly'
+        )
+        assert (mount in args) == (role == 'measurement')
+    if role == 'measurement':
+        assert args[-1] == pins
+        drift = deepcopy(row)
+        next(m for m in drift['HostConfig']['Mounts'] if m['Target'].endswith('automation-worker-image'))[
+            'VolumeOptions'
+        ]['Subpath'] = 'automation-worker-release.json'
+        assert not qualify_decision_role(
+            bound, reservation, fp, role, 'd' * 64, env, drift, phase=phase, release_digest=pins
         )
 
     if role in ('measurement', 'reviewer'):
@@ -167,7 +188,9 @@ def test_independent_native_decision_role_mounts_and_drift(expected, role, phase
     ):
         drift = deepcopy(row)
         mutate(drift)
-        assert not qualify_decision_role(bound, reservation, fp, role, 'd' * 64, env, drift, phase=phase)
+        assert not qualify_decision_role(
+            bound, reservation, fp, role, 'd' * 64, env, drift, phase=phase, release_digest=pins
+        )
 
 
 @pytest.mark.parametrize('role', ['writer', 'readback'])
@@ -262,14 +285,14 @@ def test_registry_role_public_tools_only_and_exact_provenance_identity(expected,
     from scripts.devcontainer.worker_combined_technical_registry_role import qualify_registry_role, registry_args
 
     bound, reservation, fp = expected
-    args = registry_args(bound, reservation, '1' * 64, '2' * 64, tools='/tmp/fixture-public-tools')
+    args = registry_args(bound, reservation, '1' * 64, '2' * 64, release_digest='e' * 64)
     row, env = inspection(
         bound,
         reservation,
         fp,
         'provenance',
         phase,
-        args_fn=lambda b, r, f, k: registry_args(b, r, '1' * 64, '2' * 64, tools='/tmp/fixture-public-tools'),
+        args_fn=lambda b, r, f, k: registry_args(b, r, '1' * 64, '2' * 64, release_digest='e' * 64),
     )
     assert qualify_registry_role(
         bound,
@@ -279,10 +302,27 @@ def test_registry_role_public_tools_only_and_exact_provenance_identity(expected,
         row,
         worker_nonce='1' * 64,
         ee_nonce='2' * 64,
-        tools='/tmp/fixture-public-tools',
+        release_digest='e' * 64,
         phase=phase,
     )
+    from scripts.devcontainer.worker_combined_technical_public_release import release_volume_name
+
     assert args[args.index('--network') + 1] == 'bridge'
+    assert args[-1] == 'e' * 64
+    tool = next(x for x in args if 'target=/run/kaori/evidence-tools,' in x)
+    from scripts.devcontainer.worker_combined_technical_public_tools import tools_volume_name
+
+    assert tool == (
+        f'type=volume,source={tools_volume_name(bound.project, reservation.nonce)},'
+        'target=/run/kaori/evidence-tools,volume-nocopy,readonly'
+    )
+    assert tools_volume_name(bound.project, reservation.nonce) != release_volume_name(bound.project, reservation.nonce)
+    assert not any('type=bind,' in arg and '/.devcontainer' in arg for arg in args)
+    assert all(
+        f'type=volume,source={release_volume_name(bound.project, reservation.nonce)},'
+        f'target=/workspace/kaori/.devcontainer/{name},volume-subpath={name},volume-nocopy,readonly' in args
+        for name in ('automation-worker-image', 'automation-worker-release.json')
+    )
     assert any('/provenance/identity.pem' in x and 'readonly' in x for x in args)
     assert not any(
         'setup-db' in x
@@ -301,6 +341,6 @@ def test_registry_role_public_tools_only_and_exact_provenance_identity(expected,
         drift,
         worker_nonce='1' * 64,
         ee_nonce='2' * 64,
-        tools='/tmp/fixture-public-tools',
+        release_digest='e' * 64,
         phase=phase,
     )

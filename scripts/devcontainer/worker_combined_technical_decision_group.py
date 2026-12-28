@@ -45,8 +45,17 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
     roles = ROLES
     nonce_label = NONCE_LABEL
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, public_release, **kwargs):
+        from scripts.devcontainer.worker_combined_technical_public_release import CombinedPublicRelease
+
         super().__init__(*args, **kwargs)
+        if (
+            type(public_release) is not CombinedPublicRelease
+            or public_release.bound is not self.bound
+            or public_release.reservation != self.reservation
+        ):
+            raise _deny()
+        self.public_release = public_release
         self.scope = {'request_fingerprint': self.request_fingerprint}
         self.pipes = {}
         self.used = False
@@ -55,7 +64,13 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
         self.capture_attempted = False
 
     def _role_args(self, role):
-        return decision_role_args(self.bound, self.reservation, self.request_fingerprint, role)
+        return decision_role_args(
+            self.bound,
+            self.reservation,
+            self.request_fingerprint,
+            role,
+            release_digest=self.public_release.digest if role == 'measurement' else None,
+        )
 
     def _qualified(self, role, row, phase):
         return qualify_decision_role(
@@ -67,10 +82,19 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
             self.image_env,
             row,
             phase=phase,
+            release_digest=self.public_release.digest if role == 'measurement' else None,
         )
 
+    def create(self, deadline):
+        if not self.public_release.current():
+            raise _deny()
+        return super().create(deadline)
+
+    def binding_current(self):
+        return self.public_release.prepared and not self.public_release.closed and super().binding_current()
+
     def start(self, deadline):
-        if not self.created or self.started or self.failed or self.closed:
+        if not self.public_release.current() or not self.created or self.started or self.failed or self.closed:
             raise _deny()
         try:
             self._check('created')

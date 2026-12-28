@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -192,6 +194,7 @@ def controller():
     from scripts.devcontainer.worker_combined_technical_decision_group import PreparedNativeDecisionGroup
     from scripts.devcontainer.worker_combined_technical_lifecycle_role import PreparedLifecycleObserver
     from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup
+    from scripts.devcontainer.worker_combined_technical_public_release import CombinedPublicRelease
     from scripts.devcontainer.worker_combined_technical_publication_group import PreparedPublicationGroup
     from scripts.devcontainer.worker_combined_technical_registry_role import PreparedCombinedRegistry
     from scripts.devcontainer.worker_combined_technical_request_transport import request_read_ref, request_wire
@@ -208,16 +211,6 @@ def controller():
         reservation,
         packet['request_fp'],
         docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
-    )
-    decisions = (
-        PreparedNativeDecisionGroup(
-            b,
-            reservation,
-            packet['request_fp'],
-            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
-        )
-        if packet.get('include_decisions') is True
-        else None
     )
     publication = (
         PreparedPublicationGroup(
@@ -241,19 +234,31 @@ def controller():
         if packet.get('include_publication') is True
         else None
     )
-    registry = (
-        PreparedCombinedRegistry(
+    registry = None
+    if packet.get('include_publication') is True:
+        registry = PreparedCombinedRegistry(
             b,
             reservation,
             packet['request_fp'],
-            tools=b.checkout + '/tests',
             docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
         )
-        if packet.get('include_publication') is True
+    release = registry.public_release if registry is not None else CombinedPublicRelease(b, reservation)
+    decisions = (
+        PreparedNativeDecisionGroup(
+            b,
+            reservation,
+            packet['request_fp'],
+            public_release=release,
+            docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+        )
+        if packet.get('include_decisions') is True
         else None
     )
     start = time.monotonic()
     try:
+        if registry is not None:
+            registry.public_tools.prepare()
+            require(registry.public_tools.current())
         deadline = datetime.now(UTC) + timedelta(seconds=90)
         native.create(deadline)
         print('ACTUAL_PREPARED_GROUP_CREATED=PASS; roles=4', flush=True)
@@ -263,6 +268,8 @@ def controller():
             'ACTUAL_PREPARED_GROUP_RUNNING_READY=PASS; roles=4; seconds=%.3f' % (time.monotonic() - start), flush=True
         )
         if decisions is not None:
+            release.prepare()
+            require(release.current())
             started = time.monotonic()
             decisions.create(deadline)
             print('ACTUAL_PREPARED_GROUP_DECISION_CREATED=PASS; roles=4', flush=True)
@@ -322,11 +329,6 @@ def controller():
         )
         print('ACTUAL_PREPARED_GROUP_SYNTHETIC_REVIEWER_PROOF=PASS; no DB or OpenBao contact', flush=True)
     finally:
-        registry_clean = True
-        if registry is not None:
-            registry_clean = registry.close(datetime.now(UTC) + timedelta(seconds=45))
-            if registry_clean:
-                print('ACTUAL_PREPARED_GROUP_REGISTRY_CLEANUP=PASS', flush=True)
         observer_clean = True
         if observer is not None:
             observer_clean = observer.close(datetime.now(UTC) + timedelta(seconds=45))
@@ -354,6 +356,13 @@ def controller():
                     + ','.join(role + ':' + stage for role, stage in decisions.cleanup_refusals.items()),
                     file=sys.stderr,
                 )
+        registry_clean = True
+        if registry is not None:
+            registry_clean = registry.close(datetime.now(UTC) + timedelta(seconds=45))
+            if registry_clean:
+                print('ACTUAL_PREPARED_GROUP_REGISTRY_CLEANUP=PASS', flush=True)
+        elif release.attempted:
+            registry_clean = release.close()
         clean = native.close(datetime.now(UTC) + timedelta(seconds=45))
         if not clean:
             print(
@@ -370,7 +379,19 @@ def derive_decisions():
 
     packet = json.loads(sys.stdin.buffer.read())
     b, reservation, _ = isolated_contract(packet, 'owner')
-    print(json.dumps({role: decision_role_args(b, reservation, packet['request_fp'], role) for role in ROLES}))
+    from scripts.devcontainer.worker_combined_technical_public_release import release_digest
+
+    pin = release_digest(Path('/workspace/kaori'))
+    print(
+        json.dumps(
+            {
+                role: decision_role_args(
+                    b, reservation, packet['request_fp'], role, release_digest=pin if role == 'measurement' else None
+                )
+                for role in ROLES
+            }
+        )
+    )
 
 
 def derive_publication():
@@ -439,6 +460,10 @@ def host(image, controller_image, include_decisions=False, include_publication=F
         )
         require(set(pub_args) == {'writer', 'readback'})
         args.update({'publication-' + k: v for k, v in pub_args.items()})
+    release_nonce = sha256(b'kaori.combined.public-release.v1\0' + packet['nonce'].encode('ascii')).hexdigest()
+    release_volume = project + '-result-identity-' + release_nonce
+    tools_nonce = sha256(b'kaori.combined.public-tools.v1\0' + packet['nonce'].encode('ascii')).hexdigest()
+    tools_volume = project + '-result-identity-' + tools_nonce
     volumes = set()
     for command in args.values():
         for i, arg in enumerate(command):
@@ -448,12 +473,18 @@ def host(image, controller_image, include_decisions=False, include_publication=F
                     require(m['source'] == volume or m['source'].startswith(project + '-'))
                     if m['source'] == volume:
                         require(m['volume-subpath'].startswith(project + '/'))
-                    volumes.add(m['source'])
+                    if m['source'] != release_volume:
+                        volumes.add(m['source'])
     require(volume in volumes and project + '-automation-worker-authority' in volumes)
     made = []
     network = None
     try:
-        require(not (volumes & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines())))
+        require(
+            not (
+                (volumes | {release_volume, tools_volume})
+                & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines())
+            )
+        )
         for name in sorted(volumes):
             require(docker('volume', 'create', '--label', label, name) == name)
             made.append(name)
@@ -500,7 +531,50 @@ def host(image, controller_image, include_decisions=False, include_publication=F
             MODULE,
             'group',
         ]
-        result = subprocess.run(command, input=json.dumps(packet).encode(), capture_output=True, timeout=150)
+        with tempfile.TemporaryDirectory(prefix='kaori-qa-public-tools-') as folder:
+            path = Path(folder)
+            if include_publication:
+                # Public tools only, no gh auth/config or network. Copy
+                # exact cached cosign binary from a never-started container.
+                gh = Path(shutil.which('gh') or '').resolve(strict=True)
+                shutil.copyfile(gh, path / 'gh')
+                require(
+                    sha256((path / 'gh').read_bytes()).hexdigest()
+                    == '2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba'
+                )
+                img = 'sha256:9e5c2f2edc34351160407ca3416c61855bdf9403c3c5936e0f0be7fc261611b8'
+                tool_id = docker('create', '--pull', 'never', '--network', 'none', '--label', label, img)
+                require(re.fullmatch(r'[a-f0-9]{64}', tool_id) is not None)
+                try:
+                    row = json.loads(docker('inspect', '--type', 'container', tool_id))[0]
+                    require(
+                        row['Id'] == tool_id
+                        and row['Image'] == img
+                        and row['Config']['Labels'][LABEL] == project
+                        and row['State']['Status'] == 'created'
+                    )
+                    checked(['docker', 'cp', tool_id + ':/ko-app/cosign', str(path / 'cosign')])
+                    require(
+                        sha256((path / 'cosign').read_bytes()).hexdigest()
+                        == 'a57926e24b07f02b5baf3be81f9a5988e9e45d8a1ca8ca500cdf56d10e69f887'
+                    )
+                finally:
+                    row = json.loads(docker('inspect', '--type', 'container', tool_id))[0]
+                    require(
+                        row['Id'] == tool_id
+                        and row['Config']['Labels'][LABEL] == project
+                        and row['State']['Status'] == 'created'
+                    )
+                    require(docker('rm', tool_id) == tool_id)
+                for f in path.iterdir():
+                    f.chmod(0o555)
+            command[2:2] = [
+                '--label',
+                label,
+                '--mount',
+                f'type=bind,source={path},target=/run/kaori/evidence-tools,readonly',
+            ]
+            result = subprocess.run(command, input=json.dumps(packet).encode(), capture_output=True, timeout=195)
         # No sensitive stderr/stdout is forwarded.
         markers = [
             line
@@ -520,6 +594,9 @@ def host(image, controller_image, include_decisions=False, include_publication=F
         # Only the generated fixture namespace is checked; if an unknown
         # role remains, preserve it and its state for reconciliation.
         require(not docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + label))
+        require(
+            not ({release_volume, tools_volume} & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines()))
+        )
         if network is not None:
             rows = json.loads(docker('network', 'inspect', network))
             require(len(rows) == 1 and rows[0]['Id'] == network and rows[0]['Labels'][LABEL] == project)

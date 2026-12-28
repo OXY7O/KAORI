@@ -78,3 +78,44 @@ def test_attempt_public_release_pins_are_exact():
     assert public_release_hashes(root) == {
         k: sha256((root / '.devcontainer' / k).read_bytes()).hexdigest() for k in RELEASE_FILES
     }
+
+
+def test_combined_release_namespace_is_distinct_and_byte_bound(tmp_path):
+    from shutil import copyfile
+
+    from scripts.devcontainer.worker_combined_technical_public_release import (
+        release_digest,
+        release_mounts,
+        release_volume_name,
+    )
+    from scripts.devcontainer.worker_result_identity import RELEASE_FILES
+
+    source = Path(__file__).resolve().parents[2]
+    (tmp_path / '.devcontainer').mkdir()
+    for name in RELEASE_FILES:
+        copyfile(source / '.devcontainer' / name, tmp_path / '.devcontainer' / name)
+    assert release_volume_name(PROJECT, NONCE) != identity_volume_name(PROJECT, NONCE)
+    assert release_volume_name(PROJECT, NONCE) != release_volume_name(PROJECT, 'c' * 64)
+    mounts = release_mounts(PROJECT, NONCE)
+    assert len(mounts) == 4 and all('volume-nocopy,readonly' in x for x in mounts[1::2])
+    digest = release_digest(tmp_path)
+    assert digest == release_digest(source)
+    with (tmp_path / '.devcontainer/automation-worker-release.json').open('ab') as stream:
+        stream.write(b' ')
+    assert release_digest(tmp_path) != digest
+    (tmp_path / '.devcontainer/automation-worker-image').unlink()
+    (tmp_path / '.devcontainer/automation-worker-image').symlink_to(source / '.devcontainer/automation-worker-image')
+    with pytest.raises(ValueError):
+        release_digest(tmp_path)
+
+
+def test_release_only_stage_does_not_include_nss_files(monkeypatch):
+    from scripts.devcontainer import worker_result_identity as svc
+
+    captured = []
+    monkeypatch.setattr(svc, '_prepare_public_volume', lambda *args: captured.append(args) or 'created')
+    assert (
+        svc.prepare_release_volume(PROJECT, NONCE, 'sha256:' + 'd' * 64, Path(__file__).resolve().parents[2])
+        == 'created'
+    )
+    assert set(captured[0][3]) == set(svc.RELEASE_FILES)

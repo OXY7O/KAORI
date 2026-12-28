@@ -268,6 +268,7 @@ class PreparedCombinedSupervisor:
             or registry.request_fingerprint != request_fingerprint
             or registry.issued
             or not registry.binding_current()
+            or not registry.public_release.current()
         ):
             raise _deny()
         self.bound, self.reservation, self.gate = bound, reservation, gate
@@ -278,7 +279,9 @@ class PreparedCombinedSupervisor:
         if self.pinset is None or self.broker_pin is None:
             raise _deny()
         self.owner = PreparedCombinedRoleGroup(bound, reservation, request_fingerprint, clock=clock)
-        self.decisions = PreparedNativeDecisionGroup(bound, reservation, request_fingerprint, clock=clock)
+        self.decisions = PreparedNativeDecisionGroup(
+            bound, reservation, request_fingerprint, public_release=registry.public_release, clock=clock
+        )
         self.publication = PreparedPublicationGroup(bound, reservation, request_fingerprint, clock=clock)
         self.observer = PreparedLifecycleObserver(
             bound,

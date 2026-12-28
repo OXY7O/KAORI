@@ -27,23 +27,26 @@ from app.infrastructure_automation.remote_runtime_measurement import _digest
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
 from scripts.devcontainer.worker_combined_technical_observation_transport import issue_registry_pair, registry_pair
 from scripts.devcontainer.worker_combined_technical_prepared_group import PreparedCombinedRoleGroup, _deny
+from scripts.devcontainer.worker_combined_technical_public_release import (
+    CombinedPublicRelease,
+    mounted_release_matches,
+    release_mounts,
+)
+from scripts.devcontainer.worker_combined_technical_public_tools import CombinedPublicTools, tools_mount
 from scripts.devcontainer.worker_registry_epoch import _MAX_INPUT, DeferredRegistry, serve_deferred_registry
 
 ROLE_LABEL = 'kaori.combined.registry-role'
 NONCE_LABEL = 'kaori.combined.registry-nonce'
 
 
-def registry_args(bound, reservation, worker_nonce, ee_nonce, *, tools):
-    from scripts.devcontainer.portable_docker import source_path
+def registry_args(bound, reservation, worker_nonce, ee_nonce, *, release_digest):
     from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount
 
     if (
         type(bound) is not BoundLedger
         or not valid_reservation(reservation)
-        or not all(_digest(n) for n in (worker_nonce, ee_nonce))
+        or not all(_digest(n) for n in (worker_nonce, ee_nonce, release_digest))
         or len({reservation.nonce, worker_nonce, ee_nonce}) != 3
-        or not tools.startswith('/')
-        or any(ch in tools for ch in (',', '\n', '\0'))
     ):
         raise _deny()
     _binding(bound.project, bound.cluster, bound.source, bound.image)
@@ -76,17 +79,9 @@ def registry_args(bound, reservation, worker_nonce, ee_nonce, *, tools):
             'worker-deployment-principals/provenance/identity.pem',
             '/run/kaori/principal-role/identity.pem',
         ),
-        *(
-            item
-            for name in ('automation-worker-image', 'automation-worker-release.json')
-            for item in (
-                '--mount',
-                f'type=bind,source={source_path(bound.checkout, ".devcontainer/" + name)},'
-                f'target=/workspace/kaori/.devcontainer/{name},readonly',
-            )
-        ),
+        *release_mounts(bound.project, reservation.nonce),
         '--mount',
-        f'type=bind,source={tools},target=/run/kaori/evidence-tools,readonly',
+        tools_mount(bound.project, reservation.nonce),
     ]
     return [
         *args,
@@ -100,16 +95,19 @@ def registry_args(bound, reservation, worker_nonce, ee_nonce, *, tools):
         reservation.nonce,
         worker_nonce,
         ee_nonce,
+        release_digest,
     ]
 
 
-def qualify_registry_role(bound, reservation, identifier, image_env, row, *, worker_nonce, ee_nonce, tools, phase):
+def qualify_registry_role(
+    bound, reservation, identifier, image_env, row, *, worker_nonce, ee_nonce, release_digest, phase
+):
     from scripts.devcontainer.worker_combined_technical_prepared_launch import _qualify_fixed_role
 
     try:
         return _qualify_fixed_role(
             bound.image,
-            registry_args(bound, reservation, worker_nonce, ee_nonce, tools=tools),
+            registry_args(bound, reservation, worker_nonce, ee_nonce, release_digest=release_digest),
             identifier,
             image_env,
             row,
@@ -123,9 +121,10 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
     roles = ('provenance',)
     nonce_label = NONCE_LABEL
 
-    def __init__(self, *args, tools, **kw):
+    def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self.tools = tools
+        self.public_tools = CombinedPublicTools(self.bound, self.reservation)
+        self.public_release = CombinedPublicRelease(self.bound, self.reservation)
         self.worker_nonce, self.ee_nonce = secrets.token_hex(32), secrets.token_hex(32)
         self.epoch = None
         self.public_preparation_attempted = False
@@ -134,7 +133,13 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
     def _role_args(self, role):
         if role != 'provenance':
             raise _deny()
-        return registry_args(self.bound, self.reservation, self.worker_nonce, self.ee_nonce, tools=self.tools)
+        return registry_args(
+            self.bound,
+            self.reservation,
+            self.worker_nonce,
+            self.ee_nonce,
+            release_digest=self.public_release.digest,
+        )
 
     def _qualified(self, role, row, phase):
         return role == 'provenance' and qualify_registry_role(
@@ -145,9 +150,23 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
             row,
             worker_nonce=self.worker_nonce,
             ee_nonce=self.ee_nonce,
-            tools=self.tools,
+            release_digest=self.public_release.digest,
             phase=phase,
         )
+
+    def prepare_release(self):
+        self.public_release.prepare()
+
+    def create(self, deadline):
+        if not self.public_release.attempted:
+            self.prepare_release()
+        if not self.public_release.current():
+            raise _deny()
+        if not self.public_tools.attempted:
+            self.public_tools.prepare()
+        if not self.public_tools.current():
+            raise _deny()
+        return super().create(deadline)
 
     def prepare_public(self, bundles, deadline):
         if self.public_preparation_attempted or self.closed:
@@ -171,7 +190,13 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
         from scripts.devcontainer.worker_authority_observation import read_worker_release, selected_ee_release
         from scripts.devcontainer.worker_authority_principals import parse_appointment
 
-        if self.issued or not self.binding_current() or self.epoch is None:
+        if (
+            self.issued
+            or not self.binding_current()
+            or self.epoch is None
+            or not self.public_release.current()
+            or not self.public_tools.current()
+        ):
             return None
         self.issued = True
         try:
@@ -204,7 +229,11 @@ class PreparedCombinedRegistry(PreparedCombinedRoleGroup):
                 self.epoch.close()
             except Exception:
                 verified = False
-        return verified
+        if not verified:
+            return False
+        tools_clean = self.public_tools.close()
+        release_clean = self.public_release.close()
+        return tools_clean and release_clean
 
     def _finish_running(self, role, deadline):
         # A not-yet-issued registry process has no authority; retire it via
@@ -218,12 +247,13 @@ def main():
     from scripts.devcontainer.worker_evidence_producer import _public_verification
     from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context, _role_key
 
-    if len(sys.argv) != 7 or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists() or not _KEY.exists():
+    if len(sys.argv) != 8 or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists() or not _KEY.exists():
         raise _deny()
-    project, connection, task, nonce, worker_nonce, ee_nonce = sys.argv[1:]
+    project, connection, task, nonce, worker_nonce, ee_nonce, release_digest = sys.argv[1:]
     reservation = CombinedLaunchReservation(task, nonce)
     if (
         not valid_reservation(reservation)
+        or not mounted_release_matches(release_digest)
         or re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None
         or not all(_digest(n) for n in (worker_nonce, ee_nonce))
         or len({nonce, worker_nonce, ee_nonce}) != 3
@@ -274,6 +304,7 @@ def main():
         if (
             bound() != (p, native)
             or _read_public('intake.json') != raw
+            or not mounted_release_matches(release_digest)
             or read_worker_release(Path('/workspace/kaori')) != release
             or selected_ee_release() != selected
         ):

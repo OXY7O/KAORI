@@ -36,7 +36,7 @@ def _deny():
     return ValueError('Protected combined native decision role refused')
 
 
-def decision_role_args(bound, reservation, request_fingerprint, role):
+def decision_role_args(bound, reservation, request_fingerprint, role, *, release_digest=None):
     from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, RUNTIME_RELATIVE, _binding, _job, _mount
 
     if (
@@ -44,6 +44,8 @@ def decision_role_args(bound, reservation, request_fingerprint, role):
         or not valid_reservation(reservation)
         or not _digest(request_fingerprint)
         or role not in ROLES
+        or (role == 'measurement' and not _digest(release_digest))
+        or (role != 'measurement' and release_digest is not None)
     ):
         raise _deny()
     _binding(bound.project, bound.cluster, bound.source, bound.image)
@@ -76,14 +78,9 @@ def decision_role_args(bound, reservation, request_fingerprint, role):
         f'type=volume,source={bound.project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
     ]
     if role == 'measurement':
-        from scripts.devcontainer.portable_docker import source_path
+        from scripts.devcontainer.worker_combined_technical_public_release import release_mounts
 
-        for name in ('automation-worker-image', 'automation-worker-release.json'):
-            relative = '.devcontainer/' + name
-            args += [
-                '--mount',
-                f'type=bind,source={source_path(bound.checkout, relative)},target=/workspace/kaori/{relative},readonly',
-            ]
+        args += release_mounts(bound.project, reservation.nonce)
     if signer:
         args += [
             '--mount',
@@ -121,14 +118,17 @@ def decision_role_args(bound, reservation, request_fingerprint, role):
         reservation.task_id,
         reservation.nonce,
         request_fingerprint,
+        *([release_digest] if role == 'measurement' else []),
     ]
 
 
-def qualify_decision_role(bound, reservation, request_fingerprint, role, identifier, image_env, row, *, phase):
+def qualify_decision_role(
+    bound, reservation, request_fingerprint, role, identifier, image_env, row, *, phase, release_digest=None
+):
     from scripts.devcontainer.worker_combined_technical_prepared_launch import _qualify_fixed_role
 
     try:
-        args = decision_role_args(bound, reservation, request_fingerprint, role)
+        args = decision_role_args(bound, reservation, request_fingerprint, role, release_digest=release_digest)
         return _qualify_fixed_role(bound.image, args, identifier, image_env, row, phase=phase)
     except Exception:
         return False
@@ -137,12 +137,19 @@ def qualify_decision_role(bound, reservation, request_fingerprint, role, identif
 def main():
     from scripts.devcontainer.worker_attachment_install import _read_public
     from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+    from scripts.devcontainer.worker_combined_technical_public_release import mounted_release_matches
     from scripts.devcontainer.worker_ledger_transport import _DB, _KEY, _context, _role_key
 
-    if len(sys.argv) != 7 or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists():
+    if len(sys.argv) not in (7, 8) or os.geteuid() != 1000 or os.getegid() != 1000 or _DB.exists():
         raise _deny()
-    role, project, connection, task, nonce, request_fp = sys.argv[1:]
-    if role not in ROLES or re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None:
+    role, project, connection, task, nonce, request_fp = sys.argv[1:7]
+    release_digest = sys.argv[7] if len(sys.argv) == 8 else None
+    if (
+        role not in ROLES
+        or re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None
+        or (role == 'measurement' and not mounted_release_matches(release_digest))
+        or (role != 'measurement' and release_digest is not None)
+    ):
         raise _deny()
     reservation = CombinedLaunchReservation(task, nonce)
     scope = {'request_fingerprint': request_fp}
@@ -186,17 +193,13 @@ def main():
             _read_public('intake.json') == raw
             and bound() == (p, native)
             and read_native_owner_pins(p, intake['image']) == pins
+            and (role != 'measurement' or mounted_release_matches(release_digest))
         )
 
     signal.alarm(180)
     if role == 'measurement':
         from scripts.devcontainer.worker_authority_observation import read_worker_release, selected_ee_release
 
-        if any(
-            not os.statvfs('/workspace/kaori/.devcontainer/' + name).f_flag & os.ST_RDONLY
-            for name in ('automation-worker-image', 'automation-worker-release.json')
-        ):
-            raise _deny()
         serve_measurement(
             p,
             *pins,
