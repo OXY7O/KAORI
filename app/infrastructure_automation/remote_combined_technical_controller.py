@@ -53,6 +53,8 @@ _TARGET = 'automation_combined_technical_attempt'
 _ACTION = 'automation.combined.technical_attempt_consumed'
 _START_TARGET = 'automation_combined_technical_worker_start'
 _START_ACTION = 'automation.combined.technical_worker_started'
+_FRESH_RESERVATION_TARGET = 'automation_combined_fresh_start_reservation'
+_FRESH_RESERVATION_ACTION = 'automation.combined.fresh_start_reserved'
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -549,6 +551,21 @@ def _start_rows(binding: CombinedTechnicalResultBinding):
     )
 
 
+def _fresh_start_reservation_rows(binding: CombinedTechnicalResultBinding):
+    return list(
+        db.session.execute(
+            select(AuditEvent)
+            .where(
+                AuditEvent.target_type == _FRESH_RESERVATION_TARGET,
+                AuditEvent.target_id == binding.job_public_id,
+            )
+            .limit(2)
+            .with_for_update(of=AuditEvent)
+            .execution_options(populate_existing=True)
+        ).scalars()
+    )
+
+
 def stage_combined_worker_start(
     *,
     binding: CombinedTechnicalResultBinding,
@@ -571,6 +588,7 @@ def stage_combined_worker_start(
             now - start.started_at > timedelta(seconds=5)
             or not start.observation.observed_at <= now < start.observation.expires_at
             or _start_rows(binding)
+            or _fresh_start_reservation_rows(binding)
         ):
             return None
         session = db.session()
