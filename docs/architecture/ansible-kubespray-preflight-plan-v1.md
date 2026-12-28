@@ -325,3 +325,123 @@ before worker initialization. Missing composition fails closed. A Plan resolves 
 exact provider without native I/O; the observed document is requalified before committing
 its receipt. No raw transport, execution authority, or provider fallback is exposed by the
 inventory operation handle.
+
+### Passive technical network candidate (#4800, #5163)
+
+The separately qualified technical source profile v2 is recorded by
+OXY7O/kaori-operations PR #15; the disabled passive collector is proposed
+in PR #16. The existing partial facts v1 operation, historical JobExecution
+projection and canonical eight-plus-two gates remain unchanged.
+
+The pure `technical_network_observation.assess_passive_network` candidate
+consumes the exact three canonical registered asset/IPv4 references and
+normalized per-host observed address/prefix and route records. It requires
+distinct canonical asset identities and endpoints, exact host membership,
+bounded complete observed lists, canonical private IPv4 cluster CIDRs,
+non-default route evidence for the intended endpoint, and no duplicated
+addresses across hosts. Missing, malformed, cross-host, incomplete or
+extra-field observations remain Unknown. Any observed interface or route
+overlap with pod/service networks blocks. A successful assessment returns
+`observed_nonoverlap` only, never network reachability, trust, clock,
+privilege, full preflight, Plan or execution authorization; the output
+does not contain raw host addresses or networks.
+
+This is an unwired, deterministic evidence evaluator. The future signed
+canonical collector/worker boundary must derive its inputs from exact
+committed inventory and trusted scoped native observations; callers and
+browser JSON cannot attest those inputs. Source/EE qualification,
+collector currentness, DNS/clock/required ports, privilege and CRI/CNI
+qualification, independent decision and canonical commit remain separate.
+No provider calls, JobExecution writes, gate changes, repin, deployment
+or real-host qualification is introduced by this candidate.
+
+
+The subsequent candidate adds prospective topology and protocol intent
+(patch 1.36.4, containerd, Calico VXLAN, IPVS, single host-etcd member,
+exact registered control-plane endpoint), pure bounded clock assessment
+against independently captured reference windows, and redacted local
+systemd/cgroup/swap/resolver/socket/kernel-prerequisite observations.
+Unloaded but indexed kernel modules and active swap become prospective
+Plan-review findings, not arbitrary incompatibility or permission to change
+the host. A clock sync indication alone does not qualify time; the entire
+independent reference bracket must fall inside the proposed limit. UDP
+VXLAN requirements are distinct from TCP service paths; a local occupied
+port or refused preinstall connection does not prove reachability.
+
+The separate `RemoteTechnicalStream` collects precisely the two fixed
+source modules for each exact three-host alias, requires an unchanged
+two-task recap, rejects malformed/missing/extra/cross-target and duplicate
+events, and retains normalized private observations in immutable canonical bytes;
+projection access returns fresh copies. Unknown
+observations remain Unknown; the result always declares full preflight,
+execution and mutation false. The old facts v1 stream and canonical gate
+projection are unchanged. Actual isolated network-disabled Runner with
+three synthetic localhost aliases qualified the event schema and serial
+stream only, not three distinct remote hosts or signed evidence custody.
+
+Remaining work: exact source/EE qualification of the extended source
+candidate; a signed one-attempt technical result with independent reference
+clock, DNS and role/protocol path evidence, privileged-identity policy,
+current source/inventory/trust and Plan handoff. Do not infer those facts
+from local resolver configuration, socket occupancy, effective UID,
+prospective topology, module indexes or a successful Runner recap.
+No provider read or live authority change is introduced by this draft.
+
+### Signed technical partial result and canonical staging candidate
+
+Operations #17 is accepted source-only at
+`fe075943866c9362d226408dc9001905c6d75e24`. The technical source reviewer
+binds eight exact blobs, the separate v3 operation, profile and policy;
+it reads raw regular-file bytes and stages only the verified allowlist in
+a temporary private directory. The historic v1 facts pin remains unchanged.
+Source review and snapshot are explicitly non-authorizing.
+
+The technical result binding is separate from facts v1 and the future full
+preflight operation. It binds the exact Development connection, actor,
+job and one-attempt nonce, independently scoped runtime/worker/source,
+registry/access/trust, provider inventory-store receipt, policy/profile,
+EE and canonical private target context including endpoints, CIDRs,
+prospective topology and explicitly approved DNS requirements.
+The technical public result-key receipt has a distinct schema/purpose and
+exact binding; it cannot be transferred from the historical facts key.
+The private signed envelope is bounded to the independently supplied
+attempt window (maximum 90 seconds, not an extension of measurement
+freshness). No key is created or selected by this adapter. Raw private
+observations are never persisted in its redacted candidate summary.
+
+Clock, DNS, network path policy and privilege witnesses use distinct
+purpose-specific independently verified public keys and match the exact
+signed result fingerprint/context and current attempt. The result signer,
+receipt root or another witness cannot satisfy a distinct witness role.
+An independently synchronized clock reference must cover the entire
+bounded observation interval; DNS names must come from an independently
+approved exact policy, network witnesses cover the exact prospective
+role/protocol pairs, and privilege policy matches observed UID/access
+scope. A signature and native proof reference are not by themselves
+producer admission, actual network service health, privilege execution,
+or verification of the witness's underlying policy. Unknown remains
+explicit. The candidate verifier does not perform DNS lookups, open a
+socket or request elevated access.
+
+A separate private PostgreSQL staging candidate accepts only an already
+running one-attempt `automation_kubespray_technical_observations` job
+with exact parameter binding. It requires caller-owned clean read-committed
+transaction and independently read current authority, locks the exact job,
+stages mandatory audit and rechecks authority/result before terminalizing
+only as `partially_succeeded`, result
+`automation_kubespray_technical_observations_v1`; concurrent consumption
+must have one durable winner. It does not register that operation or
+authorize a caller. Existing full-preflight reader still excludes it.
+No full preflight, remote cessation, runtime attestation, execution or
+mutation is inferred from this partial result.
+
+Before any live technical run, implement/admit the actual canonical scope
+reader and one-time dispatch/key/receipt producers, including independently
+verified DNS, role/protocol network policy, privileged identity and clock
+reference. A future single full technical attempt must also collect fresh
+OS/capacity using bounded reviewed facts and prove its exact source/EE,
+canonical provider inventory/readback and currentness without repurposing
+the historical facts JobExecution. Only a complete independently qualified
+result may be introduced to the existing eight-gate full-preflight contract
+and then the immutable review-only Plan. Both governance gates and Apply
+remain independent. No live runtime or gate changes are introduced here.
