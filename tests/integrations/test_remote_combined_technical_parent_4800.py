@@ -82,8 +82,10 @@ class FixturePorts:
 
     def open(self, reservation, attempt):
         self.calls.append('open')
-        self.worker, start = _start_fixture(self.values, self.state, attempt, clock(), task_id=reservation.task_id)
-        obs = self._observation('created', reservation, start.offer.public_key)
+        self.worker, start = _start_fixture(
+            self.values, self.state, attempt, clock(), task_id=reservation.task_id, reservation=reservation
+        )
+        obs = start.observation
         if self.failure == 'invalid_launch':
             obs = replace(obs, worker_image_digest='sha256:' + 'b' * 64)
         return parent.CombinedOpenedWorker(start, obs)

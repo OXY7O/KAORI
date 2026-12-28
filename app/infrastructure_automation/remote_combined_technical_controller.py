@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import TYPE_CHECKING
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import or_, select, text
@@ -44,6 +45,9 @@ from app.models.audit import AuditEvent
 from app.models.job import JobExecution
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.platform_operations.jobs.service import JobCreationSpec, acquire_resource_admission_locks, stage_job_execution
+
+if TYPE_CHECKING:
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLifecycleObservation
 
 _TARGET = 'automation_combined_technical_attempt'
 _ACTION = 'automation.combined.technical_attempt_consumed'
@@ -79,6 +83,7 @@ class CombinedWorkerStartEvidence:
     authority: CombinedWorkerAuthority
     reviewer_signature: bytes
     started_at: datetime
+    observation: CombinedLifecycleObservation
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -450,7 +455,31 @@ def _start_record(
         or start.authority.reviewer_authority_ref != authority.reviewer_authority_ref
     ):
         raise _deny()
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import (
+        CombinedLifecycleObservation,
+        lifecycle_statement,
+        verify_lifecycle_observation,
+    )
+
     worker = start.authority
+    launch = start.observation
+    # A created/running-closed capture is durable evidence at its original
+    # observed time, not a claim of current liveness after the 60s freshness
+    # window. The exact start audit binds it for the entire one-use attempt.
+    if (
+        type(launch) is not CombinedLifecycleObservation
+        or launch.reservation.task_id != worker.task_id
+        or launch.offer_key != start.offer.public_key
+        or not start.started_at <= launch.observed_at <= now
+        or not verify_lifecycle_observation(
+            binding, attempt, launch, launch.reservation, authority, phase='created', now=launch.observed_at
+        )
+    ):
+        raise _deny()
+    launch_fingerprint = sha256(
+        lifecycle_statement(binding, attempt, launch, observer_ref=authority.evidence.observer_authority_ref)
+        + launch.signature
+    ).hexdigest()
     receipt = verify_combined_technical_key_receipt(
         worker.receipt_wire,
         binding=binding,
@@ -488,6 +517,12 @@ def _start_record(
         'parameter_fingerprint': binding.statement()['parameter_fingerprint'],
         'consumption_fingerprint': attempt.consumption_fingerprint,
         'task_id': worker.task_id,
+        'launch_nonce': launch.reservation.nonce,
+        'container_id': launch.container_id,
+        'worker_image_digest': launch.worker_image_digest,
+        'native_capture_ref': launch.native_capture_ref,
+        'launch_observation_fingerprint': launch_fingerprint,
+        'launch_observed_at': launch.observed_at.isoformat(),
         'result_key_receipt_fingerprint': receipt.fingerprint,
         'worker_key_fingerprint': sha256(start.offer.public_key).hexdigest(),
         'offer_signature_fingerprint': sha256(start.offer.signature).hexdigest(),
@@ -521,6 +556,7 @@ def stage_combined_worker_start(
     read_current: Callable[[], CombinedControllerAuthority | None],
     start: CombinedWorkerStartEvidence,
     now: datetime,
+    expected_attempt: CombinedStagedAttempt | None = None,
 ) -> CombinedStartedAttempt | None:
     """Write the one independently confirmed worker start, not a broker dispatch."""
     try:
@@ -528,10 +564,14 @@ def stage_combined_worker_start(
         if current is None:
             return None
         attempt, job, authority = current
-        if authority.replacement_evidence is not None:
+        if (expected_attempt is not None and attempt != expected_attempt) or authority.replacement_evidence is not None:
             return None
         record = _start_record(binding, attempt, authority, start, now)
-        if now - start.started_at > timedelta(seconds=5) or _start_rows(binding):
+        if (
+            now - start.started_at > timedelta(seconds=5)
+            or not start.observation.observed_at <= now < start.observation.expires_at
+            or _start_rows(binding)
+        ):
             return None
         session = db.session()
         if (
@@ -565,7 +605,7 @@ def stage_combined_worker_start(
                 binding=binding, targets=targets, read_current=read_current, start=start, now=final_now
             )
             result = CombinedStartedAttempt(attempt, start.authority.task_id, start.started_at, fingerprint)
-            if final != result:
+            if final != result or final_now >= start.observation.expires_at:
                 raise _deny()
         return result
     except Exception:

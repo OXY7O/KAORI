@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
+from app.bootstrap.combined_technical_owner_transaction import run_verified_owner_transaction
 from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
@@ -38,7 +39,6 @@ from app.infrastructure_automation.remote_combined_technical_transport import (
 )
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_result_handoff import _timestamp
-from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from scripts.devcontainer.worker_authority_principals import (
@@ -190,8 +190,6 @@ def run_combined_admission_owner(p, verified_native, raw, reviewer, *, nonce, re
     session = db.session()
     if session.in_transaction() or session.new or session.dirty or session.deleted:
         return refused
-    attempted = committed = False
-    ref = None
     try:
         initial = decode_admission_request(raw, p, read_pins=read_pins, now=datetime.now(UTC), require_fresh=True)
         if initial is None:
@@ -229,46 +227,22 @@ def run_combined_admission_owner(p, verified_native, raw, reviewer, *, nonce, re
             decoded = decode_admission_request(raw, p, read_pins=read_pins, now=datetime.now(UTC))
             return initial.authority if decoded == initial else None
 
-        if not authorized() or not source_current():
-            return refused
         args = dict(binding=initial.binding, targets=initial.targets, read_current=read_current)
-        begin_security_review_transaction()
-        if initial.operation == 'read':
-            first = current_combined_attempt(**args, now=datetime.now(UTC))
-            if first is None or not authorized() or not source_current():
-                return refused
-            final = current_combined_attempt(**args, now=datetime.now(UTC))
-            if final != first or not authorized():
-                return refused
-            return CombinedAdmissionOutcome('current', first.consumption_fingerprint, first)
-        value = stage_combined_attempt(**args, now=datetime.now(UTC))
-        if value is None:
-            return refused
-        ref = value.consumption_fingerprint
-        if (
-            not _digest(ref)
-            or current_combined_attempt(**args, now=datetime.now(UTC)) != value
-            or not authorized()
-            or not source_current()
-            or datetime.now(UTC) >= value.consumed.freshness_expires_at
-        ):
-            return refused
-        attempted = True
-        session.commit()
-        committed = True
-        begin_security_review_transaction()
-        observed = current_combined_attempt(**args, now=datetime.now(UTC))
-        if observed != value or not authorized() or not source_current():
-            return CombinedAdmissionOutcome('committed-unverified', ref)
-        return CombinedAdmissionOutcome('committed', ref, observed)
-    except Exception:
-        return (
-            CombinedAdmissionOutcome('committed-unverified' if committed else 'commit-unknown', ref)
-            if attempted
-            else refused
+        outcome = run_verified_owner_transaction(
+            session=session,
+            begin=begin_security_review_transaction,
+            authorize=authorized,
+            source_current=source_current,
+            read=lambda: current_combined_attempt(**args, now=datetime.now(UTC)),
+            stage=None
+            if initial.operation == 'read'
+            else lambda: stage_combined_attempt(**args, now=datetime.now(UTC)),
+            fingerprint=lambda value: value.consumption_fingerprint,
+            before_commit=lambda value: datetime.now(UTC) < value.consumed.freshness_expires_at,
         )
-    finally:
-        session.rollback()
+        return CombinedAdmissionOutcome(outcome.status, outcome.fingerprint, outcome.value)
+    except Exception:
+        return refused
 
 
 def attempt_wire(value):

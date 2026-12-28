@@ -193,7 +193,8 @@ def test_parent_owner_dispatch_never_retries_after_unknown_commit(candidate, mon
     def inputs():
         return pins, roots
 
-    def exchange(op, body, timeout):
+    def exchange(op, body, timeout, actual_nonce):
+        assert actual_nonce == nonce
         calls.append(op)
         if op == 'combined-owner-prove':
             proof = transport.prove_admission_owner(
@@ -232,7 +233,8 @@ def test_parent_owner_dispatch_never_retries_after_unknown_commit(candidate, mon
         assert (result is not None) == (fault not in ('invalid-proof', 'wrong-binding'))
 
 
-def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate):
+@pytest.mark.parametrize('role', ['combined-owner', 'combined-start'])
+def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate, role):
     from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
 
     _, p, pins, _, _, _, _, _ = candidate
@@ -253,8 +255,8 @@ def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate):
         'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT': 'kaori-automation',
         'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT': 'development',
     }
-    signer = ledger_job(**common, operation='combined-owner-prove', db_version=None, review_scope=None)
-    reader = ledger_job(**common, operation='combined-owner-run', db_version=1, review_scope=scope)
+    signer = ledger_job(**common, operation=role + '-prove', db_version=None, review_scope=None)
+    reader = ledger_job(**common, operation=role + '-run', db_version=1, review_scope=scope)
     for command in (signer, reader):
         assert any('/runtime-authority-input/intake.json' in arg and 'readonly' in arg for arg in command)
         assert any('/runtime-authority-input/public-pins.json' in arg and 'readonly' in arg for arg in command)

@@ -242,6 +242,37 @@ def decode_combined_intake(
         return None
 
 
+def _launch_observation(row):
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import (
+        CombinedLaunchReservation,
+        CombinedLifecycleObservation,
+    )
+
+    value = dict(_fields(row, CombinedLifecycleObservation))
+    value['reservation'] = CombinedLaunchReservation(**_fields(value['reservation'], CombinedLaunchReservation))
+    value['offer_key'] = _bytes(value['offer_key'], length=32)
+    value['observed_at'] = _timestamp(value['observed_at'])
+    value['expires_at'] = _timestamp(value['expires_at'])
+    value['signature'] = _bytes(value['signature'], length=64)
+    return CombinedLifecycleObservation(**value)
+
+
+def _worker_start(row):
+    s = _fields(row, CombinedWorkerStartEvidence)
+    offer = _fields(s['offer'], CombinedKeyOffer)
+    o = CombinedKeyOffer(_bytes(offer['public_key'], length=32), _bytes(offer['signature'], length=64))
+    w = dict(_fields(s['authority'], CombinedWorkerAuthority))
+    for key, length in (('root_public_key', 32), ('reviewer_public_key', 32), ('receipt_wire', None)):
+        w[key] = _bytes(w[key], length=length)
+    return CombinedWorkerStartEvidence(
+        o,
+        CombinedWorkerAuthority(**w),
+        _bytes(s['reviewer_signature'], length=64),
+        _timestamp(s['started_at']),
+        _launch_observation(s['observation']),
+    )
+
+
 def start_wire(start: CombinedWorkerStartEvidence, started: CombinedStartedAttempt) -> bytes:
     return canonical_statement(
         {'schema': 'kaori.automation.combined_worker_start.v1', 'start': _data(start), 'started': _data(started)}
@@ -258,15 +289,8 @@ def decode_combined_start(
 ) -> tuple[CombinedWorkerStartEvidence, CombinedStartedAttempt] | None:
     try:
         row = _obj(raw, {'start', 'started'}, limit=_MAX_START, schema='kaori.automation.combined_worker_start.v1')
-        s = _fields(row['start'], CombinedWorkerStartEvidence)
-        offer = _fields(s['offer'], CombinedKeyOffer)
-        o = CombinedKeyOffer(_bytes(offer['public_key'], length=32), _bytes(offer['signature'], length=64))
-        w = dict(_fields(s['authority'], CombinedWorkerAuthority))
-        for key, length in (('root_public_key', 32), ('reviewer_public_key', 32), ('receipt_wire', None)):
-            w[key] = _bytes(w[key], length=length)
-        start = CombinedWorkerStartEvidence(
-            o, CombinedWorkerAuthority(**w), _bytes(s['reviewer_signature'], length=64), _timestamp(s['started_at'])
-        )
+        start = _worker_start(row['start'])
+        o = start.offer
         v = _fields(row['started'], CombinedStartedAttempt)
         started = CombinedStartedAttempt(
             **{**v, 'attempt': _attempt(v['attempt']), 'started_at': _timestamp(v['started_at'])}

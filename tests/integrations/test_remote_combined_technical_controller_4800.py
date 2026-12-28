@@ -207,10 +207,40 @@ def test_authority_expiry_or_freshness_does_not_create_job(controller):
         )
 
 
-def _start_fixture(values, state, attempt, started_at, task_id=None):
+def _fixture_launch(values, state, attempt, offer, started_at, reservation, *, image='sha256:' + 'a' * 64):
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import (
+        CombinedLifecycleObservation,
+        lifecycle_statement,
+    )
+
+    observation = CombinedLifecycleObservation(
+        'created',
+        reservation,
+        'c' * 64,
+        image,
+        'd' * 64,
+        offer.public_key,
+        started_at,
+        min(started_at + timedelta(seconds=60), attempt.consumed.expires_at),
+        b'',
+    )
+    return replace(
+        observation,
+        signature=state.observer.sign(
+            lifecycle_statement(
+                values['binding'], attempt, observation, observer_ref=state[0].evidence.observer_authority_ref
+            )
+        ),
+    )
+
+
+def _start_fixture(values, state, attempt, started_at, task_id=None, reservation=None):
     binding = values['binding']
     root, checker = state[1:3]
-    task_id = task_id or ('fixture-task-' + binding.job_public_id)
+    from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
+
+    task_id = task_id or str(uuid4())
+    reservation = reservation or CombinedLaunchReservation(task_id, '7' * 64)
     session = CombinedWorkerSession(binding, _TARGETS, task_id, started_at, attempt.consumed.expires_at)
     offer = session.offer()
     receipt = _envelope(
@@ -234,7 +264,8 @@ def _start_fixture(values, state, attempt, started_at, task_id=None):
         state[0].reviewer_authority_ref,
     )
     statement = combined_start_statement(binding, owner.task_id, owner, started_at, attempt.consumed.expires_at)
-    return session, service.CombinedWorkerStartEvidence(offer, owner, checker.sign(statement), started_at)
+    observation = _fixture_launch(values, state, attempt, offer, started_at, reservation)
+    return session, service.CombinedWorkerStartEvidence(offer, owner, checker.sign(statement), started_at, observation)
 
 
 def test_combined_claim_binds_one_worker_and_durable_reviewer_start(controller):

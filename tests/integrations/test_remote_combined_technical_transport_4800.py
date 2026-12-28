@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from test_remote_combined_technical_controller_4800 import _fixture_launch
 from test_remote_combined_technical_controller_4800 import controller as controller
 from test_remote_combined_technical_material_4800 import _plan
 from test_remote_combined_technical_replacement_owner_4800 import prepare_replacement_fixture
@@ -99,8 +100,18 @@ class FixturePipe:
             statement = combined_start_statement(
                 self.binding, self.task, owner, self.intake.started_at, self.attempt.consumed.expires_at
             )
+            from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
+
+            observation = _fixture_launch(
+                self.values,
+                self.state,
+                self.attempt,
+                offer,
+                self.intake.started_at,
+                CombinedLaunchReservation(self.task, '7' * 64),
+            )
             self.start = ctl.CombinedWorkerStartEvidence(
-                offer, owner, self.state[2].sign(statement), self.intake.started_at
+                offer, owner, self.state[2].sign(statement), self.intake.started_at, observation
             )
             with self.session.begin():
                 self.started = ctl.stage_combined_worker_start(**self.values, start=self.start, now=clock())

@@ -142,7 +142,25 @@ def read_native_owner_pins(p, image):
         return None
 
 
-def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchange=None):
+def invoke_verified_combined_owner(
+    bound,
+    raw,
+    *,
+    read_pins,
+    clock,
+    exchange,
+    decode_request,
+    actions,
+    request_ref,
+    encode_packet,
+    decode_outcome,
+    prove_operation,
+    run_operation,
+    write_operation,
+    outcome_type,
+    max_packet,
+    capture_current=None,
+):
     """Exactly one private request; uncertain owner dispatch is reconciliation.
 
     Caller supplies its independently qualified installed public-pin reader and
@@ -155,7 +173,7 @@ def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchan
     from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger, ledger_job
     from scripts.devcontainer.worker_authority_principals import parse_appointment, verify_role_proof
 
-    refused = CombinedAdmissionOutcome('refused')
+    refused = outcome_type('refused')
     dispatched = False
     request = None
     observed = None
@@ -171,7 +189,7 @@ def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchan
             bound.connection_id,
         ):
             return refused
-        request = decode_admission_request(raw, p, read_pins=read_pins, now=clock(), require_fresh=True)
+        request = decode_request(raw, p, read_pins=read_pins, now=clock(), require_fresh=True)
         if request is None:
             return refused
         nonce = secrets.token_hex(32)
@@ -186,8 +204,10 @@ def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchan
             nonce=nonce,
         )
 
-        def native_exchange(operation, body, timeout):
-            signer = operation == 'combined-owner-prove'
+        def native_exchange(operation, body, timeout, expected_nonce):
+            if expected_nonce != nonce:
+                return None
+            signer = operation == prove_operation
             result = subprocess.run(
                 [
                     'docker',
@@ -203,11 +223,11 @@ def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchan
                 check=False,
                 timeout=timeout,
             )
-            return result.stdout if result.returncode == 0 and 0 < len(result.stdout) <= MAX_PACKET else None
+            return result.stdout if result.returncode == 0 and 0 < len(result.stdout) <= max_packet else None
 
         dispatch = exchange or native_exchange
         bound.require_current()
-        proof = decode_read_proof(dispatch('combined-owner-prove', raw, 20), expected_nonce=nonce)
+        proof = decode_read_proof(dispatch(prove_operation, raw, 20, nonce), expected_nonce=nonce)
 
         def proof_current():
             return (
@@ -217,29 +237,52 @@ def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchan
                     proof.statement,
                     proof.signature,
                     role='reviewer',
-                    operation=READ_ACTIONS[request.operation],
-                    content_ref=owner_request_ref(p, raw, request.operation),
+                    operation=actions[request.operation],
+                    content_ref=request_ref(p, raw, request.operation),
                     nonce=nonce,
                     now=clock(),
                 )
-                and decode_admission_request(raw, p, read_pins=read_pins, now=clock()) == request
+                and decode_request(raw, p, read_pins=read_pins, now=clock()) == request
             )
 
         if not proof_current():
             return refused
         bound.require_current()
         dispatched = True
-        result = dispatch('combined-owner-run', admission_owner_packet(raw, proof), 40)
-        observed = decode_admission_outcome(result, p, raw, nonce=nonce, now=clock(), read_pins=read_pins)
+        result = dispatch(run_operation, encode_packet(raw, proof), 40, nonce)
+        observed = decode_outcome(result, p, raw, nonce=nonce, now=clock(), read_pins=read_pins)
         bound.require_current()
         if observed is not None and proof_current():
+            if capture_current is not None and request.operation != write_operation and observed.status == 'current':
+                capture_current(nonce, result)
             return observed
         raise ValueError('Unverified owner transport')
     except Exception:
         if not dispatched:
             return refused
-        if request is not None and request.operation == 'read':
-            return CombinedAdmissionOutcome('read-unverified')
+        if request is not None and request.operation != write_operation:
+            return outcome_type('read-unverified')
         if observed is not None and observed.status in ('committed', 'committed-unverified'):
-            return CombinedAdmissionOutcome('committed-unverified', observed.fingerprint)
-        return CombinedAdmissionOutcome('commit-unknown', observed.fingerprint if observed is not None else None)
+            return outcome_type('committed-unverified', observed.fingerprint)
+        return outcome_type('commit-unknown', observed.fingerprint if observed is not None else None)
+
+
+def invoke_combined_admission_owner(bound, raw, *, read_pins, clock=None, exchange=None, capture_current=None):
+    return invoke_verified_combined_owner(
+        bound,
+        raw,
+        read_pins=read_pins,
+        clock=clock,
+        exchange=exchange,
+        decode_request=decode_admission_request,
+        actions=READ_ACTIONS,
+        request_ref=owner_request_ref,
+        encode_packet=admission_owner_packet,
+        decode_outcome=decode_admission_outcome,
+        prove_operation='combined-owner-prove',
+        run_operation='combined-owner-run',
+        write_operation='consume',
+        outcome_type=CombinedAdmissionOutcome,
+        max_packet=MAX_PACKET,
+        capture_current=capture_current,
+    )

@@ -205,6 +205,42 @@ def main() -> None:
     if re.fullmatch(r'[1-9][0-9]{0,8}', connection) is None or _ID.fullmatch(nonce) is None:
         raise _deny()
     p, native = _context(project, cluster, native_source, image, int(connection))
+    if operation in ('combined-start-prove', 'combined-start-run'):
+        from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
+        from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+        from scripts.devcontainer.worker_combined_technical_start_transport import (
+            MAX_PACKET,
+            execute_start_owner,
+            prove_start_owner,
+        )
+
+        raw = sys.stdin.buffer.read(MAX_PACKET + 1)
+        if not 0 < len(raw) <= MAX_PACKET:
+            raise _deny()
+
+        def pin_reader():
+            return read_native_owner_pins(p, image)
+
+        if operation == 'combined-start-prove':
+            if version != '-' or _DB.exists() or Path(SOURCE_PATH).exists():
+                raise _deny()
+            proof = prove_start_owner(p, _role_key(), nonce=nonce, raw=raw, now=datetime.now(UTC), read_pins=pin_reader)
+            if proof is None:
+                raise _deny()
+            sys.stdout.buffer.write(encode_read_proof(proof))
+            return
+        if (
+            _KEY.exists()
+            or re.fullmatch(r'[1-9][0-9]{0,8}', version) is None
+            or not os.statvfs(SOURCE_PATH).f_flag & os.ST_RDONLY
+        ):
+            raise _deny()
+        with redirect_stdout(sys.stderr):
+            app = create_locked_ledger_app(int(version))
+            with app.app_context():
+                result = execute_start_owner(p, native, nonce=nonce, raw=raw, read_pins=pin_reader)
+        sys.stdout.buffer.write(result)
+        return
     if operation in ('combined-owner-prove', 'combined-owner-run'):
         from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
         from scripts.devcontainer.worker_combined_technical_owner_transport import (

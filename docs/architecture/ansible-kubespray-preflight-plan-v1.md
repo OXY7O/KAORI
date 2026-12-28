@@ -633,10 +633,35 @@ consumed time and bounded attempt expiry. Transport or commit uncertainty
 requires reconciliation, never a second dispatch. The role source entrypoints
 and isolated DB tests are not a deployed native role qualification.
 
-The remaining start/replacement/material/result owner transports must bind
-the independently observed launch and closure and exact current readbacks.
-Actual native signer, root writer, and linked parent runtime are still
-unqualified; no user-facing Run may be enabled from these partial contracts.
+The v4 observed-start record now durably includes the signed exact local
+reservation, task/nonce, container identity/image, locally generated offer
+and capture reference. Start still requires an independently observed
+created/running-closed worker and an initial five-second handshake. Later
+owner reads verify the exact original capture and consumed timestamp instead
+of treating an expired observation as current liveness. Replacement/material/
+result may not substitute a different valid capture. Start owner uses the
+same verified one-time transaction and reconciliation policy as admission;
+a separate fixed reviewer proof binds the entire start request.
+
+The v4 result-key receipt candidate is re-derived from that same current
+consumed attempt, exact independent closed-launch observation, selected EE
+pin and worker-origin offer. The network-disabled reviewer authorizes only
+that candidate, and measurement-purpose custody verifies its native installed
+key before and after a single fixed signature. A prepared role pair handshake
+accepts exactly one authorization, three fresh current-attempt challenges
+and one reviewer start, each linked to the actual protected DB owner readback.
+The roles can prewarm before signing; no token or private key use before the
+exact qualified request. A failed post-sign readback does not permit another
+signature. Source role mounts and synthetic paired transport are tested;
+actual isolated native container observations and prewarmed DB-owner role
+dispatch remain to be qualified with realistic five-second handshake timing.
+We do not extend the original 60-second measurement/90-second attempt bound
+to compensate for role startup.
+
+Remaining replacement/material/result owner transports must carry forward
+the exact durable start/launch and signed local closure. Actual native signer,
+root writer and linked supervisor remain unqualified; no user-facing Run may
+be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS
 query. No live X300 attempt, Full Preflight, Plan admission, or Apply is

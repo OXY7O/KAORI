@@ -250,6 +250,7 @@ def run_combined_preflight(
             or opened.start.authority.root_public_key != initial.result_root_key
             or opened.start.authority.reviewer_public_key != initial.reviewer_key
             or opened.start.authority.reviewer_authority_ref != initial.reviewer_authority_ref
+            or opened.start.observation != opened.observation
             or opened.start.offer.public_key != opened.observation.offer_key
             or opened.observation.worker_image_digest != worker_image_digest
             or not verify_lifecycle_observation(
