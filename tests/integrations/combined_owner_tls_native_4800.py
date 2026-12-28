@@ -311,6 +311,7 @@ def controller():
     )
     publisher = None
     native_decisions = public_release = None
+    worker = observer = None
     if q.get('actual_signing') is True:
         from tests.integrations.combined_native_publication_commit_4800 import fixture_native_decisions
 
@@ -331,6 +332,10 @@ def controller():
             publisher.create(deadline)
             publisher.start(deadline)
             require(publisher.binding_current())
+        if q.get('worker_start') is True:
+            from tests.integrations.combined_native_worker_start_4800 import prepare_worker
+
+            worker, observer = prepare_worker(q, b, reservation, role, label)
         scope = {'request_fingerprint': q['request_fp']}
         if q.get('positive') is True:
             start = time.monotonic()
@@ -340,9 +345,13 @@ def controller():
             if publisher is not None:
                 from tests.integrations.combined_native_publication_commit_4800 import publish_from_current_projection
 
-                publish_from_current_projection(
+                value = publish_from_current_projection(
                     b, p, reservation, projection, role, publisher, native_decisions=native_decisions
                 )
+                if worker is not None:
+                    from tests.integrations.combined_native_worker_start_4800 import open_and_start
+
+                    open_and_start(value, worker, observer, role, p, projection, publisher)
             return
         nonce = uuid4().hex * 2
         raw = request_wire(scope)
@@ -365,15 +374,32 @@ def controller():
         require(result == _result(nonce, None))
         print('ACTUAL_NATIVE_TLS_MISSING_REQUEST=PASS; seconds=%.3f' % (time.monotonic() - start), flush=True)
     finally:
+        worker_clean = True
+        if worker is not None:
+            from tests.integrations.combined_native_worker_start_4800 import close_worker
+
+            try:
+                close_worker(worker, observer)
+            except Exception:
+                worker_clean = False
         publisher_clean = publisher is None or publisher.close(datetime.now(UTC) + timedelta(seconds=45))
         decision_clean = native_decisions is None or native_decisions.close(datetime.now(UTC) + timedelta(seconds=45))
         release_clean = public_release is None or public_release.close()
         owner_clean = role.close(datetime.now(UTC) + timedelta(seconds=45))
-        require(publisher_clean and owner_clean and decision_clean and release_clean)
+        require(worker_clean and publisher_clean and owner_clean and decision_clean and release_clean)
         print('ACTUAL_NATIVE_TLS_ROLE_CLEANUP=PASS', flush=True)
 
 
-def host(image, controller_image, source, *, positive=False, publication_commit=False, actual_signing=False):
+def host(
+    image,
+    controller_image,
+    source,
+    *,
+    positive=False,
+    publication_commit=False,
+    actual_signing=False,
+    worker_start=False,
+):
     require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', x) for x in (image, controller_image)))
     root = Path(__file__).resolve().parents[2]
     source = Path(source).resolve(strict=True)
@@ -399,6 +425,7 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
         'request_fp': uuid4().hex * 2,
         'include_decisions': actual_signing,
         'actual_signing': actual_signing,
+        'worker_start': worker_start,
         'include_publication': publication_commit,
         'publication_commit': publication_commit,
         'db_password': uuid4().hex,
@@ -445,6 +472,9 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
                     require(m['source'] == volume or m['source'].startswith(project + '-'))
                     volumes.add(m['source'])
     require(volume in volumes and project + '-remote-combined-technical-source' in volumes)
+    if worker_start:
+        require(actual_signing and publication_commit and positive)
+        volumes.add(project + '-issuer-authority')
     made = []
     network = None
     dbid = None
@@ -452,17 +482,54 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
     try:
         require(not (volumes & set(docker('volume', 'ls', '--format', '{{.Name}}').splitlines())))
         for name in sorted(volumes):
-            require(docker('volume', 'create', '--label', label, name) == name)
+            labels = ['--label', label]
+            if worker_start:
+                if name == project + '-remote-combined-technical-source':
+                    labels += [
+                        '--label',
+                        'org.kaori.remote-combined-technical-source.project=' + project,
+                        '--label',
+                        'org.kaori.remote-combined-technical-source.revision=' + SOURCE,
+                    ]
+                elif name == project + '-issuer-authority':
+                    labels += ['--label', 'org.kaori.issuer-authority.project=' + project]
+                elif name == project + '-automation-worker-authority':
+                    labels += [
+                        '--label',
+                        'org.kaori.automation-worker-authority.project=' + project,
+                        '--label',
+                        'org.kaori.automation-worker-authority.purpose=independent-review',
+                    ]
+            require(docker('volume', 'create', *labels, name) == name)
             made.append(name)
         if actual_signing:
             from tests.integrations.combined_native_openbao_fixture_4800 import DisposableNativeProvider
 
             require(publication_commit and positive)
-            network = docker('network', 'create', '--internal', '--label', label, project + '_default')
+            network = docker(
+                'network',
+                'create',
+                '--internal',
+                '--label',
+                label,
+                '--label',
+                'com.docker.compose.project=' + project,
+                project + '_default',
+            )
             require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
             native_provider = DisposableNativeProvider(project, project + '_default')
             native_provider.start()
             packet['cluster'] = native_provider.cluster
+            if worker_start:
+                row = json.loads(docker('inspect', '--type', 'container', native_provider.cid))[0]
+                attached = row['NetworkSettings']['Networks'][project + '_default']
+                require(attached['NetworkID'] == network and row['Id'] == native_provider.cid)
+                packet.update(
+                    network_id=network,
+                    provider_id=native_provider.cid,
+                    provider_address=attached['IPAddress'],
+                    gate_image='sha256:6d05459403a1f1e3c153f2ef42cbc3e0473ebfb4f921f24577d36203d3a14a16',
+                )
         seed = [
             *common,
             '--user',
@@ -535,7 +602,16 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
         ]
         require(checked(init_args, data=payload(), timeout=60).strip() == b'FIXTURE_TLS_SOURCE_SEEDED')
         if network is None:
-            network = docker('network', 'create', '--internal', '--label', label, project + '_default')
+            network = docker(
+                'network',
+                'create',
+                '--internal',
+                '--label',
+                label,
+                '--label',
+                'com.docker.compose.project=' + project,
+                project + '_default',
+            )
             require(re.fullmatch(r'[a-f0-9]{64}', network) is not None)
         dbid = docker(
             'run',
@@ -696,9 +772,19 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
                 '--mount',
                 f'type=volume,source={volume},target=/run/kaori/runtime-authority-input/public-pins.json,volume-subpath={project}/runtime-authority-provision/output/public-pins.json,volume-nocopy,readonly',
             ]
-        result = subprocess.run(command, input=payload(), capture_output=True, timeout=180)
+        if worker_start:
+            command[command.index(controller_image) : command.index(controller_image)] = [
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/combined-broker-public/public.pem,volume-subpath={project}/ssh-material-broker/public.pem,volume-nocopy,readonly',
+                '--mount',
+                f'type=volume,source={volume},target=/run/kaori/combined-broker-public/public-pin,volume-subpath={project}/ssh-material-broker/public-pin,volume-nocopy,readonly',
+            ]
+        result = subprocess.run(command, input=payload(), capture_output=True, timeout=260 if worker_start else 180)
         for line in result.stdout.decode().splitlines():
-            if re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line):
+            if re.fullmatch(r'ACTUAL_NATIVE_(?:TLS|FIXTURE)_[A-Z_]+=PASS(?:; seconds=[0-9.]+)?', line) or re.fullmatch(
+                r'ACTUAL_NATIVE_FIXTURE_KEY_(?:OFFER_AGE=[0-9.]+|STAGE=[a-z_-]+; status=(?:ok|refused|error); seconds=[0-9.]+; offer_age=[0-9.]+)',
+                line,
+            ):
                 print(line, flush=True)
         if result.returncode:
             for line in result.stderr.decode().splitlines():
@@ -728,7 +814,7 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
             count = docker(
                 'exec', dbid, 'psql', '-U', 'postgres', '-d', 'kaori', '-Atc', 'SELECT count(*) FROM audit_events'
             )
-            require(count == '3')
+            require(count == ('4' if worker_start else '3'))
             jobs = docker(
                 'exec',
                 dbid,
@@ -738,7 +824,11 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
                 '-d',
                 'kaori',
                 '-Atc',
-                "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL",
+                (
+                    "SELECT count(*) FROM job_executions WHERE status='running' AND attempt_count=1 AND celery_task_id IS NOT NULL AND started_at IS NOT NULL"
+                    if worker_start
+                    else "SELECT count(*) FROM job_executions WHERE status='queued' AND celery_task_id IS NULL AND started_at IS NULL"
+                ),
             )
             require(jobs == '1')
             actual = docker(
@@ -763,7 +853,14 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
                 ]
             )
             require(inspect.strip() == b'EXACT')
-            print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
+            if worker_start:
+                require(
+                    b'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS' in result.stdout
+                    and b'ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS' in result.stdout
+                )
+                print('ACTUAL_NATIVE_TLS_SINGLE_STARTED_JOB_NO_MATERIAL=PASS', flush=True)
+            else:
+                print('ACTUAL_NATIVE_TLS_SINGLE_INERT_JOB_AND_PUBLIC_FILES=PASS', flush=True)
         else:
             require(not re.search(r'statement: (INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE)\b', runtime, re.I))
             require(
@@ -799,12 +896,16 @@ def host(image, controller_image, source, *, positive=False, publication_commit=
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1] in ('host', 'host-positive', 'host-publication', 'host-native-signing') and len(sys.argv) == 5:
+        if (
+            sys.argv[1] in ('host', 'host-positive', 'host-publication', 'host-native-signing', 'host-worker-start')
+            and len(sys.argv) == 5
+        ):
             host(
                 *sys.argv[2:],
                 positive=sys.argv[1] != 'host',
-                publication_commit=sys.argv[1] in ('host-publication', 'host-native-signing'),
-                actual_signing=sys.argv[1] == 'host-native-signing',
+                publication_commit=sys.argv[1] in ('host-publication', 'host-native-signing', 'host-worker-start'),
+                actual_signing=sys.argv[1] in ('host-native-signing', 'host-worker-start'),
+                worker_start=sys.argv[1] == 'host-worker-start',
             )
         elif sys.argv[1] == 'init':
             init()

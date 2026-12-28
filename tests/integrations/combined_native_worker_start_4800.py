@@ -1,0 +1,210 @@
+"""Disposable real closed-worker lifecycle qualification, no material or SSH.
+
+Only the synthetic fixture volume name is remapped in the controller and
+independent observer. All canonical worker launch/identity and signed
+lifecycle validations remain real. Stop after exact start readback, or
+fail closed and retire the exact local generation.
+"""
+
+import time
+from datetime import UTC, datetime, timedelta
+from types import MethodType
+
+from scripts.devcontainer.worker_combined_technical_lifecycle_role import PreparedLifecycleObserver, lifecycle_role_args
+from scripts.devcontainer.worker_combined_technical_material_transport import read_broker_public_pin
+from scripts.devcontainer.worker_combined_technical_native_worker import CombinedNativeWorker
+from scripts.devcontainer.worker_combined_technical_prepared_launch import _qualify_fixed_role
+from scripts.devcontainer.worker_result_network import GateBinding, ResultNetworkGate
+from tests.integrations.combined_prepared_roles_native_4800 import docker, require
+
+
+def prepare_worker(q, b, reservation, owner, label):
+    from scripts.devcontainer import worker_combined_technical_launch as launch
+    from scripts.devcontainer import worker_combined_technical_native_worker as worker_module
+    from scripts.devcontainer import worker_result_launch as result_launch
+
+    require(q['worker_start'] is True and q['volume'].startswith('kaori-qa-prepared-'))
+    for module in (launch, worker_module, result_launch):
+        module.VOLUME = q['volume']
+    gate = ResultNetworkGate(
+        GateBinding(
+            b.project, q['network_id'], q['provider_id'], q['provider_address'], q['gate_image'], reservation.nonce
+        )
+    )
+    observer = PreparedLifecycleObserver(
+        b,
+        reservation,
+        q['request_fp'],
+        broker_pin=q['broker_pin'],
+        gate_image=q['gate_image'],
+        docker=lambda *args: docker(args[0], '--label', label, *args[1:]) if args[0] == 'create' else docker(*args),
+    )
+    # The isolated volume's exact name is derived from the test-owned
+    # project; do not patch any mount qualification, signing or clock.
+    code = """
+import sys
+from scripts.devcontainer import worker_combined_technical_launch as launch, worker_result_launch as result
+volume=sys.argv.pop()
+assert volume.startswith('kaori-qa-prepared-') and sys.argv[1].endswith(volume.rsplit('-',1)[-1])
+launch.VOLUME=result.VOLUME=volume
+from scripts.devcontainer.worker_combined_technical_lifecycle_role import main
+main()
+"""
+
+    def role_args(self, role):
+        require(role == 'observer')
+        args = lifecycle_role_args(self.bound, self.reservation, broker_pin=self.broker_pin, gate_image=self.gate_image)
+        pos = args.index(b.image)
+        require(
+            args[pos + 1 : pos + 4] == ['-B', '-m', 'scripts.devcontainer.worker_combined_technical_lifecycle_role']
+        )
+        return [*args[: pos + 2], '-c', code, *args[pos + 4 :], q['volume']]
+
+    def qualified(self, role, row, phase):
+        return _qualify_fixed_role(b.image, self._role_args(role), self.ids[role], self.image_env, row, phase=phase)
+
+    observer._role_args = MethodType(role_args, observer)
+    observer._qualified = MethodType(qualified, observer)
+    worker = CombinedNativeWorker(
+        b,
+        gate,
+        reservation,
+        broker_pin=q['broker_pin'],
+        read_broker_pin=read_broker_public_pin,
+        current=owner.binding_current,
+    )
+    try:
+        gate.__enter__()
+        worker.prepare()
+        require(gate.closed_namespace())
+        deadline = datetime.now(UTC) + timedelta(seconds=45)
+        observer.create(deadline)
+        observer.start(deadline)
+        require(observer.binding_current())
+        print('ACTUAL_NATIVE_FIXTURE_CLOSED_GATE_WORKER_PREPARED=PASS', flush=True)
+        return worker, observer
+    except Exception:
+        if not worker.create_attempted:
+            require(worker.abandon_prepared())
+        if observer.attempted:
+            require(observer.close(datetime.now(UTC) + timedelta(seconds=45)))
+        raise
+
+
+def open_and_start(value, worker, observer, owner, p, projection, publisher):
+    from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedKeyContext
+    from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
+    from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+    from scripts.devcontainer.worker_combined_technical_parent import CombinedOpenedWorker
+
+    b = worker.bound
+
+    def read_pins():
+        return read_native_owner_pins(p, b.image)
+
+    begin = time.monotonic()
+    started_at, offer, observation = worker.open(value, observer)
+    print('ACTUAL_NATIVE_FIXTURE_WORKER_OFFER_OBSERVED=PASS; seconds=%.3f' % (time.monotonic() - begin), flush=True)
+    pins = read_pins()
+    require(pins is not None)
+    from scripts.devcontainer import worker_combined_technical_prepared_group as owner_module
+
+    original = owner_module.run_prepared_key_pair
+
+    def timed(name, call):
+        def invoke(*args, **kwargs):
+            before = time.monotonic()
+            try:
+                result = call(*args, **kwargs)
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_KEY_STAGE={name}; status={"ok" if result is not None else "refused"}; seconds={time.monotonic() - before:.3f}; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}',
+                    flush=True,
+                )
+                return result
+            except Exception:
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_KEY_STAGE={name}; status=error; seconds={time.monotonic() - before:.3f}; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}',
+                    flush=True,
+                )
+                raise
+
+        return invoke
+
+    def pair(*args, **kwargs):
+        for name in ('read_owner', 'reviewer_exchange', 'binding_current'):
+            kwargs[name] = timed(name, kwargs[name])
+        reader = kwargs['custody_reader']
+        writer = kwargs['custody_writer']
+
+        class Reader:
+            def readline(self, *a, **kw):
+                return timed('custody-read', reader.readline)(*a, **kw)
+
+        class Writer:
+            def write(self, *a, **kw):
+                return timed('custody-write', writer.write)(*a, **kw)
+
+            def flush(self):
+                return writer.flush()
+
+        kwargs['custody_reader'] = Reader()
+        kwargs['custody_writer'] = Writer()
+        return original(*args, **kwargs)
+
+    print(f'ACTUAL_NATIVE_FIXTURE_KEY_OFFER_AGE={(datetime.now(UTC) - started_at).total_seconds():.3f}', flush=True)
+    owner_module.run_prepared_key_pair = pair
+    try:
+        start = owner.result_key(
+            p, *pins, CombinedKeyContext(value, offer, started_at, observation), read_pins=read_pins
+        )
+    finally:
+        owner_module.run_prepared_key_pair = original
+    require(start is not None and start.offer == offer and start.observation == observation)
+    print(
+        f'ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds={(datetime.now(UTC) - started_at).total_seconds():.3f}',
+        flush=True,
+    )
+    ports = CombinedNativePorts(
+        b,
+        value.reservation,
+        projection,
+        value.binding,
+        value.authority,
+        owner,
+        publisher,
+        observer,
+        worker,
+        read_pins=read_pins,
+        current=owner.binding_current,
+        clock=lambda: datetime.now(UTC),
+    )
+    ports.attempt = value.attempt
+    ports.opened = opened = CombinedOpenedWorker(start, observation)
+    committed = ports.start(opened)
+    require(committed.status == 'committed' and committed.value is not None)
+    require(ports.read_started(opened) == committed.value and ports.start_confirmed)
+    require(worker.gate.closed_namespace() and not worker.material_opened)
+    print(
+        f'ACTUAL_NATIVE_FIXTURE_WORKER_START_READBACK=PASS; seconds={(datetime.now(UTC) - started_at).total_seconds():.3f}',
+        flush=True,
+    )
+
+
+def close_worker(worker, observer):
+    try:
+        if worker.create_attempted:
+            proof = worker.remove(observer)
+            if proof is not None:
+                print('ACTUAL_NATIVE_FIXTURE_SIGNED_WORKER_REMOVAL=PASS', flush=True)
+            # A refusal before an independent created proof cannot produce
+            # signed removal evidence. Require exact local absence regardless.
+            require(
+                not worker.identifier or not docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + worker.identifier)
+            )
+            require(worker.gate.identifier is None and not worker.identity_ready)
+            if observer.created_proof is not None:
+                require(proof is not None)
+        else:
+            require(worker.abandon_prepared())
+    finally:
+        require(observer.close(datetime.now(UTC) + timedelta(seconds=45)))

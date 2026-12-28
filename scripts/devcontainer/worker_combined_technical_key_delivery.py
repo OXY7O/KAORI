@@ -93,7 +93,9 @@ def qualify_key_context(p, pins, roots, value, *, now, read_current):
             or type(value.started_at) is not datetime
             or value.started_at.utcoffset() != timedelta(0)
             or mounted.binding.ee_digest != release.manifest_digest
-            or value.observation.worker_image_digest != release.config_digest
+            # Match the same two exact immutable image identities already
+            # accepted by the independent launch observer (classic/containerd).
+            or value.observation.worker_image_digest not in (release.manifest_digest, release.config_digest)
             or mounted.reservation != value.observation.reservation
             or value.offer.public_key != value.observation.offer_key
             or not mounted.attempt.consumed.consumed_at

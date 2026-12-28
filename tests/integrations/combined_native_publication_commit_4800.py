@@ -309,3 +309,4 @@ def publish_from_current_projection(b, p, reservation, projection, owner, publis
     print('ACTUAL_NATIVE_FIXTURE_PUBLICATION_COMMITTED=PASS; seconds=%.3f' % (time.monotonic() - start), flush=True)
     require(datetime.now(UTC) < staged.value.consumed.expires_at)
     print('ACTUAL_NATIVE_FIXTURE_PUBLICATION_WITHIN_ATTEMPT=PASS', flush=True)
+    return value

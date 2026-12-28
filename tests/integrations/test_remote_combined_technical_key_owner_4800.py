@@ -176,3 +176,31 @@ def test_native_combined_result_key_fixed_purpose_and_start_binding(opened, monk
             )
             is None
         )
+
+
+@pytest.mark.parametrize('image_identity', ['manifest', 'config', 'foreign'])
+def test_exact_ee_lifecycle_digest_representation(opened, image_identity):
+    candidate, context, _, current, _ = opened
+    _, p, pins, roots, _, authority, intent, keys = candidate
+    release = selected_ee_release()
+    # Docker's classic store reports the config digest; the containerd image
+    # store on X300 reports the accepted manifest digest. Both are immutable
+    # accepted identities, independently signed by the appointed observer.
+    image = {'manifest': release.manifest_digest, 'config': release.config_digest, 'foreign': 'sha256:' + '9' * 64}[
+        image_identity
+    ]
+    observation = replace(context.observation, worker_image_digest=image)
+    observation = replace(
+        observation,
+        signature=keys['observer'].sign(
+            lifecycle_statement(
+                intent.binding,
+                context.mounted.attempt,
+                observation,
+                observer_ref=authority.evidence.observer_authority_ref,
+            )
+        ),
+    )
+    context = replace(context, observation=observation)
+    qualified = key_service.qualify_key_context(p, pins, roots, context, now=clock(), read_current=current)
+    assert qualified is (image_identity != 'foreign')

@@ -909,3 +909,34 @@ red-first run; broad disposable PostgreSQL and auth regression: 801 passed,
 zero skips, cleanup passed. This does not yet qualify actual paired deployment
 observation, worker startup, the v4 material handoff, remote facts, Full
 Preflight, Plan, or installed X300 readiness. No merge, deploy or Apply.
+
+### Native v4 closed worker and image identity qualification
+
+Disposable TLS PostgreSQL/OpenBao, actual closed nftables gate, pinned
+selected EE and independently appointed lifecycle observer qualified the
+local worker offer and signed removal. Three changed diagnostic cases before
+the correction consistently refused the result-key reviewer, not the gate
+or public authority. All native fixture role, provider, network and volume
+cleanup passed; no material stage, SSH or remote execution was reached.
+In the detailed trace, exact mounted authority decoded successfully but
+key-context qualification refused before checking the offer signature.
+The immutable selected EE Docker ID returned by the containerd store is
+the pinned manifest digest, whereas the key qualifier expected only the
+pinned config digest. The independent launch observer already permits
+exactly those two immutable identities and binds the exact observed identity
+to the signature. The key qualifier now uses the same exact pair. No third
+digest, arbitrary image, signature bypass or deadline change is permitted.
+
+A PostgreSQL red-first regression independently signed observations with
+the accepted manifest, accepted config and unrelated digest. The old
+qualifier refused the manifest and correctly rejected the unrelated digest.
+The corrected exact key-owner, transport, launch and prepared-launch
+PostgreSQL regression passed 85 tests with zero skips and exact fixture
+cleanup. Actual native post-fix timing remains to be qualified; this is not
+a claim of complete worker
+start, material collection, Full Preflight or Plan. The currently measured
+parent offer age is about two seconds, followed by a 0.6–0.8-second protected
+owner read and a 1.1-second reviewer exchange. Five fresh owner readbacks
+must still fit the original start protocol. Preserve five-second start
+freshness, 60-second measurement freshness and 90-second once-only attempt.
+No retry against the installed X300 environment, no merge, deploy or Apply.

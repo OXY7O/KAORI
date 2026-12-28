@@ -200,6 +200,8 @@ def seed():
     broker = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     write(root / 'ssh-material-broker/public.pem', public(broker))
     write(root / 'ssh-material-broker/public-pin', ref(broker).encode('ascii') + b'\n')
+    if packet.get('worker_start') is True:
+        write(root / 'ssh-material-broker/identity.pem', private(broker))
     if packet.get('include_decisions') is True:
         write(root / 'worker-deployment-principals/observer/identity.pem', private(roots['observer']))
     if packet.get('include_publication') is True:
