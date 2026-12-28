@@ -9,9 +9,9 @@ from typing import Any
 
 from app.infrastructure_automation.remote_combined_technical_binding import (
     COMBINED_TECHNICAL_RESULT_OPERATION,
+    COMBINED_TECHNICAL_RESULT_TYPE,
     CombinedTechnicalResultBinding,
 )
-from app.infrastructure_automation.remote_combined_technical_stage import COMBINED_TECHNICAL_RESULT_TYPE
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution

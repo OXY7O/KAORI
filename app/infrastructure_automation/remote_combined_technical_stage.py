@@ -20,6 +20,7 @@ from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.remote_combined_technical_binding import (
     COMBINED_TECHNICAL_RESULT_OPERATION,
+    COMBINED_TECHNICAL_RESULT_TYPE,
     CombinedTechnicalResultBinding,
 )
 from app.infrastructure_automation.remote_combined_technical_controller import (
@@ -53,7 +54,6 @@ from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.platform_operations.jobs.service import _set_progress_metadata, _terminalize
 from app.platform_operations.notifications.service import stage_operational_activity
 
-COMBINED_TECHNICAL_RESULT_TYPE = 'automation_kubespray_combined_technical_preflight_v1'
 COMBINED_TECHNICAL_RESULT_EVENT = 'automation_combined_technical_observations_recorded'
 
 

@@ -287,14 +287,45 @@ def prewarmed_ready(reservation, role='measurement-custody'):
     )
 
 
+def role_finished(reservation, role):
+    if not valid_reservation(reservation) or role not in ('measurement-custody', 'reviewer'):
+        raise _deny()
+    return canonical_statement(
+        {
+            'schema': 'kaori.automation.combined_result_key_role_finished.v1',
+            'role': role,
+            'reservation': asdict(reservation),
+        }
+    )
+
+
+def _finish_role(reservation, role, reader, writer):
+    if _line(reader) != canonical_statement({'finish': asdict(reservation)}):
+        raise _deny()
+    _send(writer, role_finished(reservation, role))
+
+
 def serve_prewarmed_combined_custody(
-    p, pins, roots, reservation, reader, writer, *, binding_current, clock=lambda: datetime.now(UTC)
+    p,
+    pins,
+    roots,
+    reservation,
+    reader,
+    writer,
+    *,
+    binding_current,
+    clock=lambda: datetime.now(UTC),
+    hold_terminal=False,
 ):
     """Prewarm without accessing OpenBao; one approved packet, no retry."""
     if not binding_current():
         raise _deny()
     _send(writer, prewarmed_ready(reservation))
-    value = decode_approved_key(_line(reader), p, pins, roots, reservation=reservation, now=clock())
+    first = _line(reader)
+    if hold_terminal and first == canonical_statement({'finish': asdict(reservation)}):
+        _send(writer, role_finished(reservation, 'measurement-custody'))
+        return
+    value = decode_approved_key(first, p, pins, roots, reservation=reservation, now=clock())
     if value is None or not binding_current():
         raise _deny()
     seen = set()
@@ -338,6 +369,8 @@ def serve_prewarmed_combined_custody(
         writer,
         canonical_statement({'schema': 'kaori.automation.combined_result_key_signed.v1', 'receipt': receipt.hex()}),
     )
+    if hold_terminal:
+        _finish_role(reservation, 'measurement-custody', reader, writer)
 
 
 def reviewer_frame(operation, owner_nonce, owner_reply, *, challenge=None, context=None, receipt=None):
@@ -513,7 +546,17 @@ class CombinedKeyReviewerSession:
 
 
 def serve_prewarmed_combined_reviewer(
-    p, pins, roots, reservation, reviewer, reader, writer, *, binding_current, clock=lambda: datetime.now(UTC)
+    p,
+    pins,
+    roots,
+    reservation,
+    reviewer,
+    reader,
+    writer,
+    *,
+    binding_current,
+    clock=lambda: datetime.now(UTC),
+    hold_terminal=False,
 ):
     if not binding_current():
         raise _deny()
@@ -521,8 +564,15 @@ def serve_prewarmed_combined_reviewer(
         p, pins, roots, reservation, reviewer, binding_current=binding_current, clock=clock
     )
     _send(writer, prewarmed_ready(reservation, 'reviewer'))
-    for _ in range(5):
+    first = _line(reader)
+    if hold_terminal and first == canonical_statement({'finish': asdict(reservation)}):
+        _send(writer, role_finished(reservation, 'reviewer'))
+        return
+    _send(writer, session.accept(first))
+    for _ in range(4):
         _send(writer, session.accept(_line(reader)))
+    if hold_terminal:
+        _finish_role(reservation, 'reviewer', reader, writer)
 
 
 def collect_current_key_owner_reply(bound, context, *, read_pins, clock, exchange=None):
@@ -779,11 +829,18 @@ def main():
     signal.alarm(180)  # prewarm timeout, never extends the original attempt.
     if role == 'reviewer':
         serve_prewarmed_combined_reviewer(
-            p, *pins, reservation, _role_key(), sys.stdin.buffer, sys.stdout.buffer, binding_current=current
+            p,
+            *pins,
+            reservation,
+            _role_key(),
+            sys.stdin.buffer,
+            sys.stdout.buffer,
+            binding_current=current,
+            hold_terminal=True,
         )
     else:
         serve_prewarmed_combined_custody(
-            p, *pins, reservation, sys.stdin.buffer, sys.stdout.buffer, binding_current=current
+            p, *pins, reservation, sys.stdin.buffer, sys.stdout.buffer, binding_current=current, hold_terminal=True
         )
 
 

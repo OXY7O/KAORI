@@ -124,7 +124,9 @@ class CombinedOwnerRoleClient:
 class PreparedCombinedOwnerExchange:
     """No fallback. Every domain helper uses these same private role pipes."""
 
-    def __init__(self, reviewer, owner, *, binding_current, clock=lambda: datetime.now(UTC)):
+    def __init__(
+        self, reviewer, owner, *, binding_current, clock=lambda: datetime.now(UTC), deadline_limit=lambda: None
+    ):
         if (
             reviewer.role != 'reviewer'
             or owner.role != 'owner'
@@ -134,6 +136,7 @@ class PreparedCombinedOwnerExchange:
             raise _deny()
         self.reviewer, self.owner, self.binding_current, self.clock = reviewer, owner, binding_current, clock
         self.failed = False
+        self.deadline_limit = deadline_limit
 
     def exchange(self, operation, raw, timeout, nonce):
         if self.failed or not self.binding_current():
@@ -142,8 +145,14 @@ class PreparedCombinedOwnerExchange:
             if operation not in _REVIEW | _OWNER or type(timeout) is not int or not 0 < timeout <= 60:
                 raise _deny()
             role = self.reviewer if operation in _REVIEW else self.owner
-            value = role.call(operation, nonce, raw, self.clock() + timedelta(seconds=timeout))
-            if not self.binding_current():
+            deadline = self.clock() + timedelta(seconds=timeout)
+            limit = self.deadline_limit()
+            if limit is not None:
+                deadline = min(deadline, limit)
+            if self.clock() >= deadline:
+                raise _deny()
+            value = role.call(operation, nonce, raw, deadline)
+            if not self.binding_current() or self.clock() >= deadline:
                 raise _deny()
             return value
         except Exception:

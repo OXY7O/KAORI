@@ -23,6 +23,7 @@ from app.infrastructure_automation.source import AutomationPilotDenied
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 COMBINED_TECHNICAL_RESULT_OPERATION = COMBINED_TECHNICAL_PREFLIGHT_OPERATION
+COMBINED_TECHNICAL_RESULT_TYPE = 'automation_kubespray_combined_technical_preflight_v1'
 _HEX = re.compile(r'[a-f0-9]{64}')
 _EE = re.compile(r'sha256:[a-f0-9]{64}')
 

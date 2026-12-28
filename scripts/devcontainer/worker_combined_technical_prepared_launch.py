@@ -40,7 +40,7 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
         if (
             not _digest(identifier)
             or type(image_env) is not tuple
-            or phase not in ('created', 'running')
+            or phase not in ('created', 'running', 'exited')
             or any(type(x) is not str or '=' not in x for x in image_env)
         ):
             return False
@@ -120,7 +120,8 @@ def qualify_prepared_role(bound, reservation, request_fingerprint, role, identif
             and state['Running'] is live
             and type(state['Pid']) is int
             and (state['Pid'] > 0 if live else state['Pid'] == 0)
-            and not any(state.get(k) for k in ('Paused', 'Restarting', 'Dead', 'OOMKilled'))
+            and not any(state.get(k) for k in ('Paused', 'Restarting', 'Dead'))
+            and (phase == 'exited' or not state.get('OOMKilled'))
             and cfg['User'] == '1000:1000'
             and cfg['Entrypoint'] == ['python']
             and cfg['Cmd'] == args[args.index(bound.image) + 1 :]

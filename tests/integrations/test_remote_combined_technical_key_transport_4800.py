@@ -406,3 +406,40 @@ def test_native_entrypoint_never_crosses_role_boundary(opened, monkeypatch, role
     monkeypatch.setattr(transport, 'serve_prewarmed_combined_custody', custody)
     transport.main()
     assert calls == [role]
+
+
+@pytest.mark.parametrize('role', ['measurement-custody', 'reviewer'])
+def test_prepared_native_unused_role_can_retire_without_signing(opened, monkeypatch, role):
+    from dataclasses import asdict
+    from io import BytesIO
+
+    candidate, context, _, _, _ = opened
+    _, p, pins, roots, _, _, _, keys = candidate
+    reservation = context.mounted.reservation
+    reader = BytesIO(transport.canonical_statement({'finish': asdict(reservation)}) + b'\n')
+    writer = BytesIO()
+    monkeypatch.setattr(
+        key_service,
+        'acquire_worker_custody_token',
+        lambda **kw: pytest.fail('unused role must never access native custody'),
+    )
+    if role == 'reviewer':
+        transport.serve_prewarmed_combined_reviewer(
+            p,
+            pins,
+            roots,
+            reservation,
+            keys['reviewer'],
+            reader,
+            writer,
+            binding_current=lambda: True,
+            hold_terminal=True,
+        )
+    else:
+        transport.serve_prewarmed_combined_custody(
+            p, pins, roots, reservation, reader, writer, binding_current=lambda: True, hold_terminal=True
+        )
+    assert writer.getvalue().splitlines() == [
+        transport.prewarmed_ready(reservation, role),
+        transport.role_finished(reservation, role),
+    ]

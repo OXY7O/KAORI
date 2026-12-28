@@ -422,7 +422,7 @@ def _send(writer, wire):
     writer.flush()
 
 
-def serve(session, reader, writer, *, reviewer=None, native=None, app=None):
+def serve(session, reader, writer, *, reviewer=None, native=None, app=None, hold_terminal=False):
     _send(writer, session_ready(session.role, session.reservation, session.request_fingerprint))
     while not session.closed:
         raw = _line(reader)
@@ -452,6 +452,21 @@ def serve(session, reader, writer, *, reviewer=None, native=None, app=None):
             _send(writer, result)
         else:
             _send(writer, session.accept(raw, reviewer=reviewer))
+        # Terminal read closes the authority immediately; keep only the transport
+        # alive for an exact finish acknowledgment, never another operation.
+        if session.closed and hold_terminal and row != {'finish': asdict(session.reservation)}:
+            if _frame(_line(reader)) != {'finish': asdict(session.reservation)}:
+                raise _deny()
+            _send(
+                writer,
+                canonical_statement(
+                    {
+                        'schema': 'kaori.automation.combined_owner_session_finished.v1',
+                        'role': session.role,
+                        'reservation': asdict(session.reservation),
+                    }
+                ),
+            )
 
 
 def prewarmed_owner_job(bound, reservation, request_fingerprint, role):
@@ -557,11 +572,11 @@ def main():
         p, reservation, request_fp, role, read_pins=lambda: read_native_owner_pins(p, image), binding_current=current
     )
     if role == 'reviewer':
-        serve(session, sys.stdin.buffer, sys.stdout.buffer, reviewer=_role_key())
+        serve(session, sys.stdin.buffer, sys.stdout.buffer, reviewer=_role_key(), hold_terminal=True)
     else:
         with redirect_stdout(sys.stderr):
             app = create_locked_ledger_app(int(version))
-        serve(session, sys.stdin.buffer, sys.stdout.buffer, native=native, app=app)
+        serve(session, sys.stdin.buffer, sys.stdout.buffer, native=native, app=app, hold_terminal=True)
 
 
 if __name__ == '__main__':

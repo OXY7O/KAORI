@@ -685,10 +685,36 @@ empty authority mounts, fixture-only volume remap and an internal network.
 It never starts a role or accesses installed authority; exact cleanup is
 required. Synthetic tests carry the complete
 prepared role-pair through the actual disposable application database, exact
-six revision writes, metadata marker, and partial result readback; actual
-running role qualification, independent native signer/writer, performance and
-linked supervisor remain unqualified. No user-facing Run may be enabled
-from these partial contracts.
+six revision writes, metadata marker, and partial result readback.
+
+The source-level host supervisor now creates four fixed role containers,
+independently inspects their exact CREATED and RUNNING configuration and
+reservation identity, validates each typed readiness packet, and holds one
+private bounded session for each. It exchanges exact current owner/reviewer
+and result-key frames without a cold-start fallback. The key exchange also
+caps each owner round-trip by the original five-second handshake deadline;
+prewarming never grants or lengthens that authority. Unused key roles can
+retire via an exact no-signing finish handshake; after a terminal result the
+role is closed to all additional operations and accepts only its finish
+acknowledgment. Exact stopped-state daemon readback and labelled-ID removal
+are required; unknown or drifting identities are preserved for reconciliation.
+Native fresh-interpreter tests detected and removed a real bootstrap cycle:
+the UI's result posture uses the dependency-light canonical result type
+rather than importing the full transaction owner at app initialization.
+
+The actual disposable group fixture starts all four production role
+entrypoints with only generated synthetic appointment/keys and protected
+fixture startup data, on an internal network with **no** DB or OpenBao
+endpoint. CREATED 4/4, RUNNING readiness 4/4 (10.833 seconds for the measured
+create/prewarm), an independently verified synthetic reviewer scope proof,
+and exact container/network/volume cleanup PASS. The prior disposable
+cleanup refusal was independently reconciled before this new fixture.
+No installed source, live custody, provider material or VM touched. These
+results establish process readiness but not actual owner database TLS
+readback, native OpenBao signing, or the five-second key delivery timing.
+Independent native observer/provenance/decision signer/writer, connected
+worker lifecycle/broker and the complete supervisor remain unqualified.
+No user-facing Run may be enabled from these partial contracts.
 DNS stays explicitly Unknown until the exact effective provider dependency/
 mirror policy is independently selected and bound; no arbitrary public DNS
 query. No live X300 attempt, Full Preflight, Plan admission, or Apply is

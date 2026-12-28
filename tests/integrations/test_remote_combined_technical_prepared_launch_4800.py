@@ -103,7 +103,7 @@ def inspection(bound, reservation, request_fp, role, phase):
 
 
 @pytest.mark.parametrize('role', sorted(service.ROLES))
-@pytest.mark.parametrize('phase', ['created', 'running'])
+@pytest.mark.parametrize('phase', ['created', 'running', 'exited'])
 def test_prepared_exact_role_capture_passes_and_every_drift_denies(expected, role, phase):
     bound, reservation, fp = expected
     row, env = inspection(bound, reservation, fp, role, phase)
@@ -123,7 +123,7 @@ def test_prepared_exact_role_capture_passes_and_every_drift_denies(expected, rol
         ('capacity', lambda r: r['HostConfig'].update(CapAdd=['SYS_ADMIN'])),
         ('role', lambda r: r['Config']['Labels'].update({'kaori.combined.launch-nonce': '0' * 64})),
         ('other-network', lambda r: r['NetworkSettings']['Networks'].update({'foreign': {}})),
-        ('phase', lambda r: r['State'].update(Status='exited', Running=False, Pid=0)),
+        ('phase', lambda r: r['State'].update(Status='dead', Running=False, Pid=0)),
         ('pid', lambda r: r['HostConfig'].update(PidMode='host')),
         ('ipc', lambda r: r['HostConfig'].update(IpcMode='host')),
         ('image', lambda r: r.update(Image='sha256:' + 'f' * 64)),
