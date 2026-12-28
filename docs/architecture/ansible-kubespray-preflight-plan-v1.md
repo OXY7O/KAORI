@@ -354,3 +354,34 @@ collector currentness, DNS/clock/required ports, privilege and CRI/CNI
 qualification, independent decision and canonical commit remain separate.
 No provider calls, JobExecution writes, gate changes, repin, deployment
 or real-host qualification is introduced by this candidate.
+
+
+The subsequent candidate adds prospective topology and protocol intent
+(patch 1.36.4, containerd, Calico VXLAN, IPVS, single host-etcd member,
+exact registered control-plane endpoint), pure bounded clock assessment
+against independently captured reference windows, and redacted local
+systemd/cgroup/swap/resolver/socket/kernel-prerequisite observations.
+Unloaded but indexed kernel modules and active swap become prospective
+Plan-review findings, not arbitrary incompatibility or permission to change
+the host. A clock sync indication alone does not qualify time; the entire
+independent reference bracket must fall inside the proposed limit. UDP
+VXLAN requirements are distinct from TCP service paths; a local occupied
+port or refused preinstall connection does not prove reachability.
+
+The separate `RemoteTechnicalStream` collects precisely the two fixed
+source modules for each exact three-host alias, requires an unchanged
+two-task recap, rejects malformed/missing/extra/cross-target and duplicate
+events, and retains normalized private observations only. Unknown
+observations remain Unknown; the result always declares full preflight,
+execution and mutation false. The old facts v1 stream and canonical gate
+projection are unchanged. Actual isolated network-disabled Runner with
+three synthetic localhost aliases qualified the event schema and serial
+stream only, not three distinct remote hosts or signed evidence custody.
+
+Remaining work: exact source/EE qualification of the extended source
+candidate; a signed one-attempt technical result with independent reference
+clock, DNS and role/protocol path evidence, privileged-identity policy,
+current source/inventory/trust and Plan handoff. Do not infer those facts
+from local resolver configuration, socket occupancy, effective UID,
+prospective topology, module indexes or a successful Runner recap.
+No provider read or live authority change is introduced by this draft.
