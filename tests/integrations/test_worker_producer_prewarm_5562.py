@@ -74,33 +74,78 @@ def test_pool_one_use_and_original_deadline():
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('drift', [False, True])
-def test_close_overlaps_independent_exact_removals(monkeypatch, drift):
+@pytest.mark.parametrize('fault', ('none', 'drift', 'missing', 'duplicate', 'remove', 'residual'))
+def test_close_batch_preserves_exact_identity_and_absence(monkeypatch, fault):
     import json
-    from threading import Event, Lock
+    from threading import Lock
 
     from scripts.devcontainer import worker_producer_prewarm as module
 
     p, _ = fixture()
     launch = LaunchIdentity(str(uuid4()), 'a' * 64, 'b' * 64)
     pool = FixedProducerPool(binding(p), launch, 'c' * 64, 'd' * 64, 'e' * 64, current=lambda: True)
-    roles = tuple(pool.commands)
-    pool.ids = {role: f'{i + 1:064x}' for i, role in enumerate(roles)}
+    pool.ids = {role: f'{i + 1:064x}' for i, role in enumerate(pool.commands)}
     identifiers = {ident: role for role, ident in pool.ids.items()}
-    first, second = pool.ids[roles[0]], pool.ids[roles[1]]
-    first_started, second_started = Event(), Event()
-    removed, verified = set(), set()
+    first = next(iter(identifiers))
+    removed = set()
     lock = Lock()
 
     def docker(*args):
-        cid = args[-1].removeprefix('id=')
         if args[0] == 'inspect':
-            if cid == first:
-                first_started.set()
-                assert second_started.wait(1), 'independent exact inspections must overlap'
-            elif cid == second:
-                second_started.set()
-                assert first_started.wait(1)
+            rows = [
+                {
+                    'Id': cid,
+                    'Config': {
+                        'Labels': {
+                            'kaori.result.launch-nonce': launch.launch_nonce,
+                            'kaori.result.producer-role': 'foreign'
+                            if fault == 'drift' and cid == first
+                            else identifiers[cid],
+                        }
+                    },
+                }
+                for cid in args[3:]
+                if not (fault == 'missing' and cid == first)
+            ]
+            if fault == 'duplicate':
+                rows.append(rows[0])
+            return json.dumps(rows)
+        if args[0] == 'rm':
+            cid = args[-1]
+            with lock:
+                if not (fault == 'remove' and cid == first):
+                    removed.add(cid)
+            return '' if fault == 'remove' and cid == first else cid
+        if args[0] == 'ps':
+            remaining = set(identifiers) - removed
+            if fault == 'residual':
+                remaining.add(first)
+            return '\n'.join(sorted(remaining))
+        raise AssertionError(args)
+
+    monkeypatch.setattr(module, '_docker', docker)
+    assert pool.close() is (fault == 'none')
+    expected = set(identifiers) - ({first} if fault in ('drift', 'missing', 'duplicate', 'remove') else set())
+    assert removed == expected
+    assert not pool.close()
+
+
+def test_close_exact_batch_avoids_repeated_daemon_read_round_trips(monkeypatch):
+    import json
+
+    from scripts.devcontainer import worker_producer_prewarm as module
+
+    p, _ = fixture()
+    launch = LaunchIdentity(str(uuid4()), 'a' * 64, 'b' * 64)
+    pool = FixedProducerPool(binding(p), launch, 'c' * 64, 'd' * 64, 'e' * 64, current=lambda: True)
+    pool.ids = {role: f'{i + 1:064x}' for i, role in enumerate(pool.commands)}
+    identifiers = {ident: role for role, ident in pool.ids.items()}
+    removed = set()
+    calls = []
+
+    def docker(*args):
+        calls.append(args)
+        if args[0] == 'inspect':
             return json.dumps(
                 [
                     {
@@ -108,25 +153,22 @@ def test_close_overlaps_independent_exact_removals(monkeypatch, drift):
                         'Config': {
                             'Labels': {
                                 'kaori.result.launch-nonce': launch.launch_nonce,
-                                'kaori.result.producer-role': 'foreign' if drift and cid == first else identifiers[cid],
+                                'kaori.result.producer-role': identifiers[cid],
                             }
                         },
                     }
+                    for cid in args[3:]
                 ]
             )
         if args[0] == 'rm':
-            with lock:
-                removed.add(cid)
-            return cid
+            removed.update(args[2:])
+            return '\n'.join(args[2:])
         if args[0] == 'ps':
-            with lock:
-                assert cid in removed
-                verified.add(cid)
-            return ''
+            return '\n'.join(sorted(set(identifiers) - removed))
         raise AssertionError(args)
 
     monkeypatch.setattr(module, '_docker', docker)
-    assert pool.close() is not drift
-    expected = set(identifiers) - ({first} if drift else set())
-    assert removed == verified == expected
-    assert not pool.close()
+    assert pool.close()
+    assert removed == set(identifiers)
+    assert sum(c[0] == 'inspect' for c in calls) == 1
+    assert sum(c[0] == 'ps' for c in calls) == 1
