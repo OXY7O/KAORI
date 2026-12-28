@@ -651,12 +651,23 @@ def _review_remote_credential_draft(
     if cohort is None:
         return None
     candidates = []
+    expired_active = []
     for policy, revision in cohort:
         if revision is None or revision.revision_number != policy.current_revision:
             return None
         if revision.lifecycle_status == 'active':
-            # No remote activation is admitted in the current source.
-            return None
+            # Only source-only preparation may retain historical remote
+            # activations. The full locked history stays intact. A current,
+            # future, malformed or overlapping active interval still denies.
+            if (
+                not source_only
+                or revision.effective_from.utcoffset() is None
+                or revision.effective_until.utcoffset() is None
+                or not revision.effective_from < revision.effective_until <= now
+            ):
+                return None
+            expired_active.append(revision)
+            continue
         if revision.lifecycle_status != 'draft':
             continue
         if revision.effective_from.utcoffset() is None or revision.effective_until.utcoffset() is None:
@@ -667,7 +678,8 @@ def _review_remote_credential_draft(
         return None
     policy, revision = candidates[0]
     if (
-        revision.approved_by_user_id is not None
+        any(old.effective_until > revision.effective_from for old in expired_active)
+        or revision.approved_by_user_id is not None
         or revision.approved_at is not None
         or revision.credential_evidence_ref is not None
         or not lock_explicit_permissions(revision.requested_by_user_id, {'roles.manage', 'users.manage'})

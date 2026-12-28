@@ -235,3 +235,76 @@ def test_source_only_proof_reader_preserves_explicit_selector(monkeypatch, remot
         is None
     )
     assert calls == [1]
+
+
+@pytest.mark.parametrize('source_only', [False, True])
+@pytest.mark.parametrize('history', ['expired', 'boundary', 'overlap', 'current', 'future', 'naive', 'pointer_drift'])
+def test_preparation_distinguishes_expired_remote_history_from_live_authority(monkeypatch, source_only, history):
+    now = datetime.now(UTC)
+    policy = SimpleNamespace(id='fresh-draft', current_revision=1)
+    revision = SimpleNamespace(
+        revision_number=1,
+        lifecycle_status='draft',
+        effective_from=now - timedelta(minutes=1),
+        effective_until=now + timedelta(minutes=5),
+        requested_by_user_id=8,
+        approved_by_user_id=None,
+        approved_at=None,
+        credential_evidence_ref=None,
+    )
+    historical_policy = SimpleNamespace(id='historical-remote', current_revision=2)
+    old = SimpleNamespace(
+        revision_number=2,
+        lifecycle_status='active',
+        effective_from=now - timedelta(minutes=60),
+        effective_until=now - timedelta(minutes=2),
+    )
+    if history == 'boundary':
+        old.effective_until = now
+        revision.effective_from = now
+    elif history == 'overlap':
+        old.effective_until = now - timedelta(seconds=1)
+    elif history == 'current':
+        old.effective_until = now + timedelta(seconds=1)
+    elif history == 'future':
+        old.effective_from = now + timedelta(minutes=1)
+        old.effective_until = now + timedelta(minutes=2)
+    elif history == 'naive':
+        old.effective_until = old.effective_until.replace(tzinfo=None)
+    elif history == 'pointer_drift':
+        old.revision_number = 1
+    evidence = SimpleNamespace(issued_at=now - timedelta(minutes=2), expires_at=now + timedelta(minutes=10))
+    monkeypatch.setattr(credential_grants, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(credential_grants, 'lock_explicit_permissions', lambda *args: True)
+    monkeypatch.setattr(
+        credential_grants,
+        'locked_credential_policy_history',
+        lambda **kwargs: [(historical_policy, old), (policy, revision)],
+    )
+    monkeypatch.setattr(credential_grants, 'db', SimpleNamespace(session=SimpleNamespace(get=lambda *a, **k: object())))
+    calls = []
+    monkeypatch.setattr(
+        credential_grants,
+        'resolve_remote_draft_credential_evidence',
+        lambda *a, **k: calls.append('normal') or evidence,
+    )
+    monkeypatch.setattr(
+        credential_grants,
+        'resolve_source_only_credential_evidence',
+        lambda *a, **k: calls.append(k['remote_candidate']) or evidence,
+    )
+    reader = (
+        credential_grants.review_source_only_remote_credential_draft
+        if source_only
+        else credential_grants.review_remote_credential_draft
+    )
+    result = reader(actor_user_id=7, connection_id=31, assignment_id=1, now=now)
+    if source_only and history in ('expired', 'boundary'):
+        assert result is not None and result.policy_id == 'fresh-draft'
+        assert result.execution_authorized is False
+        assert calls == [True]
+    else:
+        assert result is None
+        assert not calls
+    assert old.lifecycle_status == 'active'
+    assert policy.current_revision == 1
