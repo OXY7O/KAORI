@@ -945,6 +945,10 @@ def host(
                 re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_BOUND_STRESS=delay_ms:[0-9]+; checks:[0-9]+', line)
                 or re.fullmatch(r'ACTUAL_NATIVE_FIXTURE_PARENT_OUTCOME=[a-z_]+; stage=[a-z-]+', line)
                 or re.fullmatch(
+                    r'ACTUAL_NATIVE_FIXTURE_COLLECTION_TIMING=proofs:[0-9]+; proof_seconds:[0-9.]+; owner_seconds:[0-9.]+; client_seconds:[0-9.]+; activation_seconds:[0-9.]+',
+                    line,
+                )
+                or re.fullmatch(
                     r'ACTUAL_NATIVE_FIXTURE_PARENT_TIMING=[a-z_]+; status=(?:ok|refused|error); seconds=[0-9.]+; remaining=-?[0-9.]+',
                     line,
                 )

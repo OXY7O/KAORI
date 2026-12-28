@@ -491,7 +491,62 @@ def qualify_parent_start(
             require(self.read_material(opened) == (plan, receipt))
             print('ACTUAL_NATIVE_FIXTURE_MATERIAL_READBACK_CLOSED=PASS', flush=True)
             if full_collect:
-                wire = super().collect(opened, plan, receipt, replacement)
+                original_collect = worker.client.collect
+                original_activate = worker.gate.activate
+                original_owner = self.post.material_current_proof
+                proof_count = 0
+                proof_seconds = 0.0
+                owner_seconds = 0.0
+                client_seconds = 0.0
+                activation_seconds = 0.0
+
+                def owner_timed(*args, **kw):
+                    nonlocal owner_seconds
+                    began = time.monotonic()
+                    try:
+                        return original_owner(*args, **kw)
+                    finally:
+                        owner_seconds += time.monotonic() - began
+
+                def collect_timed(*args, read_proof, **kw):
+                    nonlocal client_seconds
+
+                    def proof_timed(nonce):
+                        nonlocal proof_count, proof_seconds
+                        proof_count += 1
+                        began = time.monotonic()
+                        try:
+                            return read_proof(nonce)
+                        finally:
+                            proof_seconds += time.monotonic() - began
+
+                    began = time.monotonic()
+                    try:
+                        return original_collect(*args, read_proof=proof_timed, **kw)
+                    finally:
+                        client_seconds += time.monotonic() - began
+
+                def activate_timed(*args, **kw):
+                    nonlocal activation_seconds
+                    began = time.monotonic()
+                    try:
+                        return original_activate(*args, **kw)
+                    finally:
+                        activation_seconds += time.monotonic() - began
+
+                worker.client.collect = collect_timed
+                worker.gate.activate = activate_timed
+                self.post.material_current_proof = owner_timed
+                try:
+                    wire = super().collect(opened, plan, receipt, replacement)
+                finally:
+                    worker.client.collect = original_collect
+                    worker.gate.activate = original_activate
+                    self.post.material_current_proof = original_owner
+                    print(
+                        f'ACTUAL_NATIVE_FIXTURE_COLLECTION_TIMING=proofs:{proof_count}; proof_seconds:{proof_seconds:.3f}; owner_seconds:{owner_seconds:.3f}; client_seconds:{client_seconds:.3f}; activation_seconds:{activation_seconds:.3f}',
+                        flush=True,
+                    )
                 if wire is not None:
                     print('ACTUAL_NATIVE_FIXTURE_COMBINED_NATIVE_COLLECTION=PASS', flush=True)
                 return wire

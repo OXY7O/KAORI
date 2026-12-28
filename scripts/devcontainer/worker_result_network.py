@@ -397,8 +397,47 @@ class ResultNetworkGate:
             raise _deny()
         return identifier
 
+    def _verify_active_container(self) -> str:
+        # Both independent identity reads are fresh, bounded, and finish
+        # before the kernel inspection. Batch only the exact two immutable
+        # container IDs; no listing, name lookup, or cached authority.
+        from concurrent.futures import ThreadPoolExecutor
+
+        identifier = self.identifier
+        b = self.binding
+        b.validate()
+        ids = (b.provider_id, identifier)
+        if (
+            not self._active
+            or self._cutoff is None
+            or datetime.now(UTC) >= self._cutoff
+            or any(type(value) is not str or _ID.fullmatch(value) is None for value in ids)
+            or len(set(ids)) != 2
+        ):
+            raise _deny()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            network_read = pool.submit(_inspect, b.network_id, 'network')
+            containers_read = pool.submit(_docker, 'container', 'inspect', *ids)
+            network = network_read.result()
+            rows = json.loads(containers_read.result())
+        if type(rows) is not list or len(rows) != len(ids):
+            raise _deny()
+        indexed = {row['Id']: row for row in rows}
+        if set(indexed) != set(ids):
+            raise _deny()
+        b.verify_provider_rows(network, indexed[b.provider_id])
+        if (
+            not matches_gate_container(b, indexed[identifier], identifier)
+            or not self._active
+            or self.identifier != identifier
+            or datetime.now(UTC) >= self._cutoff
+        ):
+            raise _deny()
+        return identifier
+
     def _verify_rules(self, endpoints: Endpoints) -> None:
-        identifier = self._verify_container()
+        identifier = self._verify_active_container() if endpoints and self._active else self._verify_container()
         readback = json.loads(_docker('exec', identifier, 'nft', '-j', 'list', 'table', 'inet', _TABLE))
         if not matches_readback(
             readback,

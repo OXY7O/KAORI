@@ -429,3 +429,97 @@ def test_fresh_collect_mode_cannot_substitute_closed_worker(prepared):
             image_env=spec.image_env,
             split_collect=True,
         )
+
+
+@pytest.mark.parametrize('fault', [None, 'before-binding', 'before-gate', 'after-binding', 'after-gate'])
+def test_active_proof_binding_and_gate_overlap_both_sides(fault):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from scripts.devcontainer.worker_combined_technical_native_worker import CombinedNativeWorker
+
+    worker = object.__new__(CombinedNativeWorker)
+    hosts = object()
+    nonce = 'a' * 64
+    proof = object()
+    calls = []
+    phase = 'before'
+    events = [Event(), Event()]
+
+    def binding():
+        calls.append((phase, 'binding'))
+        events[0].set()
+        assert events[1].wait(1)
+        return fault != phase + '-binding'
+
+    def gate(observed):
+        assert observed is hosts
+        calls.append((phase, 'gate'))
+        events[1].set()
+        assert events[0].wait(1)
+        return fault != phase + '-gate'
+
+    def read(value):
+        nonlocal phase, events
+        assert value == nonce and all(event.is_set() for event in events)
+        calls.append(('proof', 'read'))
+        phase = 'after'
+        events = [Event(), Event()]
+        return proof
+
+    worker.current = binding
+    worker.gate = SimpleNamespace(verify_active=gate)
+    value = worker._read_active_proof(hosts, nonce, read)
+    assert value is (proof if fault is None else None)
+    assert set(calls[:2]) == {('before', 'binding'), ('before', 'gate')}
+    if fault and fault.startswith('before'):
+        assert len(calls) == 2
+    else:
+        assert calls[2] == ('proof', 'read')
+        assert set(calls[3:]) == {('after', 'binding'), ('after', 'gate')}
+
+
+@pytest.mark.parametrize('fault', [None, 'missing', 'duplicate', 'foreign', 'labels', 'driver', 'options'])
+def test_public_volume_lookup_batches_all_exact_names(fault):
+    import json
+
+    from scripts.devcontainer import worker_combined_technical_native_worker as worker
+
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    labels = {
+        project + '-remote-combined-technical-source': {
+            'org.kaori.remote-combined-technical-source.project': project,
+            'org.kaori.remote-combined-technical-source.revision': worker.TECHNICAL_CANDIDATE_SHA,
+        },
+        project + '-issuer-authority': {'org.kaori.issuer-authority.project': project},
+        project + '-automation-worker-authority': {
+            'org.kaori.automation-worker-authority.project': project,
+            'org.kaori.automation-worker-authority.purpose': 'independent-review',
+        },
+        worker.VOLUME: {},
+    }
+    rows = [
+        {'Name': name, 'Driver': 'local', 'Scope': 'local', 'Options': None, 'Labels': v} for name, v in labels.items()
+    ]
+    if fault == 'missing':
+        rows.pop()
+    elif fault == 'duplicate':
+        rows[-1] = rows[0]
+    elif fault == 'foreign':
+        rows[-1]['Name'] = 'other'
+    elif fault == 'labels':
+        rows[0]['Labels'] = {}
+    elif fault == 'driver':
+        rows[0]['Driver'] = 'other'
+    elif fault == 'options':
+        rows[0]['Options'] = {'device': 'unexpected'}
+
+    calls = []
+
+    def docker(*args):
+        calls.append(args)
+        assert args == ('volume', 'inspect', *labels)
+        return json.dumps(list(reversed(rows)))
+
+    assert worker.qualify_public_volumes(project, docker=docker) is (fault is None)
+    assert calls == [('volume', 'inspect', *labels)]

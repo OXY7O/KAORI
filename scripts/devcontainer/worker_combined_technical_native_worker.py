@@ -59,11 +59,14 @@ def qualify_public_volumes(project, *, docker=_docker):
         VOLUME: {},
     }
     try:
+        rows = json.loads(docker('volume', 'inspect', *expected))
+        if type(rows) is not list or len(rows) != len(expected):
+            return False
+        indexed = {row['Name']: row for row in rows}
+        if set(indexed) != set(expected):
+            return False
         for name, labels in expected.items():
-            rows = json.loads(docker('volume', 'inspect', name))
-            if len(rows) != 1:
-                return False
-            row = rows[0]
+            row = indexed[name]
             if (
                 row['Name'] != name
                 or row['Driver'] != 'local'
@@ -251,6 +254,26 @@ class CombinedNativeWorker:
             and self.gate.closed_namespace() == self.spec.namespace
         )
 
+    def _read_active_proof(self, hosts, nonce, read_proof):
+        # Gate kernel/identity and deployment binding checks are independent
+        # read-only observations. Complete both fresh checks on each side
+        # of the signed owner roundtrip; no proof/approval is cached.
+        from concurrent.futures import ThreadPoolExecutor
+
+        def active_current():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                binding = pool.submit(self.current)
+                gate = pool.submit(self.gate.verify_active, hosts)
+                return binding.result() is True and gate.result() is True
+
+        try:
+            if not active_current():
+                return None
+            proof = read_proof(nonce)
+            return proof if active_current() else None
+        except Exception:
+            return None
+
     def collect(self, plan, receipt, replacement, *, read_proof):
         if self.material_opened or self.client is None or not self.current() or self.client.phase != 'started':
             return None
@@ -259,10 +282,7 @@ class CombinedNativeWorker:
             self.gate.activate(plan.hosts, deadline=min(plan.expires_at, self.client.deadline))
 
             def current_proof(nonce):
-                if not self.current() or not self.gate.verify_active(plan.hosts):
-                    return None
-                proof = read_proof(nonce)
-                return proof if self.current() and self.gate.verify_active(plan.hosts) else None
+                return self._read_active_proof(plan.hosts, nonce, read_proof)
 
             wire = self.client.collect(plan, receipt, replacement, read_proof=current_proof)
             if (
