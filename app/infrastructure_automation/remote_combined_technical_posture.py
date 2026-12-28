@@ -57,8 +57,8 @@ _REQUIREMENTS = {
     'clock_reference': 'Clock Reference',
     'current_os_capacity': 'OS and Capacity',
     'source_ee_admission': 'Source and Execution Environment',
-    'canonical_commit': 'Canonical Result',
-    'remote_cessation': 'Remote Cessation',
+    'canonical_commit': 'Final Result Verification',
+    'remote_cessation': 'Remote Operation Closure',
 }
 _KEYS = (
     _FLAGS
@@ -265,8 +265,8 @@ def review_combined_technical_posture(
             'partial',
             'Partial Evidence Recorded',
             'attention',
-            'Historical technical evidence recorded; full preflight remains unverified.',
-            'Review remaining checks before generating a Plan.',
+            'Host observations are recorded as historical evidence, not Full Preflight.',
+            'These observations cannot qualify a Plan until the remaining checks are verified.',
             3,
             summary['os_supported_hosts'],
             summary['capacity_qualified_hosts'],

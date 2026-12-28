@@ -408,15 +408,14 @@ def prepare_ledger_binding(
         def source_current():
             return _git('rev-parse', 'HEAD') == head and not _git('status', '--porcelain', '--untracked-files=all')
 
-        def workspace_current():
-            return (
-                workspace_id() == workspace
-                and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image
-            )
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # The container ID was pinned at initial qualification. Read its
+        # immutable image independently from the current label membership.
+        # The final membership read below still detects a replacement that
+        # occurs during the fresh Debug observation.
+        with ThreadPoolExecutor(max_workers=5) as pool:
             source_check = pool.submit(source_current)
-            workspace_check = pool.submit(workspace_current)
+            workspace_check = pool.submit(workspace_id)
+            image_check = pool.submit(_docker, 'inspect', '--type', 'container', '--format', '{{.Image}}', workspace)
             network_check = pool.submit(network_current)
             scope_check = pool.submit(scope)
             records_current = (
@@ -431,7 +430,8 @@ def prepare_ledger_binding(
             )
             checks = (
                 source_check.result(),
-                workspace_check.result(),
+                workspace_check.result() == workspace,
+                image_check.result() == image,
                 network_check.result(),
                 scope_check.result() == review_scope,
             )

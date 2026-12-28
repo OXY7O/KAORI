@@ -7,6 +7,7 @@ fail closed and retire the exact local generation.
 """
 
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import MethodType
 
@@ -91,22 +92,9 @@ main()
         raise
 
 
-def open_and_start(value, worker, observer, owner, p, projection, publisher):
-    from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedKeyContext
-    from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
-    from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
-    from scripts.devcontainer.worker_combined_technical_parent import CombinedOpenedWorker
-
-    b = worker.bound
-
-    def read_pins():
-        return read_native_owner_pins(p, b.image)
-
-    begin = time.monotonic()
-    started_at, offer, observation = worker.open(value, observer)
-    print('ACTUAL_NATIVE_FIXTURE_WORKER_OFFER_OBSERVED=PASS; seconds=%.3f' % (time.monotonic() - begin), flush=True)
-    pins = read_pins()
-    require(pins is not None)
+@contextmanager
+def profile_key_pair(started_at):
+    """Report phase durations only; leave real operations and deadlines unchanged."""
     from scripts.devcontainer import worker_combined_technical_prepared_group as owner_module
 
     original = owner_module.run_prepared_key_pair
@@ -117,7 +105,7 @@ def open_and_start(value, worker, observer, owner, p, projection, publisher):
             try:
                 result = call(*args, **kwargs)
                 print(
-                    f'ACTUAL_NATIVE_FIXTURE_KEY_STAGE={name}; status={"ok" if result is not None else "refused"}; seconds={time.monotonic() - before:.3f}; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}',
+                    f'ACTUAL_NATIVE_FIXTURE_KEY_STAGE={name}; status={"ok" if result is not None and result is not False else "refused"}; seconds={time.monotonic() - before:.3f}; offer_age={(datetime.now(UTC) - started_at).total_seconds():.3f}',
                     flush=True,
                 )
                 return result
@@ -154,11 +142,31 @@ def open_and_start(value, worker, observer, owner, p, projection, publisher):
     print(f'ACTUAL_NATIVE_FIXTURE_KEY_OFFER_AGE={(datetime.now(UTC) - started_at).total_seconds():.3f}', flush=True)
     owner_module.run_prepared_key_pair = pair
     try:
+        yield
+    finally:
+        owner_module.run_prepared_key_pair = original
+
+
+def open_and_start(value, worker, observer, owner, p, projection, publisher):
+    from scripts.devcontainer.worker_combined_technical_key_delivery import CombinedKeyContext
+    from scripts.devcontainer.worker_combined_technical_native_parent import CombinedNativePorts
+    from scripts.devcontainer.worker_combined_technical_owner_transport import read_native_owner_pins
+    from scripts.devcontainer.worker_combined_technical_parent import CombinedOpenedWorker
+
+    b = worker.bound
+
+    def read_pins():
+        return read_native_owner_pins(p, b.image)
+
+    begin = time.monotonic()
+    started_at, offer, observation = worker.open(value, observer)
+    print('ACTUAL_NATIVE_FIXTURE_WORKER_OFFER_OBSERVED=PASS; seconds=%.3f' % (time.monotonic() - begin), flush=True)
+    pins = read_pins()
+    require(pins is not None)
+    with profile_key_pair(started_at):
         start = owner.result_key(
             p, *pins, CombinedKeyContext(value, offer, started_at, observation), read_pins=read_pins
         )
-    finally:
-        owner_module.run_prepared_key_pair = original
     require(start is not None and start.offer == offer and start.observation == observation)
     print(
         f'ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds={(datetime.now(UTC) - started_at).total_seconds():.3f}',
@@ -210,7 +218,20 @@ def qualify_parent_start(
 
     class ClosedOnlyPorts(CombinedNativePorts):
         def open(self, reservation, attempt):
-            opened = super().open(reservation, attempt)
+            if stress_bound:
+                original = owner.result_key
+
+                def profiled_key(p, pins, roots, context, *, read_pins):
+                    with profile_key_pair(context.started_at):
+                        return original(p, pins, roots, context, read_pins=read_pins)
+
+                owner.result_key = profiled_key
+                try:
+                    opened = super().open(reservation, attempt)
+                finally:
+                    owner.result_key = original
+            else:
+                opened = super().open(reservation, attempt)
             print(
                 f'ACTUAL_NATIVE_FIXTURE_RESULT_KEY_CUSTODY=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
                 flush=True,
@@ -218,7 +239,14 @@ def qualify_parent_start(
             return opened
 
         def start(self, opened):
+            before = time.monotonic()
             outcome = super().start(opened)
+            if stress_bound:
+                status = 'ok' if outcome.status == 'committed' else 'refused'
+                print(
+                    f'ACTUAL_NATIVE_FIXTURE_KEY_STAGE=worker-start; status={status}; seconds={time.monotonic() - before:.3f}; offer_age={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',
+                    flush=True,
+                )
             if outcome.status == 'committed':
                 print(
                     f'ACTUAL_NATIVE_FIXTURE_WORKER_START_COMMIT=PASS; seconds={(datetime.now(UTC) - opened.start.started_at).total_seconds():.3f}',

@@ -242,3 +242,53 @@ def test_initial_scope_refusal_closes_probe(bound_env, monkeypatch):
     with pytest.raises(ValueError):
         launcher.prepare_ledger_binding(project, 2, persistent_scope=True)
     assert closed == [True]
+
+
+def test_workspace_membership_and_immutable_image_reads_overlap_then_recheck(bound_env, monkeypatch):
+    """Independent exact-ID observations overlap, but final membership is fresh."""
+    from threading import Event
+
+    from scripts.devcontainer import portable_worker_custody_setup as setup
+    from scripts.devcontainer.worker_authority_ledger_launcher import prepare_ledger_binding
+
+    project, _, _, _, mutable, _ = bound_env
+    original = setup._docker
+    listed, inspected = Event(), Event()
+    armed = False
+    calls = []
+    drift_final = False
+    drift_image = False
+
+    def docker(*args):
+        if armed and args[0] == 'ps':
+            calls.append('membership')
+            listed.set()
+            assert inspected.wait(1), 'immutable image inspection must overlap membership'
+            if drift_final and calls.count('membership') == 2:
+                return 'e' * 64
+        elif armed and args[0] == 'inspect':
+            calls.append('image')
+            inspected.set()
+            assert listed.wait(1), 'membership must overlap immutable image inspection'
+            if drift_image:
+                return 'sha256:' + 'e' * 64
+        return original(*args)
+
+    monkeypatch.setattr(setup, '_docker', docker)
+    bound = prepare_ledger_binding(project, 2)
+    armed = True
+    bound.require_current()
+    assert calls.count('membership') == 2 and calls.count('image') == 1
+
+    # Changed image and final membership drift must still refuse after the
+    # independently qualified first observation.
+    calls.clear()
+    drift_image = True
+    with pytest.raises(ValueError):
+        bound.require_current()
+    drift_image = False
+    calls.clear()
+    drift_final = True
+    with pytest.raises(ValueError):
+        bound.require_current()
+    assert calls.count('membership') == 2

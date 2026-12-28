@@ -294,12 +294,12 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         'state': 'partial',
         'tone': 'attention',
         'label': 'Partial Evidence Recorded',
-        'description': 'Historical technical evidence recorded; full preflight remains unverified.',
-        'next_action': 'Review remaining checks before generating a Plan.',
+        'description': 'Host observations are recorded as historical evidence, not Full Preflight.',
+        'next_action': 'These observations cannot qualify a Plan until the remaining checks are verified.',
         'host_count': 3,
         'os_supported_count': 3,
         'capacity_sufficient_count': 3,
-        'remaining': ('DNS Resolution', 'Canonical Result'),
+        'remaining': ('DNS Resolution', 'Final Result Verification'),
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         for state, tone, label, message, next_action in (
@@ -307,8 +307,8 @@ def test_selected_source_only_connection_renders_lifecycle_only():
                 'partial',
                 'attention',
                 'Partial Evidence Recorded',
-                'Historical technical evidence recorded; full preflight remains unverified.',
-                'Review remaining checks before generating a Plan.',
+                'Host observations are recorded as historical evidence, not Full Preflight.',
+                'These observations cannot qualify a Plan until the remaining checks are verified.',
             ),
             (
                 'pending',
@@ -356,6 +356,8 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             assert 'data-kaori-remote-facts-evidence' not in combined_rendered
             assert label in combined_rendered and message in combined_rendered and next_action in combined_rendered
             assert ('Remaining Checks' in combined_rendered) == (state == 'partial')
+            assert ('data-kaori-combined-remaining-count' in combined_rendered) == (state == 'partial')
+            assert ('Plan Eligibility' in combined_rendered) == (state == 'partial')
             assert 'Run Kubespray' not in combined_rendered
         combined_restricted = render_template(
             PARTIAL,

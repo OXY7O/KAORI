@@ -1094,3 +1094,88 @@ exact native signature counters, and disposal of the fixture. Diagnostic
 exit 0 represents verified containment, not successful worker start or
 Preflight. The existing five-second start boundary was not modified.
 Targeted Plan boundary tests: 57 passed, Ruff check and format passed.
+
+### Measured critical path and next qualification decision
+
+A phase-profiled disposable native stress run reproduced the bounded
+refusal without starting material access. At 25 ms additional latency per
+uncached binding check (422 checks across the whole transaction), the
+offer age was 0.811 s before key delivery. Five independently authenticated
+owner readbacks took 0.472, 0.464, 0.500, 0.574 and 0.582 s (2.592 s total).
+Six explicit supervisor currentness calls totaled 0.384 s, reviewer
+exchanges totaled 0.112 s, and custody reads totaled 0.244 s. The result
+key was available at age 4.243 s. Start processing took 1.302 s and refused
+with offer age 6.139 s. Signed removal, no material-use/replacement audit
+rows or result, native signature counts and disposable cleanup verified.
+The stage durations are nested where stated (supervisor reads include
+their protected transport), not an additive end-to-end timing claim.
+
+**Do not weaken or omit the five independent owner readbacks, native
+pin checks, once-only start guard or the final separate readback.**
+They protect the request, consent, scope, current attempt, custody, and
+worker binding. The source-level parent is not yet a registered deployment
+launcher; the live binding's Git/workspace/Debug and protected-record
+currentness has not been qualified in this synthetic fixture.
+
+The next architecture decision, if equivalence-preserving transport
+optimizations cannot provide robust headroom, is to separate bounded
+result-key receipt preparation from a newly issued five-second proof of
+the same live worker's key possession after custody. This would be a
+separate reviewed protocol design, not a timeout increase or a change
+authorized by this partial result. The receiver must bind the fresh proof
+to the exact receipt, previous offer, reservation, consumed once-only
+attempt, worker identity, current app/source/EE, and independent owner and
+reviewer authority; refuse replay, drift, expiry, revocation, partial
+commit, missing proof and unknown cleanup. Receipt issuance alone would
+remain incapable of material access, execution or mutation. All existing
+60-second measurement freshness and 90-second attempt limits must remain
+unaltered. No implementation or live authorization is implied.
+
+A separate equivalence-preserving currentness scheduling correction
+overlaps the exact workspace label-membership and immutable container-image
+reads within the existing independent binding checks. The initial pin,
+fresh Git/Debug/network/protected-record reads, all comparisons, and final
+workspace membership recheck are unchanged. No read is cached or removed.
+The new barrier test first reproduced the serialized inspection, then
+passed together with image mismatch and final workspace replacement
+refusal (six shared-binding tests passed). This is source-only scheduling
+qualification; it does not prove the installed binding's response time or
+resolve the worker-start deadline under the simulated stress.
+
+The partial evidence modal uses the shared Violet operational callout:
+a count of remaining checks, plain-language final-result and remote-operation
+closure labels, and explicit Plan Eligibility rather than suggesting that
+the user manually performs internal evidence checks. The latest attempt's
+pending, cancellation, expiry and incomplete states keep their distinct
+next-step messages; no new retry, CLI, sign-in, or execution control.
+The rendering regression first failed the missing count treatment, then
+the combined PostgreSQL/UI/auth/Plan regression passed 880 tests, zero
+skips, before the separate shared-binding scheduling correction.
+
+A static, credential-free browser smoke rendered the actual candidate Jinja
+record modal and shared callout using the archived Violet stylesheet, not
+the canonical rebuilt frontend or installed application. An isolated
+headless browser profile verified both light/dark at 1280 x 800 and
+390 x 844: zero document/card horizontal overflow, 3 desktop and 1 mobile
+metric columns, 7 pending checks, correct theme background/text, focus
+contained with Tab and Escape closing the native modal. The four synthetic
+screenshots were inspected; the isolated browser and its temporary profile
+were retired. This is layout smoke evidence, not actual icon/runtime
+interaction, canonical CSS rebuild or installed human UAT.
+
+Final exact isolated candidate regression, after all source/UI scheduling
+changes: 886 passed, zero skipped, 305.78 seconds; Ruff check and format
+passed, changed-file whitespace passed, and disposable PostgreSQL/network
+cleanup passed. These counts are one final test run, not a sum of prior
+overlapping runs. No full live start, independent native witness chain,
+canonical Full Preflight, Plan, deploy, Apply or official admission is
+established by this result.
+
+The isolated Docker CLI microbenchmark used one generated labelled
+workspace container, its exact immutable image and final membership read
+in both alternatives, with 20 alternating samples per alternative. Median
+subphase time was 108.23 ms sequential and 80.90 ms overlapped; sample p95
+147.91 ms and 119.12 ms, respectively. All three exact equality reads
+passed and the generated container was removed. This is approximately
+25% median improvement of that subphase only, not an installed binding
+or complete start-path benchmark; no readiness claim is advanced.
