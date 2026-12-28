@@ -254,6 +254,15 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         'cluster_bindings': [],
         'can_jobs': True,
         'remote_review': {'tone': 'unknown', 'label': 'Not Recorded', 'description': 'No review receipt.'},
+        'remote_facts': {
+            'state': 'recorded',
+            'tone': 'attention',
+            'label': 'Partial Facts Recorded',
+            'description': 'Historical read-only facts committed; full preflight remains unverified.',
+            'host_count': 3,
+            'os_supported_count': 3,
+            'capacity_sufficient_count': 2,
+        },
         'jobs': [],
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
@@ -283,6 +292,12 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         )
     assert 'data-kaori-remote-review-evidence' not in restricted
     assert 'No review receipt.' not in restricted
+    assert 'data-kaori-remote-facts-evidence' in rendered
+    assert 'Partial Facts Recorded' in rendered
+    assert 'Historical read-only facts committed; full preflight remains unverified.' in rendered
+    assert 'data-kaori-remote-facts-evidence' not in restricted
+    assert 'Partial Facts Recorded' not in restricted
+
     guidance = 'Have an independent checker verify the worker and the exact inventory.'
     assert guidance in rendered and guidance in restricted
     assert rendered.count('data-kaori-inline-remote-review') == 1
@@ -1693,7 +1708,7 @@ def test_pilot_access_registry_uses_canonical_filter_page_and_manage_column():
     assert 'data-kaori-dialog-open' in source
 
 
-@pytest.mark.parametrize("can_cancel", (False, True))
+@pytest.mark.parametrize('can_cancel', (False, True))
 def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_requests(can_cancel):
     from types import SimpleNamespace
 
@@ -1738,8 +1753,16 @@ def test_issuer_roles_integrate_records_and_suppress_unexpired_duplicate_request
         },
     ]
     # A prior expired record must appear below the current role record regardless of storage order.
-    grants.insert(0, {**grants[0], 'id': 'old', 'principal_label': 'owner-history-fixture',
-                      'display_state': 'expired', 'blocks_request': False})
+    grants.insert(
+        0,
+        {
+            **grants[0],
+            'id': 'old',
+            'principal_label': 'owner-history-fixture',
+            'display_state': 'expired',
+            'blocks_request': False,
+        },
+    )
     html = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
             'admin': True,
@@ -1927,29 +1950,44 @@ def test_checker_issuer_approval_has_role_specific_guidance_and_preserves_post_c
     from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
     env = Environment(
-        loader=ChoiceLoader([
-            DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
-            FileSystemLoader(ROOT / 'app/templates'),
-        ]),
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
         autoescape=True,
     )
     env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
     env.filters['environment_name'] = lambda value, **_kwargs: value
     html = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
-            'admin': True, 'owner': False, 'checker': True, 'revoker': False,
-            'state': 'draft', 'revision': 3,
-            'grants': [{
-                'id': 'checker', 'principal': 2, 'principal_label': 'checker-fixture',
-                'permission': 'Checker', 'state': 'active', 'display_state': 'active',
-                'blocks_request': True, 'revision': 3, 'expires_label': '27 Dec 2026 21:23 UTC',
-                'approve': False,
-            }],
-            'challenge': {'digest': 'a' * 64, 'statement': '{}',
-                          'expires': datetime(2026, 12, 27, 22, 28, tzinfo=UTC)},
+            'admin': True,
+            'owner': False,
+            'checker': True,
+            'revoker': False,
+            'state': 'draft',
+            'revision': 3,
+            'grants': [
+                {
+                    'id': 'checker',
+                    'principal': 2,
+                    'principal_label': 'checker-fixture',
+                    'permission': 'Checker',
+                    'state': 'active',
+                    'display_state': 'active',
+                    'blocks_request': True,
+                    'revision': 3,
+                    'expires_label': '27 Dec 2026 21:23 UTC',
+                    'approve': False,
+                }
+            ],
+            'challenge': {'digest': 'a' * 64, 'statement': '{}', 'expires': datetime(2026, 12, 27, 22, 28, tzinfo=UTC)},
         },
         deployment_ref='b' * 64,
-        form=SimpleNamespace(csrf_token='csrf-fixture'), fresh=True, secure=True,
+        form=SimpleNamespace(csrf_token='csrf-fixture'),
+        fresh=True,
+        secure=True,
     )
     assert 'Independent Issuer Approval' in html
     assert 'Use the Checker inspection token and public signature.' in html
@@ -1972,7 +2010,7 @@ def test_checker_issuer_approval_has_role_specific_guidance_and_preserves_post_c
 def test_issuer_private_key_custody_uses_title_case_and_two_source_rows():
     source = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
     start = source.index('data-kaori-issuer-private-key-registry')
-    custody = source[start:source.index('</section>', start)]
+    custody = source[start : source.index('</section>', start)]
     assert 'Private Key Custody' in custody
     assert 'Deployment Signing Key' in custody
     assert 'Issuer Private Key' in custody
@@ -1981,7 +2019,6 @@ def test_issuer_private_key_custody_uses_title_case_and_two_source_rows():
     assert 'data-kaori-issuer-key-custody' in custody
     assert 'Separate custody' in custody
     assert 'Automatic Verification' in source
-
 
 
 def test_issuer_async_feedback_is_full_width_and_separate_from_action_form():
@@ -2015,27 +2052,48 @@ def test_issuer_async_feedback_is_full_width_and_separate_from_action_form():
 def test_expired_draft_owner_can_request_new_challenge_without_revoking_issuer():
     from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
-    env = Environment(loader=ChoiceLoader([
-        DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
-        FileSystemLoader(ROOT / 'app/templates'),
-    ]), autoescape=True)
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
     env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
     env.filters['environment_name'] = lambda value, **_kwargs: value
     projection = {
-        'admin': True, 'owner': True, 'checker': False, 'revoker': False,
-        'state': 'draft', 'revision': 5, 'challenge': None,
-        'grants': [{
-            'id': 'owner', 'principal': 1, 'principal_label': 'owner-fixture',
-            'permission': 'Owner', 'state': 'active', 'display_state': 'active',
-            'blocks_request': True, 'revision': 2, 'expires_label': '28 Dec 2026 22:35 UTC',
-            'approve': False,
-        }],
+        'admin': True,
+        'owner': True,
+        'checker': False,
+        'revoker': False,
+        'state': 'draft',
+        'revision': 5,
+        'challenge': None,
+        'grants': [
+            {
+                'id': 'owner',
+                'principal': 1,
+                'principal_label': 'owner-fixture',
+                'permission': 'Owner',
+                'state': 'active',
+                'display_state': 'active',
+                'blocks_request': True,
+                'revision': 2,
+                'expires_label': '28 Dec 2026 22:35 UTC',
+                'approve': False,
+            }
+        ],
     }
     template = env.get_template('secrets_pki/issuer_preparation.html')
     for eligible in (False, True):
         html = template.render(
-            projection={**projection, 'can_reissue': eligible}, deployment_ref='b' * 64,
-            form=SimpleNamespace(csrf_token='csrf-fixture'), fresh=True, secure=True,
+            projection={**projection, 'can_reissue': eligible},
+            deployment_ref='b' * 64,
+            form=SimpleNamespace(csrf_token='csrf-fixture'),
+            fresh=True,
+            secure=True,
         )
         assert ('Request New Challenge' in html) is eligible
         assert ('name="operation" value="enroll"' in html) is eligible
