@@ -122,7 +122,7 @@ def authorize_combined_material_read(
         if (
             authority is None
             or type(authority.replacement_evidence) is not CombinedCredentialReplacementEvidence
-            or reviewer_key.public_key().public_bytes_raw() != authority.evidence.checker_key
+            or reviewer_key.public_key().public_bytes_raw() != authority.reviewer_key
         ):
             return None
         current = current_combined_material_use(

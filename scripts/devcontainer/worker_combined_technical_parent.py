@@ -173,6 +173,8 @@ def run_combined_preflight(
             or fresh.evidence != initial.evidence
             or fresh.result_root_key != initial.result_root_key
             or fresh.result_root_authority_ref != initial.result_root_authority_ref
+            or fresh.reviewer_key != initial.reviewer_key
+            or fresh.reviewer_authority_ref != initial.reviewer_authority_ref
             or fresh.dns_policy_ref != initial.dns_policy_ref
             or fresh.dns_requirements != initial.dns_requirements
             or fresh.replacement_evidence != replacement
@@ -246,8 +248,8 @@ def run_combined_preflight(
             type(opened) is not CombinedOpenedWorker
             or opened.start.authority.task_id != reservation.task_id
             or opened.start.authority.root_public_key != initial.result_root_key
-            or opened.start.authority.reviewer_public_key != initial.evidence.checker_key
-            or opened.start.authority.reviewer_authority_ref != initial.evidence.checker_authority_ref
+            or opened.start.authority.reviewer_public_key != initial.reviewer_key
+            or opened.start.authority.reviewer_authority_ref != initial.reviewer_authority_ref
             or opened.start.offer.public_key != opened.observation.offer_key
             or opened.observation.worker_image_digest != worker_image_digest
             or not verify_lifecycle_observation(

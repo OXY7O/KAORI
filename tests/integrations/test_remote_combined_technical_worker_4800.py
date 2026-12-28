@@ -42,7 +42,7 @@ def test_private_worker_links_admission_marker_broker_proof_and_one_signed_resul
     project = 'kaori-dev-fresh-vscode-' + 'a' * 16
     pin = 'c' * 64
     nonce = 'b' * 64
-    key = state[0].evidence.checker_key
+    key = state[0].reviewer_key
 
     def clock():
         return datetime.now(UTC)

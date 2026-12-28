@@ -575,3 +575,34 @@ uses ordinary sign-in with the fixed safe return. The Plan decision itself
 still needs its existing permission, recent assurance, CSRF and explicit
 acknowledge/revoke action; identity confirmation does not approve it. Live
 browser and actual independent reviewer UAT remain required.
+
+#### Protected v4 wire, native lifecycle and public pinset
+
+The fixed v4 worker pipe now has canonical bounded intake/start/material/
+nonce-proof/result frames, with independent signature and exact owner
+record readbacks. The material packet selects only the locked enrolled
+version, re-resolves the native deployment from its protected public mount,
+and rejects wrong source, offer, replacement, marker, host, signer, expiry
+or nonce. The worker local result key and raw material never cross the
+pipe. The distinct v4 immutable launch contract uses a separate combined
+source volume and public attempt-authority mount; it has no old facts
+command fallback. Native launch observation now requires both the exact
+pre-start created container and the independently re-observed running
+worker offer in the still-closed exact gate; cleanup requires fresh exact
+local absence of worker and gate. Source-only observer replay tests
+exercise drift and no remote-cessation inference.
+
+The native automated reviewer is a separate purpose key from the two
+native decision authority roots representing the independently approved
+request. Observer, decision admission, decision transition, reviewer and
+result-root pins are distinct. The public authority reader re-derives
+them from the registered deployment appointment, existing installed
+runtime purpose pins and fixed read-only root files; it never accepts
+keys from the worker packet. The mounted signed evidence and original
+consumption record must exactly match and be re-read unchanged. Actual
+v4 native decision-signing, root writer and worker deployment transport
+registration are not implemented/activated by this source candidate.
+The worker module entrypoint refuses instead of using facts v1 until that
+independent protected authority path is connected. DNS stays explicitly
+Unknown until an exact effective provider dependency/mirror policy is
+independently selected and bound; no arbitrary public DNS query.

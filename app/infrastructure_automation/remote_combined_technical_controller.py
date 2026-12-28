@@ -56,6 +56,8 @@ class CombinedControllerAuthority:
     evidence: CombinedAttemptEvidence
     result_root_key: bytes
     result_root_authority_ref: str
+    reviewer_key: bytes
+    reviewer_authority_ref: str
     dns_policy_ref: str | None = None
     dns_requirements: tuple[TechnicalDnsRequirement, ...] = ()
     replacement_evidence: object | None = None
@@ -116,16 +118,32 @@ def _context(
         or type(authority.evidence) is not CombinedAttemptEvidence
         or type(authority.result_root_key) is not bytes
         or len(authority.result_root_key) != 32
-        or authority.result_root_key
-        in (authority.evidence.observer_key, authority.evidence.maker_key, authority.evidence.checker_key)
-        or type(authority.result_root_authority_ref) is not str
-        or re.fullmatch(r'[a-f0-9]{64}', authority.result_root_authority_ref) is None
-        or authority.result_root_authority_ref
-        in (
-            authority.evidence.observer_authority_ref,
-            authority.evidence.maker_authority_ref,
-            authority.evidence.checker_authority_ref,
+        or type(authority.reviewer_key) is not bytes
+        or len(authority.reviewer_key) != 32
+        or len(
+            {
+                authority.result_root_key,
+                authority.reviewer_key,
+                authority.evidence.observer_key,
+                authority.evidence.maker_key,
+                authority.evidence.checker_key,
+            }
         )
+        != 5
+        or any(
+            type(ref) is not str or re.fullmatch(r'[a-f0-9]{64}', ref) is None
+            for ref in (authority.result_root_authority_ref, authority.reviewer_authority_ref)
+        )
+        or len(
+            {
+                authority.result_root_authority_ref,
+                authority.reviewer_authority_ref,
+                authority.evidence.observer_authority_ref,
+                authority.evidence.maker_authority_ref,
+                authority.evidence.checker_authority_ref,
+            }
+        )
+        != 5
     ):
         raise _deny()
     if authority.replacement_evidence is None:
@@ -183,6 +201,8 @@ def _record(
         'authority_fingerprint': consumed.authority_fingerprint,
         'result_root_fingerprint': sha256(authority.result_root_key).hexdigest(),
         'result_root_authority_ref': authority.result_root_authority_ref,
+        'reviewer_key_fingerprint': sha256(authority.reviewer_key).hexdigest(),
+        'reviewer_authority_ref': authority.reviewer_authority_ref,
         'consumed_at': consumed.consumed_at.isoformat(),
         'freshness_expires_at': consumed.freshness_expires_at.isoformat(),
         'expires_at': consumed.expires_at.isoformat(),
@@ -415,8 +435,8 @@ def _start_record(
         or start.started_at.utcoffset() != timedelta(0)
         or not attempt.consumed.consumed_at <= start.started_at <= now < attempt.consumed.expires_at
         or start.authority.root_public_key != authority.result_root_key
-        or start.authority.reviewer_public_key != authority.evidence.checker_key
-        or start.authority.reviewer_authority_ref != authority.evidence.checker_authority_ref
+        or start.authority.reviewer_public_key != authority.reviewer_key
+        or start.authority.reviewer_authority_ref != authority.reviewer_authority_ref
     ):
         raise _deny()
     worker = start.authority
@@ -436,6 +456,7 @@ def _start_record(
             authority.evidence.observer_key,
             authority.evidence.maker_key,
             authority.evidence.checker_key,
+            authority.reviewer_key,
         )
     ):
         raise _deny()

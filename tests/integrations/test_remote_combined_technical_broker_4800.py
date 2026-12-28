@@ -33,6 +33,18 @@ def test_combined_broker_proof_requires_committed_new_marker_and_exact_nonce(mat
         receipt = material.stage_combined_material_use(**values, start=start, now=now + timedelta(seconds=4))
         assert receipt is not None
     with session.begin():
+        assert (
+            service.authorize_combined_material_read(
+                **values,
+                start=start,
+                reviewer_key=state.checker_signer,
+                project=_PROJECT,
+                broker_public_sha256=_PIN,
+                nonce=_NONCE,
+                now=now + timedelta(seconds=5),
+            )
+            is None
+        )
         signed = service.authorize_combined_material_read(
             **values,
             start=start,
@@ -49,7 +61,7 @@ def test_combined_broker_proof_requires_committed_new_marker_and_exact_nonce(mat
             plan=plan,
             receipt=receipt,
             replacement=proof,
-            reviewer_key=state[0].evidence.checker_key,
+            reviewer_key=state[0].reviewer_key,
             project=_PROJECT,
             broker_public_sha256=_PIN,
             nonce=_NONCE,

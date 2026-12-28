@@ -73,6 +73,7 @@ def controller(monkeypatch):
             assert checker.id == actor.id + 1
         binding, evidence, _measurement, _intent, observer, _maker, checker_signer = _fixture(binding, now=now)
         result_root = Ed25519PrivateKey.generate()
+        reviewer_signer = Ed25519PrivateKey.generate()
         profile, policy = combined_technical_source_policy_blobs()
         source = CombinedTechnicalSourceReview(
             TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
@@ -89,9 +90,15 @@ def controller(monkeypatch):
         )
         monkeypatch.setattr(service, 'read_combined_technical_context', lambda **kwargs: target)
         authority = service.CombinedControllerAuthority(
-            source, evidence, result_root.public_key().public_bytes_raw(), 'e' * 64
+            source,
+            evidence,
+            result_root.public_key().public_bytes_raw(),
+            'e' * 64,
+            reviewer_signer.public_key().public_bytes_raw(),
+            'f' * 64,
         )
-        state = FixtureAuthorityState([authority, result_root, checker_signer])
+        state = FixtureAuthorityState([authority, result_root, reviewer_signer])
+        state.checker_signer = checker_signer
         state.observer = observer
         values = dict(binding=binding, targets=_TARGETS, read_current=lambda: state[0])
         yield session, values, state, now
@@ -181,7 +188,7 @@ def _start_fixture(values, state, attempt, started_at, task_id=None):
         root.public_key().public_bytes_raw(),
         receipt,
         checker.public_key().public_bytes_raw(),
-        state[0].evidence.checker_authority_ref,
+        state[0].reviewer_authority_ref,
     )
     statement = combined_start_statement(binding, owner.task_id, owner, started_at, attempt.consumed.expires_at)
     return session, service.CombinedWorkerStartEvidence(offer, owner, checker.sign(statement), started_at)
@@ -235,3 +242,31 @@ def test_wrong_result_root_or_reviewer_refuses_combined_start(controller):
         )
         assert service.stage_combined_worker_start(**values, start=altered, now=started_at) is None
         assert service.current_combined_attempt(**values, now=started_at) == attempt
+
+
+def test_separate_decision_checker_cannot_sign_internal_worker_start(controller):
+    db_session, values, state, now = controller
+    with db_session.begin():
+        attempt = service.stage_combined_attempt(**values, now=now + timedelta(seconds=1))
+        assert attempt is not None
+    started_at = now + timedelta(seconds=2)
+    worker, start = _start_fixture(values, state, attempt, started_at)
+    checker_authority = replace(
+        start.authority,
+        reviewer_public_key=state[0].evidence.checker_key,
+        reviewer_authority_ref=state[0].evidence.checker_authority_ref,
+    )
+    signed = state.checker_signer.sign(
+        combined_start_statement(
+            values['binding'], start.authority.task_id, checker_authority, started_at, attempt.consumed.expires_at
+        )
+    )
+    with db_session.begin():
+        assert (
+            service.stage_combined_worker_start(
+                **values, start=replace(start, authority=checker_authority, reviewer_signature=signed), now=started_at
+            )
+            is None
+        )
+        assert service.stage_combined_worker_start(**values, start=start, now=started_at) is not None
+    worker.discard()

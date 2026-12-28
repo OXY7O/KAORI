@@ -287,7 +287,7 @@ def _verify_proof(binding, targets, authority, proof, now):
     statement = combined_replacement_statement(binding, proof.review, proof.started)
     if type(proof.reviewer_signature) is not bytes or len(proof.reviewer_signature) != 64:
         raise _deny()
-    Ed25519PublicKey.from_public_bytes(authority.evidence.checker_key).verify(proof.reviewer_signature, statement)
+    Ed25519PublicKey.from_public_bytes(authority.reviewer_key).verify(proof.reviewer_signature, statement)
     return _readback(proof.review, binding, authority, proof.started, now)
 
 
@@ -365,7 +365,7 @@ def stage_combined_credential_replacement(
         if actual is None or actual != review:
             return None
         statement = combined_replacement_statement(binding, review, started)
-        Ed25519PublicKey.from_public_bytes(authority.evidence.checker_key).verify(reviewer_signature, statement)
+        Ed25519PublicKey.from_public_bytes(authority.reviewer_key).verify(reviewer_signature, statement)
         session = db.session()
         with session.begin_nested():
             _stage_exact_replacement_members(

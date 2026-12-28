@@ -22,15 +22,22 @@ _FRESH = _NOW + timedelta(seconds=60)
 _CEILING = _FRESH + timedelta(seconds=90)
 
 
-def _fixture(binding, *, now=_NOW):
+def _fixture(
+    binding, *, now=_NOW, observer=None, observer_ref=None, maker=None, checker=None, maker_ref=None, checker_ref=None
+):
     fresh = now + timedelta(seconds=60)
     ceiling = fresh + timedelta(seconds=90)
-    observer, maker, checker = (Ed25519PrivateKey.generate() for _ in range(3))
+    observer = observer or Ed25519PrivateKey.generate()
+    observer_ref = observer_ref or 'a' * 64
+    maker = maker or Ed25519PrivateKey.generate()
+    checker = checker or Ed25519PrivateKey.generate()
+    maker_ref = maker_ref or 'c' * 64
+    checker_ref = checker_ref or 'd' * 64
     scope = combined_attempt_scope(binding, _TARGETS)
     measurement = {
         'schema': 'kaori.automation.combined_technical_measurement.v1',
         'scope': scope,
-        'observer_authority_ref': 'a' * 64,
+        'observer_authority_ref': observer_ref,
         'native_measurement_ref': 'b' * 64,
         'measured_at': now.isoformat(),
         'freshness_expires_at': fresh.isoformat(),
@@ -44,8 +51,8 @@ def _fixture(binding, *, now=_NOW):
         'schema': 'kaori.automation.combined_technical_attempt_intent.v1',
         'scope': scope,
         'measurement_fingerprint': fingerprint,
-        'maker_authority_ref': 'c' * 64,
-        'checker_authority_ref': 'd' * 64,
+        'maker_authority_ref': maker_ref,
+        'checker_authority_ref': checker_ref,
         'checker_id': binding.actor_id + 1,
         'freshness_expires_at': fresh.isoformat(),
         'not_after': ceiling.isoformat(),
@@ -63,9 +70,9 @@ def _fixture(binding, *, now=_NOW):
         observer.public_key().public_bytes_raw(),
         maker.public_key().public_bytes_raw(),
         checker.public_key().public_bytes_raw(),
-        'a' * 64,
-        'c' * 64,
-        'd' * 64,
+        observer_ref,
+        maker_ref,
+        checker_ref,
         binding.actor_id + 1,
         ceiling,
         measurement_wire,
