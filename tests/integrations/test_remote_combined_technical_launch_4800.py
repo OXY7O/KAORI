@@ -163,6 +163,9 @@ def test_combined_launch_distinct_fixed_command_mounts_and_source_pin(prepared):
     assert service.SOURCE_MOUNT in {m.target for m in spec.mounts}
     assert '/run/kaori/remote-preflight-source' not in {m.target for m in spec.mounts}
     assert service.AUTHORITY_MOUNT in {m.target for m in spec.mounts}
+    authority_mount = next(m for m in spec.mounts if m.target == service.AUTHORITY_MOUNT)
+    assert '/worker-combined-technical/attempts/' in authority_mount.cli()
+    assert '/authority' in authority_mount.cli()
     assert 'kaori.result.operation=automation_kubespray_combined_technical_preflight' in command
     assert all('readonly' in m.cli() for m in spec.mounts)
     assert not any(

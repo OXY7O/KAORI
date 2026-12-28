@@ -19,12 +19,14 @@ from app.infrastructure_automation import remote_combined_technical_controller a
 from app.infrastructure_automation import remote_combined_technical_material as material
 from app.infrastructure_automation import remote_combined_technical_replacement as replacement
 from app.infrastructure_automation import remote_combined_technical_transport as transport
+from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
 from app.infrastructure_automation.remote_combined_technical_session import (
     CombinedKeyOffer,
     CombinedWorkerAuthority,
     combined_start_statement,
 )
 from scripts.devcontainer import worker_combined_technical_runtime as runtime
+from scripts.devcontainer.worker_combined_technical_authority import MountedCombinedAuthority
 
 _PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
 _PIN = 'c' * 64
@@ -178,6 +180,7 @@ class FixturePipe:
         'deployment-ref',
         'foreign-nonce',
         'wrong-root',
+        'wrong-mount-attempt',
     ],
 )
 def test_combined_exact_worker_protocol_no_legacy_or_foreign_proof(controller, monkeypatch, drift):
@@ -195,8 +198,14 @@ def test_combined_exact_worker_protocol_no_legacy_or_foreign_proof(controller, m
 
     monkeypatch.setattr(runtime, 'collect_combined_worker_result', collect)
     authority = replace(pipe.authority, result_root_key=b'x' * 32) if drift == 'wrong-root' else pipe.authority
+    mounted_attempt = (
+        replace(pipe.attempt, consumption_fingerprint='0' * 64) if drift == 'wrong-mount-attempt' else pipe.attempt
+    )
+    mounted = MountedCombinedAuthority(
+        authority, pipe.binding, pipe.targets, mounted_attempt, CombinedLaunchReservation(pipe.task, 'a' * 64)
+    )
     code = runtime.run_combined_worker_protocol(
-        authority,
+        mounted,
         reader=pipe,
         writer=pipe,
         expected_task_id=pipe.task,
@@ -205,6 +214,7 @@ def test_combined_exact_worker_protocol_no_legacy_or_foreign_proof(controller, m
         broker_public_sha256=_PIN,
         source_path='/fixture',
         clock=clock,
+        read_current_mount=lambda: mounted,
     )
     assert code == (0 if drift is None else 125)
     if drift is None:

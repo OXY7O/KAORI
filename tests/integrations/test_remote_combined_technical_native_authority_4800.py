@@ -36,7 +36,7 @@ def _pub(key):
 
 
 @pytest.fixture
-def prepared():
+def prepared_with_reviewer():
     keys = [Ed25519PrivateKey.generate() for _ in range(7)]
     reviewer, observer, provenance, review, runtime, maker, checker = keys
     binding = _binding()
@@ -92,7 +92,12 @@ def prepared():
     )
     reservation = CombinedLaunchReservation(str(uuid4()), '7' * 64)
     value = service.MountedCombinedAuthority(authority, binding, _TARGETS, attempt, reservation)
-    return value, p, pins, roots
+    return value, p, pins, roots, reviewer
+
+
+@pytest.fixture
+def prepared(prepared_with_reviewer):
+    return prepared_with_reviewer[:4]
 
 
 @pytest.mark.parametrize(
@@ -164,3 +169,45 @@ def test_mounted_public_authority_requires_exact_stable_readback(prepared, monke
         service.read_mounted_combined_authority(p, pins, reservation=value.reservation, now=_NOW + timedelta(seconds=2))
         is None
     )
+
+
+def test_v4_namespace_watchdog_uses_original_mounted_deadline_and_fixed_source(prepared, monkeypatch):
+    from io import BytesIO
+
+    from app.infrastructure_automation import remote_execution_watchdog as watchdog
+    from scripts.devcontainer import worker_combined_technical_runtime as runtime
+
+    value, _p, _pins, _roots = prepared
+    now = [_NOW + timedelta(seconds=2)]
+    calls = []
+
+    class TestExit(Exception):
+        pass
+
+    monkeypatch.setattr(watchdog, '_require_namespace_init', lambda: calls.append('pid1-qualified'))
+
+    def invoke(run, *, active):
+        calls.append('watchdog')
+        assert active()
+        now[0] = value.attempt.consumed.expires_at
+        assert not active()
+        raise TestExit()
+
+    monkeypatch.setattr(watchdog, '_run_namespace_child', invoke)
+    args = dict(
+        reader=BytesIO(),
+        writer=BytesIO(),
+        project='kaori-dev-fresh-vscode-' + 'a' * 16,
+        broker_public_sha256='9' * 64,
+        read_current_mount=lambda: value,
+        clock=lambda: now[0],
+    )
+    with pytest.raises(TestExit):
+        runtime.run_combined_namespace(value, **args)
+    assert calls == ['pid1-qualified', 'watchdog']
+    with pytest.raises(ValueError):
+        runtime.run_combined_namespace(value, **args)
+    now[0] = _NOW + timedelta(seconds=2)
+    with pytest.raises(ValueError):
+        runtime.run_combined_namespace(value, **{**args, 'read_current_mount': lambda: None})
+    assert calls.count('watchdog') == 1

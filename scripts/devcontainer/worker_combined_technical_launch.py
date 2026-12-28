@@ -128,7 +128,12 @@ def combined_launch_contract(
         else m
         for m in base.mounts
     ) + (
-        WorkerMount('volume', VOLUME, AUTHORITY_MOUNT, private_subpath(project, 'worker-combined-technical/authority')),
+        WorkerMount(
+            'volume',
+            VOLUME,
+            AUTHORITY_MOUNT,
+            private_subpath(project, 'worker-combined-technical/attempts/' + reservation.nonce + '/authority'),
+        ),
         WorkerMount(
             'volume',
             VOLUME,

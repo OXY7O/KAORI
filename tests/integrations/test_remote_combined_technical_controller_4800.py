@@ -14,6 +14,7 @@ from test_remote_technical_context_summary_4800 import _context
 from test_remote_technical_signed_handoff_4800 import _TARGETS, _envelope
 
 from app.infrastructure_automation import remote_combined_technical_controller as service
+from app.infrastructure_automation import remote_combined_technical_request as request_owner
 from app.infrastructure_automation.remote_combined_technical_context import CombinedTechnicalContextSnapshot
 from app.infrastructure_automation.remote_combined_technical_session import (
     CombinedWorkerAuthority,
@@ -28,6 +29,7 @@ from app.infrastructure_automation.remote_combined_technical_source import (
 )
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution
+from scripts.devcontainer.worker_authority_observation import selected_ee_release
 
 
 class FixtureAuthorityState(list):
@@ -64,6 +66,7 @@ def controller(monkeypatch):
             context = replace(_context(), connection_id=connection.id)
             binding = replace(
                 _binding(),
+                ee_digest=selected_ee_release().manifest_digest,
                 actor_id=actor.id,
                 connection_id=connection.id,
                 job_public_id=str(uuid4()),
@@ -71,14 +74,14 @@ def controller(monkeypatch):
                 attempt_nonce=unique * 2,
             )
             assert checker.id == actor.id + 1
-        binding, evidence, _measurement, _intent, observer, _maker, checker_signer = _fixture(binding, now=now)
         result_root = Ed25519PrivateKey.generate()
         reviewer_signer = Ed25519PrivateKey.generate()
         profile, policy = combined_technical_source_policy_blobs()
         source = CombinedTechnicalSourceReview(
             TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
         )
-        # Explicitly synthetic deployment-owned reader; actual target correlation tested separately.
+        # Explicit synthetic upstream target/roles; actual request, decision,
+        # admission and worker ownership are locked PostgreSQL records.
         target = CombinedTechnicalContextSnapshot(
             context,
             _TARGETS,
@@ -89,6 +92,26 @@ def controller(monkeypatch):
             now + timedelta(seconds=150),
         )
         monkeypatch.setattr(service, 'read_combined_technical_context', lambda **kwargs: target)
+        monkeypatch.setattr(request_owner, 'read_combined_technical_context', lambda **kwargs: target)
+        monkeypatch.setattr(request_owner, '_eligible_maker', lambda actor_id: actor_id == binding.actor_id)
+        monkeypatch.setattr(request_owner, '_eligible_checker', lambda checker_id: checker_id == binding.actor_id + 1)
+        with session.begin():
+            requested = request_owner.stage_combined_request(
+                source=source, actor_id=binding.actor_id, connection_id=binding.connection_id, now=now
+            )
+            assert requested is not None
+        with session.begin():
+            acknowledged = request_owner.stage_combined_acknowledgement(
+                source=source,
+                actor_id=binding.actor_id,
+                checker_id=binding.actor_id + 1,
+                connection_id=binding.connection_id,
+                expected_request_fingerprint=requested.request_fingerprint,
+                now=now,
+            )
+            assert acknowledged is not None
+        binding = replace(binding, job_public_id=requested.job_public_id, attempt_nonce=requested.attempt_nonce)
+        binding, evidence, _measurement, _intent, observer, _maker, checker_signer = _fixture(binding, now=now)
         authority = service.CombinedControllerAuthority(
             source,
             evidence,
@@ -100,6 +123,9 @@ def controller(monkeypatch):
         state = FixtureAuthorityState([authority, result_root, reviewer_signer])
         state.checker_signer = checker_signer
         state.observer = observer
+        state.requested = requested
+        state.acknowledged = acknowledged
+        state.target = target
         values = dict(binding=binding, targets=_TARGETS, read_current=lambda: state[0])
         yield session, values, state, now
 
@@ -270,3 +296,61 @@ def test_separate_decision_checker_cannot_sign_internal_worker_start(controller)
         )
         assert service.stage_combined_worker_start(**values, start=start, now=started_at) is not None
     worker.discard()
+
+
+def test_combined_request_decision_is_exact_idempotent_and_withdrawal_stops_attempt(controller):
+    session, values, state, now = controller
+    binding = values['binding']
+    source = state[0].source
+    with session.begin():
+        request = request_owner.stage_combined_request(
+            source=source,
+            actor_id=binding.actor_id,
+            connection_id=binding.connection_id,
+            now=now + timedelta(seconds=1),
+        )
+        assert request == state.requested
+        assert (
+            request_owner.stage_combined_acknowledgement(
+                source=source,
+                actor_id=binding.actor_id,
+                checker_id=binding.actor_id,
+                connection_id=binding.connection_id,
+                expected_request_fingerprint=request.request_fingerprint,
+                now=now + timedelta(seconds=1),
+            )
+            is None
+        )
+        assert (
+            request_owner.current_combined_request_decision(
+                binding,
+                values['targets'],
+                source=source,
+                target=state.target,
+                checker_id=binding.actor_id + 1,
+                now=now + timedelta(seconds=1),
+            )
+            == state.acknowledged
+        )
+    with session.begin():
+        assert service.stage_combined_attempt(**values, now=now + timedelta(seconds=2)) is not None
+    with session.begin():
+        assert request_owner.stage_combined_withdrawal(
+            source=source,
+            actor_id=binding.actor_id,
+            connection_id=binding.connection_id,
+            decision_actor_id=binding.actor_id,
+            expected_request_fingerprint=request.request_fingerprint,
+            now=now + timedelta(seconds=3),
+        )
+    with session.begin():
+        assert service.current_combined_attempt(**values, now=now + timedelta(seconds=4)) is None
+        assert (
+            request_owner.stage_combined_request(
+                source=source,
+                actor_id=binding.actor_id,
+                connection_id=binding.connection_id,
+                now=now + timedelta(seconds=4),
+            )
+            is None
+        )

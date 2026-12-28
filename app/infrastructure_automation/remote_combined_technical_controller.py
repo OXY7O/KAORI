@@ -7,6 +7,7 @@ broker dispatch, material access or worker start is registered here.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -176,6 +177,16 @@ def _context(
         or current.execution_authorized is not False
         or current.mutation_authorized is not False
     ):
+        raise _deny()
+    from app.infrastructure_automation.remote_combined_technical_request import current_combined_request_decision
+
+    decision = current_combined_request_decision(
+        binding, targets, source=authority.source, target=current, checker_id=authority.evidence.checker_id, now=now
+    )
+    if decision is None or authority.evidence.authority_not_after > decision.expires_at:
+        raise _deny()
+    measured = _timestamp(json.loads(authority.evidence.measurement_wire)['payload']['measured_at'])
+    if not decision.acknowledged_at <= measured <= now:
         raise _deny()
     return current
 

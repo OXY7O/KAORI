@@ -599,10 +599,25 @@ result-root pins are distinct. The public authority reader re-derives
 them from the registered deployment appointment, existing installed
 runtime purpose pins and fixed read-only root files; it never accepts
 keys from the worker packet. The mounted signed evidence and original
-consumption record must exactly match and be re-read unchanged. Actual
-v4 native decision-signing, root writer and worker deployment transport
-registration are not implemented/activated by this source candidate.
-The worker module entrypoint refuses instead of using facts v1 until that
-independent protected authority path is connected. DNS stays explicitly
-Unknown until an exact effective provider dependency/mirror policy is
-independently selected and bound; no arbitrary public DNS query.
+consumption record must exactly match and be re-read unchanged. The
+source-only PID1 worker entrypoint now requires exact protected public
+mounts, selected execution environment, non-root namespace, and the original
+consumed attempt deadline. It has no facts v1 fallback. The dedicated
+canonical v4 request and independent acknowledgment are recorded in the
+existing protected job audit, distinct from old facts v1. A withdrawn,
+expired, drifting or foreign request refuses every subsequent controller
+phase; request/acknowledgment idempotency does not extend deadlines.
+Native decision candidates are bound to the current exact request, paired
+authenticated observer/provenance, installed distinct role roots, and
+fixed-purpose native custody policy. The writer requires an independent
+reviewer proof of the exact current owner readback and publishes the three
+public authority files once, atomically under the per-attempt nonce.
+An uncertain write is reconciliation-required or published-unverified,
+never rewritten or retried. Synthetic role and isolated filesystem/
+PostgreSQL tests do not establish native deployment registration.
+
+Protected owner/reviewer transport registration, actual native signer and
+writer execution, and effective provider dependency/mirror policy remain
+unqualified. DNS stays explicitly Unknown until the exact policy is
+independently selected and bound; no arbitrary public DNS query. No live
+X300 attempt, Full Preflight, Plan admission, or Apply is established.
