@@ -163,7 +163,9 @@ def generate(project: str, image: str):
     print(_encode(p).decode('ascii'))
 
 
-def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | None = None):
+def orchestrate(
+    checkout: str, tool_image: str, image: str, gate_image: str | None = None, *, observer_only: bool = False
+):
     from app.bootstrap.result_transaction_operator import LaunchIdentity, OwnerRequest, request_ref, request_wire
     from app.bootstrap.runtime_decision_operator import encode_projection, project_current_decisions
     from scripts.devcontainer import portable_worker_custody_setup as custody
@@ -306,69 +308,142 @@ def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | No
             with ResultNetworkGate(g) as gate:
                 attempt = prepare_result_attempt(controller, gate, task_id=str(uuid4()), broker_pin='b' * 64)
                 warm = time.monotonic() - started
+                assert set(attempt.observers.clients) == {'activation', 'cessation'}
+                assert not attempt.observers.used
                 calls = []
                 completed = False
 
                 def absent():
                     nonlocal completed
-                    from app.bootstrap.runtime_decision_operator import decision_read_ref
-                    from app.bootstrap.worker_authority_ledger_operator import _wire, ledger_read_ref
-                    from app.common.credential_version_proof import canonical_statement
-
                     calls.append(True)
-                    from scripts.devcontainer.worker_producer_prewarm import FixedProducerPool
+                    if not observer_only:
+                        from app.bootstrap.runtime_decision_operator import decision_read_ref
+                        from app.bootstrap.worker_authority_ledger_operator import _wire, ledger_read_ref
+                        from app.common.credential_version_proof import canonical_statement
+                        from scripts.devcontainer.worker_producer_prewarm import FixedProducerPool
 
-                    pool = FixedProducerPool(
-                        binding, attempt.launch, uuid4().hex * 2, uuid4().hex * 2, uuid4().hex * 2, current=lambda: True
-                    )
-                    started = time.monotonic()
-                    pool.prepare()
-                    assert len(pool.ready) == 8 and not pool.used
-                    warm_producers = time.monotonic() - started
-                    assert pool.close()
-                    print(
-                        f'NATIVE_FIXED_PRODUCERS_PREWARM=PASS; eight exact existing roles ready in {warm_producers:.3f}s; zero inputs/signatures; exact teardown',
-                        flush=True,
-                    )
-                    _, _, ledger, _, _, scope, now, _ = getattr(current, '__wrapped__')()
-                    nonce = uuid4().hex * 2
-                    attempt.ledger.bind_predecessor(p, _wire(ledger, p, nonce), nonce)
-                    deadline = min(ledger.expires_at, datetime.now(UTC) + timedelta(seconds=40))
-                    started = time.monotonic()
-                    for operation, action, ref, packet in (
-                        (
-                            'ledger-prove',
-                            'read-ledger',
-                            ledger_read_ref(p),
-                            {'request_fingerprint': scope['request_fingerprint']},
-                        ),
-                        ('decision-prove', 'read-decisions', decision_read_ref(p, scope), {'scope': scope}),
-                    ):
+                        pool = FixedProducerPool(
+                            binding,
+                            attempt.launch,
+                            uuid4().hex * 2,
+                            uuid4().hex * 2,
+                            uuid4().hex * 2,
+                            current=lambda: True,
+                        )
+                        started = time.monotonic()
+                        pool.prepare()
+                        assert len(pool.ready) == 8 and not pool.used
+                        warm_producers = time.monotonic() - started
+                        assert pool.close()
+                        print(
+                            f'NATIVE_FIXED_PRODUCERS_PREWARM=PASS; eight exact existing roles ready in {warm_producers:.3f}s; zero inputs/signatures; exact teardown',
+                            flush=True,
+                        )
+                        _, _, ledger, _, _, scope, now, _ = getattr(current, '__wrapped__')()
                         nonce = uuid4().hex * 2
-                        proof = decode_read_proof(
-                            attempt.ledger.clients['reviewer'].call(
-                                operation, nonce, canonical_statement(packet), deadline
+                        attempt.ledger.bind_predecessor(p, _wire(ledger, p, nonce), nonce)
+                        deadline = min(ledger.expires_at, datetime.now(UTC) + timedelta(seconds=40))
+                        started = time.monotonic()
+                        for operation, action, ref, packet in (
+                            (
+                                'ledger-prove',
+                                'read-ledger',
+                                ledger_read_ref(p),
+                                {'request_fingerprint': scope['request_fingerprint']},
                             ),
-                            expected_nonce=nonce,
+                            ('decision-prove', 'read-decisions', decision_read_ref(p, scope), {'scope': scope}),
+                        ):
+                            nonce = uuid4().hex * 2
+                            proof = decode_read_proof(
+                                attempt.ledger.clients['reviewer'].call(
+                                    operation, nonce, canonical_statement(packet), deadline
+                                ),
+                                expected_nonce=nonce,
+                            )
+                            assert proof is not None and verify_role_proof(
+                                p,
+                                proof.statement,
+                                proof.signature,
+                                role='reviewer',
+                                operation=action,
+                                content_ref=ref,
+                                nonce=nonce,
+                                now=datetime.now(UTC),
+                            )
+                        print(
+                            f'NATIVE_PREACTIVATION_REVIEWER=PASS; bind predecessor + two exact real proofs; proof exchanges={time.monotonic() - started:.3f}s; inert database, no activation',
+                            flush=True,
                         )
-                        assert proof is not None and verify_role_proof(
+                    # Exact actual closed worker, native isolated observer and
+                    # synthetic signed projection. No owner write or remote access.
+                    from scripts.devcontainer.worker_result_connected import observe_transport
+                    from scripts.devcontainer.worker_result_observer import capture_created
+
+                    _, _, ledger, prep, review, scope, now, _ = getattr(current, '__wrapped__')()
+                    projection = project_current_decisions(
+                        p, ledger, prep, review, scope, nonce=uuid4().hex * 2, now=now
+                    )
+                    assert projection is not None, 'synthetic observer projection refused'
+                    raw = request_wire(
+                        OwnerRequest('activate', attempt.launch, projection.scope, encode_projection(projection))
+                    )
+                    capture = capture_created(attempt.worker)
+                    # The native observer is intentionally unmodified and expects
+                    # the canonical private-volume name, while this fixture uses
+                    # a distinct synthetic volume. Only the fixture capture is
+                    # translated; no real volume is mounted by the test.
+                    from scripts.devcontainer.portable_docker import VOLUME as canonical_volume
+
+                    for item in capture['worker_row']['HostConfig']['Mounts']:
+                        if item.get('Source') == state:
+                            item['Source'] = canonical_volume
+                    for item in capture['worker_row']['Mounts']:
+                        if item.get('Name') == state:
+                            item['Name'] = canonical_volume
+                    started = time.monotonic()
+                    proof = observe_transport(
+                        p,
+                        binding,
+                        raw,
+                        capture,
+                        broker_pin='b' * 64,
+                        gate_image=gate.binding.image,
+                        current=lambda: True,
+                        observers=attempt.observers,
+                    )
+                    assert proof is not None, 'synthetic native observer proof refused'
+                    elapsed = time.monotonic() - started
+                    assert elapsed < 10 and attempt.observers.used == {'activation'}
+                    assert (
+                        observe_transport(
                             p,
-                            proof.statement,
-                            proof.signature,
-                            role='reviewer',
-                            operation=action,
-                            content_ref=ref,
-                            nonce=nonce,
-                            now=datetime.now(UTC),
+                            binding,
+                            raw,
+                            capture,
+                            broker_pin='b' * 64,
+                            gate_image=gate.binding.image,
+                            current=lambda: True,
+                            observers=attempt.observers,
                         )
+                        is None
+                    )
                     print(
-                        f'NATIVE_PREACTIVATION_REVIEWER=PASS; bind predecessor + two exact real proofs; proof exchanges={time.monotonic() - started:.3f}s; inert database, no activation',
+                        f'NATIVE_PREWARMED_RESULT_OBSERVER=PASS; proof={elapsed:.3f}s; one-shot; repeat refused; fixture only',
                         flush=True,
                     )
                     completed = True
                     return None
 
-                outcome = attempt.execute(absent)
+                def diagnosed_absent():
+                    try:
+                        return absent()
+                    except Exception:
+                        import traceback
+
+                        traceback.print_exc()
+                        raise
+
+                outcome = attempt.execute(diagnosed_absent)
                 assert completed and outcome.status == 'refused' and calls == [True] and gate.identifier is None
                 assert attempt.execute(absent).status == 'refused' and calls == [True]
                 assert not docker(
@@ -381,7 +456,7 @@ def orchestrate(checkout: str, tool_image: str, image: str, gate_image: str | No
                     not in docker('volume', 'ls', '--format', '{{.Name}}').decode().splitlines()
                 )
             print(
-                f'NATIVE_PREPARED_ATTEMPT=PASS; closed worker and four ready roles in {warm:.3f}s; absent projection denied; all exact attempt resources retired; no DB/SSH/signature',
+                f'NATIVE_PREPARED_ATTEMPT=PASS; closed worker and six ready roles in {warm:.3f}s; absent projection denied; all exact attempt resources retired; no DB/SSH; isolated fixture proof only',
                 flush=True,
             )
             return
@@ -454,12 +529,13 @@ def main():
     parser.add_argument('image')
     parser.add_argument('--tool-image')
     parser.add_argument('--gate-image')
+    parser.add_argument('--observer-only', action='store_true')
     args = parser.parse_args()
     if args.mode == 'generate':
         generate(args.target, args.image)
     else:
         assert args.tool_image
-        orchestrate(args.target, args.tool_image, args.image, args.gate_image)
+        orchestrate(args.target, args.tool_image, args.image, args.gate_image, observer_only=args.observer_only)
 
 
 if __name__ == '__main__':

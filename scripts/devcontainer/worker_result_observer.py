@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from app.bootstrap.result_failure_operator import ResultClosure, closure_ref
 from app.bootstrap.result_transaction_operator import (
     LaunchIdentity,
+    _valid_launch,
     authorize_request,
     decode_failure_wire,
     decode_request,
@@ -292,6 +293,17 @@ def observer_packet(raw: bytes, capture: dict, removed: dict | None = None) -> b
     )
 
 
+def observer_ready(purpose: str | None, launch: LaunchIdentity, nonce: str) -> dict:
+    if purpose not in ('activation', 'cessation') or not _valid_launch(launch):
+        raise _deny()
+    return {
+        'schema': 'kaori.automation.result_observer_ready.v1',
+        'purpose': purpose,
+        'launch': asdict(launch),
+        'nonce': nonce,
+    }
+
+
 class _ObserverScope(TypedDict):
     checkout: str
     broker_pin: str
@@ -304,12 +316,29 @@ def main() -> None:
     from scripts.devcontainer.worker_attachment_install import _read_public
     from scripts.devcontainer.worker_ledger_transport import _context, _role_key, encode_read_proof
 
-    if len(sys.argv) != 7 or os.geteuid() != 1000:
+    if len(sys.argv) not in (7, 12) or os.geteuid() != 1000:
         raise _deny()
-    project, connection, checkout, broker_pin, gate_image, nonce = sys.argv[1:]
+    project, connection, checkout, broker_pin, gate_image, nonce = sys.argv[1:7]
+    launch = None
+    purpose = None
+    if len(sys.argv) == 12:
+        flag, purpose, task_id, launch_nonce, container_id = sys.argv[7:]
+        launch = LaunchIdentity(task_id, launch_nonce, container_id)
+        if flag != '--prewarm' or purpose not in ('activation', 'cessation') or not _valid_launch(launch):
+            raise _deny()
     intake = json.loads(_read_public('intake.json'))
     p, _ = _context(project, intake['cluster'], intake['source'], intake['image'], int(connection))
+    # Complete native reads and identity validation before measurement, but
+    # admit no input/signature until the exact later request is received.
+    key = _role_key()
+    if key.public_key().public_bytes_raw() != p.observer_key:
+        raise _deny()
+    if launch is not None:
+        sys.stdout.buffer.write(canonical_statement(observer_ready(purpose, launch, nonce)) + b'\n')
+        sys.stdout.buffer.flush()
     raw = sys.stdin.buffer.read(_MAX + 1)
+    if launch is not None and not raw:
+        return
     if not 0 < len(raw) <= _MAX:
         raise _deny()
     packet = json.loads(raw)
@@ -323,7 +352,15 @@ def main() -> None:
         'nonce': nonce,
         'now': datetime.now(UTC),
     }
-    key = _role_key()
+    if launch is not None:
+        if purpose == 'activation':
+            req = decode_request(request, p, now=common['now'])
+            if packet['removed'] is not None or req is None or req.launch != launch:
+                raise _deny()
+        else:
+            decoded = decode_failure_wire(request, p, now=common['now'])
+            if packet['removed'] is None or decoded is None or decoded[1] != launch:
+                raise _deny()
     if packet['removed'] is None:
         proof = sign_launch_observation(p, key, request, packet['capture'], **common)
     else:

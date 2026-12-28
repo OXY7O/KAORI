@@ -203,6 +203,62 @@ def test_observer_transport_uses_separate_role_and_exact_closure(material_plan, 
     assert len(calls) == (0 if fault == 'stale' else 1)
 
 
+@pytest.mark.parametrize('fault', ['none', 'wrong_launch', 'wrong_ref', 'expired', 'refused'])
+def test_prepared_observer_never_falls_back(material_plan, monkeypatch, fault):  # noqa: F811
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from scripts.devcontainer.worker_result_connected import observe_transport
+    from scripts.devcontainer.worker_result_observer import observer_packet
+
+    p, keys, context, _, _, now = material_plan
+    launch = LaunchIdentity(context.scope['task_id'], context.scope['launch_nonce'], 'a' * 64)
+    closure = ResultClosure(launch.container_id, launch.launch_nonce, 'denied', now, True)
+    raw = failure_wire(context, launch, closure)
+    ref = closure_ref(context, closure)
+    capture, removed = {'synthetic': 'created'}, {'synthetic': 'removed'}
+    b = binding(p)
+    calls = []
+
+    def exchange(purpose, body, deadline):
+        calls.append(purpose)
+        assert purpose == 'cessation' and body == observer_packet(raw, capture, removed)
+        if fault == 'refused':
+            raise ValueError('fixture refusal')
+        proof = signed(
+            p, keys, 'observer', 'observe-result-cessation', '0' * 64 if fault == 'wrong_ref' else ref, '8' * 64, now
+        )
+        return encode_read_proof(proof)
+
+    def cold(*args, **kwargs):
+        pytest.fail('prewarmed authority may never invoke a cold observer')
+
+    monkeypatch.setattr(subprocess, 'run', cold)
+    observers = SimpleNamespace(
+        binding=b,
+        launch=replace(launch, container_id='f' * 64) if fault == 'wrong_launch' else launch,
+        broker_pin='b' * 64,
+        gate_image='sha256:' + 'c' * 64,
+        closed=False,
+        nonces={'cessation': '8' * 64},
+        call=exchange,
+    )
+    proof = observe_transport(
+        p,
+        b,
+        raw,
+        capture,
+        broker_pin='b' * 64,
+        gate_image='sha256:' + 'c' * 64,
+        removed=removed,
+        current=lambda: True,
+        observers=observers,
+        clock=lambda: now + timedelta(seconds=61) if fault == 'expired' else now,
+    )
+    assert (proof is not None) == (fault == 'none')
+    assert len(calls) == (0 if fault in ('wrong_launch', 'expired') else 1)
+
+
 def test_committed_failure_wire_has_terminal_empty_payload(material_plan, monkeypatch):  # noqa: F811
     from scripts.devcontainer import worker_result_transaction_transport as tx
 
