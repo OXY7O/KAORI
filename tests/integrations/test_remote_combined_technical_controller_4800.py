@@ -15,7 +15,10 @@ from test_remote_technical_signed_handoff_4800 import _TARGETS, _envelope
 
 from app.infrastructure_automation import remote_combined_technical_controller as service
 from app.infrastructure_automation import remote_combined_technical_request as request_owner
-from app.infrastructure_automation.remote_combined_technical_context import CombinedTechnicalContextSnapshot
+from app.infrastructure_automation.remote_combined_technical_context import (
+    CombinedTechnicalContextSnapshot,
+    combined_target_authority_ref,
+)
 from app.infrastructure_automation.remote_combined_technical_session import (
     CombinedWorkerAuthority,
     CombinedWorkerSession,
@@ -64,6 +67,20 @@ def controller(monkeypatch):
             session.add_all([actor, checker, connection])
             session.flush()
             context = replace(_context(), connection_id=connection.id)
+            context = replace(
+                context,
+                target_authority_ref=combined_target_authority_ref(
+                    actor_id=actor.id,
+                    connection_id=connection.id,
+                    source_review_fingerprint=combined_technical_source_fingerprint(),
+                    inventory_source_revision='a' * 40,
+                    inventory_store_binding=context.inventory_store_binding,
+                    host_registry_fingerprint=context.host_registry_fingerprint,
+                    access_prerequisite_fingerprint=context.host_access_fingerprint,
+                    targets=_TARGETS,
+                    execution_environment_digest=selected_ee_release().manifest_digest,
+                ),
+            )
             binding = replace(
                 _binding(),
                 ee_digest=selected_ee_release().manifest_digest,

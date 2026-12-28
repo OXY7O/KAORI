@@ -90,6 +90,15 @@ def test_protected_request_read_exact_and_rollback(native, monkeypatch, fault):
         assert transport.decode_request_result(result, p, scope, nonce='0' * 64, now=clock()) is None
         assert transport.decode_request_result(result, p, scope, nonce=nonce, now=req.decision.expires_at) is None
         assert transport.decode_request_result(result + b' ', p, scope, nonce=nonce, now=clock()) is None
+        import json
+
+        envelope = json.loads(result)
+        projection = json.loads(bytes.fromhex(envelope['wire']))
+        projection['target']['inventory_source_revision'] = 'b' * 40
+        envelope['wire'] = canonical_statement(projection).hex()
+        assert (
+            transport.decode_request_result(canonical_statement(envelope), p, scope, nonce=nonce, now=clock()) is None
+        )
     else:
         assert transport.decode_request_result(result, p, scope, nonce=nonce, now=clock()) is None
 

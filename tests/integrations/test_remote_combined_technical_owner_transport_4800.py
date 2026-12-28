@@ -230,3 +230,38 @@ def test_parent_owner_dispatch_never_retries_after_unknown_commit(candidate, mon
             select(JobExecution).where(JobExecution.public_id == intent.binding.job_public_id)
         ).scalar_one_or_none()
         assert (result is not None) == (fault not in ('invalid-proof', 'wrong-binding'))
+
+
+def test_fixed_owner_jobs_mount_only_public_pins_and_separate_db(candidate):
+    from scripts.devcontainer.worker_authority_ledger_launcher import ledger_job
+
+    _, p, pins, _, _, _, _, _ = candidate
+    common = dict(
+        project=p.project,
+        cluster=p.cluster,
+        source=p.source_revision,
+        native_source=p.source_revision,
+        image=pins.image,
+        checkout='/workspace/kaori',
+        connection_id=p.connection_id,
+        nonce='9' * 64,
+    )
+    scope = {
+        'KAORI_LOCAL_INVENTORY_PROVIDER_ID': '1',
+        'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+        'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID': '1',
+        'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT': 'kaori-automation',
+        'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT': 'development',
+    }
+    signer = ledger_job(**common, operation='combined-owner-prove', db_version=None, review_scope=None)
+    reader = ledger_job(**common, operation='combined-owner-run', db_version=1, review_scope=scope)
+    for command in (signer, reader):
+        assert any('/runtime-authority-input/intake.json' in arg and 'readonly' in arg for arg in command)
+        assert any('/runtime-authority-input/public-pins.json' in arg and 'readonly' in arg for arg in command)
+        assert sum('target=/run/kaori/automation-worker-authority,' in arg for arg in command) == 1
+        assert not any('/ssh-material-broker/' in arg or 'custody-role/identity' in arg for arg in command)
+    assert 'none' in signer and any('/principal-role/identity.pem' in arg for arg in signer)
+    assert not any('setup-db' in arg or 'remote-combined-technical-source' in arg for arg in signer)
+    assert any('/setup-db/postgresql-runtime.json' in arg for arg in reader)
+    assert any('remote-combined-technical-source' in arg and 'readonly' in arg for arg in reader)
+    assert not any('/principal-role/identity.pem' in arg for arg in reader)

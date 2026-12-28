@@ -21,6 +21,7 @@ from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE
 from app.infrastructure_automation.remote_combined_technical_binding import CombinedTechnicalResultBinding
 from app.infrastructure_automation.remote_combined_technical_context import (
     CombinedTechnicalContextSnapshot,
+    combined_target_authority_ref,
     read_combined_technical_context,
 )
 from app.infrastructure_automation.remote_combined_technical_source import CombinedTechnicalSourceReview
@@ -134,6 +135,18 @@ def _scope(source, target, *, actor_id):
         or not _digest(source.fingerprint)
         or not _digest(target.context_fingerprint)
         or target.context.fingerprint(target.targets) != target.context_fingerprint
+        or target.context.target_authority_ref
+        != combined_target_authority_ref(
+            actor_id=actor_id,
+            connection_id=target.context.connection_id,
+            source_review_fingerprint=source.fingerprint,
+            inventory_source_revision=target.inventory_source_revision,
+            inventory_store_binding=target.context.inventory_store_binding,
+            host_registry_fingerprint=target.context.host_registry_fingerprint,
+            access_prerequisite_fingerprint=target.context.host_access_fingerprint,
+            targets=target.targets,
+            execution_environment_digest=target.execution_environment_digest,
+        )
         or source.execution_authorized is not False
         or source.mutation_authorized is not False
         or target.execution_authorized is not False

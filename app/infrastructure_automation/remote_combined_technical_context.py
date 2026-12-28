@@ -8,6 +8,7 @@ reviewer, witness and result authority. No provider, source repin or job write.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
@@ -32,6 +33,7 @@ from app.infrastructure_automation.remote_preflight_target import (
     _lock_remote_target_assignments,
     _review_combined_source_only_runtime_scope,
 )
+from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.remote_technical_context import (
     TechnicalDnsRequirement,
     TechnicalInventoryMember,
@@ -52,6 +54,57 @@ class CombinedTechnicalContextSnapshot:
     expires_at: datetime
     execution_authorized: bool = False
     mutation_authorized: bool = False
+
+
+def combined_target_authority_ref(
+    *,
+    actor_id: int,
+    connection_id: int,
+    source_review_fingerprint: str,
+    inventory_source_revision: str,
+    inventory_store_binding: str,
+    host_registry_fingerprint: str,
+    access_prerequisite_fingerprint: str,
+    targets: tuple[RemoteFactsTarget, ...],
+    execution_environment_digest: str,
+) -> str:
+    """The exact original target authority correlation, not a signed permit."""
+    if (
+        type(actor_id) is not int
+        or actor_id <= 0
+        or type(connection_id) is not int
+        or connection_id <= 0
+        or type(inventory_source_revision) is not str
+        or re.fullmatch(r'[a-f0-9]{40}', inventory_source_revision) is None
+        or type(execution_environment_digest) is not str
+        or re.fullmatch(r'sha256:[a-f0-9]{64}', execution_environment_digest) is None
+        or not all(
+            _digest(value)
+            for value in (
+                source_review_fingerprint,
+                inventory_store_binding,
+                host_registry_fingerprint,
+                access_prerequisite_fingerprint,
+            )
+        )
+    ):
+        raise ValueError('Exact combined target authority scope required')
+    return sha256(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.combined_technical_target_context.v1',
+                'actor_id': actor_id,
+                'connection_id': connection_id,
+                'source_review_fingerprint': source_review_fingerprint,
+                'inventory_source_revision': inventory_source_revision,
+                'inventory_store_binding': inventory_store_binding,
+                'host_registry_fingerprint': host_registry_fingerprint,
+                'access_prerequisite_fingerprint': access_prerequisite_fingerprint,
+                'targets_fingerprint': technical_targets_fingerprint(targets),
+                'execution_environment_digest': execution_environment_digest,
+            }
+        )
+    ).hexdigest()
 
 
 def read_combined_technical_context(
@@ -126,22 +179,17 @@ def read_combined_technical_context(
             return None
         context = TechnicalReviewContext(
             connection_id=connection_id,
-            target_authority_ref=sha256(
-                canonical_statement(
-                    {
-                        'schema': 'kaori.automation.combined_technical_target_context.v1',
-                        'actor_id': actor_id,
-                        'connection_id': connection_id,
-                        'source_review_fingerprint': source.fingerprint,
-                        'inventory_source_revision': intent.source_sha,
-                        'inventory_store_binding': inventory_binding,
-                        'host_registry_fingerprint': registry,
-                        'access_prerequisite_fingerprint': intent.access_fingerprint,
-                        'targets_fingerprint': technical_targets_fingerprint(targets),
-                        'execution_environment_digest': intent.ee_digest,
-                    }
-                )
-            ).hexdigest(),
+            target_authority_ref=combined_target_authority_ref(
+                actor_id=actor_id,
+                connection_id=connection_id,
+                source_review_fingerprint=source.fingerprint,
+                inventory_source_revision=intent.source_sha,
+                inventory_store_binding=inventory_binding,
+                host_registry_fingerprint=registry,
+                access_prerequisite_fingerprint=intent.access_fingerprint,
+                targets=targets,
+                execution_environment_digest=intent.ee_digest,
+            ),
             host_registry_fingerprint=registry,
             host_access_fingerprint=intent.access_fingerprint,
             inventory_store_binding=inventory_binding,

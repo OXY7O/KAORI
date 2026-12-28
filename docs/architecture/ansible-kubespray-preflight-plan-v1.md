@@ -623,6 +623,8 @@ it never receives the application DB or custody key. The DB-only role derives
 the maker and checker from actual current locked audit records, independently
 reads the accepted disabled source and installed public roots, and returns
 a bounded canonical request projection after two equal readbacks and rollback.
+The projected inventory source revision is re-correlated to the canonical
+target authority reference; altering it without the original target is refused.
 The admission owner independently consumes the one-use measurement, stages
 only an inert queued job, verifies the exact marker before committing, and
 re-reads the committed marker in a new transaction. The last precommit check
