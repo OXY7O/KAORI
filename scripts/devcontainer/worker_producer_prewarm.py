@@ -290,21 +290,59 @@ class FixedProducerPool:
             except OSError:
                 return False
 
-        def remove_exact(item):
-            role, cid = item
+        def qualified_ids():
+            # A single daemon snapshot avoids contending independent read
+            # requests against the same Docker Desktop daemon. Qualify every
+            # full immutable ID and role before any removal.
+            expected = {cid: role for role, cid in self.ids.items()}
+            if (
+                len(expected) != len(self.ids)
+                or any(re.fullmatch(r'[a-f0-9]{64}', cid) is None for cid in expected)
+                or not set(expected.values()) <= _PRODUCER_ROLES
+            ):
+                return (), False
+            if not expected:
+                return (), True
             try:
-                rows = json.loads(_docker('inspect', '--type', 'container', cid))
-                labels = rows[0]['Config']['Labels']
-                if (
-                    len(rows) != 1
-                    or rows[0]['Id'] != cid
-                    or (labels.get('kaori.result.launch-nonce'), labels.get('kaori.result.producer-role'))
-                    != (self.launch.launch_nonce, role)
-                ):
-                    raise _deny()
-                if _docker('rm', '-f', cid) != cid or _docker('ps', '-aq', '--no-trunc', '--filter', 'id=' + cid):
-                    raise _deny()
+                rows = json.loads(_docker('inspect', '--type', 'container', *expected))
+                if type(rows) is not list:
+                    return (), False
+                by_id = {}
+                duplicate = set()
+                for row in rows:
+                    cid = row['Id']
+                    if cid in by_id:
+                        duplicate.add(cid)
+                    by_id[cid] = row
+                qualified = []
+                for cid, role in expected.items():
+                    if cid not in by_id or cid in duplicate:
+                        continue
+                    labels = by_id[cid]['Config']['Labels']
+                    if (labels.get('kaori.result.launch-nonce'), labels.get('kaori.result.producer-role')) == (
+                        self.launch.launch_nonce,
+                        role,
+                    ):
+                        qualified.append(cid)
+                return tuple(qualified), set(by_id) == set(expected) and len(qualified) == len(expected)
+            except Exception:
+                return (), False
+
+        def remove_exact(cid):
+            try:
+                return _docker('rm', '-f', cid) == cid
+            except Exception:
+                return False
+
+        def verify_absence():
+            if not self.ids:
                 return True
+            try:
+                # Check full IDs, not names or mutable labels.
+                observed = _docker('ps', '-aq', '--no-trunc').splitlines()
+                return all(re.fullmatch(r'[a-f0-9]{64}', cid) for cid in observed) and not (
+                    set(self.ids.values()) & set(observed)
+                )
             except Exception:
                 return False
 
@@ -317,13 +355,16 @@ class FixedProducerPool:
             except (OSError, subprocess.SubprocessError):
                 return False
 
-        # Each role has its own immutable container identity. All receive EOF
-        # before any removal, then each independently verifies its labels,
-        # removes only itself, and checks exact absence. Wait for every result
-        # even when an unrelated role refused; no teardown or proof is skipped.
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # Wait for EOF concurrently; qualify the exact set in one snapshot,
+        # remove independently and verify every ID is absent in one final read.
+        # All guards remain mandatory and a partial or uncertain result refuses.
+        with ThreadPoolExecutor(max_workers=8) as pool:
             waited = tuple(pool.map(wait_eof, self.processes.values()))
-            removed = tuple(pool.map(remove_exact, self.ids.items()))
+        qualified, identity_valid = qualified_ids()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            removed = tuple(pool.map(remove_exact, qualified))
+        absent = verify_absence()
+        with ThreadPoolExecutor(max_workers=8) as pool:
             retired = tuple(pool.map(retire_attach, self.processes.values()))
-        valid = valid and all(waited) and all(removed) and all(retired)
+        valid = valid and all(waited) and identity_valid and all(removed) and absent and all(retired)
         return valid
