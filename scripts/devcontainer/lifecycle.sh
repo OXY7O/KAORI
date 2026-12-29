@@ -201,17 +201,21 @@ issuer_receipt_source_compatible() {
 }
 
 
-# The approved #6674 X300 holding baseline is pinned here for one reviewed
-# issuer-only successor. The signed editor return remains mandatory and no
-# later or arbitrary source is authorized.
+# Only explicitly reviewed X300 holding baselines may have an issuer-only
+# successor. The signed editor return remains mandatory, and the full-tree
+# pin refuses any later or arbitrary source.
 issuer_holding_renewal_source_compatible() {
-  local reviewed_holding=25a17759e88577bc594f47d570575768d9da8322
-  local policy from pin extra calculated
+  local reviewed_holding policy from pin extra calculated
   [[ "$action" = issuer-receipt-prepare && "$source_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
   policy=$(git -C "$root" show "$source_sha:scripts/devcontainer/issuer-renewal-holding-transition.tsv" 2>/dev/null) || return 1
   [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
   read -r from pin extra <<< "$policy"
-  [[ "$from" = "$reviewed_holding" && "$pin" =~ ^[a-f0-9]{64}$ && -z "$extra" ]] || return 1
+  [[ "$pin" =~ ^[a-f0-9]{64}$ && -z "$extra" ]] || return 1
+  case "$from" in
+    25a17759e88577bc594f47d570575768d9da8322|9ad89067a8a02cca5a21adbd783a32a268000f38)
+      reviewed_holding="$from" ;;
+    *) return 1 ;;
+  esac
   git -C "$root" merge-base --is-ancestor "$reviewed_holding" "$source_sha" || return 1
   git -C "$root" diff --quiet "$reviewed_holding" "$source_sha" -- . \
     ':(exclude)scripts/devcontainer/lifecycle.sh' \

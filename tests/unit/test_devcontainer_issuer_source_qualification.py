@@ -175,6 +175,8 @@ docker_local() {
     ('mode', 'allowed'),
     [
         ('exact', True),
+        ('current_holding', True),
+        ('current_holding_wrong_tree', False),
         ('wrong_tree', False),
         ('wrong_baseline', False),
         ('other_source', False),
@@ -201,9 +203,10 @@ git() {
     show)
       [[ "$mode" != missing_policy ]] || return 1
       baseline=25a17759e88577bc594f47d570575768d9da8322
+      if [[ "$mode" = current_holding* ]]; then baseline=9ad89067a8a02cca5a21adbd783a32a268000f38; fi
       [[ "$mode" != wrong_baseline ]] || baseline=$(printf 'b%.0s' {1..40})
       pin=$expected
-      [[ "$mode" != wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
+      [[ "$mode" != wrong_tree && "$mode" != current_holding_wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
       printf '%s %s' "$baseline" "$pin"
       [[ "$mode" != extra_field ]] || printf ' extra'
       printf '\n';;
