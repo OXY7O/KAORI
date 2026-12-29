@@ -34,6 +34,10 @@ from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.security.authority_files import list_authority_files, read_authority_file
 from scripts.devcontainer.combined_native_provider_readback import provider_reader_mounts, provider_writer_mount
+from scripts.devcontainer.combined_native_provider_registration import (
+    NativeProviderRegistry,
+    current_native_provider_registry,
+)
 from scripts.devcontainer.combined_native_witness_producer import (
     NativeWitnessInstallation,
     ProducedNativeWitnessBundle,
@@ -105,6 +109,70 @@ def native_witness_mounts(project: str, role: str, *, policy_generation: str | N
             mount += ',readonly'
         mounts.append(mount)
     return tuple(mounts)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeWitnessTopology:
+    installation: NativeWitnessInstallation
+    registry: NativeProviderRegistry
+    policy_generation: str | None
+    roles: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def prepare_native_witness_topology(
+    installation, registry, *, read_installation, read_registry, clock, policy_generation=None
+):
+    """Exact public mount plan for protected installer composition, not a launch."""
+    try:
+        current_native_provider_registry(
+            registry, installation, read_registry=read_registry, read_installation=read_installation, clock=clock
+        )
+        if policy_generation is not None and not _digest(policy_generation):
+            raise _deny()
+        if any(r.purpose == 'dns_resolution' for r in registry.registrations) and policy_generation is None:
+            raise _deny()
+        project = installation.scope.project
+        names = ['authority-writer', 'evidence-writer', 'result-owner', 'provider-reader', 'passive-worker']
+        if policy_generation is not None:
+            names.append('policy-writer')
+        names.extend('provider-writer:' + r.purpose for r in registry.registrations)
+        roles = {role: native_witness_mounts(project, role, policy_generation=policy_generation) for role in names}
+        roles['coordinator'] = roles['provider-reader'] + roles['result-owner']
+        current_native_provider_registry(
+            registry, installation, read_registry=read_registry, read_installation=read_installation, clock=clock
+        )
+        return NativeWitnessTopology(installation, registry, policy_generation, tuple(sorted(roles.items())))
+    except Exception:
+        raise _deny() from None
+
+
+def qualify_native_witness_topology(topology, *, read_installation, read_registry, clock, read_role_mounts):
+    """Read back exact protected witness mounts; passive worker must have none."""
+    try:
+        if type(topology) is not NativeWitnessTopology:
+            raise _deny()
+        expected = prepare_native_witness_topology(
+            topology.installation,
+            topology.registry,
+            read_installation=read_installation,
+            read_registry=read_registry,
+            clock=clock,
+            policy_generation=topology.policy_generation,
+        )
+        if expected != topology or read_role_mounts() != dict(expected.roles):
+            raise _deny()
+        current_native_provider_registry(
+            topology.registry,
+            topology.installation,
+            read_registry=read_registry,
+            read_installation=read_installation,
+            clock=clock,
+        )
+        if read_role_mounts() != dict(expected.roles):
+            raise _deny()
+        return expected
+    except Exception:
+        raise _deny() from None
 
 
 def _open_writer(project, role, policy_generation=None):

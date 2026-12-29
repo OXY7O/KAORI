@@ -5,6 +5,7 @@ from datetime import timedelta
 from hashlib import sha256
 
 import pytest
+from test_combined_native_provider_registration_4800 import registry
 from test_combined_native_witness_producer_4800 import appointment, provider_wires
 from test_combined_native_witness_producer_4800 import prepared as prepared
 from test_remote_combined_technical_witness_4800 import witness_fixture as witness_fixture
@@ -35,12 +36,6 @@ def lifecycle(prepared, monkeypatch):
         _NOW,
         _END,
         f['excluded'],
-    )
-    registrations = tuple(
-        session.NativeProviderRegistration(
-            f['installation'].fingerprint, p, f['pins']['provider:' + p], sha256(('source:' + p).encode()).hexdigest()
-        )
-        for p in (P, Q)
     )
 
     def create(p):
@@ -107,7 +102,7 @@ def lifecycle(prepared, monkeypatch):
 
     group = session.NativeProviderObservationGroup(
         ports={p: create(p) for p in (P, Q)},
-        read_registrations=lambda: registrations,
+        read_registrations=lambda: registry(f, f['installation'], (P, Q), clock=lambda: state['now']),
         read_installation=lambda: f['installation'],
         clock=lambda: state['now'],
     )

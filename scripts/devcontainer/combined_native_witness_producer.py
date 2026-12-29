@@ -44,9 +44,8 @@ from scripts.devcontainer.portable_docker import PROJECT
 INSTALL_SCHEMA = 'kaori.automation.combined_native_witness_installation.v1'
 PROVIDER_SCHEMA = 'kaori.automation.combined_native_provider_observation.v1'
 PROVIDER_START_SCHEMA = 'kaori.automation.combined_native_provider_observation_start.v1'
-_ROLES = {'appointment', 'dns-policy'} | {
-    f'{kind}:{purpose}' for kind in ('witness', 'provider') for purpose in PURPOSES
-}
+_REQUIRED_ROLES = {'appointment', 'dns-policy'} | {f'witness:{purpose}' for purpose in PURPOSES}
+_ROLES = _REQUIRED_ROLES | {f'provider:{purpose}' for purpose in PURPOSES}
 _SIG = re.compile(r'[a-f0-9]{128}')
 _EE = re.compile(r'sha256:[a-f0-9]{64}')
 
@@ -190,7 +189,7 @@ def qualify_native_witness_installation(
             or manifest['execution_authorized'] is not False
             or manifest['mutation_authorized'] is not False
             or type(manifest['pins']) is not dict
-            or set(manifest['pins']) != _ROLES
+            or not _REQUIRED_ROLES <= set(manifest['pins']) <= _ROLES
             or not _valid_signature(manifest, signature, deployment_root, now)
         ):
             raise _deny()
@@ -211,7 +210,12 @@ def qualify_native_witness_installation(
             keys.add(pin.public_key)
             refs.add(pin.authority_ref)
             pins.append((role, pin))
-        if any(read_native_pin(role) != pin for role, pin in pins):
+        absent = _ROLES - set(manifest['pins'])
+        if (
+            any(read_native_pin(role) is not None for role in absent)
+            or any(read_native_pin(role) != pin for role, pin in pins)
+            or any(read_native_pin(role) is not None for role in absent)
+        ):
             raise _deny()
         return NativeWitnessInstallation(
             scope,
@@ -242,7 +246,11 @@ def _current(installation, binding, now, read_current, excluded_keys):
         raise _deny()
     binding.statement()
     pins = dict(installation.pins)
-    if set(pins) != _ROLES or len(installation.pins) != len(_ROLES) or any(not _pin_valid(p) for p in pins.values()):
+    if (
+        not _REQUIRED_ROLES <= set(pins) <= _ROLES
+        or len(installation.pins) != len(pins)
+        or any(not _pin_valid(p) for p in pins.values())
+    ):
         raise _deny()
     keys = {p.public_key for p in pins.values()}
     if (

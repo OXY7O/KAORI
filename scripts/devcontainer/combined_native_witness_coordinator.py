@@ -23,7 +23,11 @@ from scripts.devcontainer.combined_native_provider_readback import (
     require_native_provider_mounts,
 )
 from scripts.devcontainer.combined_native_provider_session import NativeProviderRequest
-from scripts.devcontainer.combined_native_witness_installer import prepare_native_witness_publication
+from scripts.devcontainer.combined_native_witness_installer import (
+    NativeWitnessTopology,
+    prepare_native_witness_publication,
+    qualify_native_witness_topology,
+)
 from scripts.devcontainer.combined_native_witness_producer import (
     _current,
     prepare_native_witness_appointment,
@@ -51,6 +55,7 @@ class PreparedNativeWitness:
     current_authority: object
     provider_request: NativeProviderRequest
     provider_started: tuple[str, ...]
+    topology: NativeWitnessTopology
 
 
 class NativeWitnessCoordinator:
@@ -67,6 +72,8 @@ class NativeWitnessCoordinator:
         publish_authority,
         clock,
         provider_group=None,
+        read_topology=None,
+        read_role_mounts=None,
     ):
         self.read_installation = read_installation
         self.read_context = read_context
@@ -76,11 +83,32 @@ class NativeWitnessCoordinator:
         self.publish_authority = publish_authority
         self.clock = clock
         self.provider_group = provider_group
+        self.read_topology = read_topology
+        self.read_role_mounts = read_role_mounts
         self._provider_attempted = False
         self._provider_cleanup = None
         self._begun = False
         self._finished = False
         self._prepared = None
+
+    def _topology(self, installation, expected=None):
+        if self.provider_group is None or not callable(self.read_topology) or not callable(self.read_role_mounts):
+            raise _deny()
+        actual = self.read_topology()
+        if (
+            type(actual) is not NativeWitnessTopology
+            or actual.installation != installation
+            or expected is not None
+            and actual != expected
+        ):
+            raise _deny()
+        return qualify_native_witness_topology(
+            actual,
+            read_installation=self.read_installation,
+            read_registry=self.provider_group.read_registrations,
+            clock=self.clock,
+            read_role_mounts=self.read_role_mounts,
+        )
 
     def prepare(self, binding, targets, opened, started, current_authority):
         try:
@@ -92,10 +120,14 @@ class NativeWitnessCoordinator:
                 return None
             if self.provider_group is None:
                 raise _deny()
+            topology = self._topology(installation)
             require_native_provider_mounts(installation.scope.project)
             authority = current_authority()
             context = self.read_context(authority, binding, targets)
-            if context.fingerprint(targets) != binding.target_review_fingerprint:
+            if (
+                context.fingerprint(targets) != binding.target_review_fingerprint
+                or topology.policy_generation != context.dns_policy_ref
+            ):
                 raise _deny()
             if (
                 opened.start.authority.root_public_key != authority.result_root_key
@@ -156,10 +188,11 @@ class NativeWitnessCoordinator:
             if (
                 type(provider_started) is not tuple
                 or provider_started != tuple(sorted(set(provider_started)))
-                or not set(provider_started) <= PURPOSES
+                or provider_started != tuple(r.purpose for r in topology.registry.registrations)
             ):
                 raise _deny()
             _current(installation, binding, self.clock(), current_installation, excluded)
+            self._topology(installation, topology)
             self._prepared = PreparedNativeWitness(
                 installation,
                 appointment,
@@ -175,6 +208,7 @@ class NativeWitnessCoordinator:
                 current_authority,
                 provider_request,
                 provider_started,
+                topology,
             )
             return self._prepared
         except Exception:
@@ -226,6 +260,7 @@ class NativeWitnessCoordinator:
             def readback():
                 return read_protected_combined_witnesses(binding=p.binding, result_fingerprint=result_fingerprint)
 
+            self._topology(p.installation, p.topology)
             if readback() is not None:
                 raise _deny()
             _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
@@ -234,6 +269,7 @@ class NativeWitnessCoordinator:
                 raise _deny()
             # A successful group finalization confirms every capture closed.
             self._provider_cleanup = True
+            self._topology(p.installation, p.topology)
             _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
             initial = {purpose: provider(purpose) for purpose in sorted(PURPOSES)}
             if tuple(purpose for purpose, raw in initial.items() if raw is not None) != p.provider_started:
@@ -269,6 +305,7 @@ class NativeWitnessCoordinator:
             publication = prepare_native_witness_publication(**args, produced=produced)
 
             def current_publication():
+                self._topology(p.installation, p.topology)
                 _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
                 for purpose in initial:
                     current_provider(purpose)

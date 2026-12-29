@@ -1297,6 +1297,44 @@ An installer may automate that admitted setup; it must not infer provider
 authority from a user's app login, an existing SSH material grant, or this
 source test fixture.
 
+#### Deployment-owned registration and topology gate
+
+The native installation requires six distinct non-exportable appointment,
+DNS-policy and witness custody pins. Provider source pins are optional only
+when the admitted native metadata confirms the corresponding source is
+absent; no placeholder key is created for an unavailable provider. The
+separate deployment-root signed registration manifest identifies the exact
+installation fingerprint and scope, with all four purposes explicitly
+registered or unavailable. A registered entry includes its provider key,
+authority reference and source implementation fingerprint; the installer
+independently reads authenticated actual source metadata twice. An
+unavailable entry requires confirmed absence, never a transport failure
+interpreted as absence. The deployment owner requalifies the signed manifest
+and native metadata on every protected read. A changed, expired or foreign
+manifest, an absent pin with receipt files, or disappearing registered source
+refuses instead of degrading to Unknown mid-attempt.
+
+The source candidate derives the exact protected public role topology from
+that signed registration. Four immutable read-only source locations permit
+a genuine empty readback; only registered purposes receive a single-purpose
+write mount. Separate authority/evidence writers and result-owner read-only
+mounts are preserved; the coordinator receives only the protected public
+read-only locations. A DNS provider requires an immutable policy generation,
+and the coordinator verifies it against the canonical technical context.
+The passive collection worker has none of these mounts. Independent actual
+role mount readback must match this topology before any appointment and
+again before witness publication. This contract prepares the installer
+composition but does not create any live provider workload, key, grant,
+volume, credential, host access or authority.
+
+If no independent native providers are presently available, the normal
+Development read-only partial preflight can still evaluate the existing
+passive facts with the four independent results Unknown. No witness
+installation or provider custody should be invented simply to produce a
+green status. Full Preflight, Plan execution and Kubespray Apply remain
+outside this qualification. Connecting a real source later is a separate
+explicit source/identity installation, not repeated operator signing.
+
 Normal installed KAORI operation must not ask customers to sign files,
 copy public roots, provision temporary tokens, switch sessions or execute
 routine CLI steps. The deployment/installer owns the initial protected

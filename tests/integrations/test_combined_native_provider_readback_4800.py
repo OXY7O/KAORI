@@ -137,3 +137,16 @@ def test_unmounted_provider_does_not_mean_genuine_absence(prepared, monkeypatch)
     )
     with pytest.raises(AutomationPilotDenied):
         read(prepared, 'dns_resolution')
+
+
+def test_explicit_absent_pin_accepts_only_empty_protected_mount(mounted):
+    from test_combined_native_provider_registration_4800 import installed
+
+    f, dirs = mounted
+    installation, _ = installed(f, ())
+    absent = {**f, 'installation': installation}
+    with pytest.raises(AutomationPilotDenied):
+        read(absent, 'dns_resolution')
+    for file in dirs['dns_resolution'].iterdir():
+        file.unlink()
+    assert read(absent, 'dns_resolution') is None

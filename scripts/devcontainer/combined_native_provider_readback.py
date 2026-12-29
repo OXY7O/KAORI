@@ -111,7 +111,7 @@ def read_native_provider_receipt(
         ):
             raise _deny()
         project = installation.scope.project
-        pin = dict(installation.pins)['provider:' + purpose]
+        pin = dict(installation.pins).get('provider:' + purpose)
         directory = PROVIDER_PATHS[purpose]
         prefix = 'attempt-' + binding.attempt_nonce
         manifest_name = prefix + '.json'
@@ -124,6 +124,8 @@ def read_native_provider_receipt(
             if list_authority_files(directory, prefix, max_matches=3) != names:
                 raise _deny()
             return None
+        if pin is None:
+            raise _deny()
         manifest_wire = read_authority_file(directory, manifest_name)
         if type(manifest_wire) is not bytes:
             raise _deny()

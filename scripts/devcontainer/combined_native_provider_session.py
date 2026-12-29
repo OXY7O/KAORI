@@ -25,8 +25,11 @@ from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.combined_native_provider_publication import prepare_native_provider_publication
 from scripts.devcontainer.combined_native_provider_readback import read_native_provider_receipt
+from scripts.devcontainer.combined_native_provider_registration import (
+    NativeProviderRegistry,
+    current_native_provider_registry,
+)
 from scripts.devcontainer.combined_native_witness_producer import (
-    NativePublicPin,
     _current,
     _envelope,
     _valid_signature,
@@ -38,14 +41,6 @@ CLOSE_SCHEMA = 'kaori.automation.combined_native_provider_observation_close.v1'
 
 def _deny():
     return AutomationPilotDenied('Native provider lifecycle refused')
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class NativeProviderRegistration:
-    installation_fingerprint: str
-    purpose: str
-    pin: NativePublicPin
-    source_fingerprint: str
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -83,6 +78,7 @@ class NativeProviderObservationGroup:
         self.clock = clock
         self.request = None
         self.registrations = None
+        self.registry = None
         self.attempted = []
         self.starts = {}
         self.closed = {}
@@ -122,10 +118,19 @@ class NativeProviderObservationGroup:
             for p in PURPOSES
         ):
             raise _deny()
-        registered = self.read_registrations()
+        registry = self.read_registrations()
+        if type(registry) is not NativeProviderRegistry or self.registry is not None and self.registry != registry:
+            raise _deny()
+        current_native_provider_registry(
+            registry,
+            request.installation,
+            read_registry=self.read_registrations,
+            read_installation=self.read_installation,
+            clock=self.clock,
+        )
+        registered = registry.registrations
         if (
             type(registered) is not tuple
-            or any(type(r) is not NativeProviderRegistration for r in registered)
             or len(registered) != len(self.ports)
             or {r.purpose for r in registered} != set(self.ports)
             or any(
@@ -140,6 +145,8 @@ class NativeProviderObservationGroup:
             and registered != self.registrations
         ):
             raise _deny()
+        if self.registry is None:
+            self.registry = registry
         return registered, pins, qualified
 
     def begin(self, request):
