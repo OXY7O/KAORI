@@ -6,6 +6,8 @@ dispatch, root writer, host access or private role discovery occurs here.
 
 from __future__ import annotations
 
+import re
+
 from app.infrastructure_automation.remote_combined_technical_lifecycle import valid_reservation
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
@@ -46,7 +48,9 @@ def qualify_prepared_role(
         return False
 
 
-def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publication_writer=False):
+def _qualify_fixed_role(
+    image, args, identifier, image_env, row, *, phase, publication_writer=False, archive_writer_mount=None
+):
     # Only concrete role wrappers derive and pass the canonical args.
     try:
         if (
@@ -56,6 +60,23 @@ def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publi
             or any(type(x) is not str or '=' not in x for x in image_env)
         ):
             return False
+        if archive_writer_mount is not None:
+            from scripts.devcontainer.portable_docker import VOLUME
+
+            if (
+                publication_writer
+                or type(archive_writer_mount) is not str
+                or re.fullmatch(
+                    'type=volume,source='
+                    + re.escape(VOLUME)
+                    + r',volume-subpath=kaori-dev-fresh-vscode-[a-f0-9]{16}/combined-terminal-review/[1-9][0-9]{0,8},'
+                    + r'volume-nocopy,target=/run/kaori/combined-terminal-review-writer',
+                    archive_writer_mount,
+                )
+                is None
+                or args.count(archive_writer_mount) != 1
+            ):
+                return False
         cfg, host, state = row['Config'], row['HostConfig'], row['State']
         env = dict(x.split('=', 1) for x in image_env)
         if len(env) != len(image_env):
@@ -73,7 +94,9 @@ def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publi
                 continue
             flags = args[i + 1].split(',')
             fields = dict(x.split('=', 1) for x in flags if '=' in x)
-            writable = publication_writer and fields.get('target') == '/run/kaori/combined-authority-writer'
+            writable = (publication_writer and fields.get('target') == '/run/kaori/combined-authority-writer') or (
+                archive_writer_mount is not None and args[i + 1] == archive_writer_mount
+            )
             if (
                 (('readonly' not in flags) != writable)
                 or fields.get('type') not in ('bind', 'volume')
@@ -98,7 +121,9 @@ def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publi
                 if conf.get('BindOptions', {}) not in ({}, {'Propagation': 'rprivate'}):
                     return False
                 conf = {k: v for k, v in conf.items() if k != 'BindOptions'}
-            writable = publication_writer and m.target == '/run/kaori/combined-authority-writer'
+            writable = (publication_writer and m.target == '/run/kaori/combined-authority-writer') or (
+                archive_writer_mount is not None and m.target == '/run/kaori/combined-terminal-review-writer'
+            )
             expected = m.host_config()
             expected['ReadOnly'] = not writable
             # Docker omits default false ReadOnly only on the exact
@@ -126,7 +151,15 @@ def _qualify_fixed_role(image, args, identifier, image_env, row, *, phase, publi
             'kaori.combined.lifecycle-nonce',
             'kaori.combined.registry-role',
             'kaori.combined.registry-nonce',
+            'kaori.combined.archive-role',
+            'kaori.combined.archive-nonce',
         }
+        if archive_writer_mount is not None and (
+            labels_expected.get('kaori.combined.archive-role') != 'writer'
+            or not _digest(labels_expected.get('kaori.combined.archive-nonce'))
+            or cfg['Cmd'][:4] != ['-B', '-m', 'scripts.devcontainer.combined_completed_review_archive_role', 'writer']
+        ):
+            return False
         if any(actual_labels.get(k) != v for k, v in labels_expected.items()) or any(
             actual_labels.get(k) for k in protected - set(labels_expected)
         ):

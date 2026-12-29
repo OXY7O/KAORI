@@ -91,6 +91,7 @@ def native_witness_mounts(project: str, role: str, *, policy_generation: str | N
         'authority-writer': (('authority', False), ('evidence', True)),
         'evidence-writer': (('evidence', False),),
         'policy-writer': (('policy', False),),
+        'policy-reader': (('policy', True),),
         'result-owner': (('authority', True), ('evidence', True), ('policy', True)),
         'passive-worker': (),
     }
@@ -134,7 +135,7 @@ def prepare_native_witness_topology(
         project = installation.scope.project
         names = ['authority-writer', 'evidence-writer', 'result-owner', 'provider-reader', 'passive-worker']
         if policy_generation is not None:
-            names.append('policy-writer')
+            names.extend(('policy-writer', 'policy-reader'))
         names.extend('provider-writer:' + r.purpose for r in registry.registrations)
         roles = {role: native_witness_mounts(project, role, policy_generation=policy_generation) for role in names}
         roles['coordinator'] = roles['provider-reader'] + roles['result-owner']

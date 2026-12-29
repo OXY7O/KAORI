@@ -749,6 +749,7 @@ def run_prepared_native_decisions(
     read_owner,
     binding_current,
     clock,
+    capture_source_archive=False,
 ):
     """One fixed source-only bridge. All supplied ports are protected role pipes.
 
@@ -758,7 +759,12 @@ def run_prepared_native_decisions(
     this attempt; no fallback or second custody signature.
     """
     try:
-        if type(signers) is not dict or set(signers) != {'admission', 'transition'} or not binding_current():
+        if (
+            type(capture_source_archive) is not bool
+            or type(signers) is not dict
+            or set(signers) != {'admission', 'transition'}
+            or not binding_current()
+        ):
             raise _deny()
         context = context_wire(value)
         fresh = _fresh(p, pins, roots, value, clock())
@@ -887,6 +893,13 @@ def run_prepared_native_decisions(
         )
         if authority is None or not binding_current() or clock() >= fresh:
             raise _deny()
+        if capture_source_archive:
+            from scripts.devcontainer.combined_source_review_archive import _encode_source_review_archive
+
+            archive = _encode_source_review_archive(p, value.request, value.observation, intent.binding)
+            if not binding_current() or clock() >= fresh:
+                raise _deny()
+            return intent, authority, archive
         return intent, authority
     except Exception:
         return None

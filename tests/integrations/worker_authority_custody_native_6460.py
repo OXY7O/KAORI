@@ -141,6 +141,71 @@ def provision_fixture(*, runtime=False, technical=False):
         ),
     )
 
+    if technical:
+        # Exercise the actual protected recovery class with a freshly minted
+        # disposable provider root. No operator password/share or real provider.
+        from datetime import UTC, datetime
+
+        from scripts import worker_custody_recovery as recovery
+        from scripts.devcontainer.technical_witness_authority_install import qualify_technical_handoff
+
+        recovery.INTAKE = Path(MATERIAL + '/intake.json')
+        recovery.OUTPUT = Path('/tmp/technical-custody-readback')
+        recovery.OUTPUT.mkdir(mode=0o700)
+        raw = recovery._read_intake()
+        intake = recovery.parse_intake(
+            raw,
+            project=m['project'],
+            cluster=m['cluster'],
+            source=m['source'],
+            image=m['image'],
+            now=datetime.now(UTC),
+            technical=True,
+        )
+        require(intake.plan == plan, 'EXACT_TECHNICAL_RECOVERY_PLAN')
+        worker = recovery.WorkerCustodyRecovery(intake)
+        try:
+            worker.enroll(transport, root)
+        except ValueError:
+            pass
+        else:
+            raise ValueError('UNCONFIRMED_TECHNICAL_RECOVERY_ACCEPTED')
+        before = native.bootstrap._read_metadata(transport, root, '/v1/sys/mounts')
+        require(plan.transit_mount + '/' not in before, 'UNAUTHORIZED_TECHNICAL_NATIVE_WRITE')
+        worker.confirmed = True
+        worker.enroll(transport, root)
+        pins = worker.pins
+        try:
+            native.provision_worker_custody(
+                transport=transport,
+                root=root,
+                plan=plan,
+                authority_current=lambda fingerprint: fingerprint == plan.fingerprint,
+            )
+        except RuntimeError:
+            pass
+        else:
+            raise ValueError('REPEATED_TECHNICAL_CREATE_ACCEPTED')
+        for item in plan.purposes:
+            metadata = native.bootstrap._data(transport, root, f'/v1/{plan.transit_mount}/keys/{item.key}')
+            require(
+                base64.b64decode(metadata['keys']['1']['public_key']).hex() == pins[item.purpose],
+                'REPEATED_TECHNICAL_CREATE_CHANGED_KEY',
+            )
+        # Public handoff is written only after the disposable initial root
+        # token is retired and independently refused. This is not a quorum UAT.
+        status, _ = transport._request('/v1/auth/token/revoke-self', method='POST', token=root, payload={})
+        require(status == 204, 'TECHNICAL_TEST_ROOT_RETIRED')
+        status, _ = transport._request('/v1/auth/token/lookup-self', token=root)
+        require(status == 403, 'TECHNICAL_TEST_ROOT_STILL_ACTIVE')
+        worker.write_handoff()
+        proof = (recovery.OUTPUT / 'public-pins.json').read_bytes()
+        qualify_technical_handoff(
+            raw, proof, project=m['project'], cluster=m['cluster'], source=m['source'], image=m['image']
+        )
+        print(json.dumps({'pins': pins, 'proof': proof.decode('ascii')}))
+        return
+
     def run(approved):
         return native.provision_worker_custody(
             transport=transport,
@@ -202,6 +267,21 @@ def technical_sign_fixture(native_purpose):
 
     require(native_purpose in TECHNICAL_PURPOSES, 'TECHNICAL_PURPOSE_SCOPE')
     m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    # The native readback executes with one purpose workload mounted, reads
+    # protected public receipts only, and independently checks all other keys
+    # are denied. It occurs before any synthetic signing exercise.
+    from scripts.devcontainer import technical_witness_authority_install as installed_readback
+
+    installed_readback.BASE = Path(MATERIAL)
+    native = installed_readback.verify_native_technical_pin(
+        native_purpose, project=m['project'], cluster=m['cluster'], source=m['source'], image=m['image']
+    )
+    require(
+        native.purpose == native_purpose
+        and native.custody_fingerprint == hashlib.sha256(Path(MATERIAL + '/public-pins.json').read_bytes()).hexdigest(),
+        'TECHNICAL_NATIVE_PUBLIC_HANDOFF_READBACK',
+    )
+    print('TECHNICAL_CUSTODY_NATIVE_READBACK=PASS; purpose-only native key, cross-purpose reads denied')
     roles = {role: key for role, key in _ROLE_PURPOSES.items()}
     role = next(r for r, k in roles.items() if k == native_purpose)
     own_pin = bytes.fromhex(m['pins'][native_purpose])
@@ -209,10 +289,16 @@ def technical_sign_fixture(native_purpose):
     def public(key):
         return key.public_key().public_bytes_raw()
 
-    pins = {
-        r: NativePublicPin(bytes.fromhex(m['pins'][k]), hashlib.sha256(r.encode()).hexdigest())
-        for r, k in roles.items()
-    }
+    parsed, public_custody = installed_readback.qualify_technical_handoff(
+        Path(MATERIAL + '/intake.json').read_bytes(),
+        Path(MATERIAL + '/public-pins.json').read_bytes(),
+        project=m['project'],
+        cluster=m['cluster'],
+        source=m['source'],
+        image=m['image'],
+    )
+    pins = {r: installed_readback.derive_native_pin(parsed, public_custody, k) for r, k in roles.items()}
+    require(native.pin == pins[role] and native.pin.public_key == own_pin, 'TECHNICAL_NATIVE_ROLE_REFERENCE_READBACK')
     # Synthetic unrelated provider pins here prove role exclusion; no native provider observation claim.
     pins.update(
         {
@@ -2508,7 +2594,7 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                 )
                 private.chmod(0o600)
                 checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-out', str(public_key)], stage)
-                public_key.chmod(0o644)
+                public_key.chmod(0o600 if technical else 0o644)
                 der = checked(['openssl', 'pkey', '-in', str(private), '-pubout', '-outform', 'DER'], stage)
                 metadata['workload_pins'][purpose] = hashlib.sha256(der).hexdigest()
 
@@ -2543,7 +2629,14 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             module = 'tests.integrations.worker_authority_custody_native_6460'
 
             stage = 'NATIVE_CANONICAL_CREATE_ONLY_PROVISION'
-            metadata['pins'] = json.loads(
+            if technical:
+                metadata.update(source='a' * 40, image=tool_image)
+                write_metadata()
+                raw = checked(common + ['--network', 'none', tool_image, '-m', module, 'technical-plan-fixture'], stage)
+                path = public / 'intake.json'
+                path.write_bytes(raw)
+                path.chmod(0o600)
+            actual_pins = json.loads(
                 checked(
                     common
                     + [
@@ -2570,6 +2663,14 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                 )
             )
             if technical:
+                metadata['pins'] = actual_pins['pins']
+                path = public / 'public-pins.json'
+                path.write_text(actual_pins['proof'])
+                path.chmod(0o600)
+                print(
+                    'TECHNICAL_NATIVE_PUBLIC_HANDOFF=PASS; disposable root retired; no real provider observation',
+                    flush=True,
+                )
                 require(
                     set(metadata['pins']) == set(TECHNICAL_PURPOSES) and len(set(metadata['pins'].values())) == 6, stage
                 )
@@ -2603,6 +2704,7 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                     require(b'TECHNICAL_NATIVE_ROLE=PASS' in result, 'TECHNICAL_NATIVE_ROLE_SIGN')
                 print('TECHNICAL_NATIVE_CUSTODY_FIXTURE=PASS; no real provider observation', flush=True)
                 return
+            metadata['pins'] = actual_pins
             require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
             write_metadata()
             print('CANONICAL_NATIVE_CUSTODY_PROVISION=PASS; unauthorized and repeated create denied', flush=True)
@@ -2867,6 +2969,7 @@ def main():
             'provision-fixture',
             'provision-runtime-fixture',
             'provision-technical-fixture',
+            'technical-plan-fixture',
             'technical-sign',
             'metadata-admission',
             'metadata-transition',
@@ -2936,6 +3039,14 @@ def main():
     elif args.mode in ('provision-fixture', 'provision-runtime-fixture', 'provision-technical-fixture'):
         provision_fixture(
             runtime=args.mode == 'provision-runtime-fixture', technical=args.mode == 'provision-technical-fixture'
+        )
+    elif args.mode == 'technical-plan-fixture':
+        from scripts import worker_custody_recovery as recovery
+
+        m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+        recovery.BASE = Path(MATERIAL)
+        sys.stdout.buffer.write(
+            recovery.render_intake(m['project'], m['cluster'], m['source'], m['image'], technical=True)
         )
     elif args.mode == 'technical-sign':
         technical_sign_fixture(args.technical_purpose)

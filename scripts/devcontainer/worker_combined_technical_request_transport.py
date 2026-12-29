@@ -174,6 +174,16 @@ def collect_current_combined_request(bound, scope, *, clock=None, exchange=None,
                     operation=operation,
                     db_version=None if signer else bound.db_version,
                     review_scope=None if signer else bound.review_scope,
+                    **(
+                        {'full_native_preparation': bound.full_native_preparation}
+                        if bound.full_native_preparation is not None
+                        else {}
+                    ),
+                    **(
+                        {'native_policy_reader_scope': bound.native_policy_reader_scope}
+                        if bound.native_policy_reader_scope is not None
+                        else {}
+                    ),
                 ),
             ]
             result = subprocess.run(argv, input=body, capture_output=True, check=False, timeout=timeout)

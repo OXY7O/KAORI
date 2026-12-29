@@ -18,11 +18,16 @@ from app.bootstrap.combined_technical_witness_readback import (
 from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
 from app.infrastructure_automation.remote_combined_technical_witness_authority import PURPOSES
 from app.infrastructure_automation.source import AutomationPilotDenied
+from scripts.devcontainer.combined_native_full_preparation import QualifiedFullNativePreparation
 from scripts.devcontainer.combined_native_provider_readback import (
     read_native_provider_receipt,
     require_native_provider_mounts,
 )
-from scripts.devcontainer.combined_native_provider_session import NativeProviderRequest
+from scripts.devcontainer.combined_native_provider_session import (
+    NativeProviderObservationGroup,
+    NativeProviderPorts,
+    NativeProviderRequest,
+)
 from scripts.devcontainer.combined_native_witness_installer import (
     NativeWitnessTopology,
     prepare_native_witness_publication,
@@ -74,7 +79,11 @@ class NativeWitnessCoordinator:
         provider_group=None,
         read_topology=None,
         read_role_mounts=None,
+        full_preparation=None,
     ):
+        if full_preparation is not None and type(full_preparation) is not QualifiedFullNativePreparation:
+            raise _deny()
+        self.full_preparation = full_preparation
         self.read_installation = read_installation
         self.read_context = read_context
         self.sign_appointment = sign_appointment
@@ -102,6 +111,16 @@ class NativeWitnessCoordinator:
             and actual != expected
         ):
             raise _deny()
+        full = self.full_preparation
+        if full is not None and (
+            installation.fingerprint != full.installation_fingerprint
+            or installation.scope != full.scope
+            or actual.registry.fingerprint != full.registry_fingerprint
+            or actual.policy_generation != full.policy_generation
+            or actual.registry.unavailable != ()
+            or tuple(r.purpose for r in actual.registry.registrations) != full.provider_purposes
+        ):
+            raise _deny()
         return qualify_native_witness_topology(
             actual,
             read_installation=self.read_installation,
@@ -110,6 +129,46 @@ class NativeWitnessCoordinator:
             read_role_mounts=self.read_role_mounts,
         )
 
+    def require_full_preparation(self, bound, request_fingerprint, projection):
+        """Before fresh measurement, require the current independent installed topology.
+
+        The full owner must provide the exact actual provider adapter group.
+        This checks only public readbacks; no observation or signer is invoked.
+        """
+        full = self.full_preparation
+        group = self.provider_group
+        if (
+            type(full) is not QualifiedFullNativePreparation
+            or type(group) is not NativeProviderObservationGroup
+            or full.execution_authorized is not False
+            or full.mutation_authorized is not False
+            or full.full_preflight_verified is not False
+            or full.provider_purposes != tuple(sorted(PURPOSES))
+            or set(group.ports) != PURPOSES
+            or any(
+                type(p) is not NativeProviderPorts
+                or any(
+                    not callable(getattr(p, name))
+                    for name in ('start', 'read_started', 'finish', 'read_final', 'publish', 'close', 'read_closed')
+                )
+                for p in group.ports.values()
+            )
+            or len({id(p) for p in group.ports.values()}) != len(PURPOSES)
+            or group.registry is not None
+            or group._finished
+            or group.request is not None
+            or group.attempted
+        ):
+            raise _deny()
+        full.require_projection(bound, request_fingerprint, projection, now=self.clock())
+        installation = self.read_installation()
+        if installation is None or group.read_installation() != installation:
+            raise _deny()
+        self._topology(installation)
+        require_native_provider_mounts(installation.scope.project)
+        full.require_projection(bound, request_fingerprint, projection, now=self.clock())
+        return full
+
     def prepare(self, binding, targets, opened, started, current_authority):
         try:
             if self._begun:
@@ -117,7 +176,11 @@ class NativeWitnessCoordinator:
             self._begun = True
             installation = self.read_installation()
             if installation is None:
+                if self.full_preparation is not None:
+                    raise _deny()
                 return None
+            if self.full_preparation is not None:
+                self.full_preparation.require_binding(binding, targets)
             if self.provider_group is None:
                 raise _deny()
             topology = self._topology(installation)
@@ -232,7 +295,7 @@ class NativeWitnessCoordinator:
                 raise _deny()
             self._finished = True
             if prepared is None:
-                if self.read_installation() is not None:
+                if self.full_preparation is not None or self.read_installation() is not None:
                     raise _deny()
                 return None
             p = prepared
@@ -299,7 +362,7 @@ class NativeWitnessCoordinator:
                 **args, appointment=p.appointment, read_provider=current_provider, sign_witness=self.sign_witness
             )
             if produced is None:
-                if readback() is not None:
+                if self.full_preparation is not None or readback() is not None:
                     raise _deny()
                 return None
             publication = prepare_native_witness_publication(**args, produced=produced)

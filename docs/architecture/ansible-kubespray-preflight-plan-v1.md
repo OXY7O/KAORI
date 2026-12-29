@@ -1240,6 +1240,105 @@ not a retry. The passive worker gains no provider, writer, policy or signer
 mounts. This composition is optional and not registered by the candidate;
 no live provider receipt is claimed by synthetic qualification.
 
+**Technical custody preparation candidate:** the private Development installer
+can prepare all six distinct nonexportable Transit purpose keys and JWT
+workload enrollments in one separately approved, existing native recovery
+boundary. Before the first mutation it qualifies the exact project, cluster,
+source, image and six distinct public workload identities. It publishes only
+the protected historical public pin handoff after native authority retirement.
+Each purpose is reauthenticated in an isolated read-only child mounting exactly
+one workload identity; native key readback, cross-purpose denial, exact
+source ancestry, prior four role identities, and unchanged receipt bytes are
+verified. A completed exact handoff can be requalified without a new recovery;
+partial or mismatched custody is held for reconciliation. This step does not
+install independent observer appointments, provider registrations, evidence
+mounts or sign an installation receipt. It does not authorize host access,
+Full Preflight, Plan, or execution. A separate installed-product adapter has
+to qualify the same independent boundaries; routine end users never create
+these keys or paste any tokens.
+
+**Operator identity and inventory history:** the public SSH Import Review
+binds same-account identity confirmation to the selected pending event,
+current local independent Super Admin, exact requester/reviewer roles,
+bundled cluster/source, public Ed25519 fingerprint and expiry. A stale
+valid form returns to its own review without recording approval. An
+explicit fresh approval still records only the public review; it does not
+import a credential, grant SSH access or contact the provider. On the
+Plans prerequisite card, identity confirmation binds selected local
+connection, source/inventory registry and eligible check/evidence-review
+actions without resolving credential material or starting a diagnostic or
+worker. The actual current action remains explicit and separately
+qualified.
+
+An exact previously reviewed inventory snapshot with matching historical
+OpenBao readback and verified Ansible parser remains visibly recorded
+even when the review request expires. A duplicate request for that exact
+committed snapshot is refused; the Publication Status view shows the
+recorded snapshot and does not requeue publication or parser verification.
+A changed qualified source, host registry or CIDR snapshot still requires
+a new independent review after the previous window. Historical
+verification is not a new publication authority, current runtime lease,
+Full Preflight or Apply permission.
+
+**Technical Review interaction:** an eligible local maker or independent
+checker confirms the current account using the existing in-context
+password/MFA flow. The confirmation digest binds the current actor,
+connection, source review, exactly one eligible action and original
+server-derived operation guard. Password or MFA completion only returns
+to the current review modal; it does not record the action. A valid
+but stale explicit POST is checked against the current scope and guard,
+then returns without a write. Changed, expired, wrong actor or mismatched
+requests cannot silently record decisions. The Work Inbox pending request
+link only selects a view; it is not identity proof or action authority.
+
+The latest committed partial is historical evidence. Mere expiry of its
+user review window does not reopen an unchanged request or cause another
+attempt. The exact prior request, job binding, qualified committed
+partial projection and latest recorded job must agree; an incomplete or
+mismatched result requires reconciliation rather than fallback to older
+evidence. A materially changed canonical target/source scope can request
+a new explicit reviewed attempt after the original window only when the
+previous committed result qualifies. Future independent provider registry
+or policy changes must be included in the canonical target scope before
+claiming a new qualified attempt. This preserves historical observations
+and does not mark Full Preflight, immutable Plan or Run as admitted.
+
+**Protected installation package candidate:** the six isolated native
+readbacks now return their public key and deterministic native purpose
+reference, derived from the exact project, native cluster, JWT authority,
+Transit mount/key/version and workload public-key digest. The host owner
+collects the six exact results, compares their original immutable handoff,
+checks the previous four custody identities remain distinct, and can
+requalify an ancestral custody receipt on an exact descendant source
+without rotating keys. A read-only installation intent binds the current
+source/image, project/cluster, selected connection, source-review
+fingerprint, EE, historical custody and previous custody fingerprints,
+all native pins, excluded existing roots, independently read provider
+source identities and the qualified DNS policy generation. The deployment
+owner must independently approve that exact intent digest, not a free-form
+statement. The two signed statements (installation and registry) are
+qualified against the same intent and current independent readbacks.
+Approval, identity, source, policy or expiry drift refuses before any
+next signature; uncertain outcomes are not retried. Missing providers
+remain explicitly unavailable with no provider writer role, no fabricated
+key and no passive-worker mount. Historical custody is not a new
+appointment or execution permit.
+
+The signed public transport contains only the exact installation and
+registry plus the approved intent fingerprint. Its independent expected
+digest is retained by the deployment owner. The installer-only package
+writer uses a generation-specific private subpath, one create-only
+root-owned public file and exact readback; the independent reader uses the
+same subpath on a read-only mount and requalifies both signatures, the
+approved intent and current source/custody/policy. Neither has a signing
+key, and the passive worker has no package mount. A partial generation,
+changed bytes, writable/missing reader mount or unexpected nested mount
+is refused; an already complete exact generation can be read without
+another signing step. These are source-only contracts exercised with
+synthetic public artifacts and actual disposable Docker mounts; no live
+owner signing port, service, mounting, provider registration or
+controller activation is authorized by them.
+
 **Remaining installation boundary:** actual native provider observation
 adapters must source DNS resolution from the effective provider policy,
 prospective exact network policy from the provider control plane, scoped

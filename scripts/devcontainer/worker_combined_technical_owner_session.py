@@ -761,6 +761,11 @@ def prewarmed_owner_job(bound, reservation, request_fingerprint, role, *, split_
         operation='combined-post-run' if owner else 'combined-post-prove',
         db_version=bound.db_version if owner else None,
         review_scope=bound.review_scope if owner else None,
+        **(
+            {'full_native_preparation': bound.full_native_preparation}
+            if bound.full_native_preparation is not None
+            else {}
+        ),
     )
     args = args[: args.index(bound.image)]
     args[0] = 'create'

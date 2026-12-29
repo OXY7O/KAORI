@@ -1647,6 +1647,33 @@ signing or new recovery quorum is involved. An incomplete or mismatched root
 set still fails closed; do not infer success from file presence alone.
 
 
+### Technical witness custody preparation (#4800)
+
+This is a candidate **deployment-operator-only** Development migration, not a
+standard user workflow or a live deployment claim. The explicitly approved
+private installer action prepares six independently scoped native workload
+identities and nonexportable Transit keys: appointment, DNS policy, DNS
+resolution, network path, privilege eligibility and independent clock. It
+uses the existing native operator recovery boundary once, only when all exact
+new paths are absent. Existing review, measurement, admission and transition
+custody is preserved. The recovery receives public enrollment data only; the
+six native readback children each carry one identity and the immutable public
+receipt. A completed matching historical handoff is verified without repeating
+root recovery. Missing, partial, expired preparation or differing native pin
+is a hold, not a request to reenter recovery credentials. There is no automatic
+retry or application attachment.
+
+This candidate is not an observer or provider installation. Actual independent
+provider source registrations, signed owner appointment and DNS policy,
+immutable role mounts, current readback and the governed read-only combined
+attempt remain separate acceptance requirements. Missing independent sources
+remain Unknown. This does not admit Full Preflight, material use, Plan, Apply,
+or a release. The ordinary product workflow must expose a clear status and
+next action through KAORI, never ask users to paste signatures or tokens,
+operate the native recovery CLI, or interpret infrastructure internals.
+A stable distribution requires a separately verified installed-product
+adapter rather than relying on the VS Code Development migration.
+
 ### Combined independent runtime decision evidence (#5562, #4799)
 
 The explicit, deployment-authorized Development action
@@ -1893,3 +1920,19 @@ two signers. The actual owner projection, independent guarded writer
 readbacks and atomic activation remain real. The fixture signatures are
 still serial, while the live supervisor runs the two purpose-separated
 signers in parallel.
+
+
+### Independent technical installation package (source candidate)
+
+The protected operator can read completed technical purpose custody and
+prepare an exact signed installation/registry package without introducing
+another operational login, token entry or CLI step. Existing custody is
+requalified rather than recreated. The independent deployment owner
+approves the immutable installation intent and exact source/connection/EE
+scope; the installer delivers public signed bytes once, and a separate
+read-only owner rechecks the exact digest and scope. No package is mounted
+by the passive worker and a missing provider remains unavailable. Actual
+provider source admission, observer appointment, protected service
+installation and Full Technical Preflight require separately approved
+and verified native source adapters. This source candidate has not
+performed those actions on X300. It does not authorize Kubespray Apply.

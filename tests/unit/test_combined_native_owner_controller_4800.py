@@ -40,6 +40,10 @@ def test_combined_plan_exact_operation_and_distinct_from_facts():
         'plan',
         'source',
         'broker',
+        'full-ready',
+        'full-archive-pending',
+        'full-archive-unqualified',
+        'full-refused',
         'registry',
         'gate',
         'prepare',
@@ -133,11 +137,15 @@ def test_protected_composition_has_one_exact_cleanup_owner(monkeypatch, fault):
     class Supervisor:
         closed = False
         cleanup_verified = None
+        review_capture = object()
 
-        def __init__(self, actual, reservation, gate, request, registry, *, read_pins, read_broker_pin, clock):
+        def __init__(self, actual, reservation, gate, request, registry, *, read_pins, read_broker_pin, clock, **kw):
             calls.append('supervisor-init')
             assert actual is bound and request == REQ and reservation.nonce == gate.binding.launch_nonce
             assert read_pins() == ('pins', 'roots') and read_broker_pin() == PIN
+            assert ('witness_coordinator' in kw) == (fault in ('full-ready', 'full-archive-pending'))
+            if fault in ('full-ready', 'full-archive-pending'):
+                assert kw['witness_coordinator'] is full_coordinator
             self.registry, self.gate = registry, gate
 
         def prepare(self):
@@ -177,9 +185,73 @@ def test_protected_composition_has_one_exact_cleanup_owner(monkeypatch, fault):
     monkeypatch.setattr(subject, 'ResultNetworkGate', Gate)
     monkeypatch.setattr(subject, 'PreparedCombinedSupervisor', Supervisor)
 
-    result = subject.run_combined_controller(PROJECT, 2, 'invalid' if fault == 'bad-request' else REQ)
-    if fault is None:
-        assert result == CombinedParentOutcome('partial_recorded', 'complete', True, 'a' * 64)
+    if fault in ('full-ready', 'full-archive-pending', 'full-archive-unqualified', 'full-refused'):
+        from scripts.devcontainer import combined_native_full_controller_ports as full
+
+        full_coordinator = SimpleNamespace(full_preparation=object())
+        full_ports = object.__new__(full.ProtectedFullNativeControllerPorts)
+
+        def prequalify(*, bound, deployment, request_fingerprint, ports, read_deployment, clock):
+            calls.append('full-preparation')
+            assert (deployment, request_fingerprint, ports) == (candidate, REQ, full_ports)
+            if fault == 'full-refused':
+                raise ValueError('fixture missing independent provider')
+            return full_coordinator
+
+        monkeypatch.setattr(subject, 'prepare_protected_full_coordinator', prequalify)
+
+        def bind_readers(actual, preparation, request, *, clock):
+            assert actual is bound and preparation is full_coordinator.full_preparation and request == REQ
+            calls.append('full-reader-bind')
+            return bound
+
+        monkeypatch.setattr(subject, 'bind_full_native_readers', bind_readers)
+
+        from scripts.devcontainer.combined_completed_review_archive import CompletedReviewArchive
+
+        def prepare_archive(actual):
+            assert actual is bound
+            calls.append('archive-storage')
+            if fault == 'full-archive-unqualified':
+                raise ValueError('fixture storage unavailable')
+
+        def archive(actual, captured, *, read_pins, clock):
+            assert actual is bound and captured is Supervisor.review_capture
+            assert calls[-1] == 'registry-close'
+            calls.append('archive-review')
+            if fault == 'full-archive-pending':
+                return CompletedReviewArchive('review-pending')
+            return CompletedReviewArchive('recorded', True, True, '2' * 64, '3' * 64)
+
+        monkeypatch.setattr(subject, 'prepare_archive_directory', prepare_archive)
+        monkeypatch.setattr(subject, 'invoke_archive_review', archive)
+        result = subject.run_protected_full_combined_controller(PROJECT, 2, REQ, installed_ports=full_ports)
+        assert calls.count('full-preparation') == 1
+        if fault == 'full-refused':
+            assert 'registry-init' not in calls and 'gate-enter' not in calls
+            assert result.stage == 'full-native-preparation'
+        elif fault == 'full-archive-unqualified':
+            assert result.stage == 'archive-storage'
+            assert 'registry-init' not in calls and 'archive-review' not in calls
+        else:
+            assert (
+                calls.index('full-preparation')
+                < calls.index('archive-storage')
+                < calls.index('registry-init')
+                < calls.index('gate-enter')
+            )
+            assert calls.count('archive-review') == 1
+    else:
+        result = subject.run_combined_controller(PROJECT, 2, 'invalid' if fault == 'bad-request' else REQ)
+    if fault in (None, 'full-ready', 'full-archive-pending'):
+        stage = (
+            'complete'
+            if fault is None
+            else 'review-archive-recorded'
+            if fault == 'full-ready'
+            else 'review-archive-pending'
+        )
+        assert result == CombinedParentOutcome('partial_recorded', stage, True, 'a' * 64)
         assert calls.count('supervisor-execute') == 1
     else:
         assert result.status != 'partial_recorded'
@@ -247,6 +319,7 @@ def test_supervisor_unknown_dispatched_result_not_retryable(monkeypatch, dispatc
     s.ready_at = now
     s.clock = lambda: now
     s.current = lambda: True
+    s.witness_coordinator = None
     s.groups = ()
     s.registry = SimpleNamespace(issue=lambda: ('proof',) if dispatch else None)
     s.owner = s.bound = s.reservation = s.publication = s.observer = object()
@@ -271,3 +344,32 @@ def test_supervisor_unknown_dispatched_result_not_retryable(monkeypatch, dispatc
     assert s.used and closed == [True]
     assert s.execute().status == 'refused'
     assert closed == [True]
+
+
+def test_full_supervisor_refuses_changed_preparation_before_registry_issue(monkeypatch):
+    from scripts.devcontainer import worker_combined_technical_native_parent as native
+
+    now = datetime.now(UTC)
+    s = object.__new__(native.PreparedCombinedSupervisor)
+    s.used = s.closed = False
+    s.ready_at = now
+    s.current = lambda: True
+    s.groups = ()
+    s.bound = object()
+    s.owner = SimpleNamespace(request_fingerprint=REQ)
+    s.projection = object()
+    attempted = []
+
+    def requalify(bound, fingerprint, projection):
+        assert (bound, fingerprint, projection) == (s.bound, REQ, s.projection)
+        attempted.append('preparation')
+        raise ValueError('qualified package changed')
+
+    s.witness_coordinator = SimpleNamespace(require_full_preparation=requalify)
+    s.registry = SimpleNamespace(issue=lambda: attempted.append('registry-issue'))
+    s.close = lambda: attempted.append('cleanup') or True
+    result = s.execute()
+    assert result.status == 'refused'
+    assert attempted == ['preparation', 'cleanup']
+    assert s.execute().status == 'refused'
+    assert attempted == ['preparation', 'cleanup']

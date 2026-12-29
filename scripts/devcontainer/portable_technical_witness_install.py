@@ -1,0 +1,181 @@
+"""Standard-library host supervisor for six exact read-only native checks.
+
+The public provision receipt remains historical and immutable across source
+upgrades. Verify the existing enrollment rather than repeat recovery. No
+installation manifest, observer appointment, provider source or mount is
+published here: those require a separately admitted independent owner.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import stat
+import subprocess
+from dataclasses import dataclass
+
+from scripts.devcontainer.portable_docker import ROOT
+from scripts.devcontainer.portable_worker_custody_setup import (
+    RELATIVE,
+    RUNTIME_RELATIVE,
+    TECHNICAL_RELATIVE,
+    _binding,
+    _git,
+    _job,
+    _mount,
+    _read_private,
+    require,
+)
+from scripts.devcontainer.technical_custody_public import TECHNICAL_PURPOSES, qualify_public_handoff
+
+BASE = '/run/kaori/technical-witness-input'
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PriorCustody:
+    workloads: tuple[str, ...]
+    roots: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CompletedTechnicalCustody:
+    origin: str
+    intake: bytes
+    proof: bytes
+    prior: PriorCustody
+    pins: tuple[tuple[str, str, str], ...]
+
+
+def _pair(project, cluster, source, image, state, relative, *, runtime=False, technical=False):
+    folder = state / relative
+    for directory in (folder, folder / 'output'):
+        info = directory.lstat()
+        require(
+            directory.resolve(strict=True) == directory
+            and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == 1000
+            and stat.S_IMODE(info.st_mode) == 0o700,
+            'Protected custody record directory not qualified',
+        )
+    raw = _read_private(folder / 'intake.json', 16384)
+    proof = _read_private(folder / 'output/public-pins.json', 16384)
+    origin = json.loads(raw)['source']
+    _binding(project, cluster, origin, image)
+    # Only exact older, already admitted source on current ancestry is reusable.
+    subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', origin, source], check=True, timeout=15)
+    record = qualify_public_handoff(
+        raw, proof, project=project, cluster=cluster, source=origin, image=image, runtime=runtime, technical=technical
+    )
+    return record, raw, proof
+
+
+def prior_custody(project, cluster, source, image, state):
+    old, _, _ = _pair(project, cluster, source, image, state, RELATIVE)
+    runtime, _, _ = _pair(project, cluster, source, image, state, RUNTIME_RELATIVE, runtime=True)
+    workloads = old.workloads + runtime.workloads
+    roots = old.roots + runtime.roots
+    require(len(set(workloads)) == len(set(roots)) == 4, 'Distinct prior native custody required')
+    return PriorCustody(workloads, roots)
+
+
+def technical_readback_command(*, project, cluster, source, image, checkout, purpose, public_pin=False):
+    _binding(project, cluster, source, image)
+    require(purpose in TECHNICAL_PURPOSES and type(public_pin) is bool, 'Exact technical purpose required')
+    args = _job(project, checkout, network=project + '_default')
+    args += [
+        '--mount',
+        _mount(project, TECHNICAL_RELATIVE + '/intake.json', BASE + '/intake.json'),
+        '--mount',
+        _mount(project, TECHNICAL_RELATIVE + '/output/public-pins.json', BASE + '/public-pins.json'),
+        '--mount',
+        _mount(project, 'public-ca.crt', '/run/kaori/operator-ca.crt'),
+        '--mount',
+        _mount(
+            project,
+            TECHNICAL_RELATIVE + '/identities/' + purpose + '.pem',
+            '/run/kaori/worker-authority-custody/' + purpose + '.pem',
+        ),
+        '-e',
+        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+        '-e',
+        'INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt',
+    ]
+    return [
+        *args,
+        image,
+        '-B',
+        '-m',
+        'scripts.devcontainer.technical_witness_authority_install',
+        purpose,
+        project,
+        cluster,
+        source,
+        image,
+        *(['--public-pin'] if public_pin else []),
+    ]
+
+
+def read_completed_technical(project, cluster, source, image, checkout, state):
+    require(
+        _git('rev-parse', 'HEAD') == source and not _git('status', '--porcelain', '--untracked-files=all'),
+        'Exact current source required',
+    )
+    prior = prior_custody(project, cluster, source, image, state)
+    record, raw, proof = _pair(project, cluster, source, image, state, TECHNICAL_RELATIVE, technical=True)
+    require(
+        not set(record.workloads) & set(prior.workloads) and not set(record.roots) & set(prior.roots),
+        'Technical custody must remain distinct from existing roles',
+    )
+    expected = 'TECHNICAL_CUSTODY_NATIVE_READBACK=' + hashlib.sha256(proof).hexdigest()
+
+    def current():
+        require(
+            _git('rev-parse', 'HEAD') == source
+            and not _git('status', '--porcelain', '--untracked-files=all')
+            and _pair(project, cluster, source, image, state, TECHNICAL_RELATIVE, technical=True)
+            == (record, raw, proof)
+            and prior_custody(project, cluster, source, image, state) == prior,
+            'Technical custody or source changed',
+        )
+
+    pins = []
+    roots = dict(zip(TECHNICAL_PURPOSES, record.roots, strict=True))
+    for purpose in TECHNICAL_PURPOSES:
+        current()
+        args = technical_readback_command(
+            project=project,
+            cluster=cluster,
+            source=record.source,
+            image=image,
+            checkout=checkout,
+            purpose=purpose,
+            public_pin=True,
+        )
+        result = subprocess.run(['docker', *args], capture_output=True, timeout=30, check=False)
+        lines = result.stdout.decode('ascii').splitlines()
+        match = (
+            re.fullmatch(r'TECHNICAL_CUSTODY_NATIVE_PIN=([a-f0-9]{64}):([a-f0-9]{64})', lines[1])
+            if len(lines) == 2
+            else None
+        )
+        require(
+            result.returncode == 0
+            and len(lines) == 2
+            and lines[0] == expected
+            and match is not None
+            and match.group(1) == roots[purpose],
+            'Native technical readback refused; preserve target',
+        )
+        pins.append((purpose, match.group(1), match.group(2)))
+    require(len({ref for _, _, ref in pins}) == len(TECHNICAL_PURPOSES), 'Distinct purpose references required')
+    current()
+    return CompletedTechnicalCustody(record.source, raw, proof, prior, tuple(pins))
+
+
+def verify_completed_technical(project, cluster, source, image, checkout, state):
+    read_completed_technical(project, cluster, source, image, checkout, state)
+    print(
+        'TECHNICAL_WITNESS_CUSTODY_READBACK=PASS; six exact purpose roles; no observer, provider registration or execution.',
+        flush=True,
+    )

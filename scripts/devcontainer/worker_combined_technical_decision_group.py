@@ -62,6 +62,7 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
         self.finished = False
         self.captured_observation = None
         self.capture_attempted = False
+        self.source_review_archive = None
 
     def _role_args(self, role):
         return decision_role_args(
@@ -276,6 +277,7 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
                 value = read_owner()
                 return value[0] if value else None
 
+            capture = self.bound.full_native_preparation is not None
             result = run_prepared_native_decisions(
                 p,
                 pins,
@@ -288,9 +290,17 @@ class PreparedNativeDecisionGroup(PreparedCombinedRoleGroup):
                 read_owner=owner,
                 binding_current=current,
                 clock=self.clock,
+                capture_source_archive=capture,
             )
             if result is None or not current():
                 raise _deny()
+            if capture:
+                intent, authority, source_archive = result
+                if type(source_archive) is not bytes:
+                    raise _deny()
+                self.source_review_archive = source_archive
+                self.captured_observation = None
+                result = intent, authority
             self.finished = True
             return result
         except Exception:

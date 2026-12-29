@@ -280,7 +280,20 @@ def invoke_replacement_reviewer(bound, read_request, owner_nonce, owner_response
             if operation != 'combined-post-review' or expected_nonce != nonce:
                 return None
             result = subprocess.run(
-                ['docker', *ledger_job(**common, operation=operation, db_version=None, review_scope=None)],
+                [
+                    'docker',
+                    *ledger_job(
+                        **common,
+                        operation=operation,
+                        db_version=None,
+                        review_scope=None,
+                        **(
+                            {'full_native_preparation': bound.full_native_preparation}
+                            if bound.full_native_preparation is not None
+                            else {}
+                        ),
+                    ),
+                ],
                 input=body,
                 capture_output=True,
                 check=False,

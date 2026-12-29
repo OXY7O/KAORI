@@ -1,4 +1,4 @@
-"""Private Development-only combined partial result launcher.
+"""Private Development-only combined read-only result launcher.
 
 The deployment owner must supply separately admitted immutable combined
 tooling evidence. A facts-v1 receipt does not authorize this operation.
@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +18,12 @@ from uuid import uuid4
 from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.security.authority_files import read_authority_file
+from scripts.devcontainer.combined_completed_review_archive_role import invoke_archive_review, prepare_archive_directory
+from scripts.devcontainer.combined_native_full_controller_ports import (
+    ProtectedFullNativeControllerPorts,
+    prepare_protected_full_coordinator,
+)
+from scripts.devcontainer.combined_native_full_preparation import bind_full_native_readers
 from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan, decode_combined_plan
 from scripts.devcontainer.result_controller_binding import _qualify_binding
 from scripts.devcontainer.result_live_launcher import (
@@ -66,6 +73,26 @@ def run_combined_controller(project, connection_id, request_fingerprint, *, cloc
     The prepared owner re-reads the exact current request/ACK before consume.
     No source, signer, host, gate, or generic command is accepted from UI.
     """
+    return _run_combined_controller(project, connection_id, request_fingerprint, clock=clock)
+
+
+def run_protected_full_combined_controller(
+    project, connection_id, request_fingerprint, *, installed_ports, clock=lambda: datetime.now(UTC)
+):
+    """Private owner composition only, never registered in the partial CLI.
+
+    Exact independently selected installation and provider ports must exist.
+    This remains a read-only combined attempt; it never reports Apply,
+    execution admission, or Full Preflight from process exit alone.
+    """
+    if type(installed_ports) is not ProtectedFullNativeControllerPorts:
+        return CombinedParentOutcome('refused', 'full-native-preparation')
+    return _run_combined_controller(
+        project, connection_id, request_fingerprint, clock=clock, full_ports=installed_ports
+    )
+
+
+def _run_combined_controller(project, connection_id, request_fingerprint, *, clock, full_ports=None):
     stage = 'deployment'
     outcome = CombinedParentOutcome('refused', stage)
     bound = registry = gate = supervisor = None
@@ -95,6 +122,22 @@ def run_combined_controller(project, connection_id, request_fingerprint, *, cloc
             value = read_broker_public_pin()
             return value if value == pin else None
 
+        coordinator = None
+        if full_ports is not None:
+            stage = 'full-native-preparation'
+            coordinator = prepare_protected_full_coordinator(
+                bound=bound,
+                deployment=candidate,
+                request_fingerprint=request_fingerprint,
+                ports=full_ports,
+                read_deployment=lambda: read_combined_admitted_plan(project, connection_id),
+                clock=clock,
+            )
+            if coordinator is None or not controller.current() or read_pin() is None:
+                raise _deny()
+            bound = bind_full_native_readers(bound, coordinator.full_preparation, request_fingerprint, clock=clock)
+            stage = 'archive-storage'
+            prepare_archive_directory(bound)
         # Existing exact provider/network and pinned gate qualification.
         identity = exact_gate_binding(plan)
         reservation = CombinedLaunchReservation(str(uuid4()), identity.launch_nonce)
@@ -116,6 +159,7 @@ def run_combined_controller(project, connection_id, request_fingerprint, *, cloc
             read_pins=read_pins,
             read_broker_pin=read_pin,
             clock=clock,
+            **({'witness_coordinator': coordinator} if coordinator is not None else {}),
         )
         supervisor.prepare()
         stage = 'supervisor-attempt'
@@ -130,6 +174,23 @@ def run_combined_controller(project, connection_id, request_fingerprint, *, cloc
             )
         ):
             outcome = CombinedParentOutcome('reconciliation_required', stage)
+        if (
+            coordinator is not None
+            and outcome.status == 'partial_recorded'
+            and supervisor.closed
+            and supervisor.cleanup_verified is True
+        ):
+            # Only after exact committed result and cleanup; historical archive
+            # is outside the attempt budget. Never change a committed partial
+            # into a failure or repeat collection because archiving is pending.
+            archive_stage = 'review-archive-pending'
+            try:
+                archive = invoke_archive_review(bound, supervisor.review_capture, read_pins=read_pins, clock=clock)
+                if archive.status == 'recorded':
+                    archive_stage = 'review-archive-recorded'
+            except Exception:
+                pass
+            outcome = replace(outcome, stage=archive_stage)
     except Exception:
         outcome = CombinedParentOutcome(
             'reconciliation_required' if stage == 'supervisor-attempt' else 'refused', stage

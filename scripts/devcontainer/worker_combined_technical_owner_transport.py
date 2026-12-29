@@ -216,6 +216,11 @@ def invoke_verified_combined_owner(
                         operation=operation,
                         db_version=None if signer else bound.db_version,
                         review_scope=None if signer else bound.review_scope,
+                        **(
+                            {'full_native_preparation': bound.full_native_preparation}
+                            if bound.full_native_preparation is not None
+                            else {}
+                        ),
                     ),
                 ],
                 input=body,

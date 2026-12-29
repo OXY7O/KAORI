@@ -51,6 +51,7 @@ def clock():
         'terminal-audit-drift',
         'witness-bundle',
         'witness-disappeared',
+        'terminal-archive',
     ],
 )
 def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
@@ -383,6 +384,203 @@ def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
             out, p, read_raw, nonce='a' * 64, now=later, read_pins=read_pins
         )
         assert historical is not None and historical.status == 'current' and historical.value == result.value
+        if fault == 'terminal-archive':
+            import json
+            from hashlib import sha256
+
+            from app.bootstrap import combined_terminal_review_archive as archive
+            from app.common.credential_version_proof import canonical_statement
+            from app.infrastructure_automation.source import AutomationPilotDenied
+
+            inputs = dict(
+                p=p,
+                verified_native=('1' * 64, '2' * 64, p.review_root, p.runtime_root),
+                binding=intent.binding,
+                result_fingerprint=result.value.result_fingerprint,
+                reviewer=proof,
+                nonce='a' * 64,
+                read_pins=read_pins,
+                clock=lambda: later,
+            )
+            # The original attempt is expired. Only exact historical terminal
+            # readback is permitted; the operation must never reopen material.
+            raw = archive.prepare_terminal_archive(read_raw, **inputs)
+            assert (
+                archive.archive_request(raw, **{k: v for k, v in inputs.items() if k not in ('reviewer', 'nonce')})
+                == read_raw
+            )
+            verified = archive.verify_terminal_archive(raw, **inputs)
+            assert verified.job_public_id == result.value.job_public_id
+            assert verified.result_fingerprint == result.value.result_fingerprint
+            assert verified.archive_fingerprint == sha256(raw).hexdigest()
+            assert (
+                verified.full_preflight_verified
+                is verified.remote_cessation_verified
+                is verified.execution_authorized
+                is verified.mutation_authorized
+                is False
+            )
+            # No role transport proof or material plan is retained (the exact
+            # request is solely the strict signed historical read-result wire).
+            payload = json.loads(raw)
+            assert set(payload) == {
+                'schema',
+                'appointment_fingerprint',
+                'binding',
+                'result_fingerprint',
+                'request_fingerprint',
+                'request',
+                'execution_authorized',
+                'mutation_authorized',
+                'full_preflight_verified',
+                'remote_cessation_verified',
+            }
+            assert bytes.fromhex(payload['request']) == read_raw
+            assert archive.prepare_terminal_archive(read_raw, **inputs) == raw
+            for bad in (
+                canonical_statement({**payload, 'execution_authorized': True}),
+                canonical_statement({**payload, 'appointment_fingerprint': '0' * 64}),
+                canonical_statement(
+                    {**payload, 'request': result_raw.hex(), 'request_fingerprint': sha256(result_raw).hexdigest()}
+                ),
+                canonical_statement({**payload, 'request_fingerprint': '0' * 64}),
+                canonical_statement({**payload, 'private_key': 'synthetic-refusal'}),
+            ):
+                with pytest.raises(AutomationPilotDenied):
+                    archive.verify_terminal_archive(bad, **inputs)
+            with pytest.raises(AutomationPilotDenied):
+                archive.prepare_terminal_archive(result_raw, **inputs)
+            with pytest.raises(AutomationPilotDenied):
+                archive.verify_terminal_archive(raw, **{**inputs, 'reviewer': replace(proof, signature=b'x' * 64)})
+            with pytest.raises(AutomationPilotDenied):
+                archive.verify_terminal_archive(raw, **{**inputs, 'result_fingerprint': '0' * 64})
+            with pytest.raises(AutomationPilotDenied):
+                archive.verify_terminal_archive(
+                    raw, **{**inputs, 'binding': replace(intent.binding, attempt_nonce='0' * 64)}
+                )
+            # The dedicated Docker fixture mounts only its own synthetic
+            # project/connection archive as RW writer and RO reader.
+            import os
+            import re
+
+            if volume := os.environ.get('KAORI_QA_TERMINAL_ARCHIVE_VOLUME'):
+                from scripts.devcontainer import combined_terminal_review_archive_delivery as delivery
+
+                assert re.fullmatch(r'kaori-terminal-fixture-[0-9a-f]{12}', volume)
+                assert p.connection_id == 1
+                monkeypatch.setattr(delivery, 'VOLUME', volume)
+                read_inputs = {k: v for k, v in inputs.items() if k not in ('reviewer', 'nonce')}
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.read_protected_terminal_request(**read_inputs)
+                assert delivery.publish_terminal_archive(read_raw, **inputs) == 'published'
+                assert delivery.publish_terminal_archive(read_raw, **inputs) == 'already-recorded'
+                assert delivery.read_protected_terminal_request(**read_inputs) == read_raw
+                assert delivery.verify_protected_terminal_archive(**inputs) == verified
+                assert delivery.terminal_archive_mount(p, 'reader').endswith(',readonly')
+                assert not delivery.terminal_archive_mount(p, 'writer').endswith(',readonly')
+                # An actual RO mount cannot be chmod'd, even for its exact owner UID.
+                name = 'attempt-' + intent.binding.attempt_nonce + '.json'
+                with pytest.raises(OSError):
+                    os.chmod(delivery.READER / name, 0o600)
+                # Wrong permissions, orphaned staging, or writable reader are
+                # refusal; never overwrite or remove an ambiguous archive.
+                os.chmod(delivery.WRITER / name, 0o600)
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.verify_protected_terminal_archive(**inputs)
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.publish_terminal_archive(read_raw, **inputs)
+                os.chmod(delivery.WRITER / name, 0o400)
+                pending = delivery.WRITER / ('.' + name + '.pending')
+                pending.write_bytes(b'synthetic incomplete archival write')
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.verify_protected_terminal_archive(**inputs)
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.publish_terminal_archive(read_raw, **inputs)
+                pending.unlink()
+                with monkeypatch.context() as patch:
+                    patch.setattr(delivery, 'READER', delivery.WRITER)
+                    with pytest.raises(AutomationPilotDenied):
+                        delivery.verify_protected_terminal_archive(**inputs)
+                assert delivery.verify_protected_terminal_archive(**inputs) == verified
+
+                # Independent latest-attempt qualification never falls back to
+                # an older correctly signed terminal archive for Plan review.
+                from app.models.integration import IntegrationInstance
+                from scripts.devcontainer import combined_latest_terminal_review as latest
+
+                with session.begin():
+                    connection = session.get(IntegrationInstance, p.connection_id)
+                    connection.environment = 'development'
+                latest_inputs = {
+                    k: v for k, v in inputs.items() if k not in ('binding', 'result_fingerprint', 'reviewer', 'nonce')
+                }
+                selection = latest.read_latest_terminal_archive_request(**latest_inputs)
+                assert selection.request == read_raw
+                assert selection.pointer.binding == intent.binding
+                assert selection.pointer.result_fingerprint == result.value.result_fingerprint
+                verified_latest = latest.verify_latest_terminal_archive(
+                    selection,
+                    **latest_inputs,
+                    reviewer=proof,
+                    nonce=inputs['nonce'],
+                )
+                assert verified_latest.archive == verified
+                assert verified_latest.full_preflight_verified is verified_latest.execution_authorized is False
+                with pytest.raises(AutomationPilotDenied):
+                    latest.read_latest_terminal_archive_request(
+                        **{**latest_inputs, 'clock': lambda: later + timedelta(minutes=16)}
+                    )
+                with session.begin():
+                    newer = JobExecution(
+                        job_type='infrastructure_automation',
+                        operation='automation_kubespray_combined_technical_preflight',
+                        integration_type='configuration_automation',
+                        integration_instance_id=p.connection_id,
+                        requested_by_user_id=intent.binding.actor_id,
+                        workload_class='validation',
+                        queue_name='automation',
+                        status='failed',
+                        deduplication_key='synthetic-newer-archive-refusal-' + intent.binding.attempt_nonce,
+                        parameter_fingerprint='0' * 64,
+                        created_at=later,
+                        queued_at=later,
+                        completed_at=later,
+                    )
+                    session.add(newer)
+                    session.flush()
+                    newer_id = newer.id
+                # Historical terminal proof still authenticates its own job,
+                # but it is no longer the latest candidate for review.
+                assert delivery.verify_protected_terminal_archive(**inputs) == verified
+                with pytest.raises(AutomationPilotDenied):
+                    latest.read_latest_terminal_archive_request(**latest_inputs)
+                with pytest.raises(AutomationPilotDenied):
+                    latest.verify_latest_terminal_archive(
+                        selection, **latest_inputs, reviewer=proof, nonce=inputs['nonce']
+                    )
+                with session.begin():
+                    session.delete(session.get(JobExecution, newer_id))
+
+            # Replacing a persisted canonical notification destroys terminal
+            # qualification even though all original signatures remain valid.
+            with session.begin():
+                job = session.execute(
+                    select(JobExecution).where(JobExecution.public_id == intent.binding.job_public_id)
+                ).scalar_one()
+                row = session.execute(
+                    select(Notification).where(
+                        Notification.event_type == 'automation_combined_technical_observations_recorded',
+                        Notification.metadata_json['job_execution_id'].as_integer() == job.id,
+                    )
+                ).scalar_one()
+                row.metadata_json = {**row.metadata_json, 'material_fingerprint': '0' * 64}
+            with pytest.raises(AutomationPilotDenied):
+                archive.verify_terminal_archive(raw, **inputs)
+            if volume:
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.verify_protected_terminal_archive(**inputs)
+                with pytest.raises(AutomationPilotDenied):
+                    delivery.publish_terminal_archive(read_raw, **inputs)
     assert not session.in_transaction()
 
 
