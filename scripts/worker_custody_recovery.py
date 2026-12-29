@@ -23,10 +23,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    TECHNICAL_WITNESS_CUSTODY_PURPOSES,
+)
 from scripts import openbao_native_recovery as recovery
 from scripts.devcontainer.provision_native_startup import (
     WorkerCustodyEnrollmentPlan,
     plan_runtime_authority_enrollment,
+    plan_technical_witness_enrollment,
     plan_worker_custody_enrollment,
     provision_worker_custody,
 )
@@ -36,10 +40,43 @@ INTAKE = BASE / 'intake.json'
 OUTPUT = BASE / 'output'
 SCHEMA = 'kaori.worker_custody.local_provision.v1'
 RUNTIME_SCHEMA = 'kaori.runtime_authority.local_provision.v1'
+TECHNICAL_SCHEMA = 'kaori.technical_witness.local_provision.v1'
 
 
-def purposes(runtime: bool) -> tuple[str, str]:
-    return ('admission', 'transition') if runtime else ('review', 'measurement')
+def purposes(runtime: bool = False, technical: bool = False) -> tuple[str, ...]:
+    require(type(runtime) is bool and type(technical) is bool and not (runtime and technical))
+    return (
+        TECHNICAL_WITNESS_CUSTODY_PURPOSES
+        if technical
+        else ('admission', 'transition')
+        if runtime
+        else ('review', 'measurement')
+    )
+
+
+def schema(runtime: bool = False, technical: bool = False) -> str:
+    purposes(runtime, technical)
+    return TECHNICAL_SCHEMA if technical else RUNTIME_SCHEMA if runtime else SCHEMA
+
+
+def readback_schema(runtime: bool = False, technical: bool = False) -> str:
+    return schema(runtime, technical).removesuffix('.v1') + '.readback.v1'
+
+
+def exact_plan(project, cluster, keys, *, runtime=False, technical=False):
+    required = purposes(runtime, technical)
+    require(len(keys) == len(required) and all(isinstance(key, rsa.RSAPublicKey) for key in keys))
+    if technical:
+        return plan_technical_witness_enrollment(
+            project=project, cluster_id=cluster, keys=dict(zip(required, keys, strict=True))
+        )
+    if runtime:
+        return plan_runtime_authority_enrollment(
+            project=project, cluster_id=cluster, admission_key=keys[0], transition_key=keys[1]
+        )
+    return plan_worker_custody_enrollment(
+        project=project, cluster_id=cluster, review_key=keys[0], measurement_key=keys[1]
+    )
 
 
 MAX = 16384
@@ -64,7 +101,15 @@ class RecoveryIntake:
 
 
 def parse_intake(
-    raw: bytes, *, project: str, cluster: str, source: str, image: str, now: datetime, runtime: bool = False
+    raw: bytes,
+    *,
+    project: str,
+    cluster: str,
+    source: str,
+    image: str,
+    now: datetime,
+    runtime: bool = False,
+    technical: bool = False,
 ) -> RecoveryIntake:
     try:
         require(type(raw) is bytes and 0 < len(raw) <= MAX and raw.isascii())
@@ -83,8 +128,8 @@ def parse_intake(
                 'expires_at',
                 'plan_fingerprint',
             }
-            | {purpose + '_public_key' for purpose in purposes(runtime)}
-            and packet['schema'] == (RUNTIME_SCHEMA if runtime else SCHEMA)
+            | {purpose + '_public_key' for purpose in purposes(runtime, technical)}
+            and packet['schema'] == schema(runtime, technical)
             and (packet['project'], packet['cluster'], packet['source'], packet['image'])
             == (project, cluster, source, image)
             and re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is not None
@@ -100,18 +145,9 @@ def parse_intake(
         )
         keys = [
             serialization.load_pem_public_key(packet[name].encode('ascii'))
-            for name in (purpose + '_public_key' for purpose in purposes(runtime))
+            for name in (purpose + '_public_key' for purpose in purposes(runtime, technical))
         ]
-        if not isinstance(keys[0], rsa.RSAPublicKey) or not isinstance(keys[1], rsa.RSAPublicKey):
-            raise ValueError
-        if runtime:
-            plan = plan_runtime_authority_enrollment(
-                project=project, cluster_id=cluster, admission_key=keys[0], transition_key=keys[1]
-            )
-        else:
-            plan = plan_worker_custody_enrollment(
-                project=project, cluster_id=cluster, review_key=keys[0], measurement_key=keys[1]
-            )
+        plan = exact_plan(project, cluster, keys, runtime=runtime, technical=technical)
         require(packet['plan_fingerprint'] == plan.fingerprint)
         return RecoveryIntake(plan, source, image, hashlib.sha256(raw).hexdigest(), expires)
     except (KeyError, TypeError, AttributeError, ValueError, RuntimeError):
@@ -155,6 +191,7 @@ class WorkerCustodyRecovery:
             image=i.image,
             now=datetime.now(UTC),
             runtime=i.plan.purposes[0].purpose == 'admission',
+            technical=tuple(p.purpose for p in i.plan.purposes) == TECHNICAL_WITNESS_CUSTODY_PURPOSES,
         )
         require(self.confirmed is True and current == i)
         return current
@@ -175,7 +212,7 @@ class WorkerCustodyRecovery:
         self.validate()
         require(
             set(self.pins) == {item.purpose for item in self.intake.plan.purposes}
-            and len(set(self.pins.values())) == 2
+            and len(set(self.pins.values())) == len(self.intake.plan.purposes)
             and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in self.pins.values())
         )
         directory = os.open(OUTPUT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -185,9 +222,10 @@ class WorkerCustodyRecovery:
             require(not os.listdir(directory))
             raw = canonical(
                 {
-                    'schema': 'kaori.runtime_authority.local_provision.readback.v1'
-                    if self.intake.plan.purposes[0].purpose == 'admission'
-                    else 'kaori.worker_custody.local_provision.readback.v1',
+                    'schema': readback_schema(
+                        self.intake.plan.purposes[0].purpose == 'admission',
+                        tuple(p.purpose for p in self.intake.plan.purposes) == TECHNICAL_WITNESS_CUSTODY_PURPOSES,
+                    ),
                     'project': self.intake.plan.project,
                     'cluster': self.cluster,
                     'source': self.intake.source,
@@ -209,9 +247,11 @@ class WorkerCustodyRecovery:
             os.close(directory)
 
 
-def render_intake(project: str, cluster: str, source: str, image: str, *, runtime: bool = False) -> bytes:
+def render_intake(
+    project: str, cluster: str, source: str, image: str, *, runtime: bool = False, technical: bool = False
+) -> bytes:
     pems = []
-    for purpose in purposes(runtime):
+    for purpose in purposes(runtime, technical):
         fd = os.open(BASE / (purpose + '.pub'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
@@ -224,43 +264,40 @@ def render_intake(project: str, cluster: str, source: str, image: str, *, runtim
                 and bool(os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY)
             )
             pems.append(stream.read(4097).decode('ascii'))
-    review, measurement = [serialization.load_pem_public_key(pem.encode('ascii')) for pem in pems]
-    if not isinstance(review, rsa.RSAPublicKey) or not isinstance(measurement, rsa.RSAPublicKey):
-        raise ValueError('Exact public workload key required.')
-    plan = (
-        plan_runtime_authority_enrollment(
-            project=project, cluster_id=cluster, admission_key=review, transition_key=measurement
-        )
-        if runtime
-        else plan_worker_custody_enrollment(
-            project=project, cluster_id=cluster, review_key=review, measurement_key=measurement
-        )
-    )
+    keys = [serialization.load_pem_public_key(pem.encode('ascii')) for pem in pems]
+    plan = exact_plan(project, cluster, keys, runtime=runtime, technical=technical)
     now = datetime.now(UTC)
     raw = canonical(
         {
-            'schema': RUNTIME_SCHEMA if runtime else SCHEMA,
+            'schema': schema(runtime, technical),
             'project': project,
             'cluster': cluster,
             'source': source,
             'image': image,
             'issued_at': now.isoformat(),
             'expires_at': (now + timedelta(minutes=15)).isoformat(),
-            **{purpose + '_public_key': pem for purpose, pem in zip(purposes(runtime), pems, strict=True)},
+            **{purpose + '_public_key': pem for purpose, pem in zip(purposes(runtime, technical), pems, strict=True)},
             'plan_fingerprint': plan.fingerprint,
         }
     )
-    parse_intake(raw, project=project, cluster=cluster, source=source, image=image, now=now, runtime=runtime)
+    parse_intake(
+        raw, project=project, cluster=cluster, source=source, image=image, now=now, runtime=runtime, technical=technical
+    )
     return raw
 
 
 def main() -> None:
     try:
-        if len(sys.argv) == 6 and sys.argv[1] in ('--plan', '--runtime-plan'):
-            sys.stdout.buffer.write(render_intake(*sys.argv[2:], runtime=sys.argv[1] == '--runtime-plan'))
+        if len(sys.argv) == 6 and sys.argv[1] in ('--plan', '--runtime-plan', '--technical-plan'):
+            sys.stdout.buffer.write(
+                render_intake(
+                    *sys.argv[2:], runtime=sys.argv[1] == '--runtime-plan', technical=sys.argv[1] == '--technical-plan'
+                )
+            )
             return
         runtime = len(sys.argv) == 6 and sys.argv[1] == '--runtime-provision'
-        if runtime:
+        technical = len(sys.argv) == 6 and sys.argv[1] == '--technical-provision'
+        if runtime or technical:
             del sys.argv[1]
         require(len(sys.argv) == 5 and sys.stdin.isatty() and sys.stdout.isatty() and os.geteuid() == 1000)
         project, cluster, source, image = sys.argv[1:]
@@ -292,13 +329,18 @@ def main() -> None:
             image=image,
             now=datetime.now(UTC),
             runtime=runtime,
+            technical=technical,
         )
         recovery.confirm_recovery_input(
             project, 'Confirm the exact Development instance for worker custody deployment.'
         )
         recovery.confirm_recovery_input(
-            'PROVISION-RUNTIME-AUTHORITY' if runtime else 'PROVISION-WORKER-CUSTODY',
-            f'Provision two exact nonexportable purpose keys and workload policies only. Plan {intake.plan.fingerprint}. No signing, grant, host access or execution.',
+            'PROVISION-TECHNICAL-WITNESS'
+            if technical
+            else 'PROVISION-RUNTIME-AUTHORITY'
+            if runtime
+            else 'PROVISION-WORKER-CUSTODY',
+            f'Provision {len(intake.plan.purposes)} exact nonexportable purpose keys and workload policies only. Plan {intake.plan.fingerprint}. No signing, grant, host access or execution.',
         )
         worker = WorkerCustodyRecovery(intake, confirmed=True)
         worker.validate()
@@ -330,7 +372,13 @@ def main() -> None:
             del shares, token
         worker.write_handoff()
         print(
-            ('NATIVE_RUNTIME_AUTHORITY_PROVISION' if runtime else 'NATIVE_WORKER_CUSTODY_PROVISION')
+            (
+                'NATIVE_TECHNICAL_WITNESS_PROVISION'
+                if technical
+                else 'NATIVE_RUNTIME_AUTHORITY_PROVISION'
+                if runtime
+                else 'NATIVE_WORKER_CUSTODY_PROVISION'
+            )
             + '=PASS; temporary recovery authority retired; public pins only.'
         )
     except (Exception, KeyboardInterrupt):

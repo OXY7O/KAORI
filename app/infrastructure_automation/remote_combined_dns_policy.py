@@ -165,8 +165,22 @@ def read_protected_combined_dns_policy(
     targets: tuple[RemoteFactsTarget, ...],
     scope_expires_at: datetime,
     now: datetime,
+    expected_root_public_key: bytes | None = None,
+    expected_policy_fingerprint: str | None = None,
 ) -> QualifiedCombinedDnsPolicy | None:
+    """Read optional historical policy, or require an exact installed generation.
+
+    The full native controller supplies both independently qualified pins.
+    Mere absence is optional only for the legacy partial review path.
+    """
     try:
+        required = expected_root_public_key is not None or expected_policy_fingerprint is not None
+        if required and (
+            type(expected_root_public_key) is not bytes
+            or len(expected_root_public_key) != 32
+            or not _digest(expected_policy_fingerprint)
+        ):
+            raise _deny()
         if (
             type(base_context) is not TechnicalReviewContext
             or type(base_context.connection_id) is not int
@@ -174,6 +188,8 @@ def read_protected_combined_dns_policy(
         ):
             raise _deny()
         if not _mount_present():
+            if required:
+                raise _deny()
             return None
         prefix = f'connection-{base_context.connection_id}-'
         pin_name, policy_name = prefix + 'pin', prefix + 'policy.json'
@@ -181,6 +197,8 @@ def read_protected_combined_dns_policy(
         if names is None:
             raise _deny()
         if not names:
+            if required:
+                raise _deny()
             return None
         if set(names) != {pin_name, policy_name}:
             raise _deny()
@@ -188,6 +206,8 @@ def read_protected_combined_dns_policy(
         root = read_authority_file(_POLICY_MOUNT, 'policy-root.pub', max_bytes=32)
         wire = read_authority_file(_POLICY_MOUNT, policy_name)
         if type(pin) is not bytes or type(root) is not bytes or type(wire) is not bytes:
+            raise _deny()
+        if required and (root != expected_root_public_key or pin != expected_policy_fingerprint.encode('ascii')):
             raise _deny()
         result = qualify_combined_dns_policy(
             wire,

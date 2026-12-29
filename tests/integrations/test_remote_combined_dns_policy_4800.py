@@ -155,3 +155,37 @@ def test_protected_provider_readback_is_optional_only_when_absent(monkeypatch, f
     else:
         with pytest.raises(AutomationPilotDenied):
             service.read_protected_combined_dns_policy(**args)
+
+
+def test_required_policy_readback_binds_installed_root_and_generation(monkeypatch):
+    context = _context()
+    prefix = f'connection-{context.connection_id}-'
+    wire, root, pin = fixture_policy(context, _TARGETS, issued=_NOW, expires=_END)
+    data = {'policy-root.pub': root, prefix + 'pin': pin.encode(), prefix + 'policy.json': wire}
+    monkeypatch.setattr(service, '_mount_present', lambda: True)
+    monkeypatch.setattr(
+        service,
+        'list_authority_files',
+        lambda path, name, max_matches: tuple(sorted(n for n in data if n.startswith(name))),
+    )
+    monkeypatch.setattr(service, 'read_authority_file', lambda path, name, **kw: data.get(name))
+    args = dict(
+        base_context=context,
+        targets=_TARGETS,
+        scope_expires_at=_END,
+        now=_NOW + timedelta(seconds=1),
+        expected_root_public_key=root,
+        expected_policy_fingerprint=pin,
+    )
+    assert service.read_protected_combined_dns_policy(**args).policy_fingerprint == pin
+    for changed in (
+        {'expected_root_public_key': b'x' * 32},
+        {'expected_policy_fingerprint': '0' * 64},
+        {'expected_root_public_key': None},
+        {'expected_policy_fingerprint': None},
+    ):
+        with pytest.raises(AutomationPilotDenied):
+            service.read_protected_combined_dns_policy(**{**args, **changed})
+    monkeypatch.setattr(service, '_mount_present', lambda: False)
+    with pytest.raises(AutomationPilotDenied):
+        service.read_protected_combined_dns_policy(**args)

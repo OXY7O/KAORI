@@ -20,10 +20,17 @@ from pathlib import Path
 from uuid import UUID
 
 from scripts.devcontainer.portable_docker import PARENT, PROJECT, ROOT, VOLUME, private_subpath, source_path
+from scripts.devcontainer.technical_custody_public import purposes, qualify_public_intake, readback_schema
 
 BASE = '/run/kaori/worker-custody-provision'
 RELATIVE = 'worker-custody-provision'
 RUNTIME_RELATIVE = 'runtime-authority-provision'
+TECHNICAL_RELATIVE = 'technical-witness-provision'
+
+
+def _relative(runtime=False, technical=False):
+    purposes(runtime, technical)
+    return TECHNICAL_RELATIVE if technical else RUNTIME_RELATIVE if runtime else RELATIVE
 
 
 def require(condition: bool, message: str) -> None:
@@ -89,10 +96,17 @@ def _job(project: str, checkout: str, *, network: str) -> list[str]:
 
 
 def recovery_command(
-    *, project: str, cluster: str, source: str, image: str, checkout: str, runtime: bool = False
+    *,
+    project: str,
+    cluster: str,
+    source: str,
+    image: str,
+    checkout: str,
+    runtime: bool = False,
+    technical: bool = False,
 ) -> list[str]:
     _binding(project, cluster, source, image)
-    relative = RUNTIME_RELATIVE if runtime else RELATIVE
+    relative = _relative(runtime, technical)
     args = _job(project, checkout, network=project + '_default')
     args += [
         '--interactive',
@@ -120,7 +134,7 @@ def recovery_command(
         '-B',
         '-m',
         'scripts.worker_custody_recovery',
-        *(['--runtime-provision'] if runtime else []),
+        *(['--technical-provision'] if technical else ['--runtime-provision'] if runtime else []),
         project,
         cluster,
         source,
@@ -129,12 +143,19 @@ def recovery_command(
 
 
 def plan_command(
-    *, project: str, cluster: str, source: str, image: str, checkout: str, runtime: bool = False
+    *,
+    project: str,
+    cluster: str,
+    source: str,
+    image: str,
+    checkout: str,
+    runtime: bool = False,
+    technical: bool = False,
 ) -> list[str]:
     _binding(project, cluster, source, image)
     args = _job(project, checkout, network='none')
-    relative = RUNTIME_RELATIVE if runtime else RELATIVE
-    for purpose in ('admission', 'transition') if runtime else ('review', 'measurement'):
+    relative = _relative(runtime, technical)
+    for purpose in purposes(runtime, technical):
         args += ['--mount', _mount(project, relative + '/' + purpose + '.pub', BASE + '/' + purpose + '.pub')]
     return [
         *args,
@@ -142,7 +163,7 @@ def plan_command(
         '-B',
         '-m',
         'scripts.worker_custody_recovery',
-        '--runtime-plan' if runtime else '--plan',
+        '--technical-plan' if technical else '--runtime-plan' if runtime else '--plan',
         project,
         cluster,
         source,
@@ -183,7 +204,7 @@ def _git(*args: str) -> str:
     return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True, timeout=15).strip()
 
 
-def main(project: str, *, runtime: bool = False) -> None:
+def main(project: str, *, runtime: bool = False, technical: bool = False) -> None:
     require(
         PROJECT.fullmatch(project) is not None and os.environ.get('KAORI_PORTABLE_PROJECT') == project,
         'Bound portable deployment operator required',
@@ -226,14 +247,35 @@ def main(project: str, *, runtime: bool = False) -> None:
     )
     checkout = os.environ['KAORI_PORTABLE_SOURCE']
     plan_args = plan_command(
-        project=project, cluster=cluster, source=source, image=image, checkout=checkout, runtime=runtime
+        project=project,
+        cluster=cluster,
+        source=source,
+        image=image,
+        checkout=checkout,
+        runtime=runtime,
+        technical=technical,
     )
     recovery_args = recovery_command(
-        project=project, cluster=cluster, source=source, image=image, checkout=checkout, runtime=runtime
+        project=project,
+        cluster=cluster,
+        source=source,
+        image=image,
+        checkout=checkout,
+        runtime=runtime,
+        technical=technical,
     )
-    folder = state / (RUNTIME_RELATIVE if runtime else RELATIVE)
-    pair = ('admission', 'transition') if runtime else ('review', 'measurement')
+    folder = state / _relative(runtime, technical)
+    pair = purposes(runtime, technical)
+    if technical and os.path.lexists(folder):
+        from scripts.devcontainer.portable_technical_witness_install import verify_completed_technical
+
+        verify_completed_technical(project, cluster, source, image, checkout, state)
+        return
     require(not os.path.lexists(folder), 'Existing or partial worker custody preparation; do not retry automatically')
+    if technical:
+        from scripts.devcontainer.portable_technical_witness_install import prior_custody
+
+        prior = prior_custody(project, cluster, source, image, state)
     print(
         'One-time worker custody setup only. No review, grant, source attachment, worker restart or execution.',
         flush=True,
@@ -241,10 +283,22 @@ def main(project: str, *, runtime: bool = False) -> None:
     require(
         input(
             'Type '
-            + ('PREPARE RUNTIME AUTHORITY' if runtime else 'PREPARE WORKER CUSTODY')
-            + ' to create the two protected workload identities: '
+            + (
+                'PREPARE TECHNICAL WITNESS'
+                if technical
+                else 'PREPARE RUNTIME AUTHORITY'
+                if runtime
+                else 'PREPARE WORKER CUSTODY'
+            )
+            + f' to create the {len(pair)} protected workload identities: '
         )
-        == ('PREPARE RUNTIME AUTHORITY' if runtime else 'PREPARE WORKER CUSTODY'),
+        == (
+            'PREPARE TECHNICAL WITNESS'
+            if technical
+            else 'PREPARE RUNTIME AUTHORITY'
+            if runtime
+            else 'PREPARE WORKER CUSTODY'
+        ),
         'Operator did not confirm preparation',
     )
     old_umask = os.umask(0o077)
@@ -291,6 +345,12 @@ def main(project: str, *, runtime: bool = False) -> None:
                 == 4,
                 'Distinct native workload identities required',
             )
+        if technical:
+            public = qualify_public_intake(raw, project=project, cluster=cluster, source=source, image=image)
+            require(
+                not set(public.workloads).intersection(prior.workloads),
+                'Distinct technical workload identities required',
+            )
         _exclusive_file(folder / 'intake.json', raw)
         require(
             _git('rev-parse', 'HEAD') == source and not _git('status', '--porcelain', '--untracked-files=all'),
@@ -304,25 +364,30 @@ def main(project: str, *, runtime: bool = False) -> None:
         require(
             set(proof)
             == {'schema', 'project', 'cluster', 'source', 'image', 'plan_fingerprint', 'intake_sha256', 'pins'}
-            and proof['schema']
-            == (
-                'kaori.runtime_authority.local_provision.readback.v1'
-                if runtime
-                else 'kaori.worker_custody.local_provision.readback.v1'
-            )
+            and proof['schema'] == readback_schema(runtime, technical)
             and all(proof[key] == intake[key] for key in ('project', 'cluster', 'source', 'image', 'plan_fingerprint'))
             and proof['intake_sha256'] == hashlib.sha256(raw).hexdigest()
             and type(pins) is dict
             and set(pins) == set(pair)
-            and len(set(pins.values())) == 2
+            and len(set(pins.values())) == len(pair)
             and all(type(value) is str and re.fullmatch(r'[a-f0-9]{64}', value) for value in pins.values()),
             'Public handoff not qualified',
         )
         print(
-            ('RUNTIME_AUTHORITY_OPERATOR_PREPARATION' if runtime else 'WORKER_CUSTODY_OPERATOR_PREPARATION')
+            (
+                'TECHNICAL_WITNESS_OPERATOR_PREPARATION'
+                if technical
+                else 'RUNTIME_AUTHORITY_OPERATOR_PREPARATION'
+                if runtime
+                else 'WORKER_CUSTODY_OPERATOR_PREPARATION'
+            )
             + '=PASS; public pins verified; no attachment or runtime authority.',
             flush=True,
         )
+        if technical:
+            from scripts.devcontainer.portable_technical_witness_install import verify_completed_technical
+
+            verify_completed_technical(project, cluster, source, image, checkout, state)
         if runtime:
             from scripts.devcontainer.portable_runtime_authority_install import attach_runtime_authority
 
@@ -333,7 +398,10 @@ def main(project: str, *, runtime: bool = False) -> None:
 
 if __name__ == '__main__':
     try:
-        require(len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] == 'runtime'), 'Exact project required')
-        main(sys.argv[1], runtime=len(sys.argv) == 3)
+        require(
+            len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] in ('runtime', 'technical')),
+            'Exact project required',
+        )
+        main(sys.argv[1], runtime=sys.argv[2:] == ['runtime'], technical=sys.argv[2:] == ['technical'])
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: worker custody setup incomplete. Preserve target; no automatic retry.') from None

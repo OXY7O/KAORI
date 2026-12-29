@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from scripts.devcontainer.portable_worker_custody_setup import (
     RELATIVE,
@@ -15,6 +15,10 @@ from scripts.devcontainer.portable_worker_custody_setup import (
     _mount,
     require,
 )
+
+if TYPE_CHECKING:
+    from scripts.devcontainer.combined_native_full_preparation import QualifiedFullNativePreparation
+    from scripts.devcontainer.combined_native_policy_review_install import QualifiedNativePolicyReaderScope
 
 _REGISTRATION = 'worker-deployment-principals'
 _SCOPE_KEYS = {
@@ -50,6 +54,8 @@ def ledger_job(
     operation: str,
     db_version: int | None,
     review_scope: dict[str, str] | None,
+    full_native_preparation: QualifiedFullNativePreparation | None = None,
+    native_policy_reader_scope: QualifiedNativePolicyReaderScope | None = None,
 ) -> list[str]:
     _binding(project, cluster, source, image)
     _binding(project, cluster, native_source, image)
@@ -219,6 +225,33 @@ def ledger_job(
                 '/run/kaori/runtime-authority-input/public-pins.json',
             ),
         ]
+    if native_policy_reader_scope is not None:
+        from scripts.devcontainer.combined_native_policy_review_install import native_pre_request_reader_mounts
+
+        require(full_native_preparation is None, 'Exact one native reader scope required')
+        for mount in native_pre_request_reader_mounts(
+            native_policy_reader_scope,
+            project=project,
+            cluster=cluster,
+            source=source,
+            image=image,
+            connection_id=connection_id,
+            operation=operation,
+        ):
+            args += ['--mount', mount]
+    if full_native_preparation is not None:
+        from scripts.devcontainer.combined_native_full_preparation import full_native_reader_mounts
+
+        for mount in full_native_reader_mounts(
+            full_native_preparation,
+            project=project,
+            cluster=cluster,
+            source=source,
+            image=image,
+            connection_id=connection_id,
+            operation=operation,
+        ):
+            args += ['--mount', mount]
     return [
         *args,
         image,
@@ -276,6 +309,8 @@ class BoundLedger:
     handoff: bytes
     require_current: Callable[[], None]
     close: Callable[[], bool] = lambda: True
+    full_native_preparation: QualifiedFullNativePreparation | None = None
+    native_policy_reader_scope: QualifiedNativePolicyReaderScope | None = None
 
 
 def _native_source_current(git, head):

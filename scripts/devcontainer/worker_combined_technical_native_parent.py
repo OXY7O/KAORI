@@ -318,6 +318,7 @@ class CombinedNativePorts:
                 read_pins=self.read_pins,
                 exchange=self.owner.exchange,
                 clock=self.clock,
+                capture_terminal=self.bound.full_native_preparation is not None,
             )
             return CombinedOwnerReply('committed', self.started)
         except Exception:
@@ -357,6 +358,7 @@ class CombinedNativePorts:
                 read_pins=self.read_pins,
                 exchange=self.owner.exchange,
                 clock=self.clock,
+                capture_terminal=self.bound.full_native_preparation is not None,
             )
         return outcome.value
 
@@ -455,6 +457,18 @@ class PreparedCombinedSupervisor:
             raise _deny()
         self.bound, self.reservation, self.gate = bound, reservation, gate
         self.registry = registry
+        if witness_coordinator is not None:
+            from scripts.devcontainer.combined_native_full_preparation import QualifiedFullNativePreparation
+            from scripts.devcontainer.combined_native_witness_coordinator import NativeWitnessCoordinator
+
+            if (
+                type(witness_coordinator) is not NativeWitnessCoordinator
+                or type(witness_coordinator.full_preparation) is not QualifiedFullNativePreparation
+                or bound.full_native_preparation != witness_coordinator.full_preparation
+            ):
+                raise _deny()
+        elif bound.full_native_preparation is not None or bound.native_policy_reader_scope is not None:
+            raise _deny()
         self.witness_coordinator = witness_coordinator
         self.read_pins, self.read_broker_pin, self.clock = read_pins, read_broker_pin, clock
         self.pinset = read_pins()
@@ -501,6 +515,7 @@ class PreparedCombinedSupervisor:
         self.used = False
         self.closed = False
         self.cleanup_verified = None
+        self.review_capture = None
 
     def current(self):
         try:
@@ -522,6 +537,10 @@ class PreparedCombinedSupervisor:
             self.projection = self.owner.bind_request({'request_fingerprint': self.owner.request_fingerprint}, deadline)
             if self.projection is None or not self.current() or not all(g.binding_current() for g in self.groups):
                 raise _deny()
+            if self.witness_coordinator is not None:
+                self.witness_coordinator.require_full_preparation(
+                    self.bound, self.owner.request_fingerprint, self.projection
+                )
             self.ready_at = self.clock()
             if self.ready_at >= deadline:
                 raise _deny()
@@ -540,9 +559,14 @@ class PreparedCombinedSupervisor:
         self.used = True
         outcome = CombinedParentOutcome('refused', 'fresh-measurement')
         dispatched = False
+        capture = None
         try:
             if not self.current() or not all(g.binding_current() for g in self.groups):
                 raise _deny()
+            if self.witness_coordinator is not None:
+                self.witness_coordinator.require_full_preparation(
+                    self.bound, self.owner.request_fingerprint, self.projection
+                )
             registry_proof = self.registry.issue()
             if registry_proof is None:
                 raise _deny()
@@ -583,6 +607,20 @@ class PreparedCombinedSupervisor:
                 clock=self.clock,
                 witness_coordinator=self.witness_coordinator,
             )
+            if self.witness_coordinator is not None and outcome.status == 'partial_recorded':
+                try:
+                    from scripts.devcontainer.combined_completed_review_archive import CapturedCompletedReview
+
+                    capture = CapturedCompletedReview(
+                        intent.binding,
+                        outcome.result_fingerprint,
+                        self.decisions.source_review_archive,
+                        ports.post.terminal_review_request,
+                    )
+                except Exception:
+                    # Historical archive preparation may remain pending. A
+                    # recorded partial result must not become a new attempt.
+                    capture = None
         except Exception:
             if dispatched:
                 outcome = CombinedParentOutcome('reconciliation_required', 'attempt-result')
@@ -591,6 +629,7 @@ class PreparedCombinedSupervisor:
             return CombinedParentOutcome(
                 'reconciliation_required', 'role-cleanup', outcome.local_removed, outcome.result_fingerprint
             )
+        self.review_capture = capture
         return outcome
 
     def close(self):

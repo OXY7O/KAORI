@@ -117,7 +117,8 @@ def test_current_proof_binds_actual_owner_scope_context_purpose_and_nonce(contex
 
 
 @pytest.mark.parametrize('fault', [None, 'reused-owner', 'wrong-purpose', 'wrong-signature'])
-def test_prepared_decision_roles_sign_exact_distinct_purpose_once(context, monkeypatch, fault):
+@pytest.mark.parametrize('capture_archive', [False, True])
+def test_prepared_decision_roles_sign_exact_distinct_purpose_once(context, monkeypatch, fault, capture_archive):
     import base64
     import socket
     import threading
@@ -237,10 +238,22 @@ def test_prepared_decision_roles_sign_exact_distinct_purpose_once(context, monke
             read_owner=read_owner,
             binding_current=lambda: True,
             clock=clock,
+            capture_source_archive=capture_archive,
         )
         if fault is None:
             assert result is not None
-            intent, authority = result
+            if capture_archive:
+                import json
+
+                intent, authority, wire = result
+                row = json.loads(wire)
+                assert row['selector'] == decisions.combined_observation_selector(value.request)
+                assert row['source_ee_admission_verified'] is False
+                assert not any(
+                    marker in wire for marker in (b'HostConfig', b'VolumeOptions', b'consumers', b'owner_reply')
+                )
+            else:
+                intent, authority = result
             assert verify_combined_attempt_admission(
                 binding=intent.binding,
                 targets=value.request.target.targets,

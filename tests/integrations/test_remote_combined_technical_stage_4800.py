@@ -474,3 +474,88 @@ def test_appointed_synthetic_witness_bundle_commits_partial_pass_without_dns_or_
         assert 'dns_resolution' in summary['independent_requirements']
         assert 'clock_reference' in summary['independent_requirements']
         assert summary['full_preflight_verified'] is summary['execution_authorized'] is False
+
+
+@pytest.mark.parametrize('change', ['unchanged', 'qualified-policy', 'unverified-result', 'later-job'])
+def test_committed_partial_does_not_reopen_unchanged_review_on_expiry(postgres_fixture, monkeypatch, change):
+    """Actual committed signed synthetic result; no retries without changed exact scope."""
+    from app.infrastructure_automation import remote_combined_technical_request as ledger
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+    from app.infrastructure_automation.remote_technical_context import TechnicalDnsRequirement
+    from app.models.audit import AuditEvent
+
+    session, kwargs, active = postgres_fixture
+    binding = kwargs['binding']
+    source = active[0].source_review
+    with session.begin():
+        service.stage_combined_technical_result(**kwargs)
+    with session.begin():
+        row = ledger._latest(ledger._REQUEST_TARGET, binding.connection_id)
+        historical = ledger._historical(row, binding.connection_id)
+        assert historical is not None
+        target = ledger._current_target(
+            source,
+            actor_id=binding.actor_id,
+            connection_id=binding.connection_id,
+            now=datetime.now(UTC),
+            dns_policy_ref=None,
+            dns_requirements=(),
+        )
+        assert target.context_fingerprint == historical.context_fingerprint
+        when = historical.expires_at + timedelta(seconds=1)
+        target = replace(target, expires_at=when + timedelta(seconds=150))
+        if change == 'qualified-policy':
+            ctx = replace(
+                target.context,
+                dns_policy_ref='7' * 64,
+                dns_requirements=tuple(
+                    TechnicalDnsRequirement(t.asset_id, 'fixture.example.invalid', '192.0.2.10') for t in target.targets
+                ),
+            )
+            target = replace(target, context=ctx, context_fingerprint=ctx.fingerprint(target.targets))
+        if change == 'unverified-result':
+            job = session.get(JobExecution, kwargs['job_id'])
+            job.result_summary_json = {**job.result_summary_json, 'execution_authorized': True}
+        if change == 'later-job':
+            from uuid import uuid4
+
+            later = replace(binding, job_public_id=str(uuid4()), attempt_nonce=uuid4().hex * 2)
+            fields = _job_fields(later, datetime.now(UTC))
+            fields.update(
+                status='failed',
+                active_deduplication_key=None,
+                completed_at=datetime.now(UTC),
+                error_code='fixture_refused',
+            )
+            session.add(JobExecution(**fields))
+    monkeypatch.setattr(ledger, 'read_combined_technical_context', lambda **kw: target)
+    with session.begin():
+        prior_count = (
+            session.query(AuditEvent)
+            .filter_by(target_type=ledger._REQUEST_TARGET, target_id=str(binding.connection_id))
+            .count()
+        )
+        posture = ui.review_combined_request(
+            source=source, connection_id=binding.connection_id, viewer_id=binding.actor_id, now=when
+        )
+        res = ledger.stage_combined_request(
+            source=source,
+            actor_id=binding.actor_id,
+            connection_id=binding.connection_id,
+            now=when,
+            expected_target_fingerprint=target.context_fingerprint,
+        )
+        if change == 'qualified-policy':
+            assert posture.state == 'expired' and posture.may_request
+            assert res is not None and res.request_fingerprint != historical.request_fingerprint
+        else:
+            assert posture.state == ('recorded' if change == 'unchanged' else 'unavailable')
+            assert not posture.may_request and res is None
+            assert (
+                session.query(AuditEvent)
+                .filter_by(target_type=ledger._REQUEST_TARGET, target_id=str(binding.connection_id))
+                .count()
+                == prior_count
+            )
+        job = session.get(JobExecution, kwargs['job_id'])
+        assert job.status == 'partially_succeeded' and job.attempt_count == 1

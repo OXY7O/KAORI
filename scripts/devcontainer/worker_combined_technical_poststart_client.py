@@ -30,9 +30,20 @@ class CombinedPostStartClient:
     only; a live supervisor must prewarm the same bounded fixed roles.
     """
 
-    def __init__(self, bound, basis, started, *, read_pins, exchange=None, clock=lambda: datetime.now(UTC)):
+    def __init__(
+        self,
+        bound,
+        basis,
+        started,
+        *,
+        read_pins,
+        exchange=None,
+        clock=lambda: datetime.now(UTC),
+        capture_terminal=False,
+    ):
         if (
-            basis.operation != 'read-start'
+            type(capture_terminal) is not bool
+            or basis.operation != 'read-start'
             or basis.attempt != started.attempt
             or basis.start.started_at != started.started_at
         ):
@@ -47,6 +58,8 @@ class CombinedPostStartClient:
         self.closed = False
         self.phase = 'replacement'
         self.material_nonces = set()
+        self.capture_terminal = capture_terminal
+        self.terminal_review_request = None
 
     def _request(self, operation, **kw):
         return poststart_request_wire(operation, self.basis, self.started, **kw)
@@ -217,16 +230,20 @@ class CombinedPostStartClient:
             or fingerprint != self.result.result_fingerprint
         ):
             return None
-        result = self._owner(
-            self._request(
-                'read-result',
-                replacement_proof=self.replacement,
-                receipt=self._material.receipt,
-                result_wire=self.result_wire,
-                removed=self.removed,
-            )
+        raw = self._request(
+            'read-result',
+            replacement_proof=self.replacement,
+            receipt=self._material.receipt,
+            result_wire=self.result_wire,
+            removed=self.removed,
         )
+        result = self._owner(raw)
         self.closed = True
         if result.status != 'current' or result.value != self.result:
             return None
+        if self.capture_terminal:
+            # Retain only the already verified strict read-result request, not
+            # the native transport proof or the material plan. No new read,
+            # signer, expiry extension, or change to the commit outcome.
+            self.terminal_review_request = raw
         return CombinedCommittedResult(self.result.job_public_id, self.result.result_fingerprint)

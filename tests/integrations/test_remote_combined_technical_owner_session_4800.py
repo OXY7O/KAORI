@@ -375,9 +375,9 @@ def test_prepared_v4_owner_pipe_bounded_large_frame_does_not_change_legacy_cap()
 
 @pytest.mark.parametrize('pair', [True], indirect=True)
 @pytest.mark.parametrize(
-    'fault', [None, 'reserve-response-drift', 'legacy-fallback', 'confirm-replay', 'accept-replay']
+    'fault', [None, 'reserve-response-drift', 'legacy-fallback', 'confirm-replay', 'accept-replay', 'terminal-archive']
 )
-def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatch):
+def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatch, native):
     from app.bootstrap import combined_technical_fresh_start_request as fresh_operator
     from app.infrastructure_automation import remote_combined_technical_fresh_worker_wire as fresh_wire
     from app.infrastructure_automation.remote_combined_technical_start_admission import CombinedFreshWorkerStart
@@ -546,7 +546,15 @@ def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatc
     state = [authority, keys['runtime'], keys['reviewer']]
     prepare_replacement_fixture(db, values, state, clock(), attempt, committed.value, monkeypatch)
     basis = post_operator.fresh_poststart_basis(confirmed, targets)
-    client = CombinedPostStartClient(bound, basis, committed.value, read_pins=read_pins, exchange=exchange, clock=clock)
+    client = CombinedPostStartClient(
+        bound,
+        basis,
+        committed.value,
+        read_pins=read_pins,
+        exchange=exchange,
+        clock=clock,
+        capture_terminal=fault == 'terminal-archive',
+    )
     opened = CombinedOpenedWorker(confirmed, obs)
     assert client.read_started(opened) == committed.value
     replaced = client.replace(opened, committed.value)
@@ -602,3 +610,199 @@ def test_prepared_split_owner_pair_challenge_and_confirm(pair, fault, monkeypatc
     result = client.commit_result(opened, marked.value, result_wire, removed)
     assert result.status == 'committed' and client.read_result(result.value).result_fingerprint == result.value
     assert reviewer.closed and owner.closed and client.closed
+    if fault != 'terminal-archive':
+        assert client.terminal_review_request is None
+    if fault == 'terminal-archive':
+        from app.bootstrap import combined_terminal_review_archive as archive
+        from app.infrastructure_automation.source import AutomationPilotDenied
+        from scripts.devcontainer.worker_combined_technical_poststart_transport import prove_poststart_owner
+
+        # This is the current split receipt / fresh proof-start path, not the
+        # legacy launch. Historical archive read after expiry must revalidate
+        # the separate worker acceptance marker and never reopen material.
+        raw = post_operator.poststart_request_wire(
+            'read-result',
+            basis,
+            committed.value,
+            replacement_proof=proof,
+            receipt=marked.value,
+            result_wire=result_wire,
+            removed=removed,
+        )
+        assert client.terminal_review_request == raw
+        from scripts.devcontainer import combined_completed_review_archive as completed
+        from scripts.devcontainer.combined_source_review_archive import _encode_source_review_archive
+
+        source_wire = _encode_source_review_archive(p, req, native[6], intent.binding)
+        captured = completed.CapturedCompletedReview(
+            intent.binding, result.value, source_wire, client.terminal_review_request
+        )
+        assert captured.execution_authorized is False
+        later = attempt.consumed.expires_at + timedelta(seconds=1)
+
+        class HistoricalClock:
+            @staticmethod
+            def now(zone):
+                return later
+
+        monkeypatch.setattr(post_operator, 'datetime', HistoricalClock)
+
+        def no_material(*args, **kw):
+            raise AssertionError('archive read cannot reopen material')
+
+        monkeypatch.setattr(material, 'resolve_current_combined_material_plan', no_material)
+        nonce = uuid4().hex * 2
+        reviewer_proof = prove_poststart_owner(
+            p, keys['reviewer'], raw=raw, nonce=nonce, now=later, read_pins=read_pins
+        )
+        assert reviewer_proof is not None
+        inputs = dict(
+            p=p,
+            verified_native=('1' * 64, '2' * 64, p.review_root, p.runtime_root),
+            binding=intent.binding,
+            result_fingerprint=result.value,
+            reviewer=reviewer_proof,
+            nonce=nonce,
+            read_pins=read_pins,
+            clock=lambda: later,
+        )
+        evidence = archive.prepare_terminal_archive(raw, **inputs)
+        readback = archive.verify_terminal_archive(evidence, **inputs)
+        assert readback.result_fingerprint == result.value
+        assert (
+            readback.full_preflight_verified
+            is readback.remote_cessation_verified
+            is readback.execution_authorized
+            is False
+        )
+        # Neither archived evidence nor old acceptance may be converted into a
+        # new write, and the currently committed exact attempt is unchanged.
+        write_raw = post_operator.poststart_request_wire(
+            'result',
+            basis,
+            committed.value,
+            replacement_proof=proof,
+            receipt=marked.value,
+            result_wire=result_wire,
+            removed=removed,
+        )
+        with pytest.raises(AutomationPilotDenied):
+            archive.prepare_terminal_archive(write_raw, **inputs)
+        assert not db.in_transaction()
+        from scripts.devcontainer import combined_completed_review_archive_transport as archive_transport
+
+        restricted = archive_transport.prove_archive_owner(
+            p, keys['reviewer'], raw=raw, nonce=nonce, now=later, read_pins=read_pins
+        )
+        assert restricted == reviewer_proof
+        assert (
+            archive_transport.prove_archive_owner(
+                p, keys['reviewer'], raw=write_raw, nonce=nonce, now=later, read_pins=read_pins
+            )
+            is None
+        )
+        assert (
+            archive_transport.prove_archive_owner(
+                p, keys['observer'], raw=raw, nonce=nonce, now=later, read_pins=read_pins
+            )
+            is None
+        )
+        with pytest.raises(ValueError):
+            archive_transport.archive_owner_packet(write_raw, source_wire, restricted)
+        # Actual combined archive delivery on the disposable nonroot owner
+        # mount after the original attempt expiry, never another live action.
+        import os
+        import re
+        from pathlib import Path
+
+        if volume := os.environ.get('KAORI_QA_SOURCE_ARCHIVE_VOLUME'):
+            from scripts.devcontainer import combined_terminal_review_archive_delivery as storage
+            from scripts.devcontainer import worker_authority_principals as principals
+
+            assert re.fullmatch(r'kaori-source-fixture-[0-9a-f]{12}', volume)
+            assert p.connection_id == 1
+            monkeypatch.setattr(storage, 'VOLUME', volume)
+            generated = Path('/run/kaori/fixture-appointment-writer/appointment.json')
+            generated.write_bytes(principals._encode(p))
+            generated.chmod(0o600)
+            args = {k: v for k, v in inputs.items() if k not in ('binding', 'result_fingerprint')}
+            bad = replace(captured, source_wire=canonical_statement({'invalid': True}))
+
+            def publish(source):
+                packet = archive_transport.archive_owner_packet(raw, source, restricted)
+                wire = archive_transport.execute_archive_owner(
+                    p, inputs['verified_native'], nonce=nonce, raw=packet, read_pins=read_pins, clock=lambda: later
+                )
+                assert b'request' not in wire and b'wire' not in wire and b'reviewer' not in wire
+                outcome = archive_transport.decode_archive_outcome(wire, p=p, nonce=nonce, packet=packet)
+                assert outcome is not None
+                assert archive_transport.decode_archive_outcome(wire, p=p, nonce='0' * 64, packet=packet) is None
+                return outcome
+
+            partial = publish(bad.source_wire)
+            assert partial.status == 'review-pending' and partial.terminal_recorded is True
+            assert partial.source_recorded is False
+            result_archive = publish(captured.source_wire)
+            assert result_archive.status == 'recorded'
+            assert result_archive.terminal_recorded is result_archive.source_recorded is True
+            assert result_archive.full_preflight_verified is result_archive.execution_authorized is False
+            observed = completed.verify_completed_review_archive(
+                binding=intent.binding, result_fingerprint=result.value, **args
+            )
+            assert observed.status == 'recorded'
+            assert observed.terminal_fingerprint == result_archive.terminal_fingerprint
+            assert observed.source_fingerprint == result_archive.source_fingerprint
+            read_packet = archive_transport.archive_reader_packet(raw, restricted)
+            read_wire = archive_transport.execute_archive_reader(
+                p, inputs['verified_native'], nonce=nonce, raw=read_packet, read_pins=read_pins, clock=lambda: later
+            )
+            assert archive_transport.decode_archive_outcome(read_wire, p=p, nonce=nonce, packet=read_packet) == observed
+            refused_wire = archive_transport.execute_archive_reader(
+                p,
+                inputs['verified_native'],
+                nonce=nonce,
+                raw=archive_transport.archive_owner_packet(raw, source_wire, restricted),
+                read_pins=read_pins,
+                clock=lambda: later,
+            )
+            assert json.loads(refused_wire)['status'] == 'review-pending'
+            assert not db.in_transaction()
+            from app.models.integration import IntegrationInstance
+            from scripts.devcontainer import combined_latest_terminal_review as latest
+
+            with db.begin():
+                db.get(IntegrationInstance, p.connection_id).environment = 'development'
+            selection = latest.read_latest_terminal_archive_request(
+                **{k: v for k, v in args.items() if k not in ('reviewer', 'nonce')}
+            )
+            selected = completed.verify_latest_completed_review_archive(selection, **args)
+            assert selected.pointer.binding == intent.binding
+            assert selected.archive == observed
+            assert selected.full_preflight_verified is selected.source_ee_admission_verified is False
+            with db.begin():
+                db.add(
+                    JobExecution(
+                        job_type='infrastructure_automation',
+                        operation='automation_kubespray_combined_technical_preflight',
+                        integration_type='configuration_automation',
+                        integration_instance_id=p.connection_id,
+                        requested_by_user_id=intent.binding.actor_id,
+                        workload_class='validation',
+                        queue_name='automation',
+                        status='failed',
+                        deduplication_key='fixture-newer-source-' + intent.binding.attempt_nonce,
+                        parameter_fingerprint='0' * 64,
+                        created_at=later,
+                        queued_at=later,
+                        completed_at=later,
+                    )
+                )
+            # Genuine historical evidence remains readable but cannot replace a newer failed attempt.
+            assert (
+                completed.verify_completed_review_archive(
+                    binding=intent.binding, result_fingerprint=result.value, **args
+                )
+                == observed
+            )
+            with pytest.raises(ValueError):
+                completed.verify_latest_completed_review_archive(selection, **args)
