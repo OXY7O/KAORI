@@ -194,6 +194,51 @@
         })
     }
 
+    // Opt-in modal keyboard cycle. Native top-layer inertness stays intact;
+    // avoid the browser-chrome focus hop between the last and first controls.
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Tab' || !(event.target instanceof HTMLElement)) return
+        const dialog = event.target.closest('dialog[open][data-kaori-dialog-focus-cycle]')
+        if (!(dialog instanceof HTMLDialogElement)) return
+        const controls = Array.from(dialog.querySelectorAll(
+            'a[href], button, input, select, textarea, [tabindex]'
+        )).filter((control) => control instanceof HTMLElement && control.tabIndex >= 0 &&
+            !control.matches(':disabled') && control.getClientRects().length > 0 &&
+            getComputedStyle(control).visibility === 'visible' && !control.closest('[inert]'))
+        if (!controls.length) return
+        const first = controls[0], last = controls[controls.length - 1]
+        if (event.shiftKey ? event.target === first : event.target === last) {
+            event.preventDefault()
+            ;(event.shiftKey ? last : first).focus()
+        }
+    })
+
+    // Reset a previous technical-review action before loading new evidence.
+    const renderCombinedReviewState = (slot, state) => {
+        const template = slot.closest('dialog')?.querySelector('[data-kaori-combined-review-state="' + state + '"]')
+        if (!(template instanceof HTMLTemplateElement)) return
+        slot.replaceChildren(template.content.cloneNode(true))
+        window.renderKaoriIcons?.()
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-combined-review-slot' && event.detail?.elt?.matches('[data-kaori-dialog-open]')) {
+            renderCombinedReviewState(slot, 'loading')
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id === 'automation-combined-review-slot') renderCombinedReviewState(slot, 'error')
+        })
+    }
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-combined-review-slot' && !slot.querySelector('[data-kaori-combined-review-content]')) {
+            renderCombinedReviewState(slot, 'error')
+        }
+    })
+
     // Runtime review stays in the same bounded dialog. Never replay a failed decision.
     const renderRuntimePreparationState = (slot, state) => {
         const template = slot.closest('dialog')?.querySelector('[data-kaori-runtime-preparation-state="' + state + '"]')

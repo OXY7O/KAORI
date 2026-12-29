@@ -7,7 +7,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypedDict
 
-from scripts.devcontainer.portable_worker_custody_setup import RELATIVE, _binding, _job, _mount, require
+from scripts.devcontainer.portable_worker_custody_setup import (
+    RELATIVE,
+    RUNTIME_RELATIVE,
+    _binding,
+    _job,
+    _mount,
+    require,
+)
 
 _REGISTRATION = 'worker-deployment-principals'
 _SCOPE_KEYS = {
@@ -59,6 +66,15 @@ def ledger_job(
             'owner-run',
             'owner-failure-prove',
             'owner-failure-run',
+            'combined-request-prove',
+            'combined-request-read',
+            'combined-owner-prove',
+            'combined-owner-run',
+            'combined-start-prove',
+            'combined-start-run',
+            'combined-post-prove',
+            'combined-post-run',
+            'combined-post-review',
         )
         and type(connection_id) is int
         and 0 < connection_id <= 999999999
@@ -69,7 +85,19 @@ def ledger_job(
         project,
         checkout,
         network='none'
-        if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove')
+        if operation
+        in (
+            'prove',
+            'decision-prove',
+            'result-prove',
+            'owner-prove',
+            'owner-failure-prove',
+            'combined-request-prove',
+            'combined-owner-prove',
+            'combined-start-prove',
+            'combined-post-prove',
+            'combined-post-review',
+        )
         else project + '_default',
     )
     for name in ('intake.json', 'output/public-pins.json'):
@@ -78,9 +106,30 @@ def ledger_job(
             _mount(project, RELATIVE + '/' + name, '/run/kaori/worker-attachment-input/' + name.rsplit('/', 1)[-1]),
         ]
     args += ['--mount', _mount(project, _REGISTRATION + '/registration', '/run/kaori/worker-deployment-principals')]
-    if operation in ('prove', 'decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
+    if operation in (
+        'prove',
+        'decision-prove',
+        'result-prove',
+        'owner-prove',
+        'owner-failure-prove',
+        'combined-request-prove',
+        'combined-owner-prove',
+        'combined-start-prove',
+        'combined-post-prove',
+        'combined-post-review',
+    ):
         require(db_version is None and review_scope is None, 'Signer never receives database scope')
-        if operation in ('decision-prove', 'result-prove', 'owner-prove', 'owner-failure-prove'):
+        if operation in (
+            'decision-prove',
+            'result-prove',
+            'owner-prove',
+            'owner-failure-prove',
+            'combined-request-prove',
+            'combined-owner-prove',
+            'combined-start-prove',
+            'combined-post-prove',
+            'combined-post-review',
+        ):
             args += ['--interactive']
         args += [
             '--mount',
@@ -119,7 +168,7 @@ def ledger_job(
             '--mount',
             f'type=volume,source={project}-ssh-trust-authority,target=/run/kaori/ssh-trust-authority,volume-nocopy,readonly',
         ]
-        if operation in ('decision-read', 'result-read', 'owner-run', 'owner-failure-run'):
+        if operation in ('decision-read', 'result-read', 'owner-run', 'owner-failure-run', 'combined-request-read'):
             args += [
                 '--mount',
                 f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
@@ -128,6 +177,11 @@ def ledger_job(
             args += [
                 '--mount',
                 f'type=volume,source={project}-remote-review-source,target=/run/kaori/remote-preflight-source,volume-nocopy,readonly',
+            ]
+        if operation in ('combined-request-read', 'combined-owner-run', 'combined-start-run', 'combined-post-run'):
+            args += [
+                '--mount',
+                f'type=volume,source={project}-remote-combined-technical-source,target=/run/kaori/remote-combined-technical-source,volume-nocopy,readonly',
             ]
         env = {
             'APP_ENV': 'development',
@@ -143,6 +197,28 @@ def ledger_job(
         }
         for key, value in sorted(env.items()):
             args += ['-e', key + '=' + value]
+    if operation in (
+        'combined-owner-prove',
+        'combined-owner-run',
+        'combined-start-prove',
+        'combined-start-run',
+        'combined-post-prove',
+        'combined-post-run',
+        'combined-post-review',
+    ):
+        # Only installed public files; no custody or provider private identity.
+        args += [
+            '--mount',
+            f'type=volume,source={project}-automation-worker-authority,target=/run/kaori/automation-worker-authority,volume-nocopy,readonly',
+            '--mount',
+            _mount(project, RUNTIME_RELATIVE + '/intake.json', '/run/kaori/runtime-authority-input/intake.json'),
+            '--mount',
+            _mount(
+                project,
+                RUNTIME_RELATIVE + '/output/public-pins.json',
+                '/run/kaori/runtime-authority-input/public-pins.json',
+            ),
+        ]
     return [
         *args,
         image,
@@ -202,8 +278,36 @@ class BoundLedger:
     close: Callable[[], bool] = lambda: True
 
 
+def _native_source_current(git, head):
+    # Porcelain v2 emits the actual HEAD and complete worktree state in
+    # one fresh Git read. Only known branch metadata and zero status rows
+    # are accepted; a dirty, unborn, malformed or foreign HEAD is refused.
+    if type(head) is not str or re.fullmatch(r'[a-f0-9]{40}', head) is None:
+        return False
+    try:
+        rows = git('status', '--porcelain=v2', '--branch', '--untracked-files=all', '--no-ahead-behind').splitlines()
+        if (
+            not 2 <= len(rows) <= 4
+            or rows[0] != '# branch.oid ' + head
+            or re.fullmatch(r'# branch.head (?:\(detached\)|[^\s]+)', rows[1]) is None
+        ):
+            return False
+        if len(rows) >= 3 and re.fullmatch(r'# branch.upstream [^\s]+', rows[2]) is None:
+            return False
+        if len(rows) == 4 and re.fullmatch(r'# branch.ab \+(?:[0-9]+|\?) -(?:[0-9]+|\?)', rows[3]) is None:
+            return False
+        return True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 def prepare_ledger_binding(
-    project: str, connection_id: int, *, interactive: bool = False, persistent_scope: bool = False
+    project: str,
+    connection_id: int,
+    *,
+    interactive: bool = False,
+    persistent_scope: bool = False,
+    native_identity: bool = False,
 ) -> BoundLedger:
     """Read only the installed deployment binding under both existing lifecycle locks."""
     import hashlib
@@ -223,6 +327,10 @@ def prepare_ledger_binding(
         'Bound portable deployment reader required',
     )
     require(type(connection_id) is int and 0 < connection_id <= 999999999, 'Exact connection required')
+    require(
+        type(native_identity) is bool and (not native_identity or persistent_scope),
+        'Exact native identity requires persistent Debug scope',
+    )
     state = PARENT / project
 
     def locks_current() -> None:
@@ -284,6 +392,19 @@ def prepare_ledger_binding(
         )
 
     require(network_current(), 'Exact native network required')
+    identity = None
+    if native_identity:
+        from scripts.devcontainer.worker_combined_technical_docker_readback import NativeWorkspaceReadback
+
+        identity = NativeWorkspaceReadback(_docker, project, workspace, image)
+
+    current_workspace_id = identity.workspace_id if identity is not None else workspace_id
+    current_workspace_image = (
+        identity.workspace_image
+        if identity is not None
+        else lambda: _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace)
+    )
+    current_network = identity.network_current if identity is not None else network_current
 
     def version():
         return json.loads(_read_private(state / 'startup/postgresql-runtime.json', 32768))['version']
@@ -330,18 +451,19 @@ def prepare_ledger_binding(
         locks_current()
 
         def source_current():
+            if native_identity:
+                return _native_source_current(_git, head)
             return _git('rev-parse', 'HEAD') == head and not _git('status', '--porcelain', '--untracked-files=all')
 
-        def workspace_current():
-            return (
-                workspace_id() == workspace
-                and _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace) == image
-            )
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # The container ID was pinned at initial qualification. Read its
+        # immutable image independently from the current label membership.
+        # The final membership read below still detects a replacement that
+        # occurs during the fresh Debug observation.
+        with ThreadPoolExecutor(max_workers=5) as pool:
             source_check = pool.submit(source_current)
-            workspace_check = pool.submit(workspace_current)
-            network_check = pool.submit(network_current)
+            workspace_check = pool.submit(current_workspace_id)
+            image_check = pool.submit(current_workspace_image)
+            network_check = pool.submit(current_network)
             scope_check = pool.submit(scope)
             records_current = (
                 os.environ.get('KAORI_PORTABLE_SOURCE') == checkout
@@ -355,7 +477,8 @@ def prepare_ledger_binding(
             )
             checks = (
                 source_check.result(),
-                workspace_check.result(),
+                workspace_check.result() == workspace,
+                image_check.result() == image,
                 network_check.result(),
                 scope_check.result() == review_scope,
             )
@@ -364,7 +487,7 @@ def prepare_ledger_binding(
         # independent Debug verification, including a concurrent replacement.
         locks_current()
         require(
-            records_current and all(checks) and workspace_id() == workspace,
+            records_current and all(checks) and current_workspace_id() == workspace,
             'Current source, workspace or appointment changed',
         )
 

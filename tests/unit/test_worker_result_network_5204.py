@@ -93,3 +93,107 @@ def test_timed_kernel_gate_never_accepts_missing_or_extended_deadline():
     mutated = deepcopy(expected)
     next(row['set'] for row in mutated['nftables'] if 'set' in row).pop('elem')
     assert not net.matches_readback(mutated, eps, cutoff=cutoff, timeout_seconds=30)
+
+
+@pytest.mark.parametrize('fault', [None, 'missing', 'duplicate', 'foreign', 'provider', 'gate', 'network', 'rules'])
+def test_active_gate_fresh_exact_batched_identity_before_kernel(monkeypatch, fault):
+    import json
+    from copy import deepcopy
+    from threading import Event
+
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    b = net.GateBinding(project, '1' * 64, '2' * 64, '172.30.0.2', 'sha256:' + '3' * 64, '4' * 64)
+    gate_id = '5' * 64
+    network = {
+        'Id': b.network_id,
+        'Name': project + '_default',
+        'Driver': 'bridge',
+        'Scope': 'local',
+        'Labels': {'com.docker.compose.project': project},
+    }
+    provider = {
+        'Id': b.provider_id,
+        'Config': {'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'secret-store'}},
+        'State': {'Running': True},
+        'NetworkSettings': {
+            'Networks': {project + '_default': {'NetworkID': b.network_id, 'IPAddress': b.provider_address}}
+        },
+    }
+    gate = {
+        'Id': gate_id,
+        'Image': b.image,
+        'State': {'Running': True},
+        'Config': {
+            'Labels': {'kaori.result.egress-nonce': b.launch_nonce},
+            'User': '0:0',
+            'Entrypoint': ['/bin/sh'],
+            'Cmd': ['-c', f'exec sleep {net._GATE_PROCESS_SECONDS}'],
+            'Env': ['TZ=UTC'],
+        },
+        'HostConfig': {
+            'Privileged': False,
+            'ReadonlyRootfs': True,
+            'CapDrop': ['ALL'],
+            'CapAdd': ['CAP_NET_ADMIN'],
+            'SecurityOpt': ['no-new-privileges:true'],
+            'PidMode': '',
+            'NetworkMode': b.network_id,
+        },
+        'NetworkSettings': {'Networks': {project + '_default': {'NetworkID': b.network_id}}},
+        'Mounts': [],
+    }
+    hosts = (Host('192.168.1.2', 22), Host('192.168.1.3', 22), Host('192.168.1.4', 22))
+    endpoints = net.exact_endpoints(b.provider_address, hosts)
+    with monkeypatch.context() as initial:
+        initial.setattr(net.GateBinding, 'verify_provider', lambda self: self.verify_provider_rows(network, provider))
+        service = net.ResultNetworkGate(b)
+    service.identifier = gate_id
+    service._active = True
+    service._cutoff = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=40)
+    service._timeout_seconds = 39
+    rules = net.expected_readback(endpoints, cutoff=service._cutoff, timeout_seconds=39)
+    calls = []
+    started = [Event(), Event()]
+    active_fault = fault
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args == ('network', 'inspect', b.network_id):
+            started[0].set()
+            assert started[1].wait(1), 'independent identity reads should overlap'
+            value = deepcopy(network)
+            if active_fault == 'network':
+                value['Driver'] = 'host'
+            return json.dumps([value])
+        if args == ('container', 'inspect', b.provider_id, gate_id):
+            started[1].set()
+            assert started[0].wait(1), 'independent identity reads should overlap'
+            rows = deepcopy([gate, provider])
+            if active_fault == 'missing':
+                rows.pop()
+            elif active_fault == 'duplicate':
+                rows[1] = rows[0]
+            elif active_fault == 'foreign':
+                rows[1]['Id'] = '6' * 64
+            elif active_fault == 'provider':
+                rows[1]['NetworkSettings']['Networks'][project + '_default']['IPAddress'] = '172.30.0.3'
+            elif active_fault == 'gate':
+                rows[0]['HostConfig']['Privileged'] = True
+            return json.dumps(rows)
+        if args == ('exec', gate_id, 'nft', '-j', 'list', 'table', 'inet', net._TABLE):
+            assert all(s.is_set() for s in started)
+            return json.dumps(net.expected_readback(()) if active_fault == 'rules' else rules)
+        raise AssertionError('unexpected native call')
+
+    monkeypatch.setattr(net, '_docker', docker)
+    assert service.verify_active(hosts) is (fault is None)
+    assert len(calls) == (3 if fault in (None, 'rules') else 2)
+    if fault is None:
+        active_fault = 'provider'
+        started = [Event(), Event()]
+        calls.clear()
+        assert not service.verify_active(hosts), 'a later identity drift must not use the earlier successful read'
+        assert len(calls) == 2
+        service._cutoff = datetime.now(UTC) - timedelta(seconds=1)
+        calls.clear()
+        assert not service.verify_active(hosts) and not calls

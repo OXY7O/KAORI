@@ -1,0 +1,40 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as operational_callout %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+<section data-kaori-combined-review-content class="space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-content-primary">Technical Review</h3>
+        {{ integration_status(posture.tone, posture.label, display='indicator') }}
+    </div>
+    <p class="text-xs leading-5 text-content-secondary">{{ posture.message }}</p>
+    {% if posture.expires_at %}
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2 text-xs">
+            <span class="text-content-secondary">Review Expires</span>
+            <time datetime="{{ posture.expires_at }}" class="font-medium text-content-primary">{{ posture.expires_at|user_datetime }}</time>
+        </div>
+    {% endif %}
+    {% if feedback %}
+        {{ operational_callout.render(feedback.title, feedback.message, icon='shield-check', tone='normal' if feedback.tone == 'success' else 'warning', variant='semantic', compact_message=true) }}
+    {% endif %}
+    {% if review_changed or (feedback and feedback.tone == 'warning') %}
+        <button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }}">Check Current Review</button>
+    {% elif posture.guard and (posture.may_request or posture.may_acknowledge or posture.may_withdraw) %}
+        {% if not fresh %}
+            {{ operational_callout.render('Confirm Identity Required', 'Confirm your current account to continue. No review is recorded automatically.', icon='shield-check', tone='warning', variant='semantic', compact_message=true, action_href=url_for('auth.login', confirm_plan=connection_id, plan_ref=posture.guard, review_kind='combined'), action_label='Confirm Identity', action_icon='shield-check') }}
+        {% else %}
+            <div class="flex flex-wrap justify-end gap-2">
+                {% for operation, allowed, label in [('request', posture.may_request, 'Request Review'), ('acknowledge', posture.may_acknowledge, 'Acknowledge Review'), ('withdraw', posture.may_withdraw, 'Withdraw Review')] %}
+                    {% if allowed %}
+                        <form method="post" action="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" hx-push-url="false">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="operation" value="{{ operation }}">
+                            <input type="hidden" name="guard" value="{{ posture.guard }}">
+                            <button type="submit" class="{{ action_button.classes('secondary' if operation == 'withdraw' else 'primary') }}">{{ label }}</button>
+                        </form>
+                    {% endif %}
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endif %}
+    <p class="text-xs text-content-muted">This review does not authorize host access or execution.</p>
+</section>

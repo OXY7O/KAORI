@@ -4,6 +4,7 @@
 {% set tenant_approval_items = center.get('tenant_approval_inbox_items', []) %}
 {% set local_credential_items = center.get('local_credential_inbox_items', []) %}
 {% set runtime_review_items = center.get('runtime_review_inbox_items', []) %}
+{% set technical_review_items = center.get('technical_review_inbox_items', []) %}
 {% set kubespray_plan_items = center.get('kubespray_plan_inbox_items', []) %}
 {% set secret_reveal_approval_items = center.get('secret_reveal_approval_inbox_items', []) %}
 {% set secret_reveal_requester_items = center.get('secret_reveal_requester_inbox_items', []) %}
@@ -74,6 +75,14 @@
                         <i data-lucide="arrow-up-right" class="h-3.5 w-3.5" aria-hidden="true"></i>
                     </a>
                 </article>
+            {% endfor %}
+        </section>
+    {% endif %}
+    {% if technical_review_items %}
+        <section aria-label="Technical review work" class="space-y-2">
+            {% for item in technical_review_items %}
+                {{ center_item.assigned_review_item('Technical Review · ' ~ item.connection_name,
+                    'Review expires ' ~ (item.expires_at|user_datetime) ~ '.', 'Pending Review', item.action_url, 'Review Preflight', 'shield-check') }}
             {% endfor %}
         </section>
     {% endif %}
@@ -178,7 +187,7 @@
         {% for notification in inbox_items %}
             {{ center_item.notification_item(notification, surface='panel', target='#notification-deck-inbox-content', compact=true, swap='innerHTML', view='inbox') }}
         {% endfor %}
-    {% elif not local_credential_items and not runtime_review_items and not kubespray_plan_items and not tenant_approval_items and not secret_reveal_approval_items and not secret_reveal_requester_items %}
+    {% elif not local_credential_items and not runtime_review_items and not technical_review_items and not kubespray_plan_items and not tenant_approval_items and not secret_reveal_approval_items and not secret_reveal_requester_items %}
         <div class="rounded-xl border border-dashed border-outline-default bg-surface-card px-4 py-10 text-center">
             <span class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
                 <i data-lucide="message-square-check" class="h-5 w-5"></i>

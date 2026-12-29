@@ -175,6 +175,8 @@ def test_verified_worker_evidence_is_still_only_ready_for_review() -> None:
         {'job_type': 'inventory'},
         {'queue_name': 'default'},
         {'operation': 'automation_localhost_host_facts'},
+        {'operation': 'automation_kubespray_combined_technical_preflight'},
+        {'result_type': 'automation_kubespray_combined_technical_preflight_v1'},
         {'result_type': 'automation_read_only_host_facts'},
         {'status': 'failed'},
         {'completed_at': _NOW - timedelta(minutes=16)},
@@ -197,6 +199,29 @@ def test_unrelated_stale_or_unattested_jobs_cannot_qualify_a_plan(change) -> Non
     assert report.state == 'blocked'
     assert report.verified_gates == 1
     assert report.facts_job_public_id is None
+
+
+def test_combined_three_host_partial_result_never_qualifies_a_plan() -> None:
+    result = {
+        'kind': 'combined_technical_observations_partial_v1',
+        'status': 'partially_succeeded',
+        'observed_hosts': 3,
+        'os_supported_hosts': 3,
+        'capacity_qualified_hosts': 3,
+        'full_preflight_verified': False,
+        'execution_authorized': False,
+        'remote_cessation_verified': False,
+    }
+    combined_job = _job(
+        operation='automation_kubespray_combined_technical_preflight',
+        result_type='automation_kubespray_combined_technical_preflight_v1',
+        status='succeeded',
+        result_summary_json=result,
+    )
+    report = build_kubespray_preflight(_connection(), jobs=[combined_job], now=_NOW)
+    assert report.state == 'blocked'
+    assert report.facts_job_public_id is None
+    assert report.verified_gates == 1
 
 
 @pytest.mark.parametrize(
@@ -315,3 +340,31 @@ def test_future_worker_evidence_cannot_self_authorize_execution_or_maker_checker
     assert report.state == 'ready_for_review'
     assert [gate.state for gate in report.gates[-2:]] == ['blocked', 'blocked']
     assert all('approved' not in key for key in report.presentation() if key != 'gates')
+
+
+@pytest.mark.parametrize('state', ['queued', 'running', 'partially_succeeded', 'failed', 'canceled'])
+@pytest.mark.parametrize('combined_first', [True, False])
+def test_combined_attempt_does_not_resurrect_legacy_full_preflight(state, combined_first):
+    from app.infrastructure_automation.remote_combined_technical_binding import COMBINED_TECHNICAL_RESULT_OPERATION
+
+    combined = _job(
+        operation=COMBINED_TECHNICAL_RESULT_OPERATION,
+        status=state,
+        public_id='combined-current-attempt',
+        completed_at=_NOW,
+    )
+    legacy = _job()
+    jobs = [combined, legacy] if combined_first else [legacy, combined]
+    report = build_kubespray_preflight(_connection(environment='development'), jobs=jobs, now=_NOW)
+    assert report.state == 'blocked'
+    assert report.facts_job_public_id is None
+    assert report.presentation()['review_verified_gates'] == 1
+    assert 'combined' in report.gates[1].reason.lower()
+
+
+def test_foreign_combined_attempt_does_not_change_legacy_connection_readiness():
+    from app.infrastructure_automation.remote_combined_technical_binding import COMBINED_TECHNICAL_RESULT_OPERATION
+
+    combined = _job(operation=COMBINED_TECHNICAL_RESULT_OPERATION, integration_instance_id=99)
+    report = build_kubespray_preflight(_connection(environment='development'), jobs=[combined, _job()], now=_NOW)
+    assert report.state == 'ready_for_review' and report.facts_job_public_id == 'canonical-job-42'

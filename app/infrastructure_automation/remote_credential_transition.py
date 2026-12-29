@@ -22,6 +22,7 @@ from app.infrastructure_automation.credential_policy_history import locked_crede
 from app.infrastructure_automation.credential_scope_target import READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_access_evidence import _AccessBundle, review_source_only_access_preparation
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_target import _SourceOnlyRuntimeScope
@@ -83,6 +84,8 @@ def _transition_targets_match(
     assignment_id: int,
     connection_id: int,
     actor_id: int,
+    *,
+    _combined_candidate: bool = False,
 ) -> bool:
     return not (
         local_target is None
@@ -97,7 +100,12 @@ def _transition_targets_match(
         or local_target.profile_key != PROFILE_KEY
         or (local_target.source_revision, local_target.operation_key)
         != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
-        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+        or (remote_target.source_revision, remote_target.operation_key)
+        != (
+            (TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK)
+            if _combined_candidate
+            else (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+        )
     )
 
 
@@ -139,9 +147,12 @@ def _review_member(
     member: RemoteFactsTarget,
     now: datetime,
     _bundle: _AccessBundle | None = None,
+    _combined_candidate: bool = False,
 ) -> _ReplacementMember | None:
     assignment_id = int(member.alias.removeprefix('kaori-'))
     if _bundle is None:
+        if _combined_candidate:
+            return None
         access = review_source_only_access_preparation(
             actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
         )
@@ -196,6 +207,7 @@ def _review_member(
         assignment_id,
         connection_id,
         actor_id,
+        _combined_candidate=_combined_candidate,
     ):
         return None
 
@@ -225,7 +237,9 @@ def _review_member(
     fingerprint = sha256(
         canonical_statement(
             {
-                'schema': 'kaori.automation.remote_credential_replacement_member.v1',
+                'schema': 'kaori.automation.combined_credential_replacement_member.v1'
+                if _combined_candidate
+                else 'kaori.automation.remote_credential_replacement_member.v1',
                 'actor_id': actor_id,
                 'checker_id': checker_id,
                 'connection_id': connection_id,

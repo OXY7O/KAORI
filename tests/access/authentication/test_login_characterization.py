@@ -184,13 +184,33 @@ def test_failed_captcha_never_enters_identity_budget_or_password_check(app, monk
     authenticate.assert_not_called()
 
 
+def _fixture_authenticated_loader(monkeypatch, actor):
+    from app.extensions.login import login_manager
+
+    # The route uses an explicit fixture actor. Keep Flask-Login's independent
+    # request-context lookup consistent instead of clearing the synthetic cookie
+    # when the disposable DB correctly lacks the fake identity.
+    monkeypatch.setattr(
+        login_manager,
+        '_user_callback',
+        lambda identifier: actor if identifier == f'{actor.id}:{actor.auth_session_version}' else None,
+    )
+
+
 def test_issuer_confirmation_displays_same_account_without_logout(app, monkeypatch):
     actor = SimpleNamespace(
-        id=2, username='super', auth_source='database', is_authenticated=True,
-        is_active=True, is_super_admin=True, auth_session_version=7,
+        id=2,
+        username='super',
+        auth_source='database',
+        is_authenticated=True,
+        is_active=True,
+        is_super_admin=True,
+        auth_session_version=7,
+        has_permission=lambda _: True,
     )
     monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
     monkeypatch.setattr(auth_routes, 'current_user', actor)
+    _fixture_authenticated_loader(monkeypatch, actor)
     client = app.test_client()
     with client.session_transaction() as state:
         state['_user_id'] = '2:7'
@@ -209,8 +229,13 @@ def test_issuer_confirmation_displays_same_account_without_logout(app, monkeypat
 
 def test_issuer_confirmation_rejects_account_switch_before_authentication(app, monkeypatch):
     actor = SimpleNamespace(
-        id=2, username='super', auth_source='database', is_authenticated=True,
-        is_active=True, is_super_admin=True, auth_session_version=7,
+        id=2,
+        username='super',
+        auth_source='database',
+        is_authenticated=True,
+        is_active=True,
+        is_super_admin=True,
+        auth_session_version=7,
     )
     monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
     monkeypatch.setattr(auth_routes, 'current_user', actor)
@@ -219,8 +244,9 @@ def test_issuer_confirmation_rejects_account_switch_before_authentication(app, m
     from flask import session
     from werkzeug.exceptions import Forbidden
 
-    with app.test_request_context('/auth/login?confirm_issuer=12', method='POST',
-                                  data={'username': 'other', 'password': 'fixture'}):
+    with app.test_request_context(
+        '/auth/login?confirm_issuer=12', method='POST', data={'username': 'other', 'password': 'fixture'}
+    ):
         session['_user_id'] = '2:7'
         with pytest.raises(Forbidden):
             auth_routes.login()
@@ -260,8 +286,12 @@ def test_issuer_confirmation_cannot_complete_mfa_under_a_different_session(app, 
     with app.test_request_context('/auth/mfa', method='POST'):
         session['_user_id'] = '2:8'
         session[auth_routes.MFA_PENDING_SESSION_KEY] = {
-            'user_id': 2, 'version': 7, 'attempts': 0, 'source': 'database',
-            'expires_at': datetime.now(UTC).timestamp() + 90, 'confirm_issuer': 12,
+            'user_id': 2,
+            'version': 7,
+            'attempts': 0,
+            'source': 'database',
+            'expires_at': datetime.now(UTC).timestamp() + 90,
+            'confirm_issuer': 12,
             'next_url': auth_routes._issuer_return_url(12),
         }
         with pytest.raises(Forbidden):
@@ -275,23 +305,201 @@ def test_issuer_confirmation_only_resumes_fixed_review_after_password(app, monke
     from flask import redirect, session
 
     actor = SimpleNamespace(
-        id=2, username='super', auth_source='database', is_authenticated=True,
-        is_active=True, is_super_admin=True, auth_session_version=7,
+        id=2,
+        username='super',
+        auth_source='database',
+        is_authenticated=True,
+        is_active=True,
+        is_super_admin=True,
+        auth_session_version=7,
     )
     monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
     monkeypatch.setattr(auth_routes, 'current_user', actor)
-    auth = AuthResult(True, 'authenticated', source='database', user=actor,
-                      local_credential_proof=SimpleNamespace(generation=7))
+    auth = AuthResult(
+        True, 'authenticated', source='database', user=actor, local_credential_proof=SimpleNamespace(generation=7)
+    )
     monkeypatch.setattr(auth_routes, 'authenticate', Mock(return_value=auth))
     monkeypatch.setattr(auth_routes, '_record_result', Mock())
     complete = Mock(side_effect=lambda *_, next_url, **__: redirect(next_url))
     monkeypatch.setattr(auth_routes, '_complete_successful_login', complete)
-    with app.test_request_context('/auth/login?confirm_issuer=12', method='POST',
-                                  data={'username': 'super', 'password': 'fixture',
-                                        'next': '/unrelated', 'remember': 'y'}):
+    with app.test_request_context(
+        '/auth/login?confirm_issuer=12',
+        method='POST',
+        data={'username': 'super', 'password': 'fixture', 'next': '/unrelated', 'remember': 'y'},
+    ):
         session['_user_id'] = '2:7'
         response = auth_routes.login()
         assert response.location == auth_routes._issuer_return_url(12)
         complete.assert_called_once_with(
-            auth, remember_requested=False, next_url=response.location, confirm_issuer=12,
+            auth,
+            remember_requested=False,
+            next_url=response.location,
+            confirm_issuer=12,
         )
+
+
+@pytest.fixture
+def local_plan_actor(monkeypatch):
+    actor = SimpleNamespace(
+        id=7,
+        username='fixture',
+        auth_source='database',
+        is_authenticated=True,
+        is_active=True,
+        is_super_admin=False,
+        auth_session_version=7,
+        has_permission=lambda permission: permission in ('integrations.manage', 'inventory.view', 'jobs.execute'),
+    )
+    monkeypatch.setattr(auth_routes, '_plan_confirmation_available', lambda: True)
+    monkeypatch.setattr(auth_routes, 'current_user', actor)
+    return actor
+
+
+def test_plan_confirmation_preserves_current_account_and_exact_modal(app, monkeypatch, local_plan_actor):
+    _fixture_authenticated_loader(monkeypatch, local_plan_actor)
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    ref = 'a' * 64
+    response = client.get('/auth/login?confirm_plan=12&plan_ref=' + ref + '&next=https://example.invalid')
+    assert response.status_code == 200
+    assert b'Confirm Your Identity' in response.data and b'Immutable Plan Review' in response.data
+    assert b'without signing out' in response.data and b'not approve the Plan' in response.data
+    assert b'example.invalid' not in response.data and b'Remember Me' not in response.data
+    assert b'review_plan=' + ref.encode() in response.data
+    assert b'#kubespray-plan-review' in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '7:7'
+
+
+def test_plan_confirmation_rejects_account_switch_or_mixed_scope(app, monkeypatch, local_plan_actor):
+    from flask import session
+    from werkzeug.exceptions import BadRequest, Forbidden
+
+    authenticate = Mock()
+    monkeypatch.setattr(auth_routes, 'authenticate', authenticate)
+    url = '/auth/login?confirm_plan=12&plan_ref=' + 'a' * 64
+    with app.test_request_context(url, method='POST', data={'username': 'other', 'password': 'fixture'}):
+        session['_user_id'] = '7:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()
+        assert session['_user_id'] == '7:7'
+    with app.test_request_context(url + '&confirm_issuer=12'):
+        session['_user_id'] = '7:7'
+        with pytest.raises(BadRequest):
+            auth_routes.login()
+    authenticate.assert_not_called()
+
+
+def test_plan_confirmation_expired_session_uses_fixed_normal_login_return(app, local_plan_actor):
+    local_plan_actor.is_authenticated = False
+    ref = 'a' * 64
+    response = app.test_client().get('/auth/login?confirm_plan=12&plan_ref=' + ref + '&next=https://example.invalid')
+    assert response.status_code == 302
+    assert 'example.invalid' not in response.location
+    from urllib.parse import parse_qs, urlsplit
+
+    next_url = parse_qs(urlsplit(response.location).query)['next'][0]
+    assert 'review_plan=' + ref in next_url and next_url.endswith('#kubespray-plan-review')
+
+
+def test_plan_confirmation_keeps_session_during_mfa_and_rejects_changed_session(app, monkeypatch, local_plan_actor):
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    from app.access.authentication.mfa.policy import MfaGate
+
+    plan = {'connection_id': 12, 'fingerprint': 'a' * 64}
+    auth = AuthResult(
+        True,
+        'authenticated',
+        source='database',
+        user=local_plan_actor,
+        local_credential_proof=SimpleNamespace(generation=7),
+    )
+    monkeypatch.setattr(auth_routes, 'mfa_decision', lambda _: SimpleNamespace(gate=MfaGate.CHALLENGE))
+    finish = Mock()
+    monkeypatch.setattr(auth_routes, 'complete_pending_mfa_login', finish)
+    with app.test_request_context('/auth/mfa', method='POST'):
+        session['_user_id'] = '7:7'
+        session['auth_session_ref'] = 'fixture-session'
+        response = auth_routes._complete_successful_login(
+            auth, next_url=auth_routes._plan_return_url(plan), confirm_plan=plan
+        )
+        assert response.location.endswith('/auth/mfa')
+        assert session['_user_id'] == '7:7' and session['auth_session_ref'] == 'fixture-session'
+        assert session[auth_routes.MFA_PENDING_SESSION_KEY]['confirm_plan'] == plan
+        session['_user_id'] = '7:8'
+        with pytest.raises(Forbidden):
+            auth_routes.mfa_challenge()
+        assert session['_user_id'] == '7:8'
+        assert auth_routes.MFA_PENDING_SESSION_KEY not in session
+        finish.assert_not_called()
+
+
+def test_plan_password_confirmation_returns_only_to_exact_review(app, monkeypatch, local_plan_actor):
+    from flask import redirect, session
+
+    auth = AuthResult(
+        True,
+        'authenticated',
+        source='database',
+        user=local_plan_actor,
+        local_credential_proof=SimpleNamespace(generation=7),
+    )
+    monkeypatch.setattr(auth_routes, 'authenticate', Mock(return_value=auth))
+    monkeypatch.setattr(auth_routes, '_record_result', Mock())
+    complete = Mock(side_effect=lambda *_, next_url, **__: redirect(next_url))
+    monkeypatch.setattr(auth_routes, '_complete_successful_login', complete)
+    plan = {'connection_id': 12, 'fingerprint': 'a' * 64}
+    with app.test_request_context(
+        '/auth/login?confirm_plan=12&plan_ref=' + 'a' * 64,
+        method='POST',
+        data={'username': 'fixture', 'password': 'fixture', 'next': '/unrelated', 'remember': 'y'},
+    ):
+        session['_user_id'] = '7:7'
+        response = auth_routes.login()
+        assert response.location == auth_routes._plan_return_url(plan)
+        complete.assert_called_once_with(auth, remember_requested=False, next_url=response.location, confirm_plan=plan)
+
+
+def test_combined_review_confirmation_preserves_account_and_fixed_return(app, monkeypatch, local_plan_actor):
+    from app.infrastructure_automation import remote_job_review
+
+    _fixture_authenticated_loader(monkeypatch, local_plan_actor)
+    local_plan_actor.has_permission = lambda permission: (
+        permission
+        in (
+            'integrations.manage',
+            'inventory.view',
+            'jobs.execute',
+            'jobs.view',
+            'secrets_pki.view',
+            'secrets_pki.use_automation_credential',
+        )
+    )
+    monkeypatch.setattr(remote_job_review, 'review_enabled', lambda: True)
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    ref = 'b' * 64
+    url = '/auth/login?confirm_plan=12&plan_ref=' + ref + '&review_kind=combined'
+    response = client.get(url + '&next=https://example.invalid')
+    assert response.status_code == 200
+    assert b'Technical Preflight Review' in response.data
+    assert b'technical_review=1' in response.data and b'review_ref=' + ref.encode() in response.data
+    assert b'example.invalid' not in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '7:7'
+    assert client.get(url + '&review_kind=combined').status_code == 400
+    assert client.get(url + '&confirm_issuer=12').status_code == 400
+    local_plan_actor.has_permission = lambda permission: (
+        permission in ('integrations.manage', 'inventory.view', 'jobs.execute')
+    )
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    with app.test_request_context(url):
+        session['_user_id'] = '7:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()

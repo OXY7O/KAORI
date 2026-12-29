@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.common.job_execution_contract import (
+    COMBINED_TECHNICAL_PREFLIGHT_OPERATION,
     KUBESPRAY_APPLY_OPERATION,
     REMOTE_PREFLIGHT_FACTS_OPERATION,
     job_operation_label,
@@ -42,14 +43,22 @@ class JobDomainReconciliationRequired(RuntimeError):
 
 def require_generic_job_creation(operation: str) -> None:
     """Reject direct generic creation of a domain-owned execution operation."""
-    if operation in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION):
+    if operation in (
+        KUBESPRAY_APPLY_OPERATION,
+        REMOTE_PREFLIGHT_FACTS_OPERATION,
+        COMBINED_TECHNICAL_PREFLIGHT_OPERATION,
+    ):
         raise JobDomainReconciliationRequired('Infrastructure execution requires domain-owned admission.')
 
 
 def _requires_domain_reconciliation(job: JobExecution) -> bool:
     # Operation identity, not a caller flag or mutable payload, controls the
     # boundary. The protected pilot has no admitted lifecycle writer yet.
-    return getattr(job, 'operation', None) in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION)
+    return getattr(job, 'operation', None) in (
+        KUBESPRAY_APPLY_OPERATION,
+        REMOTE_PREFLIGHT_FACTS_OPERATION,
+        COMBINED_TECHNICAL_PREFLIGHT_OPERATION,
+    )
 
 
 def _require_generic_lifecycle(job: JobExecution) -> None:

@@ -64,7 +64,16 @@ REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
 _LDAP_PUBLISHER = re.compile(r'ldap-[1-9][0-9]{0,9}-publisher')
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
-_WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:review|measurement|admission|transition)-custodian')
+TECHNICAL_WITNESS_CUSTODY_PURPOSES = (
+    'technical-appointment',
+    'technical-dns-policy',
+    'technical-dns',
+    'technical-network',
+    'technical-privilege',
+    'technical-clock',
+)
+_WORKER_CUSTODY_PURPOSES = ('review', 'measurement', 'admission', 'transition') + TECHNICAL_WITNESS_CUSTODY_PURPOSES
+_WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:' + '|'.join(_WORKER_CUSTODY_PURPOSES) + r')-custodian')
 _SSH_BROKER_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-ssh-broker-[a-f0-9]{32}')
 _WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')
 _WORKER_CUSTODY_DIRECTORY = '/run/kaori/worker-authority-custody'
@@ -362,9 +371,24 @@ def acquire_ldap_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str
 def worker_custody_contract(project: str, purpose: str) -> tuple[str, str, str, str]:
     """Fixed project/purpose JWT authority and separate native Transit key."""
     match = _WORKER_CUSTODY_PROJECT.fullmatch(project) if type(project) is str else None
-    if match is None or type(purpose) is not str or purpose not in ('review', 'measurement', 'admission', 'transition'):
+    if match is None or type(purpose) is not str or purpose not in _WORKER_CUSTODY_PURPOSES:
         raise ValueError('Invalid worker custody scope.')
     suffix = match.group(1)
+    if purpose in TECHNICAL_WITNESS_CUSTODY_PURPOSES:
+        key = {
+            'technical-appointment': 'observer-appointment',
+            'technical-dns-policy': 'provider-dns-policy',
+            'technical-dns': 'dns-resolution-witness',
+            'technical-network': 'network-policy-witness',
+            'technical-privilege': 'privilege-eligibility-witness',
+            'technical-clock': 'clock-reference-witness',
+        }[purpose]
+        return (
+            f'worker-{suffix}-{purpose}-custodian',
+            f'kaori-worker-{suffix}-{purpose}-custody',
+            f'kaori-technical-witness-{suffix}',
+            key,
+        )
     return (
         f'worker-{suffix}-{purpose}-custodian',
         f'kaori-worker-{suffix}-{purpose}-custody',

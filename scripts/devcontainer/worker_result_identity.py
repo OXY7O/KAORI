@@ -101,10 +101,21 @@ def public_release_hashes(source: Path) -> dict[str, str]:
 
 def prepare_identity_volume(project: str, nonce: str, image: str, source: Path) -> str:
     """One new public volume only. The pinned worker image writes no private state."""
+    bodies = {**identity_source_bytes(source), **public_release_bytes(source)}
+    return _prepare_public_volume(project, nonce, image, bodies)
+
+
+def prepare_release_volume(project: str, nonce: str, image: str, source: Path) -> str:
+    """Same proven create/readback transport, limited to two public release files."""
+    return _prepare_public_volume(project, nonce, image, public_release_bytes(source))
+
+
+def _prepare_public_volume(project: str, nonce: str, image: str, bodies: dict[str, bytes]) -> str:
     name = identity_volume_name(project, nonce)
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise _deny()
-    bodies = {**identity_source_bytes(source), **public_release_bytes(source)}
+    if set(bodies) not in (set(RELEASE_FILES), set(RELEASE_FILES) | set(IDENTITY_DIGESTS)):
+        raise _deny()
     if name in _docker('volume', 'ls', '--format', '{{.Name}}').splitlines():
         raise _deny()
     if _docker('volume', 'create', '--label', _LABEL + '=' + nonce, '--label', _PROJECT + '=' + project, name) != name:

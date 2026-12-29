@@ -21,6 +21,7 @@ from app.infrastructure_automation.kubernetes.inventory_receipt import committed
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.remote_access_evidence import (
     _AccessBundle,
+    _read_combined_source_only_access_bundle,
     _read_source_only_access_bundle,
     review_remote_access_evidence,
     review_source_only_access_preparation,
@@ -132,6 +133,21 @@ def _review_source_only_runtime_scope(
     return evidence if isinstance(evidence, _SourceOnlyRuntimeScope) else None
 
 
+def _review_combined_source_only_runtime_scope(
+    *, actor_id: int, connection_id: int, now: datetime
+) -> _SourceOnlyRuntimeScope | None:
+    """Distinct fixed v4 remote draft prerequisites; no facts remote authority reuse."""
+    _, evidence = _evaluate_remote_preflight_target(
+        actor_id=actor_id,
+        connection_id=connection_id,
+        now=now,
+        allow_source_only_diagnostics=True,
+        _capture_members=True,
+        _combined_candidate=True,
+    )
+    return evidence if isinstance(evidence, _SourceOnlyRuntimeScope) else None
+
+
 def _remote_scope_valid(actor_id: int, connection_id: int, now: datetime) -> bool:
     return not (
         type(actor_id) is not int
@@ -178,6 +194,7 @@ def _evaluate_remote_preflight_target(
     now: datetime,
     allow_source_only_diagnostics: bool,
     _capture_members: bool = False,
+    _combined_candidate: bool = False,
 ) -> tuple[str, RemoteTargetReview | _SourceOnlyRuntimeScope | None]:
     """Evaluate shared locked evidence without granting runtime or execution admission."""
     if not _remote_scope_valid(actor_id, connection_id, now):
@@ -187,7 +204,8 @@ def _evaluate_remote_preflight_target(
         return 'connection_unqualified', None
     source_only = allow_source_only_diagnostics is True and is_source_only_inventory_preparation(connection)
     if (
-        (allow_source_only_diagnostics is True and not source_only)
+        (_combined_candidate and not (source_only and _capture_members))
+        or (allow_source_only_diagnostics is True and not source_only)
         or (connection.enabled is not True and not source_only)
         or connection.integration_type != 'configuration_automation'
         or connection.provider_key != 'ansible'
@@ -216,7 +234,10 @@ def _evaluate_remote_preflight_target(
     access_reader = review_source_only_access_preparation if source_only else review_remote_access_evidence
     for assignment in assignments:
         if source_only and _capture_members:
-            bundle = _read_source_only_access_bundle(
+            bundle_reader = (
+                _read_combined_source_only_access_bundle if _combined_candidate else _read_source_only_access_bundle
+            )
+            bundle = bundle_reader(
                 actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment.id, now=now
             )
             if bundle is None:
@@ -233,9 +254,13 @@ def _evaluate_remote_preflight_target(
         targets.append(RemoteFactsTarget(f'kaori-{assignment.id}', assignment.host_id, assignment.role))
         expiries.append(access.expires_at)
     schema = (
-        'kaori.automation.source_only_activation_intent.v1'
-        if source_only
-        else 'kaori.automation.remote_preflight_target.v1'
+        'kaori.automation.combined_source_only_activation_intent.v1'
+        if _combined_candidate
+        else (
+            'kaori.automation.source_only_activation_intent.v1'
+            if source_only
+            else 'kaori.automation.remote_preflight_target.v1'
+        )
     )
     fingerprint = sha256(
         canonical_statement(

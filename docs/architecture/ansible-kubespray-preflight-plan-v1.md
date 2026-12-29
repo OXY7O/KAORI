@@ -445,3 +445,912 @@ the historical facts JobExecution. Only a complete independently qualified
 result may be introduced to the existing eight-gate full-preflight contract
 and then the immutable review-only Plan. Both governance gates and Apply
 remain independent. No live runtime or gate changes are introduced here.
+
+### Same-attempt combined technical observations (candidate)
+
+The combined source is separate from previous facts-only and passive observation
+sources. The fixed serial batch collects setup, network/clock/identity
+observations, and operating-system prerequisites for each canonical member.
+The private stream joins both normalized results by the same alias, asset,
+role, and observed effective UID, requires three unchanged successes per member
+and a complete zero-change recap, rejects missing root capacity, and discards
+results on failure or cancellation. Historical facts cannot be inserted as
+fresh observations. A network-disabled container may not report its overlay
+root in Ansible mount facts; that environment is an explicit negative test,
+not permission to fill absent real host facts.
+
+No key issuance, runtime dispatch, or full result gate is connected by this
+candidate. The subsequent integration must bind the accepted combined source
+revision, a separately scoped one-time authority and signed joined result,
+with independent current clock, DNS, network-path policy, and privileged
+identity evidence. Connect through the existing KAORI controller and worker,
+not by asking an operator to run each source or review step from a terminal.
+Keep the immutable Plan unavailable until canonical full preflight evidence is
+committed. Routine UI operations should present a single clear progress
+state, an actionable sanitized failure, and require only the actual scoped
+authorization boundary; no repeated sign-in or proof renewals for source work.
+
+The accepted combined source is Operations commit 2acdce2bafd68ea8a63e806fa21909251a412aa8
+and its exact eight-file review fingerprint is
+1bf2b09e80e1a3b9410bcf9d73fa90abe502281852512a0cc332ef0758c8e953.
+It remains disabled. Distinct worker-local key offer, independent reviewer
+start proof, receipt, combined result and independent witness schemas bind
+one job/actor/attempt/source, retain the 90-second attempt window, and reject
+prior facts and v3 authority. A private target context reader rederives
+membership, receipt and access prerequisites using the existing locked
+canonical scope, without repinning the inventory source. The transaction
+consumer rechecks that context and reviewer proof before and after audit,
+and stores only a redacted partial result; generic job creation and
+lifecycle are reserved. No canonical live key issuer, combined material
+broker appointment, qualified native independent observer, or dispatch
+entrypoint is included. A prospective network-policy observation is not
+live port reachability; a privilege eligibility witness is not Apply
+authority. The old full gate remains unchanged until the actual independently
+admitted producer and canonical full result contract are reviewed.
+
+#### Source-only controller and worker continuity
+
+The private controller now binds admission consumption and queue time to the
+same verified one-use attempt, stages an inert job, then validates the distinct
+worker-local result-key offer and independent reviewer start. The exact v4
+credential replacement is separately signed and atomically replaces only the
+six reviewed revisions; old facts grants cannot be selected as v4 grants.
+Post-replacement canonical readback and the one-use committed material marker
+are required before an operation-specific, nonce-bound physical broker proof.
+The broker uses the existing exact-version native reader only within this
+separate proof boundary, and the isolated worker adapter requires the accepted
+source and fixed technical group, private ephemeral SSH files, and supervised
+Runner. The result transaction must re-read the current material marker and
+the exact worker/start binding before and after audit, not re-evaluate the
+superseded local credential as though it were still active. It remains a
+partial technical result. No runtime entrypoint, deployment, native producer
+identity provisioning, remote access or Full Preflight admission is included.
+
+Disposable PostgreSQL qualification exercises the actual transaction owners
+with synthetic upstream authority/readback, not live X300 credentials or
+independent provider evidence. Native clock, DNS, prospective network policy
+and privilege witness producer integration, real native broker/worker handoff,
+canonical full-result contract, and single-operation UI qualification remain
+separate prerequisites for any live candidate. Unknown evidence must not be
+reported as verified. Existing live facts evidence and the existing full gate
+remain unchanged.
+
+#### Single-operation presentation and interaction acceptance
+
+Plans retains one Remote Preflight evidence card and its existing record detail
+modal. A recorded combined attempt takes precedence over historical facts:
+pending, expired/incomplete, unqualified and partial-result states are distinct.
+The latest attempt never silently falls back to an older successful result.
+The result view contains only host counts, remaining check labels, and one
+contextual next step; internal proofs, IDs and raw host observations are not
+rendered. It is permission-scoped historical evidence, not a Run entrypoint,
+current readiness, or permission to generate a Plan. Existing historical
+facts remain explicitly partial if no combined attempt exists.
+
+Release acceptance in #5172 and #6463 remains mandatory: normal work is
+Register Connection → Prepare Inventory → Configure Access → Run Preflight →
+Review Plan → Approve & Apply → Verify & Register. Keep protected signatures,
+broker operations, measurements and evidence collection internal. Add no daily
+CLI or extra sign-outs; preserve valid session/progress through refresh and
+interruption, and use same-account in-context identity confirmation only when
+the existing authority actually requires it. A failed/expired component must
+name the next eligible action and keep verified evidence; never silently retry
+or bypass a required decision. Validate real desktop/mobile, light/dark,
+keyboard focus and Escape, loading/toast and recovery on the exact admitted
+candidate before requesting Human UAT. Rendered contracts and synthetic
+transaction tests do not establish that browser/native acceptance.
+
+#### One bounded private parent and result owner
+
+The source-only combined parent now sequences one admission, independently
+signed exact local worker creation, worker start, reviewed six-revision
+replacement, committed material marker, single read-only collection, signed
+local removal, and partial result commit. Every owner write is followed by
+exact current readback. Refused, expired, unverified or ambiguous outcomes
+stop; an ambiguous owner response is reconciliation-required, never a retry.
+The parent attempts cleanup once for its exact launch reservation even when
+collection or a later owner fails. Local removal is a separate v4 observation
+signed by the independently appointed observer and bound to the exact job,
+worker offer, container identity, image and attempt. Protected result owner
+rechecks both lifecycle signatures, independently current material/start
+and result before/after audit; only a redacted local-removal reference is
+persisted. Local removal does not assert remote cessation or Full Preflight.
+
+Disposable PostgreSQL parent tests exercise actual staged owners and signed
+synthetic transport, including committed-but-unverified admission/material/
+result outcomes, foreign launch, readback loss, collection refusal, and
+owner-side removal tampering. Native deployment-owned transport and actual
+independent lifecycle/event captures are still not registered. The UI must
+not expose a Run until those owners and the full evidence contract are
+qualified with realistic end-to-end native tests.
+
+For a still-valid local Plan participant whose decision assurance is stale,
+the Plan modal now offers **Confirm Identity**, not an instruction to sign out.
+The existing same-account password/MFA flow retains the current session until
+the required factors succeed, binds the exact connection and immutable Plan
+fingerprint, and returns to that same Plan modal. Foreign accounts, ambiguous
+issuer/Plan contexts, changed authentication generation, unapproved identity
+sources, and arbitrary return targets are refused. A genuinely expired session
+uses ordinary sign-in with the fixed safe return. The Plan decision itself
+still needs its existing permission, recent assurance, CSRF and explicit
+acknowledge/revoke action; identity confirmation does not approve it. Live
+browser and actual independent reviewer UAT remain required.
+
+#### Protected v4 wire, native lifecycle and public pinset
+
+The fixed v4 worker pipe now has canonical bounded intake/start/material/
+nonce-proof/result frames, with independent signature and exact owner
+record readbacks. The material packet selects only the locked enrolled
+version, re-resolves the native deployment from its protected public mount,
+and rejects wrong source, offer, replacement, marker, host, signer, expiry
+or nonce. The worker local result key and raw material never cross the
+pipe. The distinct v4 immutable launch contract uses a separate combined
+source volume and public attempt-authority mount; it has no old facts
+command fallback. Native launch observation now requires both the exact
+pre-start created container and the independently re-observed running
+worker offer in the still-closed exact gate; cleanup requires fresh exact
+local absence of worker and gate. Source-only observer replay tests
+exercise drift and no remote-cessation inference.
+
+The native automated reviewer is a separate purpose key from the two
+native decision authority roots representing the independently approved
+request. Observer, decision admission, decision transition, reviewer and
+result-root pins are distinct. The public authority reader re-derives
+them from the registered deployment appointment, existing installed
+runtime purpose pins and fixed read-only root files; it never accepts
+keys from the worker packet. The mounted signed evidence and original
+consumption record must exactly match and be re-read unchanged. The
+source-only PID1 worker entrypoint now requires exact protected public
+mounts, selected execution environment, non-root namespace, and the original
+consumed attempt deadline. It has no facts v1 fallback. The dedicated
+canonical v4 request and independent acknowledgment are recorded in the
+existing protected job audit, distinct from old facts v1. A withdrawn,
+expired, drifting or foreign request refuses every subsequent controller
+phase; request/acknowledgment idempotency does not extend deadlines.
+Native decision candidates are bound to the current exact request, paired
+authenticated observer/provenance, installed distinct role roots, and
+fixed-purpose native custody policy. The writer requires an independent
+reviewer proof of the exact current owner readback and publishes the three
+public authority files once, atomically under the per-attempt nonce.
+An uncertain write is reconciliation-required or published-unverified,
+never rewritten or retried. Synthetic role and isolated filesystem/
+PostgreSQL tests do not establish native deployment registration.
+
+The protected role launcher now has separate, fixed v4 request-read and
+admission-owner operations. The network-disabled appointed reviewer signs
+only the canonical exact request fingerprint or typed signed admission input;
+it never receives the application DB or custody key. The DB-only role derives
+the maker and checker from actual current locked audit records, independently
+reads the accepted disabled source and installed public roots, and returns
+a bounded canonical request projection after two equal readbacks and rollback.
+The projected inventory source revision is re-correlated to the canonical
+target authority reference; altering it without the original target is refused.
+The admission owner independently consumes the one-use measurement, stages
+only an inert queued job, verifies the exact marker before committing, and
+re-reads the committed marker in a new transaction. The last precommit check
+preserves measurement freshness; existing attempt readback uses the original
+consumed time and bounded attempt expiry. Transport or commit uncertainty
+requires reconciliation, never a second dispatch. The role source entrypoints
+and isolated DB tests are not a deployed native role qualification.
+
+The v4 observed-start record now durably includes the signed exact local
+reservation, task/nonce, container identity/image, locally generated offer
+and capture reference. Start still requires an independently observed
+created/running-closed worker and an initial five-second handshake. Later
+owner reads verify the exact original capture and consumed timestamp instead
+of treating an expired observation as current liveness. Replacement/material/
+result may not substitute a different valid capture; the removal owner
+requires the created proof to equal the committed start observation, even
+when a different proof is correctly signed. Start owner uses the
+same verified one-time transaction and reconciliation policy as admission;
+a separate fixed reviewer proof binds the entire start request.
+
+The v4 result-key receipt candidate is re-derived from that same current
+consumed attempt, exact independent closed-launch observation, selected EE
+pin and worker-origin offer. The network-disabled reviewer authorizes only
+that candidate, and measurement-purpose custody verifies its native installed
+key before and after a single fixed signature. A prepared role pair handshake
+accepts exactly one authorization, three fresh current-attempt challenges
+and one reviewer start, each linked to the actual protected DB owner readback.
+The roles can prewarm before signing; no token or private key use before the
+exact qualified request. A failed post-sign readback does not permit another
+signature. Source role mounts and synthetic paired transport are tested;
+actual isolated native container observations and prewarmed DB-owner role
+dispatch remain to be qualified with realistic five-second handshake timing.
+We do not extend the original 60-second measurement/90-second attempt bound
+to compensate for role startup.
+
+The source-level post-start owner transport now carries the exact committed
+start/launch into independent six-revision replacement review/authorization,
+the one-use metadata-only material marker/plan, and signed result closure.
+A single bound post-start client obtains an independently current review,
+uses the appointed reviewer to sign the exact replacement statement, and
+reads each committed marker before the next phase. It never reads SSH key
+material. The terminal owner independently re-derives the signed partial
+result from the exact durable completion, original launch and removal,
+start/replacement/material markers and audit notification. Historical
+terminal readback can reconcile the exact completion after attempt expiry
+without reopening material or extending authority.
+
+The prepared v4 DB/reviewer session is bound once to an actual canonical
+request projection, one consumed attempt and one launch reservation. It
+accepts only fixed phase-scoped proof/read/write frames, rejects duplicate
+nonces/writes and cross-attempt/launch drift, and retires on unverified
+write. Its separate bounded private pipe supports the nested typed result
+frames without increasing legacy pipe limits. An independent exact daemon
+inspection contract covers all four prepared reviewer/owner/key-reviewer/
+measurement-custody role configurations. The disposable native CREATED-role
+inspection fixture checks all four actual Docker daemon rows with synthetic
+empty authority mounts, fixture-only volume remap and an internal network.
+It never starts a role or accesses installed authority; exact cleanup is
+required. Synthetic tests carry the complete
+prepared role-pair through the actual disposable application database, exact
+six revision writes, metadata marker, and partial result readback.
+
+The source-level host supervisor now creates four fixed role containers,
+independently inspects their exact CREATED and RUNNING configuration and
+reservation identity, validates each typed readiness packet, and holds one
+private bounded session for each. It exchanges exact current owner/reviewer
+and result-key frames without a cold-start fallback. The key exchange also
+caps each owner round-trip by the original five-second handshake deadline;
+prewarming never grants or lengthens that authority. Unused key roles can
+retire via an exact no-signing finish handshake; after a terminal result the
+role is closed to all additional operations and accepts only its finish
+acknowledgment. Exact stopped-state daemon readback and labelled-ID removal
+are required; unknown or drifting identities are preserved for reconciliation.
+Native fresh-interpreter tests detected and removed a real bootstrap cycle:
+the UI's result posture uses the dependency-light canonical result type
+rather than importing the full transaction owner at app initialization.
+
+The actual disposable group fixture starts all four production role
+entrypoints with only generated synthetic appointment/keys and protected
+fixture startup data, on an internal network with **no** DB or OpenBao
+endpoint. CREATED 4/4, RUNNING readiness 4/4 (10.833 seconds for the measured
+create/prewarm), an independently verified synthetic reviewer scope proof,
+and exact container/network/volume cleanup PASS. The prior disposable
+cleanup refusal was independently reconciled before this new fixture.
+No installed source, live custody, provider material or VM touched. These
+results establish process readiness but not actual owner database TLS
+readback, native OpenBao signing, or the five-second key delivery timing.
+The next source checkpoint adds fixed prewarmed v4 measurement observer,
+decision reviewer, admission and transition role transports and a separate
+publication writer/readback role pair. The exact current owner projection,
+signed paired observation and registry proofs are canonically decoded. The
+decision reviewer accepts only two measurement currentness challenges,
+one fixed authorization for each distinct purpose and three fresh current
+checks per purpose. Each check is tied to its own protected owner readback,
+the immutable context, purpose and nonce. The observer and reviewer have
+no custody or database key or network; each native decision signer sees only
+its own protected purpose identity. The role supervisor binds these to the
+same already-prepared owner group and original authenticated freshness bound;
+prewarm never changes 60/90-second authority or the five-second start window.
+No arbitrary signing statement or cold fallback is admitted.
+
+The create-only public writer uses the existing appointed reviewer session
+after exact committed consumption and before start. One publication
+authorization and three nonce-bound committed owner readback proofs are
+required. The root writer sees one fixed writable attempts parent,
+DAC_OVERRIDE only, no DB, signer or provider credential; the separate
+nonroot readback role sees that parent readonly and derives only the exact
+nonce directory. It checks root-owned no-symlink directories and exact
+three bounded immutable files, independently decodes the authority and
+re-reads it. The host group will report publication only after independent
+readback; uncertainty is reconciliation, never another write.
+Actual Docker qualification detected the root-writer-only normalized
+CAP_DAC_OVERRIDE and omitted default false ReadOnly field; the narrow
+qualifier now permits those two equivalent representations only for the
+specific writer target. An earlier CREATED-only fixture was independently
+reconciled without starting it.
+
+Actual isolated native fixture: eight production role entrypoints reached
+RUNNING readiness (four owner/key roles and four decision roles); separate
+root writer/readonly reader two exact CREATED daemon rows and no start.
+The final stress fixture overlapped broad tests: respective group prewarm
+20.813/38.004 seconds; earlier isolated eight-role prewarm 11.012/16.213
+seconds. Synthetic reviewer scope proof verified and all exact temporary
+container/network/volume cleanup PASS. No DB/OpenBao network endpoint or
+signing in the native readiness fixture. Source integration uses real
+disposable PostgreSQL current-owner reads, synthetic Transit keys, and
+actual isolated root filesystem publication/readback with replay and fault
+tests. Actual native DB TLS, purpose-scoped OpenBao signing, root writer
+running/readback and realistic complete-chain timing remain unqualified.
+The next source checkpoint connects these explicit roles through a concrete
+prepared supervisor with one canonical ledger, gate, registry epoch and
+publication lifecycle. A real disposable PostgreSQL test with worker-frame
+transport commits a verified partial result after independent worker removal;
+a failed publication readback prevents worker opening. Worker-specific
+material proof uses independently mounted public broker and issuer pins,
+a fresh reviewer challenge and committed owner readback for each request.
+The lifecycle observer independently verifies exact CREATED/RUNNING/removed
+readbacks and worker offer; observer and provenance roles share neither DB
+nor broker private material. The registry epoch is fixed before capture and
+never silently refreshed. Independent measurement replays the ordered capture,
+and reads only the two pinned public release files. The initial expanded
+native Docker readiness fixture refused a rewritten daemon bind for the
+measurement release directory; that never-started synthetic role and its
+fixture resources were independently reconciled. Exact individual public
+file mounts replace the directory bind without weakening mount inspection.
+The second native readiness fixture still refused measurement initial
+inspection; both opaque file-bind aliases were independently reconciled.
+The following source checkpoint replaces those binds with a domain-separated,
+attempt-owned public volume, reusing the existing create-only writer and
+independent readonly readback for just two release files. The measurement and
+provenance command each binds the exact combined byte digest and subpaths;
+the role independently verifies root ownership, mode, readonly mount and
+current bytes. The registry owns the shared release volume through retirement
+of measurement consumers. Its separate public verifier volume accepts only
+the existing hash-pinned gh and cosign binaries at their exact measured
+lengths, then independently reads back the root-owned executable files
+before any registry role is created. No unchecked path alias, tool source,
+credential, Docker socket or arbitrary executable is passed to the role.
+A first corrected native fixture reached eight owner/decision roles and the
+lifecycle observer; provenance refused another rewritten tools directory bind.
+Its known created-only residual was independently reconciled. The pinned
+public volume resolves both independent bind errors without relaxing
+container inspection; the initial bounded binary copy refused correctly
+because the already pinned cosign is 141,178,082 bytes, not under 128 MiB.
+The exact length check replaced the erroneous generic cap.
+
+Broad exact shared disposable PostgreSQL/UX/auth regression suite: 788
+passed, no skips, database/network cleanup passed. All twelve changed
+Python source/fixture paths passed Ruff and formatting; isolated targeted
+mount/identity regressions passed 49, with one PG-only observation test
+skipped in that targeted run and covered in the broad run.
+
+Actual isolated native fixture with the final public volumes: nine production
+role entrypoints reached RUNNING readiness (four owner/key, four decision,
+one lifecycle observer), and three others were independently inspected
+CREATED (root writer, readonly reader, provenance), not started. Under
+concurrent QA load owner/decision/observer prewarm took 38.994/14.569/11.709
+seconds respectively. Public tools were prepared before that prewarm.
+All exact temporary roles, public volumes, networks and private fixture
+volumes were retired; no native signing or provider contact. A separate
+actual native TLS PostgreSQL fixture with a nonsuperuser synthetic runtime
+account, the exact readonly accepted Operations source and full server name/
+CA verification proved the protected owner/reviewer missing-request read
+(3.417 seconds), real advisory lock, actual audit SELECT and ROLLBACK; zero
+audit rows, no mutation, complete fixture cleanup. Existing positive
+disposable PG owner tests use synthetic upstream target witnesses; positive
+positive native TLS projection is qualified in a separate disposable
+fixture described below, with explicitly synthetic upstream inventory only.
+An additional isolated native writer/readback fixture ran both publication entrypoints to READY in
+10.099 seconds using only a test-only substitution of the uniquely generated
+volume name for the production constant, with the real mountinfo, uid,
+capability, readonly and public pin checks. Both exact roles finished and
+were retired, the attempts directory remained empty, and all fixture
+volumes were removed. Native committed authority publication and independent actual reread were
+then qualified on the same disposable native TLS fixture shape. The actual
+source reader verifies the accepted Operations source. A test-only
+upstream inventory witness supplies three bounded synthetic target members;
+the native owner/reviewer use actual PostgreSQL request and ACK rows, actual
+scope proof, two exact locked current projection reads, and one inert
+consume marker/job. The isolated native root writer publishes exactly three
+root-owned public bytes, the independent readonly role reopens and verifies
+them, and the attempt remains inside its original bounded authority.
+Neither a worker, SSH host nor material broker is opened.
+
+Real PostgreSQL checker authorization exposed a product defect previously
+masked by synthetic permission witnesses: SQLAlchemy's unqualified FOR
+UPDATE on User joined the nullable role and PostgreSQL rejected it
+(FeatureNotSupported). The correction locks all five required explicit
+checker permission memberships in the existing transaction, and limits the
+subsequent mapped User read lock to User only. The dedicated disposable
+PostgreSQL test failed before this correction and passed after it,
+including a concurrent non-admin membership revocation blocked until the
+transaction releases the lock and a subsequent revoked checker denied.
+The exact broad shared disposable PostgreSQL, UI and authentication
+regressions passed 789 with no skips and DB cleanup passed; all eight
+source/fixture Python deltas passed Ruff and formatting. There is no
+new approval or authorization bypass.
+
+The isolated in-memory OpenBao 2.7.3 fixture uses a new CA, real cluster ID,
+actual create-only purpose provisioning, nonexportable native Transit
+keys and separate JWT workload identities. It never exports a purpose
+private key. In a successful actual native decision transport run the
+fixture provides only synthetic paired observer/provenance evidence in
+place of actual daemon/registry capture; native observer, reviewer and
+purpose signer transports use the real bounded currentness protocol.
+Provider audit verifies exactly two purpose signatures, admission and
+transition. With the corrected actual maker/checker RBAC lock, positive
+native projection took 1.532s, real native purpose decisions 21.773s,
+native consume/readback 1.417s and actual writer/independent reread 5.616s;
+one inert queued job and three expected audit records exist, no worker
+dispatch or material access. All exact temporary roles, provider, DB,
+volumes and network retired. The fixture no longer substitutes maker/
+checker permission eligibility; wrong maker and self-acknowledgement
+are rejected. Worker-native gate, result-key/start, credential transition/
+broker/facts and the complete canonical Full Preflight remain unqualified;
+no live registration.
+
+A separate no-login public registry fixture proved the intended simpler
+provenance workflow on both immutable worker and selected EE artifacts.
+The pinned gh CLI's OCI attestation download mode refuses without login,
+but the public registry's anonymous bearer read succeeds. The standard
+referrers API returns 404 and the OCI digest-tag fallback index exists;
+each attestation manifest/subject and bundle layer digest/length is checked
+before parsing. Two exact untrusted bundles (SLSA provenance and SPDX SBOM)
+were discovered for each release; the unrelated cosign signature bundle is
+not used as a provenance/SBOM substitute. Both exact release's signatures,
+provenance and SBOM independently passed the existing pinned gh/cosign
+verification in a disposable read-only container with no user token,
+home/config, socket or credential; trusted-root retrieval is anonymous.
+The temporary public tool copy and containers were retired. Integrate this
+bounded anonymous collector into the fixed native provenance role so
+ordinary KAORI users never need manual gh login or CLI to request preflight.
+This fixture verifies public evidence, not an actual current installed
+worker observation, runtime admission or live remote result.
+No user-facing Run may be enabled from these partial contracts.
+DNS stays explicitly Unknown until the exact effective provider dependency/
+mirror policy is independently selected and bound; no arbitrary public DNS
+query. No live X300 attempt, Full Preflight, Plan admission, or Apply is
+established. The ordinary operator should never have to launch these private
+role commands or switch sessions repeatedly; integrate them behind the single
+canonical KAORI UI operation only once their whole chain is qualified.
+
+### Native v4 anonymous public registry discovery (isolated qualification)
+
+The fixed provenance role now receives only the canonical collection
+command, not operator-supplied bundle files or credentials. It obtains an
+anonymous pull token for the fixed public KAORI GHCR package, binds immutable
+manifest and blob descriptors to exact bytes and the pinned subject, and
+requires one SLSA and one SPDX bundle per artifact. Only a referrers 404
+permits the digest-tag OCI fallback; authentication, throttling and other
+failures refuse. Registry discovery is untrusted and the existing independent
+pinned Cosign and Sigstore verifier still verifies the manifest/config,
+signature, provenance and SBOM before issuing a single short-lived proof pair.
+The 60-second measurement freshness and original 90-second attempt are
+unchanged; expensive public discovery and verification precede measurement.
+
+Disposable native registry role: both exact public worker and selected EE
+verified with no GitHub user login, credential mount, or provider contact;
+ready in 37.906 seconds, one signed proof each, replay refused, exact role and
+fixture cleanup passed. Twelve discovery regression cases passed after a
+red-first run; broad disposable PostgreSQL and auth regression: 801 passed,
+zero skips, cleanup passed. This does not yet qualify actual paired deployment
+observation, worker startup, the v4 material handoff, remote facts, Full
+Preflight, Plan, or installed X300 readiness. No merge, deploy or Apply.
+
+### Native v4 closed worker and image identity qualification
+
+Disposable TLS PostgreSQL/OpenBao, actual closed nftables gate, pinned
+selected EE and independently appointed lifecycle observer qualified the
+local worker offer and signed removal. Three changed diagnostic cases before
+the correction consistently refused the result-key reviewer, not the gate
+or public authority. All native fixture role, provider, network and volume
+cleanup passed; no material stage, SSH or remote execution was reached.
+In the detailed trace, exact mounted authority decoded successfully but
+key-context qualification refused before checking the offer signature.
+The immutable selected EE Docker ID returned by the containerd store is
+the pinned manifest digest, whereas the key qualifier expected only the
+pinned config digest. The independent launch observer already permits
+exactly those two immutable identities and binds the exact observed identity
+to the signature. The key qualifier now uses the same exact pair. No third
+digest, arbitrary image, signature bypass or deadline change is permitted.
+
+A PostgreSQL red-first regression independently signed observations with
+the accepted manifest, accepted config and unrelated digest. The old
+qualifier refused the manifest and correctly rejected the unrelated digest.
+The corrected exact key-owner, transport, launch and prepared-launch
+PostgreSQL regression passed 85 tests with zero skips and exact fixture
+cleanup. Actual native post-fix timing remains to be qualified; this is not
+a claim of complete worker
+start, material collection, Full Preflight or Plan. The currently measured
+parent offer age is about two seconds, followed by a 0.6–0.8-second protected
+owner read and a 1.1-second reviewer exchange. Five fresh owner readbacks
+must still fit the original start protocol. Preserve five-second start
+freshness, 60-second measurement freshness and 90-second once-only attempt.
+No retry against the installed X300 environment, no merge, deploy or Apply.
+
+### Native v4 bounded parent start qualification and recovery posture
+
+The post-fix native diagnostic accepted the exact selected EE identity and
+the reviewer, but reached the original start deadline at 5.030 seconds
+before all mandatory fresh owner reads completed. The protected host had
+32 separate daemon commands in one running-closed capture. Two exact
+paired rounds now read the same provider, gate, worker and kernel rules:
+first identities then kernel, second kernel then identities. The existing
+independent observer still verifies the exact signed capture. The fixed
+protected owner role qualifies its already-existing canonical local Docker
+socket against the CLI at startup, then obtains each exact four-role
+snapshot via bounded GET-only list-by-nonce and full-ID inspect. The socket
+identity and every role predicate are checked anew; no cached currentness,
+additional socket in a worker, credential, fallback, or mutation endpoint.
+Clock, scope, independent owner/reviewer proof count and all original
+authority deadlines are unchanged.
+
+Disposable native timing: offer age fell from 2.107 seconds to 0.690,
+result-key custody completed at age 3.468 seconds, start commit and
+independent readback passed, exact removal passed. A second qualification
+used the real combined parent and actual native ports through worker
+start. The fixture deliberately refuses only the following credential
+replacement boundary, never opens material, and verifies local removal.
+Result-key custody at 3.684 seconds; protected start commit at 4.864
+seconds (within the unchanged five-second window), readback/worker
+confirmation at 5.529 seconds. Provider audit independently verified
+exactly two admission/transition signatures and one runtime-measurement
+result-key signature. One started disposable job, no material use,
+signed worker removal, and exact closure of all fixture roles, provider,
+PostgreSQL, network and volumes passed.
+
+The completed broad isolated PostgreSQL, combined, legacy launch, UI and
+authentication regression passed 822 tests, zero skips, with fixture cleanup.
+All fifteen changed source/fixture/test paths passed Ruff.
+
+The parent timing margin is still narrow (0.136 seconds to the start
+commit deadline); installed X300 deployment locks, source/workspace/Debug
+currentness and cold resource contention are not represented by the
+synthetic fixture binding. This is not evidence of live readiness. Keep
+native credential replacement, broker, facts and final result qualification
+separate and require production-shaped headroom before a live retry.
+Do not silently relax the 5/60/90-second boundaries.
+
+The projected UI now distinguishes Cancellation Pending and Attempt Window
+Expired from active collection. Expiry never proves local or remote
+cleanup; the concise next action explicitly requests reconciliation before
+a further attempt rather than reusing historical success or suggesting an
+unnecessary login. No manual CLI, new actor permission, approval prompt,
+or rerun is added. Full Preflight and Plan remain unverified.
+
+### Native v4 closed replacement and material-marker qualification
+
+A separate disposable native parent qualification seeded only synthetic
+upstream target, permission prerequisites, public issuer receipt and native
+credential selector. The actual appointed reviewer and protected TLS
+PostgreSQL owner performed the exact six-revision transaction (three revoked,
+three active), committed its audit marker, then committed and independently
+read the one-use material marker and signed public plan. The issuer reading
+and material plan parsing used the original fixed read-only authority
+directory, with no raw key, provider credential, or host access. The
+kernel gate remained closed; the fixture deliberately stopped at collection,
+verified independent signed local removal and retired all disposable
+roles, provider, DB, network and volumes.
+
+Observed result-key custody at 3.638 seconds, start commit at 4.769 seconds
+within the unchanged five-second window, and independently confirmed
+start readback at 5.460 seconds. Native audit verified two purpose
+signatures and one result-key custody signature. Actual transaction,
+readback and cleanup are qualified; actual upstream issuer/credential
+selection, broker material access, remote host observations, Full Preflight
+and Plan remain unverified. The source change further parallelizes the four
+independent full-ID GET inspections within each fresh exact snapshot (red
+sequential barrier, green eleven readback tests) without dropping checks
+or caching authority. Broad disposable PostgreSQL, auth/UI and legacy
+regression: 823 passed, zero skips, cleanup passed. Native timing after
+this additional readback optimization still needs a production-shaped
+qualification. No installed X300 changes, merge, deploy or Apply.
+
+### Native v4 complete isolated partial-result chain
+
+The next explicitly disposable native fixture used a newly initialized
+in-memory TLS OpenBao provider, synthetic exact KV version and initial-only
+broker identity, generated three SSH hosts on the same private internal
+fixture network, actual pinned selected EE, and accepted Operations source
+2acdce2bafd68ea8a63e806fa21909251a412aa8. Only public fixture metadata and
+independently signed public issuer receipt crossed the owner/worker
+boundary. The synthetic private SSH key remained inside the disposable
+provider and isolated result worker; the kernel gate permitted only that
+provider and the three generated host addresses/ports. No host from the
+installed environment was used.
+
+The actual native parent/worker completed the original once-only attempt:
+projection 0.594 s, purpose signing 12.300 s, result-key custody at offer
+age 3.098 s, protected start commit 3.997 s (1.003 s nominal margin against
+the unchanged five-second check), independent start readback and worker
+confirmation 4.409 s. Actual six-revision replacement, material marker
+and independently reconstructed plan verified before material acquisition.
+Actual native broker and combined passive read-only Runner collection
+succeeded; the parent recorded `partial_recorded / complete`, independently
+signed local removal, and committed a redacted PostgreSQL result with
+three observed hosts. Native audit verified the exact two admission/
+transition signatures, one result-key Transit signature, and exactly
+one native KV data read. All generated SSH hosts, roles, gate, provider,
+PostgreSQL, network and volumes were retired and no fixture container
+remained. The earlier host-side fixture import error was corrected by
+keeping its disposable SSH lifecycle helper standard-library-only.
+
+This is a successful same-attempt native **partial** result on synthetic
+isolated hosts, not X300/live readiness, independent Full Preflight or
+a generated Plan. The target, credential predecessor eligibility and public
+issuer enrollment are explicitly synthetic. Actual source/workspace/Debug
+binding currentness is not measured by the fixture's no-op binding port;
+the 1.003 s nominal margin requires additional production-shaped delay
+qualification. Actual independent DNS, clock-reference, network-path and
+privilege witnesses and canonical full-result admission remain required.
+No installed grants, credential, issuer, trust, source, worker or execution
+authority changed; no merge, deploy or Apply.
+
+### Qualification limit: deployment-binding latency and Plan separation
+
+An additional native disposable start stress run modeled 25 ms of uncached
+deployment-binding latency per check, with an exact immutable release-file
+rehash. The run performed 420 checks across the complete native transaction;
+the two purpose signatures and one result-key Transit signature verified,
+but the result-key custody age reached 4.417 s and the parent refused at
+`worker-start`. Independent signed local removal and fixture cleanup passed.
+This is not a measurement of the installed deployment binding, nor a reason
+to extend the five-second challenge, 60-second freshness or 90-second
+attempt authority. It is evidence that the nominal 1.003 s margin is not
+sufficient for the production-shaped path. No live retry is warranted.
+
+The technical result is intentionally a distinct operation and result type.
+The existing review-only Plan admission reads only the newest canonical
+`automation_kubespray_host_preflight` result with exact
+`automation_kubespray_host_preflight_v1` kind and independently verified
+current inventory, host access, source/EE and parser-receipt bindings.
+A combined partial result, even containing three observed and qualified
+hosts, cannot substitute for that record; targeted regression tests cover
+operation mismatch, result type mismatch, and the combined partial summary.
+The UI must continue to distinguish recorded observations from Full
+Preflight and Plan readiness, preserving the next eligible action and
+withholding execution authority.
+
+The strengthened independent stress diagnostic repeated only the disposable
+fixture with a new durable-state assertion. With 422 checks at the same
+25 ms model, projection 0.794 s, purpose signing 17.224 s and result-key
+custody age 4.231 s, the parent again refused at `worker-start`. The new
+assertions passed: independent signed local removal, no replacement or
+material-use audit row, one unfinished canonical job with no result,
+exact native signature counters, and disposal of the fixture. Diagnostic
+exit 0 represents verified containment, not successful worker start or
+Preflight. The existing five-second start boundary was not modified.
+Targeted Plan boundary tests: 57 passed, Ruff check and format passed.
+
+### Measured critical path and next qualification decision
+
+A phase-profiled disposable native stress run reproduced the bounded
+refusal without starting material access. At 25 ms additional latency per
+uncached binding check (422 checks across the whole transaction), the
+offer age was 0.811 s before key delivery. Five independently authenticated
+owner readbacks took 0.472, 0.464, 0.500, 0.574 and 0.582 s (2.592 s total).
+Six explicit supervisor currentness calls totaled 0.384 s, reviewer
+exchanges totaled 0.112 s, and custody reads totaled 0.244 s. The result
+key was available at age 4.243 s. Start processing took 1.302 s and refused
+with offer age 6.139 s. Signed removal, no material-use/replacement audit
+rows or result, native signature counts and disposable cleanup verified.
+The stage durations are nested where stated (supervisor reads include
+their protected transport), not an additive end-to-end timing claim.
+
+**Do not weaken or omit the five independent owner readbacks, native
+pin checks, once-only start guard or the final separate readback.**
+They protect the request, consent, scope, current attempt, custody, and
+worker binding. The source-level parent is not yet a registered deployment
+launcher; the live binding's Git/workspace/Debug and protected-record
+currentness has not been qualified in this synthetic fixture.
+
+The next architecture decision, if equivalence-preserving transport
+optimizations cannot provide robust headroom, is to separate bounded
+result-key receipt preparation from a newly issued five-second proof of
+the same live worker's key possession after custody. This would be a
+separate reviewed protocol design, not a timeout increase or a change
+authorized by this partial result. The receiver must bind the fresh proof
+to the exact receipt, previous offer, reservation, consumed once-only
+attempt, worker identity, current app/source/EE, and independent owner and
+reviewer authority; refuse replay, drift, expiry, revocation, partial
+commit, missing proof and unknown cleanup. Receipt issuance alone would
+remain incapable of material access, execution or mutation. All existing
+60-second measurement freshness and 90-second attempt limits must remain
+unaltered. No implementation or live authorization is implied.
+
+A separate equivalence-preserving currentness scheduling correction
+overlaps the exact workspace label-membership and immutable container-image
+reads within the existing independent binding checks. The initial pin,
+fresh Git/Debug/network/protected-record reads, all comparisons, and final
+workspace membership recheck are unchanged. No read is cached or removed.
+The new barrier test first reproduced the serialized inspection, then
+passed together with image mismatch and final workspace replacement
+refusal (six shared-binding tests passed). This is source-only scheduling
+qualification; it does not prove the installed binding's response time or
+resolve the worker-start deadline under the simulated stress.
+
+The partial evidence modal uses the shared Violet operational callout:
+a count of remaining checks, plain-language final-result and remote-operation
+closure labels, and explicit Plan Eligibility rather than suggesting that
+the user manually performs internal evidence checks. The latest attempt's
+pending, cancellation, expiry and incomplete states keep their distinct
+next-step messages; no new retry, CLI, sign-in, or execution control.
+The rendering regression first failed the missing count treatment, then
+the combined PostgreSQL/UI/auth/Plan regression passed 880 tests, zero
+skips, before the separate shared-binding scheduling correction.
+
+A static, credential-free browser smoke rendered the actual candidate Jinja
+record modal and shared callout using the archived Violet stylesheet, not
+the canonical rebuilt frontend or installed application. An isolated
+headless browser profile verified both light/dark at 1280 x 800 and
+390 x 844: zero document/card horizontal overflow, 3 desktop and 1 mobile
+metric columns, 7 pending checks, correct theme background/text, focus
+contained with Tab and Escape closing the native modal. The four synthetic
+screenshots were inspected; the isolated browser and its temporary profile
+were retired. This is layout smoke evidence, not actual icon/runtime
+interaction, canonical CSS rebuild or installed human UAT.
+
+Final exact isolated candidate regression, after all source/UI scheduling
+changes: 886 passed, zero skipped, 305.78 seconds; Ruff check and format
+passed, changed-file whitespace passed, and disposable PostgreSQL/network
+cleanup passed. These counts are one final test run, not a sum of prior
+overlapping runs. No full live start, independent native witness chain,
+canonical Full Preflight, Plan, deploy, Apply or official admission is
+established by this result.
+
+The isolated Docker CLI microbenchmark used one generated labelled
+workspace container, its exact immutable image and final membership read
+in both alternatives, with 20 alternating samples per alternative. Median
+subphase time was 108.23 ms sequential and 80.90 ms overlapped; sample p95
+147.91 ms and 119.12 ms, respectively. All three exact equality reads
+passed and the generated container was removed. This is approximately
+25% median improvement of that subphase only, not an installed binding
+or complete start-path benchmark; no readiness claim is advanced.
+
+
+### Independent native witness and effective DNS handoff (candidate)
+
+The combined passive collector remains source-pinned, unprivileged and
+read-only. Its effective UID does not prove prospective Kubespray privilege;
+local route/interface/port facts do not prove network policy; resolver
+configuration does not prove DNS resolution; local time does not establish
+independent clock skew. The new consumer can correlate independently
+qualified evidence without granting an additional action, source admission,
+credential permission, remote cessation, Full Preflight, Plan or Run.
+
+The deployment owner must separately admit the following immutable read-only
+public inputs before qualifying an actual native attempt. These mounts are
+candidate contracts, not installed components or instructions to create them
+manually on a running environment.
+
+| Owner | Fixed protected input | Exact qualification |
+| --- | --- | --- |
+| Provider DNS policy owner | `/run/kaori/combined-provider-dns-policy`: `policy-root.pub`, `connection-<id>-pin`, `connection-<id>-policy.json` | A separately authenticated provider-policy digest and signed policy root bind the exact canonical context without DNS, connection, approved provider policy reference, complete required names/expected addresses per host, and a validity window bounded by the source/access scope. Unappointed caller DNS requirements are refused. The verified digest enters the canonical target fingerprint; a later changed or expired policy denies currentness. |
+| Independent witness appointment owner | `/run/kaori/combined-independent-witness-authority`: `root.pub`, `attempt-<nonce>.json`, `attempt-<nonce>.appointment` | Exact attempt binding/result fingerprint, independently pinned signed appointment, four distinct role keys and purpose references, and exact bounded bundle size/digest. Root/pins remain external to the worker and evidence producer; existing result/reviewer/measurement/admission/transition keys must not be reused. |
+| Independent observation producer | `/run/kaori/combined-independent-witness-evidence`: `attempt-<nonce>-part-00.bin` through the exact manifest-bound final part | Immutable public, signed evidence only, maximum 16 × 16 KiB parts; no provided key choice, path, credential or action. Exact context/result/attempt match; all part bytes, digest and appointment are requalified before canonical commit and terminal readback. |
+
+The trusted roots are exact 32-byte Ed25519 public keys; the DNS pin is
+the exact lowercase 64-byte ASCII SHA-256 of the canonical signed policy.
+The two witness mounts must be independently authenticated and read-only,
+not caller-controlled files. All evidence selection uses the exact current
+connection or attempt; absence of an entire admission is explicit Unknown,
+whereas partial files, an unqualified mount, stale/malformed policy,
+mismatched digest or disappearing readback fail closed. No older success
+replaces an incomplete combined attempt.
+
+The future native producers must still be admitted and independently
+qualified on their own merits: (1) the provider's actual effective DNS
+policy and bounded resolution from each required host, (2) independently
+observed exact prospective API/kubelet/Calico path policy, not broad scans
+or temporary listeners, (3) a current native scoped privilege-eligibility
+policy without performing privilege escalation, and (4) a synchronized
+independent reference clock and actual per-host bounded observation
+interval. Local-only worker claims, copied test fixture proofs or an
+approval entered in KAORI are not evidence of those native outcomes.
+The protected appointment owner and the separate purpose-specific
+producers/transport require their own exact source/EE, custody, attestation,
+currentness, lifecycle, and failure/cleanup qualification.
+
+The optional private native coordinator candidate now binds four provider
+receipt sources at `/run/kaori/combined-native-provider-observation/<purpose>`.
+Each exact project volume subpath is independently mounted read-only, with
+a canonical `attempt-<nonce>.json` and at most two bounded immutable parts.
+A correct installed mount with no exact attempt files is Unknown; an absent
+or mismatched mount after native installation, orphaned receipt, digest or
+purpose mismatch, or drift fails closed. The coordinator checks the current
+installation and appointments before material collection. Only after the
+signed passive result is independently verified and local worker removal
+is verified does it qualify provider signatures, publish exact evidence
+then authority through separate create-only owners, and require exact public
+readback before canonical commit. An uncertain write requires reconciliation,
+not a retry. The passive worker gains no provider, writer, policy or signer
+mounts. This composition is optional and not registered by the candidate;
+no live provider receipt is claimed by synthetic qualification.
+
+**Remaining installation boundary:** actual native provider observation
+adapters must source DNS resolution from the effective provider policy,
+prospective exact network policy from the provider control plane, scoped
+privilege eligibility from authoritative access policy, and independent
+clock intervals from a separately synchronized reference. The deployment
+owner must bind the four provider public pins and six native custody pins
+to one independently authenticated installation receipt, install protected
+role mounts and verify writer/reader continuity. No source adapter may
+substitute the passive collector's facts or an approval for independent
+provider evidence; a missing real source remains Unknown and never
+authorizes Full Preflight, Plan or Run.
+
+#### Native provider session and immutable receipt protocol
+
+The independent provider group is private installer composition. For each
+configured purpose the deployment owner supplies an exact current
+registration (installation fingerprint, provider pin, purpose, and native
+source implementation fingerprint). Before passive collection, that provider
+must return its own signed start receipt for the exact appointment, target
+context, source identity, opaque native capture reference and bounded
+window. A registered provider has no silent fallback. On signed-result
+delivery the final source receipt embeds the exact signed start and
+appointment fingerprint. The owner requalifies both signatures, source,
+result, target context and all typed observations before publishing public
+parts followed by the manifest on the single-purpose writer mount.
+No capture may publish until every attempted native capture has independently
+confirmed signed closure. A lost start/finalization/close/publication
+response requires exact readback and, where uncertain, reconciliation; no
+repeat close, overwrite, or automatic retry. A purpose without an admitted
+adapter remains Unknown, and an unexpected receipt for it is refused.
+The parent aborts native captures on every post-appointment failure,
+including failed passive collection or uncertain local removal. This adds
+no host credential, worker mount, execution admission or new sign authority.
+
+Actual implementation applicability in the current candidate:
+
+| Purpose | Required independently authenticated source adapter | Not sufficient |
+| --- | --- | --- |
+| DNS resolution | Effective provider DNS policy and bounded resolution from each required host, exact names and answers bound to the policy generation | Local resolver configuration or an unverified lookup from the controller |
+| Prospective network policy | Native provider control-plane policy for exact API, kubelet and Calico role/protocol paths, with authoritative source revision and effective policy readback | Topology intent, socket state, a broad port scan or opening temporary listeners |
+| Privilege eligibility | Authoritative native access-policy metadata for the exact future Kubespray identity/scope, without exercising privilege | Passive UID, OpenBao credential metadata or executing sudo |
+| Independent clock | Separately synchronized reference authority and per-host before/after observations covering the actual passive attempt | The worker's own clock timestamp or an assumed fixed offset |
+
+The current Application integrations supply Ansible, GitHub and OpenBao
+contracts, not a separately authenticated DNS, prospective network-policy,
+native privilege-policy or reference-time provider. The existing passive
+Ansible technical facts and OpenBao custody are not substitutes. The
+transport and writer source are therefore qualified with synthetic
+provider identities and disposable mounts only, not registered for X300.
+The next installation decision must name the real available source
+authority for each desired purpose (or explicitly retain Unknown), its
+read-only workload identity, expected source implementation fingerprint,
+public registration receipt and exact project-private mount composition.
+An installer may automate that admitted setup; it must not infer provider
+authority from a user's app login, an existing SSH material grant, or this
+source test fixture.
+
+#### Deployment-owned registration and topology gate
+
+The native installation requires six distinct non-exportable appointment,
+DNS-policy and witness custody pins. Provider source pins are optional only
+when the admitted native metadata confirms the corresponding source is
+absent; no placeholder key is created for an unavailable provider. The
+separate deployment-root signed registration manifest identifies the exact
+installation fingerprint and scope, with all four purposes explicitly
+registered or unavailable. A registered entry includes its provider key,
+authority reference and source implementation fingerprint; the installer
+independently reads authenticated actual source metadata twice. An
+unavailable entry requires confirmed absence, never a transport failure
+interpreted as absence. The deployment owner requalifies the signed manifest
+and native metadata on every protected read. A changed, expired or foreign
+manifest, an absent pin with receipt files, or disappearing registered source
+refuses instead of degrading to Unknown mid-attempt.
+
+The source candidate derives the exact protected public role topology from
+that signed registration. Four immutable read-only source locations permit
+a genuine empty readback; only registered purposes receive a single-purpose
+write mount. Separate authority/evidence writers and result-owner read-only
+mounts are preserved; the coordinator receives only the protected public
+read-only locations. A DNS provider requires an immutable policy generation,
+and the coordinator verifies it against the canonical technical context.
+The passive collection worker has none of these mounts. Independent actual
+role mount readback must match this topology before any appointment and
+again before witness publication. This contract prepares the installer
+composition but does not create any live provider workload, key, grant,
+volume, credential, host access or authority.
+
+If no independent native providers are presently available, the normal
+Development read-only partial preflight can still evaluate the existing
+passive facts with the four independent results Unknown. No witness
+installation or provider custody should be invented simply to produce a
+green status. Full Preflight, Plan execution and Kubespray Apply remain
+outside this qualification. Connecting a real source later is a separate
+explicit source/identity installation, not repeated operator signing.
+
+Normal installed KAORI operation must not ask customers to sign files,
+copy public roots, provision temporary tokens, switch sessions or execute
+routine CLI steps. The deployment/installer owns the initial protected
+identity and purpose-key appointment, and the native controller performs
+subsequent bounded evidence collection, signing, publication, verification
+and cleanup automatically after independently authenticated authorization.
+The existing UI handles review request, same-account identity confirmation
+and current acknowledgement, not external terminal work. A human-only
+custody recovery is a separate exceptional installation/recovery boundary,
+not part of each preflight. Existing maker/checker and deployment
+governance remain, without repeated independent reviews of routine code
+changes or re-running previously verified steps.
+
+These are source-only contracts. Until the actual provider and producer
+authorities are separately admitted, the combined result remains Partial
+Evidence Recorded; final source/EE admission, canonical full-result
+verification and remote-operation cessation remain HOLD. The Plan guard
+does not reuse legacy host preflight after a combined attempt; no Plan
+materialization or execution is authorized by this handoff.

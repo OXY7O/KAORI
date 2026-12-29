@@ -107,6 +107,7 @@ def _complete_successful_login(
     remember_requested: bool = False,
     next_url: object = None,
     confirm_issuer: int | None = None,
+    confirm_plan: dict[str, object] | None = None,
 ):
     user = result.user
     if user is None:
@@ -124,7 +125,7 @@ def _complete_successful_login(
     # Every required factor must be verified before generation issuance (#3121).
     decision = mfa_decision(user)
     if decision.gate in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
-        if confirm_issuer is None:
+        if confirm_issuer is None and confirm_plan is None:
             session.clear()
         elif decision.gate == MfaGate.ENROLLMENT_REQUIRED:
             raise AuthSessionError('Complete authenticator enrollment before confirming this decision.')
@@ -147,6 +148,8 @@ def _complete_successful_login(
             )
         if confirm_issuer is not None:
             pending_context['confirm_issuer'] = confirm_issuer
+        if confirm_plan is not None:
+            pending_context['confirm_plan'] = confirm_plan
         session[MFA_PENDING_SESSION_KEY] = pending_context
         return redirect(url_for('auth.mfa_challenge'))
     remember_requested = bool(remember_requested and read_session_policy().regular_remember)
@@ -201,6 +204,79 @@ def _active_local_issuer_checker() -> bool:
     return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
 
 
+def _valid_plan_confirmation(value: object) -> bool:
+    return (
+        type(value) is dict
+        and (
+            set(value) == {'connection_id', 'fingerprint'}
+            or (
+                set(value) == {'connection_id', 'fingerprint', 'purpose'}
+                and value['purpose'] == 'combined_technical_review'
+            )
+        )
+        and type(value['connection_id']) is int
+        and 0 < value['connection_id'] < 1_000_000_000
+        and type(value['fingerprint']) is str
+        and re.fullmatch(r'[a-f0-9]{64}', value['fingerprint']) is not None
+    )
+
+
+def _plan_return_url(value: dict[str, object]) -> str:
+    if not _valid_plan_confirmation(value):
+        raise ValueError('Invalid Plan confirmation context.')
+    if value.get('purpose') == 'combined_technical_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            technical_review='1',
+            review_ref=value['fingerprint'],
+        )
+    return url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=value['connection_id'],
+        review_plan=value['fingerprint'],
+        _anchor='kubespray-plan-review',
+    )
+
+
+def _plan_confirmation_available() -> bool:
+    from app.infrastructure_automation.security_review import local_security_review_enabled
+
+    return local_security_review_enabled()
+
+
+def _active_local_plan_participant() -> bool:
+    if not (
+        current_user.is_authenticated
+        and current_user.is_active
+        and current_user.auth_source == 'database'
+        and all(current_user.has_permission(key) for key in ('integrations.manage', 'inventory.view', 'jobs.execute'))
+    ):
+        return False
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    except (TypeError, ValueError):
+        return False
+    return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+
+
+def _active_combined_review_participant(value: dict[str, object]) -> bool:
+    if value.get('purpose') != 'combined_technical_review':
+        return True
+    from app.infrastructure_automation.remote_job_review import review_enabled
+
+    return review_enabled() and all(
+        current_user.has_permission(key)
+        for key in (
+            'jobs.view',
+            'secrets_pki.view',
+            'secrets_pki.use_automation_credential',
+        )
+    )
+
+
 @auth_bp.route('/login', methods=['GET', 'POST'])
 @limiter.limit(
     lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
@@ -222,8 +298,30 @@ def login():
         )
 
     confirm_values = request.args.getlist('confirm_issuer')
+    plan_values = request.args.getlist('confirm_plan')
+    plan_refs = request.args.getlist('plan_ref')
+    review_kinds = request.args.getlist('review_kind')
+    if review_kinds and (review_kinds != ['combined'] or not plan_values or confirm_values):
+        abort(400)
     confirm_issuer = None
-    if confirm_values:
+    confirm_plan = None
+    if (confirm_values and (plan_values or plan_refs)) or (plan_refs and not plan_values):
+        abort(400)
+    if plan_values:
+        if not _plan_confirmation_available():
+            abort(404)
+        if len(plan_values) != 1 or len(plan_refs) != 1 or re.fullmatch(r'[1-9][0-9]{0,8}', plan_values[0]) is None:
+            abort(400)
+        confirm_plan = {'connection_id': int(plan_values[0]), 'fingerprint': plan_refs[0]}
+        if review_kinds:
+            confirm_plan['purpose'] = 'combined_technical_review'
+        if not _valid_plan_confirmation(confirm_plan):
+            abort(400)
+        if not current_user.is_authenticated:
+            return redirect(url_for('auth.login', next=_plan_return_url(confirm_plan)))
+        if not _active_local_plan_participant() or not _active_combined_review_participant(confirm_plan):
+            abort(403)
+    elif confirm_values:
         if not _issuer_confirmation_available():
             abort(404)
         if len(confirm_values) != 1 or re.fullmatch(r'[1-9][0-9]{0,8}', confirm_values[0]) is None:
@@ -236,7 +334,14 @@ def login():
     elif current_user.is_authenticated:
         return redirect(safe_next_url(request.args.get('next')) or url_for('welcome.index'))
 
-    confirmation_return = _issuer_return_url(confirm_issuer) if confirm_issuer is not None else None
+    confirmation_return = (
+        _plan_return_url(confirm_plan)
+        if confirm_plan is not None
+        else _issuer_return_url(confirm_issuer)
+        if confirm_issuer is not None
+        else None
+    )
+    confirming = confirmation_return is not None
     try:
         bot_state = bot_policy_state()
     except BotConfigurationError:
@@ -251,7 +356,7 @@ def login():
     elif request.method == 'GET':
         form.next.data = safe_next_url(request.args.get('next')) or ''
     if form.validate_on_submit():
-        if confirm_issuer is not None and form.username.data != current_user.username:
+        if confirming and form.username.data != current_user.username:
             abort(403)
         if not bot_token_verified(request.form.get('cf-turnstile-response'), bot_state):
             record_authentication_activity(
@@ -266,7 +371,16 @@ def login():
                 title='Sign-in verification failed',
                 message='Complete the security challenge and try again.',
             )
-            return redirect(url_for('auth.login', confirm_issuer=confirm_issuer))
+            return redirect(
+                url_for(
+                    'auth.login',
+                    confirm_plan=confirm_plan['connection_id'],
+                    plan_ref=confirm_plan['fingerprint'],
+                    review_kind='combined' if confirm_plan.get('purpose') == 'combined_technical_review' else None,
+                )
+                if confirm_plan is not None
+                else url_for('auth.login', confirm_issuer=confirm_issuer)
+            )
         username = form.username.data or ''
         password = form.password.data or ''
         try:
@@ -284,7 +398,7 @@ def login():
             return DATABASE_UNAVAILABLE_MESSAGE, 503, {'Cache-Control': 'no-store'}
 
         if result.success and result.user:
-            if confirm_issuer is not None and not (
+            if confirming and not (
                 result.source == 'database'
                 and result.user.id == current_user.id
                 and result.local_credential_proof is not None
@@ -292,10 +406,16 @@ def login():
             ):
                 abort(403)
             try:
-                context = {'confirm_issuer': confirm_issuer} if confirm_issuer is not None else {}
+                context = (
+                    {'confirm_plan': confirm_plan}
+                    if confirm_plan is not None
+                    else {'confirm_issuer': confirm_issuer}
+                    if confirm_issuer is not None
+                    else {}
+                )
                 response = _complete_successful_login(
                     result,
-                    remember_requested=confirm_issuer is None and bool(form.remember.data),
+                    remember_requested=not confirming and bool(form.remember.data),
                     next_url=confirmation_return or form.next.data,
                     **context,
                 )
@@ -343,6 +463,7 @@ def login():
         sso_provider_rows=sso_provider_rows,
         bot_state=bot_state,
         confirmation_return=confirmation_return,
+        confirm_plan=confirm_plan,
     )
 
 
@@ -665,12 +786,25 @@ def mfa_challenge():
         return redirect(url_for('auth.login'))
 
     confirm_issuer = pending.get('confirm_issuer')
+    confirm_plan = pending.get('confirm_plan')
+    if confirm_plan is not None and (
+        confirm_issuer is not None
+        or not _plan_confirmation_available()
+        or not _valid_plan_confirmation(confirm_plan)
+        or not _active_local_plan_participant()
+        or not _active_combined_review_participant(confirm_plan)
+        or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
+        or pending.get('source') != 'database'
+        or pending.get('next_url') != _plan_return_url(confirm_plan)
+    ):
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        abort(403)
     if confirm_issuer is not None and (
         not _issuer_confirmation_available()
         or type(confirm_issuer) is not int
         or not 0 < confirm_issuer < 1_000_000_000
         or not _active_local_issuer_checker()
-        or session.get('_user_id') != f"{pending['user_id']}:{pending['version']}"
+        or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
         or pending.get('source') != 'database'
         or pending.get('next_url') != _issuer_return_url(confirm_issuer)
     ):
@@ -702,7 +836,7 @@ def mfa_challenge():
 
     form = MfaChallengeForm()
     if decision.gate == MfaGate.ENROLLMENT_REQUIRED:
-        if confirm_issuer is not None:
+        if confirm_issuer is not None or confirm_plan is not None:
             session.pop(MFA_PENDING_SESSION_KEY, None)
             abort(403, description='Complete authenticator enrollment before confirming this decision.')
         return pending_enrollment_response(user, pending, form, external_proof)
@@ -746,7 +880,11 @@ def mfa_challenge():
             return redirect(safe_next_url(pending.get('next_url')) or url_for('welcome.index'))
 
     return render_template(
-        'access/authentication/mfa_challenge.html', form=form, error=error, confirm_issuer=confirm_issuer
+        'access/authentication/mfa_challenge.html',
+        form=form,
+        error=error,
+        confirm_issuer=confirm_issuer,
+        confirm_plan=confirm_plan,
     )
 
 

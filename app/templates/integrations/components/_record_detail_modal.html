@@ -7,9 +7,11 @@
   - it does not depend on an Alpine scope surviving HTMX replacement;
   - Escape and focus containment are handled by the browser.
 #}
-{% macro render(modal_id, detail_key, context_label, title, subtitle, icon='panel-top-open', footer_text='Details use the latest persisted integration evidence.', size='wide', navigation_html=none) -%}
+{% macro render(modal_id, detail_key, context_label, title, subtitle, icon='panel-top-open', footer_text='Details use the latest persisted integration evidence.', size='wide', navigation_html=none, auto_open=false, cycle_focus=false) -%}
     <dialog id="{{ modal_id }}"
             data-kaori-native-dialog
+            {% if auto_open %}data-kaori-dialog-auto-open{% endif %}
+            {% if cycle_focus %}data-kaori-dialog-focus-cycle{% endif %}
             data-detail-key="{{ detail_key }}"
             aria-labelledby="{{ modal_id }}-title"
             aria-describedby="{{ modal_id }}-description"

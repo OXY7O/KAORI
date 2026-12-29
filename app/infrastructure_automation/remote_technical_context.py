@@ -42,6 +42,48 @@ class TechnicalDnsRequirement:
     expected_ipv4: str | None = None
 
 
+def validated_technical_dns_rows(
+    dns_policy_ref: str | None, dns_requirements: tuple[TechnicalDnsRequirement, ...], assets: set[str]
+) -> list[dict[str, object]]:
+    if dns_policy_ref is None and dns_requirements == ():
+        return []
+    if (
+        type(dns_policy_ref) is not str
+        or _HEX.fullmatch(dns_policy_ref) is None
+        or type(dns_requirements) is not tuple
+        or not 1 <= len(dns_requirements) <= 24
+    ):
+        raise _deny()
+    rows = []
+    seen = set()
+    covered = set()
+    for value in dns_requirements:
+        if (
+            type(value) is not TechnicalDnsRequirement
+            or value.asset_id not in assets
+            or type(value.name) is not str
+            or len(value.name) > 253
+            or re.fullmatch(
+                r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', value.name
+            )
+            is None
+            or (value.asset_id, value.name) in seen
+        ):
+            raise _deny()
+        if value.expected_ipv4 is not None:
+            if type(value.expected_ipv4) is not str:
+                raise _deny()
+            address = IPv4Address(value.expected_ipv4)
+            if str(address) != value.expected_ipv4 or address.is_unspecified or address.is_multicast:
+                raise _deny()
+        seen.add((value.asset_id, value.name))
+        covered.add(value.asset_id)
+        rows.append(asdict(value))
+    if covered != assets:
+        raise _deny()
+    return sorted(rows, key=lambda row: (row['asset_id'], row['name']))
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class TechnicalReviewContext:
     connection_id: int
@@ -56,43 +98,7 @@ class TechnicalReviewContext:
     dns_requirements: tuple[TechnicalDnsRequirement, ...] = ()
 
     def _dns(self, assets: set[str]) -> list[dict[str, object]]:
-        if self.dns_policy_ref is None and self.dns_requirements == ():
-            return []
-        if (
-            type(self.dns_policy_ref) is not str
-            or _HEX.fullmatch(self.dns_policy_ref) is None
-            or type(self.dns_requirements) is not tuple
-            or not 1 <= len(self.dns_requirements) <= 24
-        ):
-            raise _deny()
-        rows = []
-        seen = set()
-        covered = set()
-        for value in self.dns_requirements:
-            if (
-                type(value) is not TechnicalDnsRequirement
-                or value.asset_id not in assets
-                or type(value.name) is not str
-                or len(value.name) > 253
-                or re.fullmatch(
-                    r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', value.name
-                )
-                is None
-                or (value.asset_id, value.name) in seen
-            ):
-                raise _deny()
-            if value.expected_ipv4 is not None:
-                if type(value.expected_ipv4) is not str:
-                    raise _deny()
-                address = IPv4Address(value.expected_ipv4)
-                if str(address) != value.expected_ipv4 or address.is_unspecified or address.is_multicast:
-                    raise _deny()
-            seen.add((value.asset_id, value.name))
-            covered.add(value.asset_id)
-            rows.append(asdict(value))
-        if covered != assets:
-            raise _deny()
-        return sorted(rows, key=lambda row: (row['asset_id'], row['name']))
+        return validated_technical_dns_rows(self.dns_policy_ref, self.dns_requirements, assets)
 
     def inventory(self) -> dict[str, dict[str, object]]:
         if (

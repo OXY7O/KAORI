@@ -27,6 +27,14 @@ from uuid import uuid4
 IMAGE = 'docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
 MATERIAL = '/fixture'
 PURPOSES = ('review', 'measurement')
+TECHNICAL_PURPOSES = (
+    'technical-appointment',
+    'technical-dns-policy',
+    'technical-dns',
+    'technical-network',
+    'technical-privilege',
+    'technical-clock',
+)
 CONFIG = """
 disable_mlock = true
 api_addr = "https://secret-store:8200"
@@ -56,6 +64,7 @@ def checked(args, stage, data=b''):
     result = run(args, data)
     if result.returncode != 0 and stage in (
         'NATIVE_CANONICAL_CREATE_ONLY_PROVISION',
+        'TECHNICAL_NATIVE_ROLE_SIGN',
         'NATIVE_MATERIAL_BROKER_INSTALL',
         'NATIVE_MATERIAL_BROKER_READ',
     ):
@@ -94,7 +103,7 @@ def enroll():
     print(json.dumps(result))
 
 
-def provision_fixture(*, runtime=False):
+def provision_fixture(*, runtime=False, technical=False):
     """Synthetic, isolated provider only; exercise the actual installer function."""
     from cryptography.hazmat.primitives import serialization
 
@@ -102,17 +111,23 @@ def provision_fixture(*, runtime=False):
     from scripts.devcontainer import provision_native_startup as native
 
     m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    purposes = TECHNICAL_PURPOSES if technical else ('admission', 'transition') if runtime else PURPOSES
     keys = [
-        serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes())
-        for purpose in (('admission', 'transition') if runtime else PURPOSES)
+        serialization.load_pem_public_key(Path(MATERIAL + '/' + purpose + '.pub').read_bytes()) for purpose in purposes
     ]
     plan = (
-        native.plan_worker_custody_enrollment(
-            project=m['project'], cluster_id=m['cluster'], review_key=keys[0], measurement_key=keys[1]
+        native.plan_technical_witness_enrollment(
+            project=m['project'], cluster_id=m['cluster'], keys=dict(zip(purposes, keys, strict=True))
         )
-        if not runtime
-        else native.plan_runtime_authority_enrollment(
-            project=m['project'], cluster_id=m['cluster'], admission_key=keys[0], transition_key=keys[1]
+        if technical
+        else (
+            native.plan_worker_custody_enrollment(
+                project=m['project'], cluster_id=m['cluster'], review_key=keys[0], measurement_key=keys[1]
+            )
+            if not runtime
+            else native.plan_runtime_authority_enrollment(
+                project=m['project'], cluster_id=m['cluster'], admission_key=keys[0], transition_key=keys[1]
+            )
         )
     )
     root = sys.stdin.readline().strip()
@@ -157,6 +172,207 @@ def provision_fixture(*, runtime=False):
             'REPEATED_CREATE_MODIFIED_KEY',
         )
     print(json.dumps(pins))
+
+
+def technical_sign_fixture(native_purpose):
+    """Actual separately mounted disposable native role; exact synthetic statement only."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        acquire_worker_custody_token,
+        worker_custody_contract,
+    )
+    from scripts.devcontainer.combined_native_witness_custody import (
+        _ROLE_PURPOSES,
+        _ROLE_SCHEMAS,
+        NativeTechnicalCustodyPort,
+    )
+    from scripts.devcontainer.combined_native_witness_producer import (
+        NativePublicPin,
+        NativeWitnessInstallation,
+        NativeWitnessScope,
+    )
+    from tests.integrations.test_remote_combined_technical_result_4800 import _binding
+    from tests.integrations.test_remote_technical_context_summary_4800 import _context
+    from tests.integrations.test_remote_technical_signed_handoff_4800 import _TARGETS
+
+    require(native_purpose in TECHNICAL_PURPOSES, 'TECHNICAL_PURPOSE_SCOPE')
+    m = json.loads(Path(MATERIAL + '/metadata.json').read_text())
+    roles = {role: key for role, key in _ROLE_PURPOSES.items()}
+    role = next(r for r, k in roles.items() if k == native_purpose)
+    own_pin = bytes.fromhex(m['pins'][native_purpose])
+
+    def public(key):
+        return key.public_key().public_bytes_raw()
+
+    pins = {
+        r: NativePublicPin(bytes.fromhex(m['pins'][k]), hashlib.sha256(r.encode()).hexdigest())
+        for r, k in roles.items()
+    }
+    # Synthetic unrelated provider pins here prove role exclusion; no native provider observation claim.
+    pins.update(
+        {
+            r: NativePublicPin(public(Ed25519PrivateKey.generate()), hashlib.sha256(r.encode()).hexdigest())
+            for r in (
+                'provider:dns_resolution',
+                'provider:network_path_policy',
+                'provider:privileged_identity',
+                'provider:independent_clock_reference',
+            )
+        }
+    )
+    now = datetime.now(UTC)
+    expiry = now + timedelta(seconds=45)
+    binding = _binding()
+    installed = NativeWitnessInstallation(
+        NativeWitnessScope(
+            m['project'],
+            m['cluster'],
+            'a' * 40,
+            'sha256:' + 'b' * 64,
+            binding.connection_id,
+            binding.source_review_fingerprint,
+            binding.ee_digest,
+        ),
+        'a' * 64,
+        public(Ed25519PrivateKey.generate()),
+        tuple(sorted(pins.items())),
+        now,
+        expiry,
+    )
+    schema, purpose = _ROLE_SCHEMAS[role]
+    payload = {'schema': schema, 'purpose': purpose, 'issued_at': now.isoformat(), 'expires_at': expiry.isoformat()}
+    base = _context()
+    if role == 'dns-policy':
+        payload.update(
+            {
+                'connection_id': binding.connection_id,
+                'base_context_fingerprint': base.fingerprint(_TARGETS),
+                'provider_policy_ref': 'b' * 64,
+                'requirements': [
+                    {'asset_id': t.asset_id, 'name': 'fixture.example.invalid', 'expected_ipv4': '192.0.2.10'}
+                    for t in _TARGETS
+                ],
+                'execution_authorized': False,
+                'mutation_authorized': False,
+            }
+        )
+    else:
+        payload['binding'] = binding.statement()
+        if role == 'appointment':
+            payload.update(
+                {
+                    'pins': {
+                        r.split(':', 1)[1]: {'public_key': p.public_key.hex(), 'authority_ref': p.authority_ref}
+                        for r, p in pins.items()
+                        if r.startswith('witness:')
+                    },
+                    'execution_authorized': False,
+                    'mutation_authorized': False,
+                }
+            )
+        elif role == 'witness:independent_clock_reference':
+            epoch = int(now.timestamp() * 1000)
+            payload.update(
+                {
+                    'result_fingerprint': 'b' * 64,
+                    'reference_authority_ref': pins[role].authority_ref,
+                    'reference_synchronized': True,
+                    'windows': [
+                        {'asset_id': t.asset_id, 'before_epoch_ms': epoch, 'after_epoch_ms': epoch} for t in _TARGETS
+                    ],
+                }
+            )
+        else:
+            from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+
+            if role == 'witness:dns_resolution':
+                rows = [
+                    {
+                        'asset_id': t.asset_id,
+                        'name': 'fixture.example.invalid',
+                        'state': 'resolved',
+                        'answers': ['192.0.2.10'],
+                        'native_evidence_ref': 'c' * 64,
+                    }
+                    for t in _TARGETS
+                ]
+            elif role == 'witness:network_path_policy':
+                rows = [
+                    {
+                        'kind': t.kind,
+                        'source_asset': t.source_asset,
+                        'destination_asset': t.destination_asset,
+                        'protocol': t.protocol,
+                        'port': t.port,
+                        'state': 'allowed',
+                        'native_evidence_ref': 'c' * 64,
+                    }
+                    for t in assess_technical_topology(base.inventory(), base.topology()).peer_paths
+                ]
+            else:
+                rows = [
+                    {
+                        'asset_id': t.asset_id,
+                        'effective_uid': 1000,
+                        'state': 'eligible',
+                        'privilege_scope': 'prospective_kubespray_privilege_policy',
+                        'native_evidence_ref': 'c' * 64,
+                    }
+                    for t in _TARGETS
+                ]
+            payload.update(
+                {
+                    'result_fingerprint': 'b' * 64,
+                    'context_fingerprint': binding.target_review_fingerprint,
+                    'authority_ref': pins[role].authority_ref,
+                    'observations': rows,
+                }
+            )
+    statement = canonical_statement(payload)
+    # The synthetic fixture supplies an exact trusted permitted statement; the
+    # integrated producer/receiver tests validate real observation grammar.
+    port = NativeTechnicalCustodyPort(
+        installation=installed,
+        role=role,
+        workload_public_sha256=m['workload_pins'][native_purpose],
+        binding=None if role == 'dns-policy' else binding,
+        not_before=now,
+        not_after=expiry,
+        read_current=lambda: installed,
+        read_authorized_statement=lambda: statement,
+        clock=lambda: datetime.now(UTC),
+        base_context_fingerprint=base.fingerprint(_TARGETS) if role == 'dns-policy' else None,
+    )
+    require(len(port.sign(statement)) == 64, 'TECHNICAL_NATIVE_SIGN')
+    transport, token = acquire_worker_custody_token(
+        project=m['project'],
+        purpose=native_purpose,
+        cluster_id=m['cluster'],
+        expected_public_sha256=m['workload_pins'][native_purpose],
+    )
+    for other in TECHNICAL_PURPOSES:
+        if other == native_purpose:
+            continue
+        _, _, mount, key = worker_custody_contract(m['project'], other)
+        status, _ = transport._request(f'/v1/{mount}/keys/{key}', token=token)
+        require(status == 403, 'CROSS_PURPOSE_METADATA_DENIED')
+        status, _ = transport._request(
+            f'/v1/{mount}/sign/{key}',
+            method='POST',
+            token=token,
+            payload={'input': base64.b64encode(b'fixture-denied').decode('ascii'), 'key_version': 1},
+        )
+        require(status == 403, 'CROSS_PURPOSE_SIGN_DENIED')
+    require(own_pin == pins[role].public_key, 'TECHNICAL_NATIVE_PIN')
+    print(
+        'TECHNICAL_NATIVE_ROLE=PASS; purpose=' + native_purpose + '; other five key metadata and sign denied',
+        flush=True,
+    )
 
 
 def sign(purpose):
@@ -2100,7 +2316,8 @@ for name,value in json.loads(sys.stdin.buffer.read()).items():
             require(d('rm', '-f', cid) == cid, 'GATED_FIXTURE_CLEANUP')
 
 
-def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False, gated=None):
+def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=False, gated=None, technical=False):
+    require(not technical or (not runtime and not gated and worker_ref is None), 'TECHNICAL_FIXTURE_SCOPE')
     checked(['docker', 'image', 'inspect', IMAGE], 'PINNED_PROVIDER')
     checked(['docker', 'image', 'inspect', tool_image], 'FIXTURE_TOOL_IMAGE')
     tag = uuid4().hex[:16]
@@ -2271,7 +2488,9 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
             print('NATIVE_EXACT_VERSION_ACL=PASS; wrong and omitted versions denied', flush=True)
             require(a.returncode == 0 and b.returncode != 0 and c.returncode != 0, stage)
             metadata = {'project': 'kaori-dev-fresh-vscode-' + tag, 'cluster': cluster, 'pins': {}, 'workload_pins': {}}
-            for purpose in (*PURPOSES, 'admission', 'transition') if runtime else PURPOSES:
+            for purpose in (
+                TECHNICAL_PURPOSES if technical else (*PURPOSES, 'admission', 'transition') if runtime else PURPOSES
+            ):
                 private = identities / (purpose + '.pem')
                 public_key = public / (purpose + '.pub')
                 checked(
@@ -2344,12 +2563,46 @@ def host(tool_image, worker_ref=None, config=None, revision=None, *, runtime=Fal
                         tool_image,
                         '-m',
                         module,
-                        'provision-fixture',
+                        'provision-technical-fixture' if technical else 'provision-fixture',
                     ],
                     stage,
                     root_token.encode('ascii') + b'\n',
                 )
             )
+            if technical:
+                require(
+                    set(metadata['pins']) == set(TECHNICAL_PURPOSES) and len(set(metadata['pins'].values())) == 6, stage
+                )
+                write_metadata()
+                print(
+                    'TECHNICAL_NATIVE_CREATE_ONLY_PROVISION=PASS; six unique nonexportable purpose keys, unauthorized/repeated create denied',
+                    flush=True,
+                )
+                for purpose in TECHNICAL_PURPOSES:
+                    stage = 'TECHNICAL_NATIVE_ROLE_SIGN'
+                    role_args = common + [
+                        '--network',
+                        network,
+                        '--mount',
+                        f'type=bind,src={tls / "server.crt"},dst=/fixture-ca.crt,readonly',
+                        '--mount',
+                        f'type=bind,src={identities / (purpose + ".pem")},dst=/run/kaori/worker-authority-custody/{purpose}.pem,readonly',
+                        '-e',
+                        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                        '-e',
+                        'INTEGRATION_OPENBAO_CA_BUNDLE=/fixture-ca.crt',
+                        tool_image,
+                        '-m',
+                        module,
+                        'technical-sign',
+                        '--technical-purpose',
+                        purpose,
+                    ]
+                    result = checked(role_args, 'TECHNICAL_NATIVE_ROLE_SIGN')
+                    print(result.decode('ascii').strip(), flush=True)
+                    require(b'TECHNICAL_NATIVE_ROLE=PASS' in result, 'TECHNICAL_NATIVE_ROLE_SIGN')
+                print('TECHNICAL_NATIVE_CUSTODY_FIXTURE=PASS; no real provider observation', flush=True)
+                return
             require(metadata['pins']['review'] != metadata['pins']['measurement'], stage)
             write_metadata()
             print('CANONICAL_NATIVE_CUSTODY_PROVISION=PASS; unauthorized and repeated create denied', flush=True)
@@ -2613,6 +2866,8 @@ def main():
             'enroll',
             'provision-fixture',
             'provision-runtime-fixture',
+            'provision-technical-fixture',
+            'technical-sign',
             'metadata-admission',
             'metadata-transition',
             'review',
@@ -2627,6 +2882,8 @@ def main():
         ),
     )
     parser.add_argument('--runtime-authority', action='store_true')
+    parser.add_argument('--technical-witness', action='store_true')
+    parser.add_argument('--technical-purpose', choices=TECHNICAL_PURPOSES)
     parser.add_argument('--tool-image')
     parser.add_argument('--worker-ref')
     parser.add_argument('--config')
@@ -2665,11 +2922,23 @@ def main():
                 parent_workspace=args.parent_workspace,
                 parent_checkout=args.parent_checkout,
             )
-        host(args.tool_image, args.worker_ref, args.config, args.revision, runtime=args.runtime_authority, gated=gated)
+        host(
+            args.tool_image,
+            args.worker_ref,
+            args.config,
+            args.revision,
+            runtime=args.runtime_authority,
+            gated=gated,
+            technical=args.technical_witness,
+        )
     elif args.mode == 'enroll':
         enroll()
-    elif args.mode in ('provision-fixture', 'provision-runtime-fixture'):
-        provision_fixture(runtime=args.mode == 'provision-runtime-fixture')
+    elif args.mode in ('provision-fixture', 'provision-runtime-fixture', 'provision-technical-fixture'):
+        provision_fixture(
+            runtime=args.mode == 'provision-runtime-fixture', technical=args.mode == 'provision-technical-fixture'
+        )
+    elif args.mode == 'technical-sign':
+        technical_sign_fixture(args.technical_purpose)
     elif args.mode.startswith('metadata-'):
         runtime_metadata_fixture(args.mode.removeprefix('metadata-'))
     elif args.mode in ('broker-install', 'broker-read', 'broker-facts'):

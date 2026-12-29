@@ -290,6 +290,115 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             can_jobs=False,
             can_inventory=True,
         )
+    combined = {
+        'state': 'partial',
+        'tone': 'attention',
+        'label': 'Partial Evidence Recorded',
+        'description': 'Host observations are recorded as historical evidence, not Full Preflight.',
+        'next_action': 'These observations cannot qualify a Plan until the remaining checks are verified.',
+        'host_count': 3,
+        'os_supported_count': 3,
+        'capacity_sufficient_count': 3,
+        'remaining': ('DNS Resolution', 'Final Result Verification'),
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        for state, tone, label, message, next_action in (
+            (
+                'partial',
+                'attention',
+                'Partial Evidence Recorded',
+                'Host observations are recorded as historical evidence, not Full Preflight.',
+                'These observations cannot qualify a Plan until the remaining checks are verified.',
+            ),
+            (
+                'pending',
+                'pending',
+                'Preflight In Progress',
+                'KAORI is preparing or collecting the current read-only evidence.',
+                'Wait for the result; do not start another attempt.',
+            ),
+            (
+                'blocked',
+                'blocked',
+                'Preflight Incomplete',
+                'No verified result from the latest attempt; older results are not reused.',
+                'Review the recorded job outcome and reconcile cleanup before a new attempt.',
+            ),
+            (
+                'pending',
+                'pending',
+                'Cancellation Pending',
+                'Cancellation was requested; cleanup is not yet confirmed.',
+                'Wait for verified cleanup; do not start another attempt.',
+            ),
+            (
+                'blocked',
+                'blocked',
+                'Attempt Window Expired',
+                'No verified result was recorded; cleanup is not proven by expiry.',
+                'Review attempt evidence and reconcile cleanup before a new attempt.',
+            ),
+        ):
+            combined.update(state=state, tone=tone, label=label, description=message, next_action=next_action)
+            combined_rendered = render_template(
+                PARTIAL,
+                active_tab='lifecycle',
+                connections=[connection],
+                pagination=pagination_payload(build_pagination_window(total_items=1)),
+                selected_query='',
+                selected_connection_id=11,
+                total_connections=1,
+                details=dict(details, combined_technical=combined),
+                can_jobs=True,
+                can_inventory=True,
+            )
+            assert combined_rendered.count('data-kaori-combined-technical-evidence') == 1
+            assert 'data-kaori-remote-facts-evidence' not in combined_rendered
+            assert label in combined_rendered and message in combined_rendered and next_action in combined_rendered
+            assert ('Remaining Checks' in combined_rendered) == (state == 'partial')
+            assert ('data-kaori-combined-remaining-count' in combined_rendered) == (state == 'partial')
+            assert ('Plan Eligibility' in combined_rendered) == (state == 'partial')
+            assert 'Run Kubespray' not in combined_rendered
+        combined_restricted = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=dict(details, combined_technical=combined, can_jobs=False),
+            can_jobs=False,
+            can_inventory=True,
+        )
+        assert 'data-kaori-combined-technical-evidence' not in combined_restricted
+        plan_details = dict(
+            details,
+            plan={
+                'state': 'current_for_review',
+                'description': 'Exact review-only Plan.',
+                'plan_fingerprint': 'a' * 64,
+            },
+            plan_acknowledgement={'state': 'review_required', 'can_acknowledge': True, 'can_revoke': False},
+            plan_acknowledgement_fresh=False,
+        )
+        plan_rendered = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=plan_details,
+            can_jobs=True,
+            can_inventory=True,
+        )
+        assert 'Confirm Identity Required' in plan_rendered
+        assert 'confirm_plan=11' in plan_rendered and 'plan_ref=' + 'a' * 64 in plan_rendered
+        assert 'No decision will be recorded automatically.' in plan_rendered
+        assert 'name="operation" value="acknowledge"' not in plan_rendered
+
     assert 'data-kaori-remote-review-evidence' not in restricted
     assert 'No review receipt.' not in restricted
     assert 'data-kaori-remote-facts-evidence' in rendered

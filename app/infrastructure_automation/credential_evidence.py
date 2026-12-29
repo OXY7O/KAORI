@@ -20,6 +20,7 @@ from app.common.credential_version_proof import (
 )
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import (
+    exact_combined_remote_draft_current,
     exact_credential_target_current,
     exact_remote_credential_draft_current,
     exact_source_only_credential_draft_current,
@@ -76,6 +77,15 @@ def resolve_source_only_credential_evidence(
 ) -> TypedCredentialEvidence | None:
     """Resolve preparation proof only for the explicit disabled local scope."""
     if not exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate):
+        return None
+    return _resolve_qualified_credential_evidence(policy, target, now=now)
+
+
+def resolve_combined_remote_draft_credential_evidence(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> TypedCredentialEvidence | None:
+    """Resolve only the exact v4 disabled preparation selector; no grant or provider request."""
+    if not exact_combined_remote_draft_current(policy, target, now=now):
         return None
     return _resolve_qualified_credential_evidence(policy, target, now=now)
 

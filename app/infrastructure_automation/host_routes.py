@@ -1343,3 +1343,169 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         if fragment
         else modal_url
     )
+
+
+@bp.route('/<int:connection_id>/combined-technical-review', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('jobs.execute')
+@permission_required('jobs.view')
+def combined_technical_review(connection_id: int) -> ResponseReturnValue:
+    """Current source-only review receipt; no host dispatch or admission."""
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+
+    if not review_enabled() or not local_security_review_enabled():
+        abort(404)
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    operation = guard = None
+    if request.method == 'POST':
+        if set(request.form) != {'csrf_token', 'operation', 'guard'} or any(
+            len(request.form.getlist(key)) != 1 for key in request.form
+        ):
+            abort(400)
+        try:
+            validate_csrf(request.form['csrf_token'])
+        except ValidationError:
+            abort(400)
+        operation, guard = request.form['operation'], request.form['guard']
+        if operation not in ('request', 'acknowledge', 'withdraw') or re.fullmatch(r'[a-f0-9]{64}', guard) is None:
+            abort(400)
+        if not fresh:
+            abort(403)
+
+    connection = get_enrollment_connection(connection_id)
+    if (
+        connection is None
+        or connection.id != connection_id
+        or connection.environment != 'development'
+        or connection.lifecycle_status != 'active'
+        or not is_source_only_inventory_preparation(connection)
+    ):
+        db.session.rollback()
+        abort(404)
+    db.session.rollback()
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        technical_review='1',
+    )
+    fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
+    review_ref = request.args.get('review_ref')
+    if len(request.args.getlist('review_ref')) > 1 or (
+        review_ref is not None and re.fullmatch(r'[a-f0-9]{64}', review_ref) is None
+    ):
+        abort(400)
+    if request.method == 'GET' and not fragment:
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=connection_id,
+                technical_review='1',
+                review_ref=review_ref,
+            )
+            if review_ref
+            else modal_url
+        )
+    viewer_id = int(current_user.id)
+    posture = ui.unavailable()
+    feedback = None
+
+    def read_posture():
+        source = ui.read_combined_review_source()
+        if source is None:
+            return ui.unavailable()
+        try:
+            begin_security_review_transaction()
+            return ui.review_combined_request(
+                source=source, connection_id=connection_id, viewer_id=viewer_id, now=datetime.now(UTC)
+            )
+        finally:
+            db.session.rollback()
+
+    if request.method == 'POST':
+        result = None
+        try:
+            source = ui.read_combined_review_source()
+            if source is not None:
+                begin_security_review_transaction()
+                result = ui.stage_review_action(
+                    source=source,
+                    connection_id=connection_id,
+                    viewer_id=viewer_id,
+                    operation=operation,
+                    guard=guard,
+                    now=datetime.now(UTC),
+                )
+                if result is not None and ui.read_combined_review_source() == source:
+                    db.session.commit()
+                else:
+                    result = None
+                    db.session.rollback()
+            if result is not None:
+                verified_source = ui.read_combined_review_source()
+                if verified_source == source:
+                    begin_security_review_transaction()
+                    verified = ui.verify_review_action(
+                        result,
+                        source=verified_source,
+                        connection_id=connection_id,
+                        viewer_id=viewer_id,
+                        now=datetime.now(UTC),
+                    )
+                    if verified:
+                        feedback = {
+                            'tone': 'success',
+                            'title': 'Review Recorded',
+                            'message': 'The current read-only review was recorded; no host access was started.',
+                        }
+                db.session.rollback()
+            if feedback is None:
+                feedback = {
+                    'tone': 'warning',
+                    'title': 'Review Not Verified',
+                    'message': 'Check the current review before taking another action; nothing is retried automatically.',
+                }
+        except Exception:
+            db.session.rollback()
+            feedback = {
+                'tone': 'warning',
+                'title': 'Review Not Verified',
+                'message': 'Review the current record before retrying; the commit outcome could not be verified.',
+            }
+
+    try:
+        posture = read_posture()
+    except (AutomationSecurityReviewDenied, SQLAlchemyError, ValueError):
+        db.session.rollback()
+    if review_ref and review_ref != posture.guard:
+        feedback = {
+            'tone': 'warning',
+            'title': 'Review Changed',
+            'message': 'Check the current review before continuing; no action has been recorded automatically.',
+        }
+    if not fragment:
+        if feedback:
+            queue_transient_feedback(
+                status=feedback['tone'],
+                title=feedback['title'],
+                message=feedback['message'],
+                action_url=modal_url,
+                action_label='Open Technical Review',
+            )
+        return redirect(modal_url)
+    return (
+        render_template(
+            'infrastructure_automation/_combined_technical_review_content.html',
+            connection_id=connection_id,
+            posture=posture.presentation(),
+            fresh=fresh,
+            feedback=feedback,
+            review_changed=bool(review_ref and review_ref != posture.guard),
+        ),
+        200,
+        {'Cache-Control': 'no-store'},
+    )
