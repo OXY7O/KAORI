@@ -194,6 +194,32 @@
         })
     }
 
+    // Reset a previous technical-review action before loading new evidence.
+    const renderCombinedReviewState = (slot, state) => {
+        const template = slot.closest('dialog')?.querySelector('[data-kaori-combined-review-state="' + state + '"]')
+        if (!(template instanceof HTMLTemplateElement)) return
+        slot.replaceChildren(template.content.cloneNode(true))
+        window.renderKaoriIcons?.()
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-combined-review-slot' && event.detail?.elt?.matches('[data-kaori-dialog-open]')) {
+            renderCombinedReviewState(slot, 'loading')
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id === 'automation-combined-review-slot') renderCombinedReviewState(slot, 'error')
+        })
+    }
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-combined-review-slot' && !slot.querySelector('[data-kaori-combined-review-content]')) {
+            renderCombinedReviewState(slot, 'error')
+        }
+    })
+
     // Runtime review stays in the same bounded dialog. Never replay a failed decision.
     const renderRuntimePreparationState = (slot, state) => {
         const template = slot.closest('dialog')?.querySelector('[data-kaori-runtime-preparation-state="' + state + '"]')

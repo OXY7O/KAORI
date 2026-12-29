@@ -461,3 +461,45 @@ def test_plan_password_confirmation_returns_only_to_exact_review(app, monkeypatc
         response = auth_routes.login()
         assert response.location == auth_routes._plan_return_url(plan)
         complete.assert_called_once_with(auth, remember_requested=False, next_url=response.location, confirm_plan=plan)
+
+
+def test_combined_review_confirmation_preserves_account_and_fixed_return(app, monkeypatch, local_plan_actor):
+    from app.infrastructure_automation import remote_job_review
+
+    _fixture_authenticated_loader(monkeypatch, local_plan_actor)
+    local_plan_actor.has_permission = lambda permission: (
+        permission
+        in (
+            'integrations.manage',
+            'inventory.view',
+            'jobs.execute',
+            'jobs.view',
+            'secrets_pki.view',
+            'secrets_pki.use_automation_credential',
+        )
+    )
+    monkeypatch.setattr(remote_job_review, 'review_enabled', lambda: True)
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    ref = 'b' * 64
+    url = '/auth/login?confirm_plan=12&plan_ref=' + ref + '&review_kind=combined'
+    response = client.get(url + '&next=https://example.invalid')
+    assert response.status_code == 200
+    assert b'Technical Preflight Review' in response.data
+    assert b'technical_review=1' in response.data and b'review_ref=' + ref.encode() in response.data
+    assert b'example.invalid' not in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '7:7'
+    assert client.get(url + '&review_kind=combined').status_code == 400
+    assert client.get(url + '&confirm_issuer=12').status_code == 400
+    local_plan_actor.has_permission = lambda permission: (
+        permission in ('integrations.manage', 'inventory.view', 'jobs.execute')
+    )
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    with app.test_request_context(url):
+        session['_user_id'] = '7:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()

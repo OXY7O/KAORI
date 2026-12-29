@@ -1,0 +1,173 @@
+"""Source-only UI fragment route: scope, exact actions and conservative commit readback."""
+
+from inspect import unwrap
+from types import SimpleNamespace
+
+import pytest
+from flask import Flask
+from werkzeug.exceptions import HTTPException
+from wtforms.validators import ValidationError
+
+from app.infrastructure_automation import host_routes as routes
+from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        'get',
+        'post',
+        'bad-csrf',
+        'extra-field',
+        'stale-identity',
+        'disabled',
+        'foreign-connection',
+        'source-missing',
+        'stage-denied',
+        'readback-unknown',
+        'commit-unknown',
+    ],
+)
+def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
+    app = Flask(__name__)
+    calls = []
+    rendered = []
+    source = object()
+    guard = 'a' * 64
+    posture = ui.CombinedReviewPosture('ready', 'Ready for Review', 'info', 'Review', guard=guard, may_request=True)
+
+    class DB:
+        def rollback(self):
+            calls.append('rollback')
+
+        def commit(self):
+            calls.append('commit')
+            if mode == 'commit-unknown':
+                raise RuntimeError('synthetic unknown commit')
+
+    monkeypatch.setattr(routes, 'db', SimpleNamespace(session=DB()))
+    monkeypatch.setattr(routes, 'review_enabled', lambda: mode != 'disabled')
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(
+        routes,
+        'get_enrollment_connection',
+        lambda cid: SimpleNamespace(id=cid, environment='development', lifecycle_status='active'),
+    )
+    monkeypatch.setattr(routes, 'is_source_only_inventory_preparation', lambda c: mode != 'foreign-connection')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=12))
+    monkeypatch.setattr(routes, 'login_fresh', lambda: mode != 'stale-identity')
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *a, **kw: True)
+    monkeypatch.setattr(routes, 'begin_security_review_transaction', lambda: calls.append('begin'))
+
+    def csrf(value):
+        if mode == 'bad-csrf' or value != 'token':
+            raise ValidationError()
+
+    monkeypatch.setattr(routes, 'validate_csrf', csrf)
+    monkeypatch.setattr(routes, 'url_for', lambda *a, **kw: '/plans')
+    monkeypatch.setattr(routes, 'is_htmx_request', lambda: True)
+    monkeypatch.setattr(routes, 'htmx_target', lambda: 'automation-combined-review-slot')
+    monkeypatch.setattr(ui, 'read_combined_review_source', lambda: None if mode == 'source-missing' else source)
+    monkeypatch.setattr(ui, 'review_combined_request', lambda **kw: calls.append('posture') or posture)
+
+    def stage(**kw):
+        calls.append('stage')
+        assert (
+            kw['viewer_id'] == 12 and kw['connection_id'] == 2 and kw['guard'] == guard and kw['operation'] == 'request'
+        )
+        return None if mode == 'stage-denied' else object()
+
+    monkeypatch.setattr(ui, 'stage_review_action', stage)
+    monkeypatch.setattr(
+        ui, 'verify_review_action', lambda *a, **kw: calls.append('readback') or mode != 'readback-unknown'
+    )
+
+    def render(name, **kwargs):
+        rendered.append((name, kwargs))
+        return 'fragment'
+
+    monkeypatch.setattr(routes, 'render_template', render)
+
+    method = 'GET' if mode == 'get' else 'POST'
+    data = {'csrf_token': 'token', 'operation': 'request', 'guard': guard}
+    if mode == 'extra-field':
+        data['actor_id'] = '13'
+    with app.test_request_context('/technical-review', method=method, data=data if method == 'POST' else None):
+        if mode in ('bad-csrf', 'extra-field', 'stale-identity', 'disabled', 'foreign-connection'):
+            expected = {
+                'bad-csrf': 400,
+                'extra-field': 400,
+                'stale-identity': 403,
+                'disabled': 404,
+                'foreign-connection': 404,
+            }[mode]
+            with pytest.raises(HTTPException) as exc:
+                unwrap(routes.combined_technical_review)(2)
+            assert exc.value.code == expected
+        else:
+            response = unwrap(routes.combined_technical_review)(2)
+            assert response[0] == 'fragment' and response[2]['Cache-Control'] == 'no-store'
+            assert rendered
+            if mode == 'post':
+                assert calls.count('stage') == calls.count('commit') == calls.count('readback') == 1
+            elif mode == 'readback-unknown':
+                assert calls.count('commit') == 1 and calls.count('stage') == 1
+                assert rendered[-1][1]['feedback']['tone'] == 'warning'
+            elif mode == 'commit-unknown':
+                assert calls.count('commit') == 1 and calls.count('stage') == 1 and 'readback' not in calls
+                assert rendered[-1][1]['feedback']['tone'] == 'warning'
+            elif mode == 'source-missing':
+                assert rendered[-1][1]['posture']['state'] == 'unavailable'
+                assert 'stage' not in calls
+            else:
+                assert 'commit' not in calls
+    assert calls.count('stage') <= 1 and calls.count('commit') <= 1
+
+
+@pytest.mark.parametrize('operation', ['request', 'acknowledge', 'withdraw', None])
+@pytest.mark.parametrize('fresh', [True, False])
+@pytest.mark.parametrize('changed', [True, False])
+def test_rendered_review_fragment_has_exact_current_action_only(operation, fresh, changed):
+    from pathlib import Path
+    from urllib.parse import urlencode
+
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    env = Environment(
+        loader=FileSystemLoader(Path(__file__).resolve().parents[2] / 'app/templates'), autoescape=select_autoescape()
+    )
+    env.globals['url_for'] = lambda view, **kw: '/' + view + '?' + urlencode(kw)
+    env.globals['csrf_token'] = lambda: 'fixture-token'
+    env.filters['user_datetime'] = lambda _: '29 Dec 2026 09:40 WIB'
+    guard = 'a' * 64
+    posture = ui.CombinedReviewPosture(
+        'ready',
+        'Ready for Review',
+        'info',
+        'Review <source>',
+        guard=guard,
+        expires_at='2026-12-29T02:40:00Z',
+        may_request=operation == 'request',
+        may_acknowledge=operation == 'acknowledge',
+        may_withdraw=operation == 'withdraw',
+    )
+    fragment = env.get_template('infrastructure_automation/_combined_technical_review_content.html')
+    html = fragment.render(
+        connection_id=2, posture=posture.presentation(), fresh=fresh, feedback=None, review_changed=changed
+    )
+    assert html.count('data-kaori-combined-review-content') == 1
+    assert 'Review &lt;source&gt;' in html and '29 Dec 2026 09:40 WIB' in html
+    for op in ('request', 'acknowledge', 'withdraw'):
+        assert (f'name="operation" value="{op}"' in html) is (fresh and operation == op and not changed)
+    assert ('Confirm Identity Required' in html) is (not fresh and operation is not None and not changed)
+    assert ('Check Current Review' in html) is changed
+    assert 'name="actor_id"' not in html and 'name="worker_identity"' not in html
+    assert 'does not authorize host access or execution' in html
+    warning = fragment.render(
+        connection_id=2,
+        posture=posture.presentation(),
+        fresh=True,
+        feedback={'tone': 'warning', 'title': 'Review Not Verified', 'message': 'Check evidence.'},
+        review_changed=False,
+    )
+    assert 'Check Current Review' in warning and 'name="operation"' not in warning

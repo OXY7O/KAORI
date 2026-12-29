@@ -60,6 +60,7 @@ def register_blueprints(app: Flask) -> None:
     from app.analytics.routes import analytics_bp
     from app.artifact_registry.routes import artifact_registry_bp
     from app.infrastructure_automation.access_review_inbox import get_local_credential_work_inbox
+    from app.infrastructure_automation.combined_technical_review_inbox import get_combined_technical_review_work_inbox
     from app.infrastructure_automation.issuer_setup_review import project_setup_review_notification
     from app.infrastructure_automation.kubernetes.integration_review import build_ansible_review_context
     from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
@@ -138,6 +139,7 @@ def register_blueprints(app: Flask) -> None:
     app.extensions['kaori_kubespray_plan_work_inbox'] = get_kubespray_plan_work_inbox
     app.extensions['kaori_local_credential_work_inbox'] = get_local_credential_work_inbox
     app.extensions['kaori_runtime_review_work_inbox'] = get_runtime_review_work_inbox
+    app.extensions['kaori_combined_technical_review_work_inbox'] = get_combined_technical_review_work_inbox
     app.extensions['kaori_issuer_setup_notification_status'] = project_setup_review_notification
     app.extensions['kaori_inventory_review_notification_status'] = project_inventory_review_notification
     # Project Kubernetes-owned committed Secret Reveal approvals without

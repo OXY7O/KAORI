@@ -207,7 +207,13 @@ def _active_local_issuer_checker() -> bool:
 def _valid_plan_confirmation(value: object) -> bool:
     return (
         type(value) is dict
-        and set(value) == {'connection_id', 'fingerprint'}
+        and (
+            set(value) == {'connection_id', 'fingerprint'}
+            or (
+                set(value) == {'connection_id', 'fingerprint', 'purpose'}
+                and value['purpose'] == 'combined_technical_review'
+            )
+        )
         and type(value['connection_id']) is int
         and 0 < value['connection_id'] < 1_000_000_000
         and type(value['fingerprint']) is str
@@ -218,6 +224,14 @@ def _valid_plan_confirmation(value: object) -> bool:
 def _plan_return_url(value: dict[str, object]) -> str:
     if not _valid_plan_confirmation(value):
         raise ValueError('Invalid Plan confirmation context.')
+    if value.get('purpose') == 'combined_technical_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            technical_review='1',
+            review_ref=value['fingerprint'],
+        )
     return url_for(
         'platform_operations.infrastructure_automation.index',
         tab='plans',
@@ -248,6 +262,21 @@ def _active_local_plan_participant() -> bool:
     return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
 
 
+def _active_combined_review_participant(value: dict[str, object]) -> bool:
+    if value.get('purpose') != 'combined_technical_review':
+        return True
+    from app.infrastructure_automation.remote_job_review import review_enabled
+
+    return review_enabled() and all(
+        current_user.has_permission(key)
+        for key in (
+            'jobs.view',
+            'secrets_pki.view',
+            'secrets_pki.use_automation_credential',
+        )
+    )
+
+
 @auth_bp.route('/login', methods=['GET', 'POST'])
 @limiter.limit(
     lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
@@ -271,6 +300,9 @@ def login():
     confirm_values = request.args.getlist('confirm_issuer')
     plan_values = request.args.getlist('confirm_plan')
     plan_refs = request.args.getlist('plan_ref')
+    review_kinds = request.args.getlist('review_kind')
+    if review_kinds and (review_kinds != ['combined'] or not plan_values or confirm_values):
+        abort(400)
     confirm_issuer = None
     confirm_plan = None
     if (confirm_values and (plan_values or plan_refs)) or (plan_refs and not plan_values):
@@ -281,11 +313,13 @@ def login():
         if len(plan_values) != 1 or len(plan_refs) != 1 or re.fullmatch(r'[1-9][0-9]{0,8}', plan_values[0]) is None:
             abort(400)
         confirm_plan = {'connection_id': int(plan_values[0]), 'fingerprint': plan_refs[0]}
+        if review_kinds:
+            confirm_plan['purpose'] = 'combined_technical_review'
         if not _valid_plan_confirmation(confirm_plan):
             abort(400)
         if not current_user.is_authenticated:
             return redirect(url_for('auth.login', next=_plan_return_url(confirm_plan)))
-        if not _active_local_plan_participant():
+        if not _active_local_plan_participant() or not _active_combined_review_participant(confirm_plan):
             abort(403)
     elif confirm_values:
         if not _issuer_confirmation_available():
@@ -338,7 +372,12 @@ def login():
                 message='Complete the security challenge and try again.',
             )
             return redirect(
-                url_for('auth.login', confirm_plan=confirm_plan['connection_id'], plan_ref=confirm_plan['fingerprint'])
+                url_for(
+                    'auth.login',
+                    confirm_plan=confirm_plan['connection_id'],
+                    plan_ref=confirm_plan['fingerprint'],
+                    review_kind='combined' if confirm_plan.get('purpose') == 'combined_technical_review' else None,
+                )
                 if confirm_plan is not None
                 else url_for('auth.login', confirm_issuer=confirm_issuer)
             )
@@ -753,6 +792,7 @@ def mfa_challenge():
         or not _plan_confirmation_available()
         or not _valid_plan_confirmation(confirm_plan)
         or not _active_local_plan_participant()
+        or not _active_combined_review_participant(confirm_plan)
         or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
         or pending.get('source') != 'database'
         or pending.get('next_url') != _plan_return_url(confirm_plan)

@@ -616,7 +616,7 @@
                                         </div>
                                         <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3">
                                             {{ integration_status(tone, label, display='indicator') }}
-                                            {{ record_actions.view_more(modal_id, label='View Details', role='readiness-evidence') }}
+                                            {{ record_actions.view_more(modal_id, label='View Details', role='readiness-evidence', hx_get=url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=details.connection.id) if kind == 'remote' and details.combined_review_ui|default(false) else none, hx_target='#automation-combined-review-slot' if kind == 'remote' and details.combined_review_ui|default(false) else none, open_after_request=false) }}
                                         </div>
                                     </section>
                                 {% endif %}
@@ -638,7 +638,7 @@
                             </section>
                         {% endcall %}
                         {% if details.can_jobs and details.remote_review %}
-                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard') %}
+                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard', auto_open=technical_review_open|default(false)) %}
                                 <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
                                          data-kaori-evidence-detail-panel>
                                     <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
@@ -667,6 +667,19 @@
                                                 </dl>
                                             {% endif %}
                                         </div>
+                                    {% endif %}
+                                    {% if details.combined_review_ui|default(false) %}
+                                        <div id="automation-combined-review-slot"
+                                             class="border-t border-outline-subtle px-4 py-4 sm:px-5"
+                                             {% if technical_review_open|default(false) %}
+                                             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=details.connection.id, review_ref=technical_review_ref) }}"
+                                             hx-trigger="load once"
+                                             {% endif %}
+                                             hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop">
+                                            <p role="status" class="text-xs text-content-secondary">Loading technical review…</p>
+                                        </div>
+                                        <template data-kaori-combined-review-state="loading"><p role="status" class="text-xs text-content-secondary">Loading technical review…</p></template>
+                                        <template data-kaori-combined-review-state="error">{{ operational_callout.render('Review Unavailable', 'Close and reopen to check the current review. Nothing is retried automatically.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}</template>
                                     {% endif %}
                                     <div class="border-t border-outline-subtle px-4 py-4 sm:px-5">
                                         <h3 class="text-sm font-semibold text-content-primary">Review Evidence Boundary</h3>

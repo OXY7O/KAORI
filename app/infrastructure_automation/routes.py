@@ -81,6 +81,20 @@ def index() -> ResponseReturnValue:
         runtime_review != '1' or tab != 'lifecycle' or connection_id is None or choose_scope is not None
     ):
         abort(404)
+    technical_review = request.args.get('technical_review')
+    technical_review_ref = request.args.get('review_ref')
+    if (technical_review is not None or technical_review_ref is not None) and (
+        technical_review != '1'
+        or tab != 'lifecycle'
+        or connection_id is None
+        or choose_scope is not None
+        or runtime_review is not None
+        or review_plan is not None
+        or len(request.args.getlist('technical_review')) != 1
+        or len(request.args.getlist('review_ref')) > 1
+        or (technical_review_ref is not None and re.fullmatch(r'[a-f0-9]{64}', technical_review_ref) is None)
+    ):
+        abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
     ssh_import_event = request.args.get('ssh_import_event')
@@ -240,6 +254,32 @@ def index() -> ResponseReturnValue:
     ):
         details['inbox_plan_changed'] = True
         details.pop('plan_acknowledgement', None)
+    if (
+        tab == 'lifecycle'
+        and details is not None
+        and can_jobs
+        and can_inventory
+        and local_security_review_enabled()
+        and review_enabled()
+        and all(
+            current_user.has_permission(key)
+            for key in (
+                'jobs.execute',
+                'secrets_pki.view',
+                'secrets_pki.use_automation_credential',
+            )
+        )
+        and details['connection'].environment == 'development'
+        and details['connection'].lifecycle_status == 'active'
+        and is_source_only_inventory_preparation(details['connection'])
+        and details.get('remote_review')
+    ):
+        details['combined_review_ui'] = True
+    technical_review_open = technical_review == '1'
+    if technical_review_open and (
+        details is None or details['connection'].id != connection_id or not details.get('combined_review_ui')
+    ):
+        abort(404)
     runtime_review_open = runtime_review == '1'
     if runtime_review_open and (
         details is None or details['connection'].id != connection_id or not details.get('runtime_preparation_available')
@@ -249,6 +289,8 @@ def index() -> ResponseReturnValue:
         template,
         active_tab=tab,
         runtime_review_open=runtime_review_open,
+        technical_review_open=technical_review_open,
+        technical_review_ref=technical_review_ref,
         selecting_scope=selecting_scope,
         review_event=review_event,
         ssh_import_event=ssh_import_event,
