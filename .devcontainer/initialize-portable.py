@@ -256,7 +256,7 @@ def operator_args(
     combined_request_fingerprint: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'combined-source-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
         (connection is None and action not in {'issuer-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight'}) or (
@@ -281,7 +281,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'combined-source-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -293,7 +293,7 @@ def operator_args(
     if action in {'worker-remote-preflight','worker-combined-partial-preflight'}:
         # Only the controller's public material-plan verifier needs this existing authority.
         args += ['--mount', f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly']
-    if action in {'install', 'start', 'worker-custody-prepare', 'runtime-authority-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-attachment-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
+    if action in {'install', 'start', 'worker-custody-prepare', 'runtime-authority-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-attachment-stage', 'combined-source-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
     elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight'}:
         args.append('--interactive')
@@ -1048,6 +1048,16 @@ if __name__ == '__main__':
             operator = prepare_operator(context, sha)
             args = operator_args(socket_source, identity, operator, 'prepare-transition-checkpoint')
             raise SystemExit(docker(context, args).returncode)
+        if sys.argv[1:] == ['--stage-combined-source']:
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm public combined source in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            raise SystemExit(docker(context, operator_args(socket_source, identity, operator, 'combined-source-stage')).returncode)
         if sys.argv[1:] == ['--stage-worker-attachment']:
             require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
                     'confirm public worker attachment in a private terminal')

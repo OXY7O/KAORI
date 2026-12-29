@@ -1371,6 +1371,24 @@ is removed after terminal cleanup; an uncertain write/cleanup or refused
 result requires reconciliation, never an automatic retry or legacy
 fallback. Only the bounded partial outcome is printed.
 
+**Development deployment prerequisite:** the exact combined Operations v4
+source has its own project/revision-bound named public volume; the historical
+facts source is never reused. The portable installer option
+`--stage-combined-source` runs only through the existing private local
+Development lifecycle, with an exact confirmation before installation.
+It clones the pinned public Operations revision without credentials, verifies
+the exact clean revision and pinned blobs in a separate network-disabled
+read-only container, and publishes a private projection marker only after
+that readback succeeds. An already qualified source is verified, not rewritten;
+unmarked or mismatched volumes are preserved and refused, never automatically
+repaired. The canonical portable Compose editor configuration projects only
+that exact volume into the workspace read-only with no copy. Reopen only the
+workspace through the existing VS Code DevContainer workflow, retaining the
+running infrastructure and existing data volumes; require the actual fixed
+mount to pass readback before a new review request. No provider, custody, host
+access, execution or source-admission transition is implied. This is a
+deployment-operator action, not an ordinary product user workflow.
+
 **UAT order:** confirm exact source synchronization, official VS Code
 Development Debug HTTPS, worker artifact and issuer/broker/host evidence
 current, then build and qualify exact deployment tooling before the

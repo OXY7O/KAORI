@@ -510,6 +510,68 @@ _REMOTE_REVIEW_SOURCE_MOUNT = {
 }
 
 
+# The combined technical source is independent of legacy facts and authority.
+_COMBINED_REVIEW_REVISION = '2acdce2bafd68ea8a63e806fa21909251a412aa8'
+_COMBINED_REVIEW_SOURCE_VOLUME = 'kaori_combined_review_source'
+_COMBINED_REVIEW_SOURCE_MOUNT = {
+    'type': 'volume', 'source': _COMBINED_REVIEW_SOURCE_VOLUME,
+    'target': '/run/kaori/remote-combined-technical-source',
+    'read_only': True, 'volume': {'nocopy': True},
+}
+
+
+def combined_review_source_fragment(project: str) -> dict:
+    require(PROJECT.fullmatch(project) is not None, 'invalid combined source project')
+    return {
+        'services': {'workspace': {'volumes': [_COMBINED_REVIEW_SOURCE_MOUNT]}},
+        'volumes': {_COMBINED_REVIEW_SOURCE_VOLUME: {
+            'external': True, 'name': project + '-remote-combined-technical-source'}},
+    }
+
+
+def combined_review_source_available(project: str) -> bool:
+    """Opt-in is project/revision bound; labels alone never authorize a mount."""
+    name = combined_review_source_fragment(project)['volumes'][_COMBINED_REVIEW_SOURCE_VOLUME]['name']
+    state = PARENT / project
+    marker = state / 'combined-review-source.json'
+    if not os.path.lexists(marker):
+        return False
+    try:
+        parent = state.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and state.resolve(strict=True) == state
+                and parent.st_uid == os.getuid() and not stat.S_IMODE(parent.st_mode) & 0o022,
+                'unqualified combined source directory')
+        with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                    and 0 < info.st_size <= 4096, 'unqualified combined source marker')
+            raw = stream.read(4097)
+            require(len(raw) == info.st_size, 'combined source marker changed')
+        require(json.loads(raw) == {
+            'schema': 'kaori.combined_review_source.v1', 'project': project,
+            'source_sha': _COMBINED_REVIEW_REVISION}, 'combined source marker differs')
+        result = subprocess.run(['docker', 'volume', 'inspect', name], capture_output=True,
+                                text=True, check=False, timeout=15)
+        require(result.returncode == 0, 'combined source volume unavailable')
+        rows = json.loads(result.stdout)
+        require(type(rows) is list and len(rows) == 1 and type(rows[0]) is dict,
+                'combined source volume inspection unavailable')
+        row = rows[0]
+        labels = row.get('Labels')
+        require(row.get('Name') == name and row.get('Driver') == 'local'
+                and row.get('Scope') == 'local' and row.get('Options') in (None, {})
+                and type(labels) is dict
+                and labels.get('org.kaori.remote-combined-technical-source.project') == project
+                and labels.get('org.kaori.remote-combined-technical-source.revision') == _COMBINED_REVIEW_REVISION,
+                'combined source volume is not project-qualified')
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, TransportRefusal):
+            raise
+        raise TransportRefusal('combined source projection is unqualified') from None
+    return True
+
+
 def worker_review_attachment_fragment(project: str) -> dict:
     require(PROJECT.fullmatch(project) is not None, 'invalid worker review attachment project')
     return {
@@ -724,6 +786,7 @@ def workspace_model(
     workspace['build']['dockerfile'] = 'Dockerfile'
     workspace.pop('depends_on', None)
     worker_attachment = worker_review_attachment_available(project)
+    combined_source = combined_review_source_available(project)
     volume_names: dict[str, dict] = {}
     private_targets = set()
     for mount in workspace['volumes']:
@@ -735,6 +798,14 @@ def workspace_model(
         else:
             require(mount['type'] == 'volume', 'unreviewed editor mount type')
             key = mount['source']
+            if key == _COMBINED_REVIEW_SOURCE_VOLUME:
+                expected = combined_review_source_fragment(project)['volumes'][key]['name']
+                require(combined_source and key not in volume_names
+                        and mount == _COMBINED_REVIEW_SOURCE_MOUNT
+                        and model['volumes'][key] == {'external': True, 'name': expected},
+                        'unreviewed combined source mount')
+                volume_names[key] = {'name': expected, 'external': True}
+                continue
             if key == _WORKER_AUTHORITY_VOLUME:
                 expected = worker_review_attachment_fragment(project)['volumes'][key]['name']
                 require(
@@ -795,6 +866,7 @@ def workspace_model(
     require(private_targets == set(expected_private), 'incomplete editor material delivery')
     require((_ISSUER_VOLUME in volume_names) == issuer_authority, 'issuer authority mount missing')
     require((_WORKER_AUTHORITY_VOLUME in volume_names) == worker_attachment, 'worker authority mount missing')
+    require((_COMBINED_REVIEW_SOURCE_VOLUME in volume_names) == combined_source, 'combined source mount missing')
     if publisher_dispatch is not None:
         require(type(publisher_dispatch) is dict and set(publisher_dispatch) == {'enrollment_sha256', 'installed_image'}
                 and re.fullmatch(r'[a-f0-9]{64}', publisher_dispatch['enrollment_sha256']) is not None
@@ -3841,6 +3913,10 @@ def compose(args: list[str], project: str, source: str) -> int:
             attachment = tmp / 'worker-review-attachment.json'
             attachment.write_text(json.dumps(worker_review_attachment_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(attachment)])
+        if profile != RECOVERY_BOOTSTRAP_PROFILE and combined_review_source_available(project):
+            combined = tmp / 'combined-review-source.json'
+            combined.write_text(json.dumps(combined_review_source_fragment(project)), encoding='utf-8')
+            command.extend(['-f', str(combined)])
         if pending := os.environ.get('KAORI_PORTABLE_PENDING_PUBLICATION'):
             require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'

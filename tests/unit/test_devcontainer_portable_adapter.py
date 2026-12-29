@@ -1733,3 +1733,94 @@ def test_live_preflight_operator_mounts_only_exact_public_issuer_readonly():
     assert not any('issuer-authority' in v for v in HOST['operator_args'](
         '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'worker-ledger-observe', '2'
     ))
+
+
+def test_combined_source_editor_mount_is_exact_read_only(model, monkeypatch):
+    fragment = TRANSPORT['combined_review_source_fragment'](PROJECT)
+    mount, = fragment['services']['workspace']['volumes']
+    assert set(fragment['services']) == {'workspace'}
+    assert mount['target'] == '/run/kaori/remote-combined-technical-source'
+    assert mount['read_only'] is True and mount['volume']['nocopy'] is True
+    key = mount['source']
+    assert fragment['volumes'][key] == {'external': True, 'name': PROJECT + '-remote-combined-technical-source'}
+    model['volumes'].update(fragment['volumes'])
+    model['services']['workspace']['volumes'].append(copy.deepcopy(mount))
+    project_model = TRANSPORT['workspace_model']
+    monkeypatch.setitem(project_model.__globals__, 'combined_review_source_available', lambda p: True)
+    result = project_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert mount in result['services']['workspace']['volumes']
+    for defect in ('writable', 'missing', 'foreign-volume', 'foreign-target'):
+        bad = copy.deepcopy(model)
+        row = bad['services']['workspace']['volumes'][-1]
+        if defect == 'writable':
+            row['read_only'] = False
+        elif defect == 'missing':
+            bad['services']['workspace']['volumes'].pop()
+        elif defect == 'foreign-volume':
+            bad['volumes'][key]['name'] = PROJECT + '-remote-review-source'
+        else:
+            row['target'] = '/tmp/source'
+        with pytest.raises(ValueError):
+            project_model(bad, PROJECT, SOURCE, WINDOWS)
+    monkeypatch.setitem(project_model.__globals__, 'combined_review_source_available', lambda p: False)
+    with pytest.raises(ValueError):
+        project_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+
+
+def test_combined_source_projection_opt_in(monkeypatch, tmp_path):
+    available = TRANSPORT['combined_review_source_available']
+    scope = available.__globals__
+    monkeypatch.setitem(scope, 'PARENT', tmp_path)
+    state = tmp_path / PROJECT
+    state.mkdir(mode=0o700)
+    assert available(PROJECT) is False
+    revision = TRANSPORT['_COMBINED_REVIEW_REVISION']
+    marker = state / 'combined-review-source.json'
+    marker.write_text(json.dumps({'schema': 'kaori.combined_review_source.v1', 'project': PROJECT, 'source_sha': revision}))
+    marker.chmod(0o600)
+    name = PROJECT + '-remote-combined-technical-source'
+    volume = {'Name':name, 'Driver':'local', 'Scope':'local', 'Options':{}, 'Labels': {
+      'org.kaori.remote-combined-technical-source.project':PROJECT,
+      'org.kaori.remote-combined-technical-source.revision':revision}}
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess(a, 0, json.dumps([volume]), ''))
+    assert available(PROJECT)
+    volume['Labels']['org.kaori.remote-combined-technical-source.revision']='0'*40
+    with pytest.raises(ValueError):
+        available(PROJECT)
+    volume['Labels']['org.kaori.remote-combined-technical-source.revision']=revision
+    marker.chmod(0o644)
+    with pytest.raises(ValueError):
+        available(PROJECT)
+
+
+def test_combined_source_canonical_operator_route():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha', 'combined-source-stage')
+    assert args[args.index('--network')+1] == 'none'
+    assert '--tty' in args and '--interactive' in args
+    assert args[-1]=='combined-source-stage'
+    assert not any('issuer-authority' in arg for arg in args)
+
+
+def test_combined_source_compose_projection(monkeypatch, tmp_path):
+    compose=TRANSPORT['compose']
+    scope=compose.__globals__
+    for name in ('issuer_authority_available','console_authority_available','web_login_budget_overlap_available','worker_review_attachment_available'):
+        monkeypatch.setitem(scope,name,lambda project:False)
+    monkeypatch.setitem(scope,'combined_review_source_available',lambda project:project==PROJECT)
+    checkout=tmp_path/'checkout'
+    state=tmp_path/'state'
+    (state/PROJECT).mkdir(parents=True)
+    monkeypatch.setitem(scope,'ROOT',checkout)
+    monkeypatch.setitem(scope,'PARENT',state)
+    monkeypatch.delenv('KAORI_PORTABLE_EDITOR',raising=False)
+    for fragment in TRANSPORT['FRAGMENTS']:
+        file=checkout/fragment
+        file.parent.mkdir(parents=True,exist_ok=True)
+        file.write_text('services: {}\n',encoding='utf-8')
+    def fake_call(command):
+        files=[Path(command[i+1]) for i,item in enumerate(command) if item=='-f']
+        assert files[-1].name=='combined-review-source.json'
+        assert json.loads(files[-1].read_text())==TRANSPORT['combined_review_source_fragment'](PROJECT)
+        return 0
+    monkeypatch.setattr(subprocess,'call',fake_call)
+    assert compose([*TRANSPORT['compose_prefix'](PROJECT),'config','--quiet'],PROJECT,SOURCE)==0
