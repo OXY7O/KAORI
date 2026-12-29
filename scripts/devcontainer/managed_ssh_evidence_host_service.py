@@ -440,6 +440,18 @@ class ManagedSSHHostService:
             return 'attention'
         self.status(observation, 'preparing')
         lease = None
+        stage = 'reserve-preparation'
+        started = time.monotonic()
+
+        def report_warm(value):
+            nonlocal stage
+            # Only fixed role/stage names may enter the operational journal.
+            if re.fullmatch(
+                r'warm-(?:start|ready)-(?:workspace|sign-login|sign-retire|inspect-login|inspect-retire|producer)',
+                value,
+            ):
+                stage = value
+
         try:
             reservation = reserve_preparation(
                 self.attempts,
@@ -448,12 +460,18 @@ class ManagedSSHHostService:
                 issuer=request['issuer_ref'],
                 nonce=request['nonce'],
             )
-            with warm_jobs(self.warm_specs(), timeout=90) as pool:
+            stage = 'warm-specifications'
+            specs = self.warm_specs()
+            stage = 'warm-pool'
+            with warm_jobs(specs, timeout=90, report=report_warm) as pool:
+                stage = 'cohort-reobserve'
                 refreshed = self.observe()
                 if refreshed['request'] != observation['request'] or refreshed['publication_ready'] is not True:
                     raise _deny()
                 observation = refreshed
+                stage = 'preparing-status'
                 self.status(observation, 'preparing')
+                stage = 'attempt-construction'
                 packet, ticket = prepare_attempt(
                     observation=observation,
                     raw_install=self.installation.raw,
@@ -467,15 +485,21 @@ class ManagedSSHHostService:
                     now=datetime.now(UTC),
                     sign=self.sign,
                 )
+                stage = 'attempt-claim'
                 lease = claim(self.attempts, ticket, now=datetime.now(UTC), preparation=reservation)
+                stage = 'produce-warm'
                 payload, observed = self.produce_warm(pool, packet, ticket, lease)
+                stage = 'warm-cleanup'
+            stage = 'runtime-recheck'
             self.runtime()
+            stage = 'public-session'
             with public_workspace_session(
                 self._docker(self.workspace_args()),
                 packet=packet,
                 attempt_ref=ticket.evidence_ref,
                 proof_observed_at=observed,
             ) as public_request:
+                stage = 'public-qualification-publication'
                 digest = finish_publication(
                     packet=packet,
                     payload=payload,
@@ -494,6 +518,7 @@ class ManagedSSHHostService:
                     ),
                     record_proof=lambda digest: lease.qualify_observed(digest, now=datetime.now(UTC)),
                 )
+            stage = 'attempt-completion'
             lease.complete(digest, readback=6)
             try:
                 self.status(self.observe(), 'ready')
@@ -501,6 +526,15 @@ class ManagedSSHHostService:
                 pass  # committed evidence remains exact; stale heartbeat cannot authorize
             return 'ready'
         except Exception:
+            # Keep failure details private; these are fixed stage names and a
+            # bounded elapsed duration, never exceptions or protocol packets.
+            try:
+                print(
+                    f'MANAGED_SSH_STAGE_REFUSED={stage}; elapsed_ms={int((time.monotonic() - started) * 1000)}',
+                    flush=True,
+                )
+            except Exception:
+                pass  # diagnostic sink must never interrupt fail-closed cleanup
             if lease is not None:
                 try:
                     lease.failed()

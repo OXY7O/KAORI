@@ -35,3 +35,17 @@ def test_warm_job_pool_does_not_send_input_before_exact_readiness(variant):
             with warm.warm_jobs({'fixture': (command, expected, lambda: cleaned.append(True))}, timeout=5):
                 pytest.fail('Unqualified job was admitted')
         assert cleaned == [True]
+
+
+def test_warm_pool_reports_fixed_start_and_ready_boundaries():
+    from scripts.devcontainer import managed_ssh_evidence_warm_jobs as warm
+
+    expected = {'schema': warm.READY, 'job': 'sign-login'}
+    code = f'import sys; sys.stdout.buffer.write({canonical_statement(expected) + bytes([10])!r}); sys.stdout.flush(); sys.stdin.buffer.readline()'
+    stages = []
+    with warm.warm_jobs(
+        {'sign-login': ([sys.executable, '-c', code], expected, lambda: None)},
+        timeout=5,
+        report=stages.append,
+    ):
+        assert stages == ['warm-start-sign-login', 'warm-ready-sign-login']
