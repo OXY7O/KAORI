@@ -10,12 +10,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import stat
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
+from app.secrets_pki.issuer_authority import inspect_signed_authority
+from app.secrets_pki.managed_issuer_status import SCHEMA as STATUS_SCHEMA
 from scripts.devcontainer.issuer_custody import (
     _authority_directory,
     install_custody,
@@ -44,10 +48,76 @@ def _pin(directory: Path) -> str:
         os.close(fd)
 
 
+def publish_status(value: dict, directory: Path, *, now: datetime) -> str:
+    """One replaceable informational heartbeat; never replace immutable evidence."""
+    if (
+        not isinstance(value, dict)
+        or set(value) != {'schema', 'deployment_ref', 'cluster_id', 'key_sha256', 'status', 'observed_at'}
+        or value['schema'] != STATUS_SCHEMA
+        or value['status'] not in ('idle', 'ready', 'attention')
+    ):
+        raise _deny()
+    ref = value['deployment_ref']
+    if not isinstance(ref, str) or re.fullmatch(r'[a-f0-9]{64}', ref) is None:
+        raise _deny()
+    moment = datetime.fromisoformat(value['observed_at'])
+    if moment.utcoffset() != timedelta(0) or not now - timedelta(seconds=30) <= moment <= now:
+        raise _deny()
+    raw = canonical_statement(value)
+    fd = _authority_directory(directory)
+    try:
+        pin = _read_public_install_file(fd, 'root.pub', 66)
+        receipt = _read_public_install_file(fd, f'deployment-{ref}.json', 16384)
+        verified = inspect_signed_authority(receipt, pin, schema='kaori.secrets.issuer_deployment.v1', now=now)
+        if verified is None:
+            raise _deny()
+        deployed = verified[0]
+        transit = deployed.get('transit', {})
+        if (
+            deployed.get('scope', {}).get('deployment_ref') != ref
+            or transit.get('cluster_id') != value['cluster_id']
+            or transit.get('key_sha256') != value['key_sha256']
+        ):
+            raise _deny()
+        name = f'controller-status-{ref}.json'
+        try:
+            prior = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(prior.st_mode) or prior.st_uid != 0 or prior.st_mode & 0o022:
+                raise _deny()
+        except FileNotFoundError:
+            pass
+        stage = '.issuer-status-' + secrets.token_hex(12)
+        try:
+            with os.fdopen(
+                os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o444, dir_fd=fd), 'wb'
+            ) as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(stage, name, src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            try:
+                os.unlink(stage, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+        return sha256(raw).hexdigest()
+    finally:
+        os.close(fd)
+
+
 def process_packet(packet: dict, directory: Path, *, now: datetime) -> dict:
     if not isinstance(packet, dict) or packet.get('schema') != _SCHEMA:
         raise _deny()
     mode = packet.get('operation')
+    if mode == 'status':
+        if set(packet) != {'schema', 'operation', 'status'}:
+            raise _deny()
+        pin = _pin(directory)
+        digest = publish_status(packet['status'], directory, now=now)
+        if _pin(directory) != pin:
+            raise _deny()
+        return {'schema': 'kaori.issuer.publisher_result.v1', 'root_pin_sha256': pin, 'digest': digest}
     fields = {'schema', 'operation', 'bundle'}
     if mode == 'qualify':
         fields.add('signature')

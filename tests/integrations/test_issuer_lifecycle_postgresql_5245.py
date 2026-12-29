@@ -917,3 +917,33 @@ def test_controller_reader_distinguishes_no_eligible_request_from_committed_pend
     monkeypatch.setattr(review, '_current_review', lambda event, scope: ('not_verified', None))
     with pytest.raises(ValueError):
         prepare_pending_bundle(2, allow_empty=True)
+
+
+def test_managed_upgrade_preserves_valid_active_issuer_without_renewal(issuer_store, monkeypatch):
+    from app.infrastructure_automation import issuer_setup_review
+    from app.secrets_pki import issuer_web
+    from scripts import issuer_native_recovery
+
+    intent = _enroll(issuer_store)
+    assert _approve(intent) == 2
+    scope = issuer_store[2]
+    before = _state(issuer_store[1])
+    monkeypatch.setattr(issuer_lifecycle, 'require_local_issuer_preparation', lambda scope: None)
+    monkeypatch.setattr(issuer_web, 'local_issuer_setup_review_scope', lambda: scope)
+    monkeypatch.setattr(issuer_setup_review, 'local_connection', lambda connection: connection.id == 1)
+    monkeypatch.setattr(issuer_setup_review, '_latest', lambda *args: None)
+    authority = issuer_authority.resolve_deployment_authority(scope, now=datetime.now(UTC))
+    monkeypatch.setattr(issuer_setup_review, '_current_review', lambda *args: ('verified', authority))
+    with pytest.raises(ValueError):
+        issuer_native_recovery.prepare_inspection_bundle(1)
+    assert issuer_native_recovery.prepare_inspection_bundle(1, managed_upgrade=True) == {
+        'scope': asdict(scope),
+        'deployment_evidence_ref': authority.evidence_ref,
+        'cluster_id': authority.transit.cluster_id,
+        'key_sha256': authority.transit.key_sha256,
+        'key_version': 1,
+        'expires_at': authority.expires_at.isoformat(),
+        'source_owner_id': authority.source_owner_id,
+        'checker_id': authority.checker_id,
+    }
+    assert _state(issuer_store[1]) == before

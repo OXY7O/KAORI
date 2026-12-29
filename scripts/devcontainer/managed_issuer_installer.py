@@ -22,7 +22,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
+    activate_controller_permit,
+    controller_activation_ready,
     install_controller_permit,
+    read_controller_permit,
     read_existing_host_pin,
     verify_install_permit,
 )
@@ -112,20 +115,63 @@ def prepare_service(
     return unit
 
 
+def activate_prepared_service(
+    *,
+    directory: Path,
+    project: str,
+    source: str,
+    root: Path,
+    unit_directory: Path,
+    qualify,
+    idle,
+    start,
+    active,
+    report,
+    now: datetime,
+) -> str:
+    """Start only after exact health and idle verification, then enable the controller."""
+    permit = read_controller_permit(directory, project=project, source=source, now=now)
+    unit_name = 'kaori-managed-issuer-' + project[-16:] + '.service'
+    unit_dir = unit_directory / unit_name
+    if not unit_dir.is_file() or unit_dir.is_symlink():
+        raise _deny()
+    # Exact previously prepared unit; never overwrite a different definition.
+    if install_unit_definition(unit_directory, project, service_unit(str(root), sys.executable)) != unit_name:
+        raise _deny()
+    if controller_activation_ready(directory, permit):
+        if not active(unit_name) or qualify() != 'QUALIFIED':
+            raise _deny()
+        return unit_name
+    if qualify() != 'QUALIFIED' or not idle():
+        raise _deny()
+    # With no activation marker, the started loop cannot sign or publish status.
+    start(unit_name)
+    if not active(unit_name) or qualify() != 'QUALIFIED' or not idle():
+        raise _deny()
+    activate_controller_permit(directory, permit)
+    if not controller_activation_ready(directory, permit):
+        raise _deny()
+    report('IDLE')
+    return unit_name
+
+
 def main() -> int:
     try:
-        if sys.argv[1:] != ['--prepare'] or os.name != 'posix':
+        if sys.argv[1:] not in (['--prepare'], ['--activate']) or os.name != 'posix':
             raise _deny()
-        raw = sys.stdin.buffer.read(16385)
-        if not 0 < len(raw) <= 16384:
+        raw = sys.stdin.buffer.read(16385) if sys.argv[1] == '--prepare' else b''
+        if sys.argv[1] == '--prepare' and not 0 < len(raw) <= 16384:
             raise _deny()
         portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
         _, _, identity, source = portable['preflight']()
         project = 'kaori-dev-fresh-vscode-' + identity[:16]
         directory = Path.home() / '.kaori-deployment-signers' / identity
-        verify_install_permit(
-            raw, read_existing_host_pin(directory), project=project, source=source, now=datetime.now(UTC)
-        )
+        if sys.argv[1] == '--prepare':
+            verify_install_permit(
+                raw, read_existing_host_pin(directory), project=project, source=source, now=datetime.now(UTC)
+            )
+        else:
+            read_controller_permit(directory, project=project, source=source, now=datetime.now(UTC))
         unit_directory = Path.home() / '.config' / 'systemd' / 'user'
         for parent in (Path.home() / '.config', Path.home() / '.config' / 'systemd', unit_directory):
             parent.mkdir(mode=0o700, exist_ok=True)
@@ -142,6 +188,45 @@ def main() -> int:
             if result.returncode:
                 raise _deny()
 
+        if sys.argv[1] == '--activate':
+
+            def start(unit):
+                result = subprocess.run(
+                    ['systemctl', '--user', 'enable', '--now', unit],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                if result.returncode:
+                    raise _deny()
+
+            def active(unit):
+                result = subprocess.run(
+                    ['systemctl', '--user', 'is-active', '--quiet', unit],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                return result.returncode == 0
+
+            service = HostService()
+            activate_prepared_service(
+                directory=directory,
+                project=project,
+                source=source,
+                root=ROOT,
+                unit_directory=unit_directory,
+                qualify=service.qualify,
+                idle=service.prepared_idle,
+                start=start,
+                active=active,
+                report=service.report_status,
+                now=datetime.now(UTC),
+            )
+            print('MANAGED_ISSUER_INSTALLER_SERVICE=ACTIVE; protected UI status available; no request issued')
+            return 0
         prepare_service(
             raw,
             directory=directory,

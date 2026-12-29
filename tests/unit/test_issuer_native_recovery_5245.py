@@ -44,7 +44,7 @@ def test_recovery_target_is_dev_only(monkeypatch):
     from scripts.openbao_native_recovery import recovery_target
 
     project = 'kaori-dev-fresh-vscode-0123456789abcdef'
-    for action in ('delegate-issuer-inspection', 'sign-issuer-possession'):
+    for action in ('delegate-issuer-inspection', 'sign-issuer-possession', 'install-managed-issuer-identities'):
         assert recovery_target('', project, action) is None
         monkeypatch.setenv('KAORI_LOCAL_ISSUER_RECOVERY', '1')
         assert recovery_target('', project, action) == project

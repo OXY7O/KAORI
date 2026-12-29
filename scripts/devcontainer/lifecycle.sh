@@ -2479,6 +2479,18 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery
     ;;
+  managed-issuer-runtime)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] ||
+      abort 'exact managed issuer source image required'
+    require_same_source
+    verify_native_ready
+    [[ -f "$state/managed-issuer-upgrade-verified.json" && ! -L "$state/managed-issuer-upgrade-verified.json" ]] ||
+      abort 'independent managed issuer identity readback is missing'
+    python3 -I -B "$root/scripts/devcontainer/managed_issuer_upgrade_receipt.py" verify "$state" "$project" "$source_sha" "$cluster_id"
+    "${compose[@]}" managed-issuer-runtime "$1" config
+    "${compose[@]}" managed-issuer-runtime "$1" start
+    echo 'MANAGED_ISSUER_ROLE_PROXIES=STARTED; managed UI remains disabled until controller health and activation.'
+    ;;
   issuer-receipt-prepare)
     [[ $# -eq 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "$(cat "$state/install-mode")" = native ]] ||
       abort 'issuer receipt preparation requires an exact native target and connection ID'

@@ -294,3 +294,331 @@ def test_fresh_installer_prepares_only_public_leaves_without_runtime_activation(
     lifecycle = (root / 'scripts/devcontainer/lifecycle.sh').read_text()
     assert 'fresh-native-managed-issuer' in lifecycle and 'options=(--native-managed-issuer)' in lifecycle
     assert 'KAORI_MANAGED_ISSUER_WORKFLOW' not in installer + compose
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        None,
+        'bad-signature',
+        'wrong-project',
+        'wrong-source',
+        'wrong-cluster',
+        'wrong-key',
+        'expired',
+        'extra-purpose',
+        'duplicate-leaf',
+        'cohort-conflict',
+    ],
+)
+def test_existing_issuer_upgrade_requires_signed_cohort_and_preserves_existing_key(monkeypatch, fault, capsys):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from app.access.scope_policy import CredentialIssuerScope
+    from app.common.credential_version_proof import canonical_statement
+    from app.secrets_pki.issuer_authority import DeploymentAuthority
+    from scripts import managed_issuer_upgrade_recovery as upgrade
+
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_LOCAL_ISSUER_RECOVERY', '1')
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    source = 'a' * 40
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    now = datetime.now(UTC)
+    root = Ed25519PrivateKey.generate()
+    binding = TransitIssuerBinding(
+        'openbao', 'https://secret-store:8200', cluster, '', 'kaori-x300-issuer', 'kubespray-issuer', 1, 'e' * 64
+    )
+    scope = CredentialIssuerScope(1, 'openbao', '', 'kaori-automation', 'd' * 64)
+    authority = DeploymentAuthority(
+        scope, binding, 1, 2, now - timedelta(minutes=1), now + timedelta(hours=1), 'f' * 64
+    )
+    monkeypatch.setattr(
+        upgrade, '_read_authority_file', lambda name: root.public_key().public_bytes_raw().hex().encode()
+    )
+    monkeypatch.setattr(
+        upgrade, 'resolve_deployment_authority', lambda selected, now: authority if selected == scope else None
+    )
+    value = {
+        'schema': upgrade.SCHEMA,
+        'state': 'active',
+        'project': project,
+        'source_sha': source,
+        'cluster_id': cluster,
+        'scope': asdict(scope),
+        'deployment_evidence_ref': authority.evidence_ref,
+        'key_sha256': binding.key_sha256,
+        'certificates': {p: leaf(p) for p in ('owner', 'checker', 'possession')},
+        'issued_at': (now - timedelta(seconds=1)).isoformat(),
+        'expires_at': (now + timedelta(minutes=5)).isoformat(),
+    }
+    if fault == 'wrong-project':
+        value['project'] = 'kaori-dev-fresh-vscode-abcdef0123456789'
+    if fault == 'wrong-source':
+        value['source_sha'] = 'b' * 40
+    if fault == 'wrong-cluster':
+        value['cluster_id'] = '00000000-0000-4000-8000-000000000001'
+    if fault == 'wrong-key':
+        value['key_sha256'] = '9' * 64
+    if fault == 'expired':
+        value['issued_at'] = (now - timedelta(minutes=2)).isoformat()
+        value['expires_at'] = (now - timedelta(minutes=1)).isoformat()
+    if fault == 'extra-purpose':
+        value['certificates']['other'] = leaf('other')
+    if fault == 'duplicate-leaf':
+        value['certificates']['possession'] = value['certificates']['owner']
+    signing = Ed25519PrivateKey.generate() if fault == 'bad-signature' else root
+    envelope = {'payload': value, 'signature': signing.sign(canonical_statement(value)).hex()}
+    recovery = upgrade.ManagedIssuerUpgradeRecovery(cluster, project, source, envelope)
+    writes = []
+
+    def check_authority(transport, token, observed):
+        assert observed == binding
+
+    def pending(transport, token, plans):
+        assert [p.purpose for p in plans] == ['owner', 'checker', 'possession']
+        if fault == 'cohort-conflict':
+            raise ValueError('conflicting possession role')
+        return [] if writes else [('/v1/sys/policies/acl/fixture', {'policy': 'fixture'})]
+
+    monkeypatch.setattr(upgrade, '_authority', check_authority)
+    monkeypatch.setattr(upgrade, '_pending', pending)
+    monkeypatch.setattr(upgrade.bootstrap, '_write', lambda transport, token, path, data: writes.append(path))
+    monkeypatch.setattr(upgrade, '_require_current_cluster', lambda *a, **k: None)
+    transport = SimpleNamespace(endpoint=binding.endpoint, namespace='')
+    if fault:
+        with pytest.raises(ValueError):
+            recovery.enroll(transport, 'fixture-root')
+        assert not writes
+    else:
+        recovery.enroll(transport, 'fixture-root')
+        assert recovery.completed and len(writes) == 1
+        recovery.present(transport)
+        assert 'existing key preserved' in capsys.readouterr().out
+        with pytest.raises(ValueError):
+            recovery.enroll(transport, 'fixture-root')
+
+
+@pytest.mark.parametrize('fault', [None, 'different-public-ca', 'partial-existing', 'foreign-config'])
+def test_existing_ca_prepares_distinct_purpose_leaves_without_rotation(tmp_path, fault):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from scripts.devcontainer.managed_issuer_leaf_prepare import prepare_leaves
+
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    now = datetime.now(UTC)
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    (state / 'ca').mkdir(mode=0o700)
+    (state / 'proxy-identities').mkdir(mode=0o700)
+    config = tmp_path / 'config'
+    config.mkdir()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, project + ' local UAT CA')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    pem = ca.public_bytes(serialization.Encoding.PEM)
+    ca_key = state / 'ca/ca.key'
+    ca_key.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    ca_key.chmod(0o600)
+    before = ca_key.read_bytes()
+    (state / 'ca/ca.crt').write_bytes(pem)
+    (state / 'public-ca.crt').write_bytes(leaf('foreign').encode() if fault == 'different-public-ca' else pem)
+    for purpose in ('owner', 'checker', 'possession'):
+        (config / f'issuer-{purpose}-proxy.hcl').write_text('fixture-' + purpose)
+    if fault == 'partial-existing':
+        (state / 'proxy-identities/issuer-owner').mkdir(mode=0o700)
+    if fault in ('different-public-ca', 'partial-existing'):
+        with pytest.raises(ValueError):
+            prepare_leaves(state, project, config, now=now)
+    else:
+        first = prepare_leaves(state, project, config, now=now)
+        assert set(first) == {'owner', 'checker', 'possession'}
+        assert len(set(first.values())) == 3
+        if fault == 'foreign-config':
+            (config / 'issuer-possession-proxy.hcl').write_text('changed')
+            with pytest.raises(ValueError):
+                prepare_leaves(state, project, config, now=now)
+        else:
+            assert prepare_leaves(state, project, config, now=now) == first
+        assert all('PRIVATE KEY' not in cert for cert in first.values())
+        assert all(
+            (state / f'proxy-identities/issuer-{purpose}/client.key').stat().st_mode & 0o777 == 0o600
+            for purpose in first
+        )
+    assert ca_key.read_bytes() == before
+
+
+@pytest.mark.parametrize('fault', [None, 'wrong-digest', 'scope-changed', 'expired', 'private-leaf'])
+def test_upgrade_plan_signs_only_exact_approved_public_payload(monkeypatch, tmp_path, fault):
+    from app.common.credential_version_proof import canonical_statement
+    from app.secrets_pki.issuer_authority import inspect_signed_authority
+    from scripts.devcontainer import managed_issuer_upgrade_plan as planner
+
+    root = Ed25519PrivateKey.generate()
+    now = datetime.now(UTC)
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    source = 'a' * 40
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    current = {
+        'scope': {
+            'instance_id': 1,
+            'provider_key': 'openbao',
+            'provider_namespace': '',
+            'mount': 'kaori-automation',
+            'deployment_ref': 'd' * 64,
+        },
+        'deployment_evidence_ref': 'e' * 64,
+        'cluster_id': cluster,
+        'key_sha256': 'f' * 64,
+        'key_version': 1,
+        'expires_at': (now + timedelta(hours=1)).isoformat(),
+        'source_owner_id': 1,
+        'checker_id': 2,
+    }
+    leaves = {p: leaf(p) for p in ('owner', 'checker', 'possession')}
+    plan = planner.prepare_plan(
+        project=project, source=source, cluster=cluster, current=current, leaves=leaves, now=now
+    )
+    digest = sha256(canonical_statement(plan)).hexdigest()
+    calls = []
+    monkeypatch.setattr(planner, 'read_existing_host_pin', lambda path: root.public_key().public_bytes_raw())
+
+    def signer(directory, statement, pin):
+        calls.append(statement)
+        return root.sign(statement)
+
+    monkeypatch.setattr(planner, 'sign_with_existing_host_key', signer)
+    if fault == 'wrong-digest':
+        digest = '0' * 64
+    if fault == 'private-leaf':
+        leaves['owner'] = '-----BEGIN PRIVATE KEY-----fixture'
+    count = [0]
+
+    def current_reader():
+        count[0] += 1
+        return {**current, 'key_sha256': '0' * 64} if fault == 'scope-changed' and count[0] > 1 else current
+
+    args = dict(
+        project=project,
+        source=source,
+        cluster=cluster,
+        read_current=current_reader,
+        read_leaves=lambda: leaves,
+        approved_sha256=digest,
+        issued_at=now,
+        now=now + timedelta(minutes=16) if fault == 'expired' else now,
+    )
+    if fault:
+        with pytest.raises(ValueError):
+            planner.sign_approved_plan(tmp_path, **args)
+        assert len(calls) == (1 if fault == 'scope-changed' else 0)
+    else:
+        signed = planner.sign_approved_plan(tmp_path, **args)
+        verified = inspect_signed_authority(
+            signed,
+            root.public_key().public_bytes_raw().hex().encode(),
+            schema='kaori.secrets.managed_issuer_upgrade.v1',
+            now=now,
+        )
+        assert verified[0] == plan and len(calls) == 1
+
+
+def test_deployment_orchestration_leaf_job_binds_only_existing_ca_and_role_directory():
+    from scripts.devcontainer import managed_issuer_deployment as deploy
+
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    image = 'sha256:' + 'a' * 64
+    args = deploy.leaf_job(project, image)
+    mounts = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '--mount']
+    assert len(mounts) == 3 and all('volume-subpath=' + project + '/' in item for item in mounts)
+    assert mounts[0].endswith(',readonly') and mounts[1].endswith(',readonly')
+    assert 'proxy-identities' in mounts[2] and not mounts[2].endswith(',readonly')
+    assert all('docker.sock' not in item and 'root.key' not in item for item in args)
+    assert args[args.index('--network') + 1] == 'none' and args[args.index('--user') + 1] == '1000:1000'
+
+
+def test_deployment_controller_permit_contains_only_existing_actor_binding():
+    from scripts.devcontainer import managed_issuer_deployment as deploy
+
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    source = 'a' * 40
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    current = {
+        'scope': {
+            'instance_id': 1,
+            'provider_key': 'openbao',
+            'provider_namespace': '',
+            'mount': 'kaori-automation',
+            'deployment_ref': 'd' * 64,
+        },
+        'cluster_id': cluster,
+        'key_version': 1,
+        'source_owner_id': 1,
+        'checker_id': 2,
+        'key_sha256': 'e' * 64,
+    }
+    image = 'sha256:' + 'b' * 64
+    permit = deploy.controller_payload(project, source, cluster, 2, current, image, image, image, datetime.now(UTC))
+    assert (
+        permit['source_owner_id'] == 1 and permit['checker_id'] == 2 and permit['key_sha256'] == current['key_sha256']
+    )
+    assert (
+        permit['purpose'] == 'publish-issuer-evidence' and permit['authority_volume'] == project + '-issuer-authority'
+    )
+    with pytest.raises(ValueError):
+        deploy.controller_payload(
+            project, source, cluster, 2, {**current, 'checker_id': 1}, image, image, image, datetime.now(UTC)
+        )
+
+
+def test_recovery_completion_receipt_is_exact_and_write_once(tmp_path):
+    from app.common.credential_version_proof import canonical_statement
+    from scripts.devcontainer import managed_issuer_upgrade_receipt as receipt
+
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    source = 'a' * 40
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    (tmp_path / 'installed-source').write_text(source)
+    (tmp_path / 'cluster-id').write_text(cluster)
+    key = Ed25519PrivateKey.generate()
+    now = datetime.now(UTC)
+    payload = {
+        'schema': 'kaori.secrets.managed_issuer_upgrade.v1',
+        'state': 'active',
+        'project': project,
+        'source_sha': source,
+        'cluster_id': cluster,
+        'scope': {'deployment_ref': 'd' * 64},
+        'key_sha256': 'e' * 64,
+        'issued_at': (now - timedelta(seconds=1)).isoformat(),
+        'expires_at': (now + timedelta(minutes=5)).isoformat(),
+    }
+    raw = canonical_statement({'payload': payload, 'signature': key.sign(canonical_statement(payload)).hex()})
+    pin = key.public_key().public_bytes_raw().hex().encode()
+    receipt.record(tmp_path, project, source, cluster, raw, pin, now)
+    verified = receipt.verify(tmp_path, project, source, cluster)
+    receipt.record(tmp_path, project, source, cluster, raw, pin, now)
+    assert receipt.verify(tmp_path, project, source, cluster) == verified
+    with pytest.raises(ValueError):
+        receipt.verify(tmp_path, project, 'b' * 40, cluster)
+    next_payload = {**payload, 'key_sha256': 'f' * 64}
+    other = canonical_statement(
+        {'payload': next_payload, 'signature': key.sign(canonical_statement(next_payload)).hex()}
+    )
+    with pytest.raises(ValueError):
+        receipt.record(tmp_path, project, source, cluster, other, pin, now)
+    assert receipt.verify(tmp_path, project, source, cluster) == verified

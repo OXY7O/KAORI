@@ -203,6 +203,10 @@ def test_one_cycle_is_bound_and_never_retries_uncertain_signing(tmp_path, fault)
         'mount-rw',
         'extra-mount',
         'job-image-drift',
+        'wrong-state-volume',
+        'wrong-subpath',
+        'missing-nocopy',
+        'extra-capability',
     ],
 )
 def test_runtime_binding_refuses_drift_before_possession_launch(fault):
@@ -247,13 +251,25 @@ def test_runtime_binding_refuses_drift_before_possession_launch(fault):
                 'ReadonlyRootfs': True,
                 'Privileged': False,
                 'CapDrop': ['ALL'],
+                'CapAdd': None,
+                'SecurityOpt': ['no-new-privileges:true'],
+                'Mounts': [
+                    {
+                        'Type': 'volume',
+                        'Source': 'kaori-dev-native-portable-state-v1',
+                        'Target': target,
+                        'ReadOnly': True,
+                        'VolumeOptions': {'NoCopy': True, 'Subpath': f'{PROJECT}/proxy-identities/issuer-{purpose}'},
+                    }
+                ],
                 'PortBindings': {},
                 'NetworkMode': f'container:{workspace_id}' if purpose != 'possession' else PROJECT + '_default',
             },
             'Mounts': [
                 {
-                    'Type': 'bind',
-                    'Source': '/fixture/proxy-identities/issuer-' + purpose,
+                    'Type': 'volume',
+                    'Name': 'kaori-dev-native-portable-state-v1',
+                    'Source': '/fixture/volume/_data',
                     'Destination': target,
                     'RW': False,
                 }
@@ -266,6 +282,22 @@ def test_runtime_binding_refuses_drift_before_possession_launch(fault):
         'Options': None,
         'Labels': {'org.kaori.issuer-authority.project': PROJECT},
     }
+    state_volume = {
+        'Name': 'kaori-dev-native-portable-state-v1',
+        'Driver': 'local',
+        'Options': None,
+        'Labels': {'io.kaori.role': 'portable-operator-state-v1'},
+    }
+    if fault == 'wrong-state-volume':
+        state_volume['Labels']['io.kaori.role'] = 'foreign'
+    if fault == 'wrong-subpath':
+        proxies['possession']['HostConfig']['Mounts'][0]['VolumeOptions']['Subpath'] = (
+            PROJECT + '/proxy-identities/issuer-owner'
+        )
+    if fault == 'missing-nocopy':
+        proxies['owner']['HostConfig']['Mounts'][0]['VolumeOptions']['NoCopy'] = False
+    if fault == 'extra-capability':
+        proxies['checker']['HostConfig']['CapAdd'] = ['SYS_ADMIN']
     if fault == 'foreign-project':
         proxies['possession']['Config']['Labels']['com.docker.compose.project'] = 'foreign'
     if fault == 'wrong-image':
@@ -285,11 +317,11 @@ def test_runtime_binding_refuses_drift_before_possession_launch(fault):
     if fault == 'job-image-drift':
         job['Config']['Labels']['org.opencontainers.image.revision'] = 'f' * 40
     if fault is None:
-        binding = host.verify_runtime_binding(permit, workspace, proxies, job, volume)
+        binding = host.verify_runtime_binding(permit, workspace, proxies, job, volume, state_volume)
         assert binding.workspace == workspace_id and binding.possession_proxy == 'd' * 64
     else:
         with pytest.raises(ValueError):
-            host.verify_runtime_binding(permit, workspace, proxies, job, volume)
+            host.verify_runtime_binding(permit, workspace, proxies, job, volume, state_volume)
 
 
 def test_host_adapters_use_bound_docker_jobs_and_public_packets_only():
@@ -564,3 +596,84 @@ def test_installer_refuses_symlink_unit(tmp_path):
     with pytest.raises((ValueError, OSError)):
         install_unit_definition(tmp_path, PROJECT, 'expected')
     assert outside.read_text() == 'preserve'
+
+
+@pytest.mark.parametrize('fault', [None, 'not-idle', 'not-active', 'health-refused', 'existing-service'])
+def test_prepared_service_activation_is_closed_until_post_start_readback(tmp_path, fault):
+    import sys
+
+    from scripts.devcontainer import managed_issuer_host_controller as host
+    from scripts.devcontainer import managed_issuer_installer as installer
+    from scripts.devcontainer.managed_issuer_host_service import service_unit
+
+    custody = tmp_path / 'custody'
+    custody.mkdir(mode=0o700)
+    units = tmp_path / 'units'
+    units.mkdir(mode=0o700)
+    key = Ed25519PrivateKey.generate()
+    (custody / 'root.pub').write_text(key.public_key().public_bytes_raw().hex())
+    (custody / 'root.pub').chmod(0o600)
+    value = payload()
+    raw = canonical_statement({'payload': value, 'signature': key.sign(canonical_statement(value)).hex()})
+    host.install_controller_permit(custody, raw, project=PROJECT, source=SOURCE, now=NOW)
+    permit = host.read_controller_permit(custody, project=PROJECT, source=SOURCE, now=NOW)
+    name = installer.install_unit_definition(units, PROJECT, service_unit(str(tmp_path), sys.executable))
+    calls = []
+
+    def qualify():
+        calls.append('qualify')
+        return 'REFUSED' if fault == 'health-refused' else 'QUALIFIED'
+
+    def start(unit):
+        assert unit == name and not host.controller_activation_ready(custody, permit)
+        calls.append('start')
+
+    def report(status):
+        assert status == 'IDLE' and host.controller_activation_ready(custody, permit)
+        calls.append('report')
+
+    if fault == 'existing-service':
+        host.activate_controller_permit(custody, permit)
+    args = dict(
+        directory=custody,
+        project=PROJECT,
+        source=SOURCE,
+        root=tmp_path,
+        unit_directory=units,
+        qualify=qualify,
+        idle=lambda: fault != 'not-idle',
+        start=start,
+        active=lambda unit: fault != 'not-active',
+        report=report,
+        now=NOW,
+    )
+    if fault in ('not-idle', 'not-active', 'health-refused'):
+        with pytest.raises(ValueError):
+            installer.activate_prepared_service(**args)
+        assert not host.controller_activation_ready(custody, permit) and 'report' not in calls
+    else:
+        assert installer.activate_prepared_service(**args) == name
+        assert host.controller_activation_ready(custody, permit)
+        if fault == 'existing-service':
+            assert 'start' not in calls
+        else:
+            assert calls == ['qualify', 'start', 'qualify', 'report']
+
+
+def test_controller_does_not_sign_or_publish_before_installer_activation(tmp_path):
+    from scripts.devcontainer import managed_issuer_host_controller as host
+    from scripts.devcontainer.managed_issuer_host_service import HostService
+
+    key = Ed25519PrivateKey.generate()
+    value = payload()
+    raw = canonical_statement({'payload': value, 'signature': key.sign(canonical_statement(value)).hex()})
+    host_service = HostService.__new__(HostService)
+    host_service.directory = tmp_path
+    host_service.permit = host.verify_install_permit(
+        raw, key.public_key().public_bytes_raw(), project=PROJECT, source=SOURCE, now=NOW
+    )
+    host_service.runtime = lambda: pytest.fail('No runtime operation before activation marker')
+    with pytest.raises(ValueError):
+        host_service.cycle()
+    with pytest.raises(ValueError):
+        host_service.report_status('IDLE')

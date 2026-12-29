@@ -1824,3 +1824,56 @@ def test_combined_source_compose_projection(monkeypatch, tmp_path):
         return 0
     monkeypatch.setattr(subprocess,'call',fake_call)
     assert compose([*TRANSPORT['compose_prefix'](PROJECT),'config','--quiet'],PROJECT,SOURCE)==0
+
+
+def test_managed_issuer_overlay_routes_only_exact_installer_operations():
+    prefix = TRANSPORT['compose_prefix'](PROJECT)
+    root = TRANSPORT['ROOT']
+    prepare = ['-f', str(root / TRANSPORT['MANAGED_ISSUER_PREPARE_FRAGMENT'])]
+    runtime = ['-f', str(root / TRANSPORT['MANAGED_ISSUER_RUNTIME_FRAGMENT']), '--profile', 'managed-issuer']
+    services = TRANSPORT['MANAGED_ISSUER_SERVICES']
+    assert TRANSPORT['split_compose_command']([*prefix, *prepare, 'config', '--quiet'], PROJECT) == (
+        [],
+        ['config', '--quiet'],
+    )
+    assert TRANSPORT['split_compose_command']([*prefix, *runtime, 'up', '-d', '--no-deps', *services], PROJECT) == (
+        ['--profile', 'managed-issuer'],
+        ['up', '-d', '--no-deps', *services],
+    )
+    for operation in (
+        ['up', '-d', 'workspace'],
+        ['up', '-d', '--no-deps', *services, 'automation-worker'],
+        ['run', '--rm', 'managed-issuer-possession-job'],
+        ['exec', 'workspace', 'sh'],
+    ):
+        with pytest.raises(ValueError):
+            TRANSPORT['split_compose_command']([*prefix, *runtime, *operation], PROJECT)
+
+
+def test_managed_issuer_overlay_translates_to_exact_portable_volume_subpaths():
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    for filename in (TRANSPORT['MANAGED_ISSUER_PREPARE_FRAGMENT'], TRANSPORT['MANAGED_ISSUER_RUNTIME_FRAGMENT']):
+        translated = TRANSPORT['translate_fragment']((repo / filename).read_text(), PROJECT, SOURCE)
+        model = yaml.safe_load(translated)
+        if filename == TRANSPORT['MANAGED_ISSUER_PREPARE_FRAGMENT']:
+            mounts = model['services']['native-startup-provision']['volumes']
+            assert {item['volume']['subpath'] for item in mounts} == {
+                f'{PROJECT}/proxy-identities/issuer-{purpose}/client.crt'
+                for purpose in ('owner', 'checker', 'possession')
+            }
+        else:
+            mounts = [
+                model['services'][f'native-issuer-{purpose}-proxy']['volumes'][0]
+                for purpose in ('owner', 'checker', 'possession')
+            ]
+            assert {item['volume']['subpath'] for item in mounts} == {
+                f'{PROJECT}/proxy-identities/issuer-{purpose}' for purpose in ('owner', 'checker', 'possession')
+            }
+        assert all(
+            item['type'] == 'volume' and item['source'] == TRANSPORT['VOLUME_KEY'] and item['read_only']
+            for item in mounts
+        )

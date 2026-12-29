@@ -42,6 +42,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 if TYPE_CHECKING:
     from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
     from scripts.issuer_native_recovery import IssuerRecovery
+    from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
     from scripts.ssh_evidence_delegation import SSHEvidenceDelegation
     from scripts.ssh_material_broker_recovery import BrokerRecovery
     from scripts.ssh_metadata_delegation import MetadataDelegation
@@ -54,7 +55,8 @@ _SSH_METADATA_ACTION = 'delegate-ssh-metadata'
 _SSH_EVIDENCE_ACTION = 'delegate-ssh-evidence'
 _ISSUER_INSPECTION_ACTION = 'delegate-issuer-inspection'
 _ISSUER_POSSESSION_ACTION = 'sign-issuer-possession'
-_ISSUER_ACTIONS = (_ISSUER_INSPECTION_ACTION, _ISSUER_POSSESSION_ACTION)
+_MANAGED_ISSUER_INSTALL_ACTION = 'install-managed-issuer-identities'
+_ISSUER_ACTIONS = (_ISSUER_INSPECTION_ACTION, _ISSUER_POSSESSION_ACTION, _MANAGED_ISSUER_INSTALL_ACTION)
 # One action set controls both pre-authentication share collection and proof dispatch.
 # An action must never reach operator login without the required quorum input.
 _QUORUM_ACTIONS = (
@@ -872,7 +874,7 @@ def prove_quorum(
     inventory_enrollment: InventoryRecoveryAdmission | None = None,
     ssh_enrollment: SSHRecoveryIntake | None = None,
     ssh_metadata: MetadataDelegation | None = None,
-    issuer_recovery: IssuerRecovery | None = None,
+    issuer_recovery: IssuerRecovery | ManagedIssuerUpgradeRecovery | None = None,
     ssh_evidence: SSHEvidenceDelegation | None = None,
     worker_custody: WorkerCustodyRecovery | BrokerRecovery | None = None,
 ) -> SSHEnrollmentReceipt | None:
@@ -1240,7 +1242,13 @@ def main() -> None:
             from scripts.issuer_native_recovery import read_intake
 
             require(bool(local_target) and os.geteuid() == 1000)
-            issuer_recovery = read_intake('inspect' if action == _ISSUER_INSPECTION_ACTION else 'sign', cluster_id)
+            if action == _MANAGED_ISSUER_INSTALL_ACTION:
+                issuer_recovery = read_intake(
+                    'managed-install', cluster_id, project=target,
+                    source=os.getenv('KAORI_MANAGED_ISSUER_SOURCE_SHA', ''),
+                )
+            else:
+                issuer_recovery = read_intake('inspect' if action == _ISSUER_INSPECTION_ACTION else 'sign', cluster_id)
         ssh_receipt = None
 
         if references is not None:
@@ -1283,7 +1291,12 @@ def main() -> None:
                 )
             elif issuer_recovery is not None:
                 issuer_recovery.validate()
-                if issuer_recovery.mode == 'inspect':
+                if issuer_recovery.mode == 'managed-install':
+                    confirm_recovery_input(
+                        'INSTALL-MANAGED-ISSUER ' + issuer_recovery.plan_fingerprint(),
+                        'Install only three exact existing-key workload identities; no signing, grant, key rotation or execution. ' + message,
+                    )
+                elif issuer_recovery.mode == 'inspect':
                     confirm_recovery_input(
                         'INSPECT-ISSUER',
                         'Prepare two bounded read-only inspection tokens for the exact current signed issuer. '

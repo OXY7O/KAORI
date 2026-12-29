@@ -699,6 +699,7 @@ def test_reauthentication_uses_only_current_configured_enrollment_scope(sqlite_a
         ('enroll', 'supplied-token'),
         ('approve', 'supplied-signature'),
         ('approve', 'waiting'),
+        ('enroll', 'controller-unavailable'),
     ],
 )
 def test_managed_issuer_post_accepts_only_user_decision_not_credentials(sqlite_app, monkeypatch, operation, fault):
@@ -717,6 +718,7 @@ def test_managed_issuer_post_accepts_only_user_decision_not_credentials(sqlite_a
     is_approval = operation == 'approve'
     projection = {
         'managed_workflow': True,
+        'managed_controller_state': 'unavailable' if fault == 'controller-unavailable' else 'idle',
         'admin': False,
         'owner': not is_approval,
         'checker': is_approval,
@@ -748,6 +750,10 @@ def test_managed_issuer_post_accepts_only_user_decision_not_credentials(sqlite_a
         if fault == 'waiting':
             response, status = issuer_web.issuer_preparation_response()
             assert status == 409 and 'Evidence is not ready' in response
+            assert not calls
+        elif fault == 'controller-unavailable':
+            response, status = issuer_web.issuer_preparation_response()
+            assert status == 409 and 'Automatic evidence preparation is unavailable' in response
             assert not calls
         elif fault:
             with pytest.raises(HTTPException) as error:

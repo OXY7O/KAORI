@@ -11,7 +11,9 @@ from playwright.sync_api import Page, expect
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize('stage', ['owner-renewal', 'owner-waiting', 'checker-waiting', 'checker-ready'])
+@pytest.mark.parametrize(
+    'stage', ['owner-renewal', 'owner-waiting', 'checker-waiting', 'checker-ready', 'owner-unavailable']
+)
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, height: int, theme: str):
@@ -28,7 +30,7 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
     env.filters['environment_name'] = lambda value, **kwargs: value
     owner = stage.startswith('owner')
     ready = stage == 'checker-ready'
-    pending = stage != 'owner-renewal'
+    pending = stage not in ('owner-renewal', 'owner-unavailable')
     role = 'Owner' if owner else 'Checker'
     challenge = (
         {
@@ -43,6 +45,7 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
     markup = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
             'managed_workflow': True,
+            'managed_controller_state': 'unavailable' if stage == 'owner-unavailable' else 'idle',
             'admin': False,
             'owner': owner,
             'checker': not owner,
@@ -80,12 +83,24 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
     assert card.count() == 1
     assert page.locator('input[name="inspection_token"],input[name="signature"]').count() == 0
     assert 'fixture-private-statement' not in page.content()
-    label = 'Request Renewal' if not pending else 'Approve Issuer' if ready else 'Check Status'
-    action = card.get_by_role('button' if (not pending or ready) else 'link', name=label)
+    unavailable = stage == 'owner-unavailable'
+    if unavailable:
+        expect(card.get_by_text('Evidence Preparation Unavailable')).to_be_visible()
+        assert card.get_by_role('button', name='Request Renewal').count() == 0
+    label = (
+        'Check Status'
+        if unavailable
+        else 'Request Renewal'
+        if not pending
+        else 'Approve Issuer'
+        if ready
+        else 'Check Status'
+    )
+    action = card.get_by_role('button' if (not pending or ready) and not unavailable else 'link', name=label)
     expect(action).to_be_visible()
     action.focus()
     expect(action).to_be_focused()
     assert card.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
     assert action.evaluate('(el) => el.getBoundingClientRect().height >= 36')
-    assert page.locator('[data-kaori-managed-issuer-action] form').count() == (1 if ready or not pending else 0)
+    assert page.locator('[data-kaori-managed-issuer-action] form').count() == (1 if ready or (not pending and not unavailable) else 0)

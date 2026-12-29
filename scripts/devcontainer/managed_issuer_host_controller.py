@@ -291,7 +291,7 @@ class RuntimeBinding:
 
 
 def verify_runtime_binding(
-    permit: InstallPermit, workspace: dict, proxies: dict, job_image: dict, volume: dict
+    permit: InstallPermit, workspace: dict, proxies: dict, job_image: dict, volume: dict, state_volume: dict
 ) -> RuntimeBinding:
     """Verify concrete Docker runtime metadata before any public evidence operation."""
 
@@ -338,7 +338,14 @@ def verify_runtime_binding(
             or job_image['Config']['Labels'].get('org.opencontainers.image.revision') != permit.source_sha
         ):
             raise _deny()
-        if set(proxies) != {'owner', 'checker', 'possession'}:
+        state_name = 'kaori-dev-native-portable-state-v1'
+        if (
+            state_volume.get('Name') != state_name
+            or state_volume.get('Driver') != 'local'
+            or state_volume.get('Options')
+            or state_volume.get('Labels', {}).get('io.kaori.role') != 'portable-operator-state-v1'
+            or set(proxies) != {'owner', 'checker', 'possession'}
+        ):
             raise _deny()
         ids = []
         for purpose in ('owner', 'checker', 'possession'):
@@ -348,18 +355,32 @@ def verify_runtime_binding(
             ids.append(container(row, f'native-issuer-{purpose}-proxy', permit.provider_image))
             mounts = [m for m in row['Mounts'] if not (m.get('Type') == 'tmpfs' and m.get('Destination') == '/tmp')]
             network = f'container:{workspace_id}' if purpose != 'possession' else permit.project + '_default'
+            configured_mounts = host.get('Mounts') or []
+            state_mounts = [m for m in configured_mounts if m.get('Target') == target]
+            expected_subpath = f'{permit.project}/proxy-identities/issuer-{purpose}'
             if (
                 row['Config']['User'] != 'openbao'
                 or row['Config']['Entrypoint'] != ['bao', 'proxy', f'-config={target}/proxy.hcl']
                 or host.get('ReadonlyRootfs') is not True
                 or host.get('PortBindings')
-                or host.get('CapDrop') != ['ALL']
+                or {str(cap).removeprefix('CAP_') for cap in (host.get('CapDrop') or [])} != {'ALL'}
+                or host.get('CapAdd')
+                or host.get('SecurityOpt') not in (['no-new-privileges:true'], ['no-new-privileges'])
                 or host.get('NetworkMode') != network
                 or len(mounts) != 1
-                or mounts[0].get('Type') != 'bind'
+                or mounts[0].get('Type') != 'volume'
+                or mounts[0].get('Name') != state_name
                 or mounts[0].get('RW') is not False
                 or mounts[0].get('Destination') != target
-                or not str(mounts[0].get('Source', '')).endswith('/proxy-identities/issuer-' + purpose)
+                # Docker's resolved Mounts.Source reports only the volume root.
+                # Verify the actual subpath from HostConfig.Mounts instead.
+                or len(state_mounts) != 1
+                or state_mounts[0].get('Type') != 'volume'
+                or state_mounts[0].get('Source') != state_name
+                or state_mounts[0].get('ReadOnly') is not True
+                or state_mounts[0].get('VolumeOptions', {}).get('Subpath') != expected_subpath
+                or state_mounts[0].get('VolumeOptions', {}).get('NoCopy') is not True
+                or any(m.get('Type') not in ('volume', 'tmpfs') for m in configured_mounts)
             ):
                 raise _deny()
         if len(set((workspace_id, *ids))) != 4:
@@ -662,6 +683,52 @@ def read_controller_permit(directory: Path, *, project: str, source: str, now: d
             os.close(fd)
     except (OSError, UnicodeError):
         raise _deny() from None
+
+
+def activation_bytes(permit: InstallPermit) -> bytes:
+    return canonical_statement(
+        {
+            'schema': 'kaori.issuer.controller_activation.v1',
+            'project': permit.project,
+            'source_sha': permit.source_sha,
+            'permit_ref': permit.evidence_ref,
+        }
+    )
+
+
+def activate_controller_permit(directory: Path, permit: InstallPermit) -> None:
+    """Write only a prepared permit's activation marker, after installer health readback."""
+    name = f'managed-issuer-active-{permit.source_sha}.json'
+    expected = activation_bytes(permit)
+    fd = _directory_fd(directory)
+    try:
+        try:
+            if _read(fd, name, 16384) != expected:
+                raise _deny()
+            return
+        except FileNotFoundError:
+            pass
+        handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(handle, 'wb') as stream:
+            stream.write(expected)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+        if _read(fd, name, 16384) != expected:
+            raise _deny()
+    finally:
+        os.close(fd)
+
+
+def controller_activation_ready(directory: Path, permit: InstallPermit) -> bool:
+    try:
+        fd = _directory_fd(directory)
+        try:
+            return _read(fd, f'managed-issuer-active-{permit.source_sha}.json', 16384) == activation_bytes(permit)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
 
 
 def read_existing_host_pin(directory: Path) -> bytes:

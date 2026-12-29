@@ -234,7 +234,7 @@ class IssuerRecovery:
             print('Native versioned signature (public proof): ' + self.signature, flush=True)
 
 
-def read_intake(mode: str, cluster: str) -> IssuerRecovery:
+def read_intake(mode: str, cluster: str, *, project: str = '', source: str = ''):
     require(os.geteuid() == 1000 and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1')
     fd = os.open(INTAKE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
@@ -250,17 +250,27 @@ def read_intake(mode: str, cluster: str) -> IssuerRecovery:
         raw = stream.read(16385)
     value = json.loads(raw)
     require(isinstance(value, dict) and raw == canonical_statement(value))
+    if mode == 'managed-install':
+        from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
+
+        managed = ManagedIssuerUpgradeRecovery(cluster, project, source, value)
+        managed.validate()
+        return managed
     recovery = IssuerRecovery(mode, cluster, value)
     recovery.validate()
     return recovery
 
 
-def prepare_inspection_bundle(connection: int) -> dict:
+def prepare_inspection_bundle(connection: int, *, managed_upgrade: bool = False) -> dict:
     """Rollback-only application-context preflight; never install a provider policy."""
     from app.extensions.db import db
     from app.infrastructure_automation import issuer_setup_review as review
     from app.models.integration import IntegrationInstance
-    from app.secrets_pki.credential_issuer_resolution import expired_issuer_history_qualified
+    from app.secrets_pki.credential_issuer_resolution import (
+        _record_target,
+        expired_issuer_history_qualified,
+        issuer_candidate_key,
+    )
     from app.secrets_pki.issuer_lifecycle import (
         _history,
         _latest,
@@ -301,9 +311,36 @@ def prepare_inspection_bundle(connection: int) -> dict:
                 and latest.key_sha256 == authority.transit.key_sha256
                 and latest.requested_by_user_id == authority.source_owner_id
                 and latest.approved_by_user_id == authority.checker_id
-                and expired_issuer_history_qualified(latest, _history(latest.key_sha256), now=now)
+                and (
+                    # Managed identity installation is deliberately independent
+                    # of the existing active issuer's renewal/expiry. Never
+                    # renew or revoke the current issuer to install workloads.
+                    (
+                        managed_upgrade
+                        and issuer_candidate_key(
+                            target=_record_target(latest),
+                            source=require_issuer_source(scope, authority),
+                            latest=latest,
+                            now=now,
+                        )
+                        is not None
+                    )
+                    or expired_issuer_history_qualified(latest, _history(latest.key_sha256), now=now)
+                )
             )
-        return {'scope': asdict(scope), 'deployment_evidence_ref': authority.evidence_ref}
+        public = {'scope': asdict(scope), 'deployment_evidence_ref': authority.evidence_ref}
+        if managed_upgrade:
+            public.update(
+                {
+                    'cluster_id': authority.transit.cluster_id,
+                    'key_sha256': authority.transit.key_sha256,
+                    'key_version': authority.transit.key_version,
+                    'expires_at': authority.expires_at.isoformat(),
+                    'source_owner_id': authority.source_owner_id,
+                    'checker_id': authority.checker_id,
+                }
+            )
+        return public
     finally:
         db.session.rollback()
 
@@ -315,7 +352,7 @@ def main() -> None:
     from contextlib import redirect_stdout
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('inspect', 'sign'))
+    parser.add_argument('mode', choices=('inspect', 'sign', 'managed-upgrade'))
     parser.add_argument('--connection', type=int, required=True)
     args = parser.parse_args()
     try:
@@ -327,8 +364,8 @@ def main() -> None:
 
             with app.app_context():
                 value = (
-                    prepare_inspection_bundle(args.connection)
-                    if args.mode == 'inspect'
+                    prepare_inspection_bundle(args.connection, managed_upgrade=args.mode == 'managed-upgrade')
+                    if args.mode in ('inspect', 'managed-upgrade')
                     else prepare_pending_bundle(args.connection)
                 )
         sys.stdout.buffer.write(canonical_statement(value))

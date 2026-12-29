@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
     ManagedHostAdapters,
+    controller_activation_ready,
     read_controller_permit,
     read_existing_host_pin,
     run_controller_cycle,
@@ -38,7 +39,7 @@ _SERVICE_NAMES = (
     'native-issuer-checker-proxy',
     'native-issuer-possession-proxy',
 )
-_CONTAINER_FORMAT = """{"Id":{{json .Id}},"Image":{{json .Image}},"State":{"Running":{{json .State.Running}}},"Config":{"Labels":{{json .Config.Labels}},"User":{{json .Config.User}},"Entrypoint":{{json .Config.Entrypoint}}},"HostConfig":{"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Privileged":{{json .HostConfig.Privileged}},"CapDrop":{{json .HostConfig.CapDrop}},"PortBindings":{{json .HostConfig.PortBindings}},"NetworkMode":{{json .HostConfig.NetworkMode}},"PidMode":{{json .HostConfig.PidMode}}},"Mounts":{{json .Mounts}}}"""
+_CONTAINER_FORMAT = """{"Id":{{json .Id}},"Image":{{json .Image}},"State":{"Running":{{json .State.Running}}},"Config":{"Labels":{{json .Config.Labels}},"User":{{json .Config.User}},"Entrypoint":{{json .Config.Entrypoint}}},"HostConfig":{"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Privileged":{{json .HostConfig.Privileged}},"CapDrop":{{json .HostConfig.CapDrop}},"CapAdd":{{json .HostConfig.CapAdd}},"SecurityOpt":{{json .HostConfig.SecurityOpt}},"Mounts":{{json .HostConfig.Mounts}},"PortBindings":{{json .HostConfig.PortBindings}},"NetworkMode":{{json .HostConfig.NetworkMode}},"PidMode":{{json .HostConfig.PidMode}}},"Mounts":{{json .Mounts}}}"""
 _IMAGE_FORMAT = '{"Id":{{json .Id}},"Config":{"Labels":{{json .Config.Labels}}}}'
 _VOLUME_FORMAT = (
     '{"Name":{{json .Name}},"Driver":{{json .Driver}},"Options":{{json .Options}},"Labels":{{json .Labels}}}'
@@ -145,7 +146,10 @@ class HostService:
         volume = json.loads(
             self.invoke(['volume', 'inspect', '--format', _VOLUME_FORMAT, self.permit.authority_volume])
         )
-        binding = verify_runtime_binding(self.permit, workspace, by_purpose, image, volume)
+        state_volume = json.loads(
+            self.invoke(['volume', 'inspect', '--format', _VOLUME_FORMAT, 'kaori-dev-native-portable-state-v1'])
+        )
+        binding = verify_runtime_binding(self.permit, workspace, by_purpose, image, volume, state_volume)
         if (
             self.invoke(
                 [
@@ -278,7 +282,82 @@ class HostService:
             self.runtime()
         return 'QUALIFIED'
 
+    def prepared_idle(self) -> bool:
+        """Inspect committed review state without claiming an attempt."""
+        adapters = ManagedHostAdapters(
+            permit=self.permit,
+            root_pin_sha256=hashlib.sha256(self.pin).hexdigest(),
+            docker_context=self.context,
+            runtime=self.runtime,
+            invoke=self.invoke,
+            process_runner=run_public_possession_process,
+            independent_sign=lambda statement: (_ for _ in ()).throw(_deny()),
+        )
+        return adapters.read_pending() is None
+
+    def report_status(self, outcome: str) -> None:
+        if not controller_activation_ready(self.directory, self.permit):
+            raise _deny()
+        self.runtime()
+        status = {'IDLE': 'idle', 'READY': 'ready', 'ATTENTION_REQUIRED': 'attention'}.get(outcome)
+        if status is None:
+            raise _deny()
+        packet = {
+            'schema': 'kaori.issuer.publisher.v1',
+            'operation': 'status',
+            'status': {
+                'schema': 'kaori.issuer.controller_status.v1',
+                'deployment_ref': self.permit.deployment_ref,
+                'cluster_id': self.permit.cluster_id,
+                'key_sha256': self.permit.key_sha256,
+                'status': status,
+                'observed_at': datetime.now(UTC).isoformat(),
+            },
+        }
+        args = [
+            'run',
+            '--rm',
+            '-i',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--read-only',
+            '--user',
+            '0:0',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges:true',
+            '--tmpfs',
+            '/tmp:rw,noexec,nosuid,nodev,size=32m',
+            '--mount',
+            f'type=volume,source={self.permit.authority_volume},target=/run/kaori/issuer-authority,volume-nocopy',
+            '--workdir',
+            '/workspace/kaori',
+            '--env',
+            'APP_ENV=development',
+            '--env',
+            'KAORI_MANAGED_ISSUER_PUBLIC_JOB=1',
+            '--entrypoint',
+            'python',
+            self.permit.job_image,
+            '-B',
+            '-m',
+            'scripts.devcontainer.managed_issuer_publisher',
+        ]
+        result = json.loads(self.invoke(args, canonical_statement(packet), 30))
+        expected = {
+            'schema': 'kaori.issuer.publisher_result.v1',
+            'root_pin_sha256': hashlib.sha256(self.pin).hexdigest(),
+            'digest': hashlib.sha256(canonical_statement(packet['status'])).hexdigest(),
+        }
+        if result != expected:
+            raise _deny()
+
     def cycle(self) -> str:
+        if not controller_activation_ready(self.directory, self.permit):
+            raise _deny()
         self.runtime()
         self.attempts.mkdir(mode=0o700, exist_ok=True)
 
@@ -324,9 +403,20 @@ def main() -> int:
             return 1
     last = None
     while True:
+        if not controller_activation_ready(service.directory, service.permit):
+            if sys.argv[1] == '--once':
+                print('MANAGED_ISSUER_CONTROLLER=NOT_ACTIVATED', flush=True)
+                return 1
+            time.sleep(10)
+            continue
         try:
             outcome = service.cycle().upper()
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            outcome = 'ATTENTION_REQUIRED'
+        try:
+            service.report_status(outcome)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            # No heartbeat is safer than claiming readiness on a drifted runtime.
             outcome = 'ATTENTION_REQUIRED'
         if outcome != last:
             print('MANAGED_ISSUER_CONTROLLER=' + outcome, flush=True)

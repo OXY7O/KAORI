@@ -53,6 +53,7 @@ from app.secrets_pki.issuer_lifecycle import (
 )
 from app.secrets_pki.issuer_setup_scope import native_setup_deployment
 from app.secrets_pki.issuer_setup_scope import read_configured_deployment as _read_configured_deployment
+from app.secrets_pki.managed_issuer_status import managed_controller_projection
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
@@ -109,12 +110,17 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
     # Installer-owned opt-in only after the separate native purpose identities,
     # protected publisher and same-journey UAT have been qualified. The writer
     # independently revalidates identity, exact scope, native metadata and proof.
-    managed_workflow = (
+    managed_development = (
         os.getenv('APP_ENV') == 'development'
         and os.getenv('KAORI_DEV_VSCODE_NATIVE') == '1'
-        and os.getenv('KAORI_MANAGED_ISSUER_WORKFLOW') == '1'
         and scope.provider_key == 'openbao'
     )
+    installed, controller_state = (
+        managed_controller_projection(authority, now=datetime.now(UTC))
+        if managed_development
+        else (False, 'unavailable')
+    )
+    managed_workflow = managed_development and (installed or os.getenv('KAORI_MANAGED_ISSUER_WORKFLOW') == '1')
     admin = lock_explicit_permissions(actor_id, _ADMIN)
     owner = actor_id == authority.source_owner_id and lock_explicit_permissions(
         actor_id, {_REQUEST, 'secrets_pki.view'}
@@ -229,6 +235,7 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
     return {
         'can_reissue': can_reissue,
         'managed_workflow': managed_workflow,
+        'managed_controller_state': controller_state if managed_workflow else None,
         'admin': admin,
         'owner': owner,
         'checker': checker,
@@ -520,6 +527,16 @@ def issuer_preparation_response() -> ResponseReturnValue:
     challenge = projection['challenge']
     if operation == 'approve' and (challenge is None or form.challenge.data != challenge['digest']):
         abort(409)
+    if (
+        managed_workflow
+        and operation == 'enroll'
+        and projection.get('managed_controller_state') not in ('idle', 'ready')
+    ):
+        return _page(
+            deployment_ref=authority.scope.deployment_ref,
+            projection=projection,
+            message='Automatic evidence preparation is unavailable. Check status or contact your deployment administrator.',
+        ), 409
     if managed_workflow and operation == 'approve' and not challenge.get('proof_delivered'):
         return _page(
             deployment_ref=authority.scope.deployment_ref,

@@ -2241,6 +2241,7 @@ def test_managed_issuer_ui_has_one_action_and_no_tokens_or_copied_proof(stage):
     html = env.get_template('secrets_pki/issuer_preparation.html').render(
         projection={
             'managed_workflow': True,
+            'managed_controller_state': 'idle',
             'admin': False,
             'owner': owner,
             'checker': not owner,

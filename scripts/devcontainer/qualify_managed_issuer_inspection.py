@@ -69,11 +69,7 @@ assert status == 200
 public = base64.b64decode(value['data']['keys']['1']['public_key'])
 binding = TransitIssuerBinding('openbao', 'https://secret-store:8200', cluster, '', 'kaori-x300-issuer', 'kubespray-issuer', 1, sha256(public).hexdigest())
 plan = inspection_identity_plan(Path('/tmp/owner.crt').read_text(), Path('/tmp/checker.crt').read_text())
-reconcile_managed_inspection(transport, root, binding, plan)
-reconcile_managed_inspection(transport, root, binding, plan)
 possession = possession_identity_plan(plan, Path('/tmp/possession.crt').read_text())
-reconcile_managed_possession(transport, root, binding, plan, possession)
-reconcile_managed_possession(transport, root, binding, plan, possession)
 # Create a synthetic secret that neither inspection role may access.
 assert transport._request('/v1/sys/mounts/fixture', method='POST', token=root, payload={'type':'kv','options':{'version':'2'}})[0] in (200,204)
 # Confirm the disposable KV mount is readable before its first fixture write.
@@ -84,9 +80,6 @@ for _ in range(20):
 else:
     raise AssertionError('Synthetic mount readback unavailable.')
 assert transport._request('/v1/fixture/data/private', method='POST', token=root, payload={'data':{'sample':'synthetic-only'}})[0] in (200,204)
-assert transport._request('/v1/auth/token/revoke-self', method='POST', token=root, payload={})[0] in (200,204)
-assert transport._request('/v1/auth/token/lookup-self', token=root)[0] == 403
-del root
 # Synthetic separate deployment custody. Native Transit never receives this key.
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -113,7 +106,35 @@ receipt_file.write_bytes(receipt); receipt_file.chmod(0o444)
 expected=IssuerPossessionChallenge(IssuerResolutionTarget(1,'openbao','',scope.mount,scope.deployment_ref,3),binding.key_sha256,sha256(os.urandom(32)).hexdigest(),1,now,now+timedelta(minutes=5))
 bundle={'possession':json.loads(issuer_possession_statement(expected)),'public_key_hex':public.hex(),'key_version':1,'deployment_evidence_ref':sha256(receipt).hexdigest(),'checker_id':2}
 Path('/tmp/fixture-pending.json').write_bytes(canonical_statement(bundle))
-print(json.dumps({'cluster':cluster,'public_sha256':binding.key_sha256,'bundle':bundle}))
+# Synthetic one-time upgrade is signed by the fixture deployment root.
+upgrade_payload={'schema':'kaori.secrets.managed_issuer_upgrade.v1','state':'active',
+    'project':'kaori-dev-fresh-vscode-0123456789abcdef','source_sha':'a'*40,'cluster_id':cluster,
+    'scope':asdict(scope),'deployment_evidence_ref':sha256(receipt).hexdigest(),'key_sha256':binding.key_sha256,
+    'certificates':{'owner':plan[0].certificate,'checker':plan[1].certificate,'possession':possession.certificate},
+    'issued_at':now.isoformat(),'expires_at':(now+timedelta(minutes=10)).isoformat()}
+upgrade={'payload':upgrade_payload,'signature':root_key.sign(canonical_statement(upgrade_payload)).hex()}
+# Only synthetic disposable root crosses the private fixture process pipe;
+# never print the captured response or preserve it on disk.
+print(json.dumps({'cluster':cluster,'public_sha256':binding.key_sha256,'bundle':bundle,'upgrade':upgrade,'fixture_root':root}))
+"""
+UPGRADE = r"""
+import json,sys
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
+packet=json.load(sys.stdin)
+root=packet.pop('fixture_root')
+transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
+recovery=ManagedIssuerUpgradeRecovery(packet['cluster'],'kaori-dev-fresh-vscode-0123456789abcdef','a'*40,packet['upgrade'])
+try:
+    recovery.enroll(transport,root)
+    # A separate new adapter instance must reconcile the same existing roles
+    # without key change, demonstrating absent-only idempotence.
+    ManagedIssuerUpgradeRecovery(packet['cluster'],recovery.project,recovery.source,packet['upgrade']).enroll(transport,root)
+finally:
+    assert transport._request('/v1/auth/token/revoke-self',method='POST',token=root,payload={})[0] in (200,204)
+    assert transport._request('/v1/auth/token/lookup-self',token=root)[0]==403
+    del root
+recovery.present(transport)
 """
 CONSUMER = r"""
 import json, os, sys, time
@@ -485,10 +506,50 @@ def main() -> int:
         result = json.loads(
             _run(['docker', 'exec', '-i', operator, 'python', '-B', '-'], OPERATOR.encode(), timeout=180)
         )
-        if set(result) != {'cluster', 'public_sha256', 'bundle'} or not re.fullmatch(
+        if set(result) != {'cluster', 'public_sha256', 'bundle', 'upgrade', 'fixture_root'} or not re.fullmatch(
             '[a-f0-9]{64}', result['public_sha256']
         ):
             raise RuntimeError('Fixture readback invalid.')
+        stage = 'EXISTING_KEY_SIGNED_UPGRADE'
+        put(signer, '/tmp/ca.crt', ca)
+        # Never send synthetic recovery root to console, source files, or logs.
+        upgrade_packet = {
+            'cluster': result['cluster'],
+            'upgrade': result.pop('upgrade'),
+            'fixture_root': result.pop('fixture_root'),
+        }
+        # Script and intake are delivered separately: environment carries no credential.
+        put(signer, '/tmp/upgrade.py', UPGRADE.encode())
+        upgrade_status = (
+            _run(
+                [
+                    'docker',
+                    'exec',
+                    '-i',
+                    '-e',
+                    'APP_ENV=production',
+                    '-e',
+                    'KAORI_LOCAL_ISSUER_RECOVERY=1',
+                    '-e',
+                    'PYTHONPATH=/candidate',
+                    signer,
+                    'python',
+                    '-B',
+                    '/tmp/upgrade.py',
+                ],
+                json.dumps(upgrade_packet).encode(),
+                timeout=180,
+            )
+            .decode()
+            .strip()
+        )
+        del upgrade_packet
+        if (
+            upgrade_status
+            != 'NATIVE_MANAGED_ISSUER_IDENTITIES=PASS; temporary recovery authority retired; existing key preserved.'
+        ):
+            raise RuntimeError('Fixture managed upgrade refused.')
+        print(upgrade_status, flush=True)
         print('MANAGED_NATIVE_CREATE_ONLY_READBACK_AND_ROOT_RETIREMENT=PASS', flush=True)
         stage = 'READER_PROXIES'
         for purpose, port in (('owner', 8102), ('checker', 8103), ('possession', 8104)):

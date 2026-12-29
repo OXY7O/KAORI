@@ -140,36 +140,117 @@ def test_conflicting_possession_does_not_install_custody(evidence):
     assert not (directory / ('custody-' + 'a' * 64 + '.json')).exists()
 
 
-@pytest.mark.parametrize('fault',[None,'extra-field','wrong-mode','wrong-proof','wrong-custody','partial'])
-def test_networkless_managed_publisher_packet_is_exact_and_append_only(evidence,fault):
+@pytest.mark.parametrize('fault', [None, 'extra-field', 'wrong-mode', 'wrong-proof', 'wrong-custody', 'partial'])
+def test_networkless_managed_publisher_packet_is_exact_and_append_only(evidence, fault):
     from scripts.devcontainer.managed_issuer_publisher import process_packet
-    directory,bundle,signature,envelope=evidence
-    read={'schema':'kaori.issuer.publisher.v1','operation':'readback','bundle':bundle}
-    if fault=='extra-field':
-        with pytest.raises(ValueError):process_packet(read|{'arbitrary':'refuse'},directory,now=NOW)
+
+    directory, bundle, signature, envelope = evidence
+    read = {'schema': 'kaori.issuer.publisher.v1', 'operation': 'readback', 'bundle': bundle}
+    if fault == 'extra-field':
+        with pytest.raises(ValueError):
+            process_packet(read | {'arbitrary': 'refuse'}, directory, now=NOW)
         return
-    if fault=='wrong-mode':
-        with pytest.raises(ValueError):process_packet(read|{'operation':'sign'},directory,now=NOW)
+    if fault == 'wrong-mode':
+        with pytest.raises(ValueError):
+            process_packet(read | {'operation': 'sign'}, directory, now=NOW)
         return
-    if fault=='partial':
-        (directory/('possession-'+'a'*64+'.json')).write_bytes(b'partial')
-        with pytest.raises(ValueError):process_packet(read,directory,now=NOW)
+    if fault == 'partial':
+        (directory / ('possession-' + 'a' * 64 + '.json')).write_bytes(b'partial')
+        with pytest.raises(ValueError):
+            process_packet(read, directory, now=NOW)
         return
-    assert process_packet(read,directory,now=NOW)['digest'] is None
-    qualify=read|{'operation':'qualify','signature':signature if fault!='wrong-proof' else 'vault:v1:bad'}
-    if fault=='wrong-proof':
-        with pytest.raises(ValueError):process_packet(qualify,directory,now=NOW)
+    assert process_packet(read, directory, now=NOW)['digest'] is None
+    qualify = read | {'operation': 'qualify', 'signature': signature if fault != 'wrong-proof' else 'vault:v1:bad'}
+    if fault == 'wrong-proof':
+        with pytest.raises(ValueError):
+            process_packet(qualify, directory, now=NOW)
         return
-    prepared=process_packet(qualify,directory,now=NOW)
-    assert prepared['root_pin_sha256']==sha256(bytes.fromhex((directory/'root.pub').read_text())).hexdigest()
-    payload=prepared['payload']
-    signed=envelope(payload)
-    if fault=='wrong-custody':signed=b'{}'
-    install=qualify|{'operation':'install','approved':payload,'signed':__import__('json').loads(signed)}
-    if fault=='wrong-custody':
-        with pytest.raises(ValueError):process_packet(install,directory,now=NOW)
+    prepared = process_packet(qualify, directory, now=NOW)
+    assert prepared['root_pin_sha256'] == sha256(bytes.fromhex((directory / 'root.pub').read_text())).hexdigest()
+    payload = prepared['payload']
+    signed = envelope(payload)
+    if fault == 'wrong-custody':
+        signed = b'{}'
+    install = qualify | {'operation': 'install', 'approved': payload, 'signed': __import__('json').loads(signed)}
+    if fault == 'wrong-custody':
+        with pytest.raises(ValueError):
+            process_packet(install, directory, now=NOW)
         return
-    digest=process_packet(install,directory,now=NOW)['digest']
-    assert digest==sha256(signed).hexdigest()
-    assert process_packet(read,directory,now=NOW)['digest']==digest
-    assert process_packet(install,directory,now=NOW)['digest']==digest
+    digest = process_packet(install, directory, now=NOW)['digest']
+    assert digest == sha256(signed).hexdigest()
+    assert process_packet(read, directory, now=NOW)['digest'] == digest
+    assert process_packet(install, directory, now=NOW)['digest'] == digest
+
+
+@pytest.mark.parametrize('fault', [None, 'wrong-deployment', 'wrong-key', 'stale', 'extra-field'])
+def test_controller_status_is_only_bounded_public_projection(evidence, fault):
+    from types import SimpleNamespace
+
+    from app.secrets_pki.managed_issuer_status import SCHEMA, qualify_status
+    from scripts.devcontainer.managed_issuer_publisher import process_packet
+
+    directory, bundle, signature, envelope = evidence
+    target = bundle['possession']['target']
+    ref = target['deployment_ref']
+    receipt = (directory / f'deployment-{ref}.json').read_bytes()
+    value = {
+        'schema': SCHEMA,
+        'deployment_ref': ref,
+        'cluster_id': 'cluster-fixture',
+        'key_sha256': bundle['possession']['key_sha256'],
+        'status': 'idle',
+        'observed_at': NOW.isoformat(),
+    }
+    authority = SimpleNamespace(
+        scope=SimpleNamespace(deployment_ref=ref),
+        transit=SimpleNamespace(cluster_id=value['cluster_id'], key_sha256=value['key_sha256']),
+    )
+    if fault == 'wrong-deployment':
+        value['deployment_ref'] = '0' * 64
+    if fault == 'wrong-key':
+        value['key_sha256'] = '0' * 64
+    if fault == 'stale':
+        value['observed_at'] = (NOW - timedelta(minutes=3)).isoformat()
+    if fault == 'extra-field':
+        value['sign'] = 'never'
+    packet = {'schema': 'kaori.issuer.publisher.v1', 'operation': 'status', 'status': value}
+    if fault:
+        with pytest.raises((ValueError, OSError)):
+            process_packet(packet, directory, now=NOW)
+        assert qualify_status(canonical_statement(value), authority, now=NOW) == 'unavailable'
+    else:
+        result = process_packet(packet, directory, now=NOW)
+        statusfile = directory / f'controller-status-{ref}.json'
+        assert result['digest'] == sha256(statusfile.read_bytes()).hexdigest()
+        assert qualify_status(statusfile.read_bytes(), authority, now=NOW) == 'idle'
+        assert qualify_status(statusfile.read_bytes(), authority, now=NOW + timedelta(minutes=3)) == 'unavailable'
+        value['status'] = 'attention'
+        process_packet(packet, directory, now=NOW)
+        assert qualify_status(statusfile.read_bytes(), authority, now=NOW) == 'attention'
+    assert (directory / f'deployment-{ref}.json').read_bytes() == receipt
+    assert not (directory / 'custody-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json').exists()
+
+
+def test_protected_status_marker_keeps_managed_presentation_when_stale(evidence, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.secrets_pki import managed_issuer_status as status
+
+    directory, bundle, signature, envelope = evidence
+    ref = bundle['possession']['target']['deployment_ref']
+    authority = SimpleNamespace(
+        scope=SimpleNamespace(deployment_ref=ref),
+        transit=SimpleNamespace(cluster_id='cluster-fixture', key_sha256=bundle['possession']['key_sha256']),
+    )
+    monkeypatch.setattr(status, 'read_authority_file', lambda *a, **k: None)
+    assert status.managed_controller_projection(authority, now=NOW) == (False, 'unavailable')
+    stale = {
+        'schema': status.SCHEMA,
+        'deployment_ref': ref,
+        'cluster_id': 'cluster-fixture',
+        'key_sha256': authority.transit.key_sha256,
+        'status': 'idle',
+        'observed_at': (NOW - timedelta(minutes=3)).isoformat(),
+    }
+    monkeypatch.setattr(status, 'read_authority_file', lambda *a, **k: canonical_statement(stale))
+    assert status.managed_controller_projection(authority, now=NOW) == (True, 'unavailable')
