@@ -220,7 +220,7 @@ def test_issuer_confirmation_displays_same_account_without_logout(app, monkeypat
     assert b'data-kaori-identity-confirmation' in response.data
     assert b'kaori-login-brand__ambient' not in response.data
     assert b'Return to review' in response.data
-    assert b'OpenBao issuer review' in response.data
+    assert b'Confirm without signing out or approving the request.' in response.data
     assert b'Remember Me' not in response.data
     assert b'example.invalid' not in response.data
     with client.session_transaction() as state:
@@ -364,7 +364,7 @@ def test_plan_confirmation_preserves_current_account_and_exact_modal(app, monkey
     response = client.get('/auth/login?confirm_plan=12&plan_ref=' + ref + '&next=https://example.invalid')
     assert response.status_code == 200
     assert b'Confirm Your Identity' in response.data and b'Immutable Plan Review' in response.data
-    assert b'without signing out' in response.data and b'not approve the Plan' in response.data
+    assert b'Confirm without signing out or approving the Plan.' in response.data
     assert b'example.invalid' not in response.data and b'Remember Me' not in response.data
     assert b'review_plan=' + ref.encode() in response.data
     assert b'#kubespray-plan-review' in response.data
@@ -487,6 +487,7 @@ def test_combined_review_confirmation_preserves_account_and_fixed_return(app, mo
     response = client.get(url + '&next=https://example.invalid')
     assert response.status_code == 200
     assert b'Technical Preflight Review' in response.data
+    assert b'Confirm without signing out or recording a review.' in response.data
     assert b'technical_review=1' in response.data and b'review_ref=' + ref.encode() in response.data
     assert b'example.invalid' not in response.data
     with client.session_transaction() as state:
@@ -503,3 +504,20 @@ def test_combined_review_confirmation_preserves_account_and_fixed_return(app, mo
         session['_user_id'] = '7:7'
         with pytest.raises(Forbidden):
             auth_routes.login()
+
+
+def test_mfa_confirmation_copy_preserves_separate_decision_boundary():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    template = (root / 'app/templates/access/authentication/mfa_challenge.html').read_text()
+    for phrase in (
+        'Verification does not record a review.',
+        'Verification does not approve the Plan.',
+        'Verification does not approve the request.',
+        'Verification continues your sign-in.',
+    ):
+        assert phrase in template
+        assert len(phrase) <= 44
+    assert 'Use your authenticator app or a recovery code.' in template
+    assert 'Restart Identity Confirmation' in template

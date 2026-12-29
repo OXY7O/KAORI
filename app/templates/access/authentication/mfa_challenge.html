@@ -15,7 +15,7 @@
                 <p class="mt-4 text-xs font-semibold tracking-wider text-kaori-primary">Multi-Factor Authentication</p>
                 {{ auth_flow_heading.title('mfa-challenge-title', 'Verify Your Identity' if (confirm_issuer or confirm_plan) else 'Verify Your Sign In', 'challenge') }}
                 <p class="mx-auto mt-3 max-w-sm text-sm leading-6 text-content-secondary">Use your authenticator app or a recovery code.</p>
-                <p class="mx-auto mt-1 max-w-sm text-xs leading-5 text-content-muted">{{ "Return to Technical Review after verification; no review is recorded automatically." if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Return to Plan review after verification; the Plan is not approved automatically." if confirm_plan else "Return to issuer review after verification; the request is not approved automatically." if confirm_issuer else "Access continues after successful verification." }}</p>
+                <p class="mx-auto mt-1 max-w-sm text-xs leading-5 text-content-muted">{{ "Verification does not record a review." if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Verification does not approve the Plan." if confirm_plan else "Verification does not approve the request." if confirm_issuer else "Verification continues your sign-in." }}</p>
             </header>
             {% if error %}
                 <p class="mt-5 rounded-lg border {{ table_label.tone_border_classes('critical') }} bg-status-critical-soft p-3 text-sm text-status-critical-text"
