@@ -1521,7 +1521,10 @@ def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(bindi
     reject(data, 409)
     checker.id = checker_id
     checker.auth_session_issued_at = datetime.now(UTC) - timedelta(minutes=10)
-    reject(data, 403)
+    with current_app.test_request_context('/checker', method='POST', data=data):
+        response = handler(intent.connection_id)
+        assert response.status_code == 303 and response.location == '/checker'
+    assert not calls
     checker.auth_session_issued_at = datetime.now(UTC)
     monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', True)
     reject(data, 400)
@@ -1727,7 +1730,12 @@ def test_expired_console_renewal_checker_fallback_and_http_guards(activation_sto
     reject(payload, 400)
     monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
     user.auth_session_issued_at = datetime.now(UTC) - timedelta(minutes=10)
-    reject(payload, 403)
+    reject(payload | {'expected_revision': '2'}, 409)
+    reject(payload | {'assignment_id': str(assignment_id + 999)}, 409)
+    with current_app.test_request_context('/checker', method='POST', data=payload):
+        response = handler(connection_id)
+        assert response.status_code == 303 and response.location == '/checker'
+    assert not calls
     user.auth_session_issued_at = datetime.now(UTC)
     user.is_super_admin = False
     reject(payload, 403)
@@ -2906,3 +2914,922 @@ def test_source_only_remote_renewal_retains_expired_active_history(activation_st
             ScopeAccessPolicyRevision.query.filter_by(policy_id=previous_id, revision_number=2).one().lifecycle_status
             == 'active'
         )
+
+
+def test_access_confirmation_ref_binds_actor_source_and_current_queue(activation_store, monkeypatch):
+    from app.infrastructure_automation import access_review_inbox
+
+    actor, maker, checker, policy_id, _ = _activation_draft(activation_store)
+    _disable_preparation_connection(policy_id)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+    connection_id = target.ansible_connection_id
+    checker_user = db.session.get(User, checker)
+    assert checker_user.is_super_admin
+    assert security_review.is_local_super_checker(checker_user)
+    assert len(access_review_inbox.checker_candidates(connection_id, checker)) == 1
+    ref = access_review_inbox.access_confirmation_ref(connection_id, checker_user)
+    assert ref and len(ref) == 64
+    assert ref == access_review_inbox.access_confirmation_ref(connection_id, checker_user)
+    assert access_review_inbox.access_confirmation_ref(connection_id + 999, checker_user) is None
+    assert access_review_inbox.access_confirmation_ref(connection_id, db.session.get(User, maker)) != ref
+    connection = db.session.get(IntegrationInstance, connection_id)
+    original_metadata = dict(connection.metadata_json)
+    connection.metadata_json = dict(original_metadata, source_validation={'changed': True})
+    db.session.commit()
+    assert access_review_inbox.access_confirmation_ref(connection_id, checker_user) != ref
+    connection.metadata_json = original_metadata
+    db.session.commit()
+    assert access_review_inbox.access_confirmation_ref(connection_id, checker_user) == ref
+    policy = db.session.get(ScopeAccessPolicy, policy_id)
+    assignment = db.session.get(AutomationInventoryAssignment, target.assignment_id)
+    assignment.enabled = False
+    db.session.commit()
+    assert access_review_inbox.access_confirmation_ref(connection_id, checker_user) != ref
+    assert policy.current_revision == 1 and connection.enabled is False
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '0')
+    assert access_review_inbox.access_confirmation_ref(connection_id, checker_user) is None
+
+
+def test_access_confirmation_ref_changes_at_trust_expiry_with_current_credential(activation_store, monkeypatch):
+    from app.infrastructure_automation import access_review_inbox
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    target = AutomationCredentialScopeTarget.query.filter_by(assignment_id=assignment_id).one()
+    revision = ScopeAccessPolicyRevision.query.filter_by(policy_id=target.policy_id).one()
+    # Synthetic persisted current row; no native credential grant or host access.
+    now = datetime.now(UTC)
+    revision.lifecycle_status = 'active'
+    revision.approved_by_user_id = checker
+    revision.approved_at = now
+    trust = AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).one()
+    trust.effective_until = now + timedelta(seconds=2)
+    db.session.commit()
+    checker_user = db.session.get(User, checker)
+    assert len(access_review_inbox.checker_candidates(connection_id, checker)) == 1
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return stamp.astimezone(tz)
+
+    stamp = now
+    monkeypatch.setattr(access_review_inbox, 'datetime', Clock)
+    before = access_review_inbox.access_confirmation_ref(connection_id, checker_user)
+    stamp = now + timedelta(seconds=3)
+    after = access_review_inbox.access_confirmation_ref(connection_id, checker_user)
+    assert before and after and before != after
+    assert ScopeAccessPolicyRevision.query.filter_by(policy_id=target.policy_id).count() == 1
+    assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 1
+
+
+def test_runtime_identity_guard_exact_review_transition_in_postgresql(activation_store, monkeypatch):
+    """Real scoped transactions/audit, synthetic target intent and no host access."""
+    from app.infrastructure_automation import remote_activation_request as runtime
+    from app.infrastructure_automation.remote_preflight_target import SourceOnlyActivationIntent
+
+    _, maker, checker, policy_id, _ = _activation_draft(activation_store)
+    _disable_preparation_connection(policy_id)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+    connection_id = target.ansible_connection_id
+    maker_user = db.session.get(User, maker)
+    checker_user = db.session.get(User, checker)
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '1')
+    intent = SourceOnlyActivationIntent(
+        connection_id,
+        maker,
+        SOURCE_CANDIDATE_SHA,
+        'sha256:' + 'b' * 64,
+        'c' * 64,
+        'd' * 64,
+        'e' * 64,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    monkeypatch.setattr(
+        runtime,
+        'review_source_only_activation_intent',
+        lambda **kw: intent if kw['connection_id'] == connection_id and kw['actor_id'] == maker else None,
+    )
+    before = AuditEvent.query.count()
+    maker_ref = runtime.runtime_confirmation_ref(connection_id, maker_user)
+    assert maker_ref and maker_ref == runtime.runtime_confirmation_ref(connection_id, maker_user)
+    assert runtime.runtime_confirmation_ref(connection_id, checker_user) is None
+    assert runtime.runtime_confirmation_ref(connection_id + 999, maker_user) is None
+    assert AuditEvent.query.count() == before
+    # Pending authentication or other local writes must not get rolled back
+    # by a read-only review guard. Assert the actual session state is retained.
+    maker_user.email = 'synthetic-pending@test.invalid'
+    assert runtime.runtime_confirmation_ref(connection_id, maker_user) is None
+    assert maker_user in db.session.dirty and maker_user.email == 'synthetic-pending@test.invalid'
+    db.session.rollback()
+    request = runtime.request_remote_runtime_activation(connection_id=connection_id, actor_id=maker)
+    assert request['execution_authorized'] is False
+    assert runtime.runtime_confirmation_ref(connection_id, maker_user) is None
+    checker_ref = runtime.runtime_confirmation_ref(connection_id, checker_user)
+    assert checker_ref and checker_ref != maker_ref
+    assert AuditEvent.query.count() == before + 1
+    db.session.rollback()
+    ack = runtime.acknowledge_remote_activation_request(
+        connection_id=connection_id,
+        maker_id=maker,
+        checker_id=checker,
+        request_fingerprint=request['request_fingerprint'],
+    )
+    assert ack['execution_authorized'] is False
+    withdrawal_ref = runtime.runtime_confirmation_ref(connection_id, checker_user)
+    maker_withdrawal = runtime.runtime_confirmation_ref(connection_id, maker_user)
+    assert withdrawal_ref and withdrawal_ref != checker_ref and maker_withdrawal != withdrawal_ref
+    assert AuditEvent.query.count() == before + 2
+    assert db.session.get(IntegrationInstance, connection_id).enabled is False
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '0')
+    assert runtime.runtime_confirmation_ref(connection_id, checker_user) is None
+    assert AuditEvent.query.count() == before + 2
+
+
+def test_reference_confirmation_guard_exact_host_in_postgresql(activation_store):
+    actor_id, checker_id, intent = activation_store
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = {**connection.metadata_json, 'execution_enabled': False, 'mutation_authorized': False}
+    db.session.commit()
+    actor = db.session.get(User, actor_id)
+    checker = db.session.get(User, checker_id)
+    first = service.reference_confirmation_ref(connection.id, intent.host_id, actor)
+    assert first is not None and len(first) == 64
+    assert service.reference_confirmation_ref(connection.id, intent.host_id, checker) != first
+    assert service.reference_confirmation_ref(connection.id, str(uuid4()), actor) is None
+    assert service.reference_confirmation_ref(connection.id + 100, intent.host_id, actor) is None
+    host = db.session.get(AutomationHostAsset, intent.host_id)
+    host.name = 'changed-name'
+    assert service.reference_confirmation_ref(connection.id, intent.host_id, actor) is None
+    assert host in db.session.dirty
+    db.session.commit()
+    assert service.reference_confirmation_ref(connection.id, intent.host_id, actor) != first
+    connection.enabled = True
+    db.session.commit()
+    assert service.reference_confirmation_ref(connection.id, intent.host_id, actor) is None
+    _assert_no_writes()
+
+
+def test_stale_reference_actions_no_writer_and_exact_return_in_postgresql(activation_store, monkeypatch):
+    from inspect import unwrap
+    from uuid import UUID
+
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import host_routes
+
+    actor_id, _, intent = activation_store
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    db.session.commit()
+    actor = db.session.get(User, actor_id)
+    host_id = UUID(intent.host_id)
+    monkeypatch.setattr(host_routes, 'current_user', actor)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **_: None)
+    monkeypatch.setattr(host_routes, 'url_for', lambda endpoint, **kw: f'/plans?host={kw["access_reference_host"]}')
+    with current_app.test_request_context():
+        csrf = generate_csrf()
+        csrf_raw = session['csrf_token']
+    for writer in (
+        'record_host_access_reference',
+        'request_kubespray_metadata_grant',
+        'request_import_review',
+        'available_host_access_references',
+        '_metadata_provider_id',
+    ):
+        monkeypatch.setattr(
+            host_routes,
+            writer,
+            lambda *a, **kw: pytest.fail('Stale action reached external writer or credential lookup'),
+        )
+    link = unwrap(host_routes.link_access_reference)
+    meta = unwrap(host_routes.request_metadata_review)
+    imp = unwrap(host_routes.ssh_import_request)
+    fields = {
+        'csrf_token': csrf,
+        'host_revision': intent.expected_host_revision,
+        'scope_ref': intent.scope_ref,
+        'secret_identity_id': intent.secret_identity_id,
+        'secret_version': str(intent.expected_secret_version),
+        'host_key_digest': intent.host_key_digest,
+    }
+    key = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode()
+    )
+    for handler, data in (
+        (link, fields),
+        (meta, {'csrf_token': csrf}),
+        (imp, {'csrf_token': csrf, 'public_key': key}),
+    ):
+        with current_app.test_request_context('/ref', method='POST', data=data):
+            session['csrf_token'] = csrf_raw
+            response = handler(intent.connection_id, host_id)
+            assert response.status_code == 303 and response.location == '/plans?host=' + intent.host_id
+        with current_app.test_request_context('/ref', method='POST', data=data, headers={'HX-Request': 'true'}):
+            session['csrf_token'] = csrf_raw
+            body, code, headers = handler(intent.connection_id, host_id)
+            assert (body, code, headers['HX-Redirect']) == ('', 204, '/plans?host=' + intent.host_id)
+
+    def reject(handler, data, code, host=host_id):
+        with current_app.test_request_context('/ref', method='POST', data=data):
+            session['csrf_token'] = csrf_raw
+            with pytest.raises(HTTPException) as refusal:
+                handler(intent.connection_id, host)
+            assert refusal.value.code == code
+
+    reject(link, {**fields, 'host_revision': 'f' * 64}, 409)
+    reject(link, {**fields, 'scope_ref': 'invalid'}, 400)
+    reject(link, fields, 404, UUID(str(uuid4())))
+    reject(imp, {'csrf_token': csrf, 'public_key': 'invalid'}, 400)
+    reject(link, {**fields, 'csrf_token': 'invalid'}, 400)
+    _assert_no_writes()
+    assert AuditEvent.query.count() == 0
+
+
+def test_combined_review_confirmation_exact_scope_in_postgresql(activation_store, monkeypatch):
+    """Current real role locks, canonical request + independent decision; no actual host access."""
+    from inspect import unwrap
+
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import host_routes
+    from app.infrastructure_automation import remote_combined_technical_request as ledger
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+    from app.infrastructure_automation.remote_combined_technical_context import (
+        CombinedTechnicalContextSnapshot,
+        combined_target_authority_ref,
+    )
+    from app.infrastructure_automation.remote_combined_technical_source import (
+        TECHNICAL_CANDIDATE_SHA,
+        CombinedTechnicalSourceReview,
+        combined_technical_source_fingerprint,
+        combined_technical_source_policy_blobs,
+    )
+    from tests.integrations.test_remote_technical_context_summary_4800 import _context
+    from tests.integrations.test_remote_technical_signed_handoff_4800 import _TARGETS
+
+    _, maker, checker, policy_id, _ = _activation_draft(activation_store)
+    _disable_preparation_connection(policy_id)
+    connection_id = db.session.get(AutomationCredentialScopeTarget, policy_id).ansible_connection_id
+    db.session.get(IntegrationInstance, connection_id).environment = 'development'
+    maker_user, checker_user = db.session.get(User, maker), db.session.get(User, checker)
+    role = maker_user.role_record
+    permission = Permission(key='jobs.view', module='jobs', action='view')
+    db.session.add(permission)
+    db.session.flush()
+    db.session.add(RolePermission(role_id=role.id, permission_id=permission.id))
+    db.session.commit()
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '1')
+    profile, policy = combined_technical_source_policy_blobs()
+    source = CombinedTechnicalSourceReview(
+        TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
+    )
+    ee = 'sha256:' + 'b' * 64
+    context = replace(_context(), connection_id=connection_id)
+    context = replace(
+        context,
+        target_authority_ref=combined_target_authority_ref(
+            actor_id=maker,
+            connection_id=connection_id,
+            source_review_fingerprint=source.fingerprint,
+            inventory_source_revision='a' * 40,
+            inventory_store_binding=context.inventory_store_binding,
+            host_registry_fingerprint=context.host_registry_fingerprint,
+            access_prerequisite_fingerprint=context.host_access_fingerprint,
+            targets=_TARGETS,
+            execution_environment_digest=ee,
+        ),
+    )
+    target = CombinedTechnicalContextSnapshot(
+        context,
+        _TARGETS,
+        context.fingerprint(_TARGETS),
+        source.revision,
+        'a' * 40,
+        ee,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    monkeypatch.setattr(
+        ledger, 'read_combined_technical_context', lambda **kw: target if kw['actor_id'] == maker else None
+    )
+    monkeypatch.setattr(ui, 'read_combined_review_source', lambda: source)
+
+    before = AuditEvent.query.count()
+    maker_ref = ui.combined_confirmation_ref(connection_id, maker_user)
+    assert maker_ref and maker_ref != target.context_fingerprint
+    assert ui.combined_confirmation_ref(connection_id, maker_user) == maker_ref
+    assert ui.combined_confirmation_ref(connection_id, checker_user) is None
+    assert ui.combined_confirmation_ref(connection_id + 999, maker_user) is None
+
+    maker_user.email = 'pending-technical@test.invalid'
+    assert ui.combined_confirmation_ref(connection_id, maker_user) is None
+    assert maker_user in db.session.dirty and maker_user.email == 'pending-technical@test.invalid'
+    db.session.rollback()
+
+    # Valid but stale request action must redirect, never call the writer.
+    monkeypatch.setattr(host_routes, 'current_user', maker_user)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **_: None)
+    monkeypatch.setattr(host_routes, 'url_for', lambda *a, **kw: '/plans?technical_review=1')
+    original_stage = ui.stage_review_action
+    monkeypatch.setattr(ui, 'stage_review_action', lambda **_: pytest.fail('Stale review reached writer'))
+    with current_app.test_request_context():
+        csrf = generate_csrf()
+        csrf_raw = session['csrf_token']
+
+    handler = unwrap(host_routes.combined_technical_review)
+    fields = {'csrf_token': csrf, 'operation': 'request', 'guard': target.context_fingerprint}
+    for headers in ({}, {'HX-Request': 'true', 'HX-Target': 'automation-combined-review-slot'}):
+        with current_app.test_request_context('/review', method='POST', data=fields, headers=headers):
+            session['csrf_token'] = csrf_raw
+            response = handler(connection_id)
+            if headers:
+                assert response[1] == 204 and response[2]['HX-Redirect'] == '/plans?technical_review=1'
+            else:
+                assert response.status_code == 303 and response.location == '/plans?technical_review=1'
+    for bad, code in [({'guard': '0' * 64}, 409), ({'operation': 'withdraw'}, 409), ({'csrf_token': 'invalid'}, 400)]:
+        with current_app.test_request_context('/review', method='POST', data=dict(fields, **bad)):
+            session['csrf_token'] = csrf_raw
+            with pytest.raises(HTTPException) as e:
+                handler(connection_id)
+            assert e.value.code == code
+    assert AuditEvent.query.count() == before
+    db.session.rollback()
+    monkeypatch.setattr(ui, 'stage_review_action', original_stage)
+    security_review.begin_security_review_transaction()
+    request = ledger.stage_combined_request(
+        source=source,
+        actor_id=maker,
+        connection_id=connection_id,
+        now=datetime.now(UTC),
+        expected_target_fingerprint=target.context_fingerprint,
+    )
+    assert request is not None
+    db.session.commit()
+    assert ui.combined_confirmation_ref(connection_id, maker_user) is None
+    checker_ref = ui.combined_confirmation_ref(connection_id, checker_user)
+    assert checker_ref and checker_ref != request.request_fingerprint and checker_ref != maker_ref
+    assert AuditEvent.query.count() == before + 1
+
+    # Each stale operation is only a return, not an implicit decision.
+    def stale_action(actor, operation):
+        monkeypatch.setattr(host_routes, 'current_user', actor)
+        monkeypatch.setattr(ui, 'stage_review_action', lambda **_: pytest.fail('Stale decision reached writer'))
+        with current_app.test_request_context(
+            '/review',
+            method='POST',
+            data={'csrf_token': csrf, 'operation': operation, 'guard': request.request_fingerprint},
+        ):
+            session['csrf_token'] = csrf_raw
+            response = handler(connection_id)
+            assert response.status_code == 303
+        monkeypatch.setattr(ui, 'stage_review_action', original_stage)
+
+    stale_action(checker_user, 'acknowledge')
+    assert AuditEvent.query.count() == before + 1
+    db.session.rollback()
+    security_review.begin_security_review_transaction()
+    ack = ledger.stage_combined_acknowledgement(
+        source=source,
+        actor_id=maker,
+        checker_id=checker,
+        connection_id=connection_id,
+        expected_request_fingerprint=request.request_fingerprint,
+        now=datetime.now(UTC),
+    )
+    assert ack is not None
+    db.session.commit()
+    checker_withdrawal = ui.combined_confirmation_ref(connection_id, checker_user)
+    maker_withdrawal = ui.combined_confirmation_ref(connection_id, maker_user)
+    assert checker_withdrawal and maker_withdrawal and checker_withdrawal != maker_withdrawal
+    assert checker_withdrawal != checker_ref
+    stale_action(maker_user, 'withdraw')
+    stale_action(checker_user, 'withdraw')
+    assert AuditEvent.query.count() == before + 2
+    assert db.session.get(IntegrationInstance, connection_id).enabled is False
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '0')
+    assert ui.combined_confirmation_ref(connection_id, checker_user) is None
+    assert JobExecution.query.count() == 0
+
+
+def test_ssh_import_identity_confirmation_exact_pending_event_postgresql(activation_store, monkeypatch):
+    """Actual isolated audit, notification, role locks, no OpenBao request."""
+    from inspect import unwrap
+
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import host_routes
+    from app.infrastructure_automation import ssh_import_review as review
+
+    actor_id, checker_id, intent = activation_store
+    maker = db.session.get(User, actor_id)
+    checker = db.session.get(User, checker_id)
+    checker.username, checker.is_super_admin = 'super', True
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.environment, connection.enabled, connection.readiness_status = (
+        'development',
+        False,
+        'validation_required',
+    )
+    connection.metadata_json = {**connection.metadata_json, 'execution_enabled': False, 'mutation_authorized': False}
+    provider = IntegrationInstance(
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='Fixture OpenBao',
+        enabled=True,
+        lifecycle_status='active',
+        readiness_status='ready',
+    )
+    db.session.add(provider)
+    db.session.flush()
+    db.session.add(
+        OpenBaoInstance(
+            integration_instance_id=provider.id,
+            ownership='internal',
+            internal_slot='bundled',
+            endpoint='https://secret-store:8200',
+            cluster_id=str(uuid4()),
+            auth_mount='approle',
+            role_id='synthetic',
+            secret_id='test-only',
+        )
+    )
+    db.session.commit()
+    monkeypatch.setattr(
+        review, 'url_for', lambda _endpoint, connection_id, review_id: f'/review/{connection_id}/{review_id}'
+    )
+    public = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode()
+    )
+    connection_id = intent.connection_id
+    db.session.rollback()
+    review.request_import_review(connection_id, actor_id=actor_id, public_key=public)
+    event = AuditEvent.query.filter_by(
+        target_type='automation_ssh_import_review', action='automation.ssh_import.requested'
+    ).one()
+    review_id = event.id
+    ref = review.import_confirmation_ref(connection_id, review_id, checker)
+    assert ref and ref == review.import_confirmation_ref(connection_id, review_id, checker)
+    assert review.import_confirmation_ref(connection_id, review_id + 1, checker) is None
+    assert review.import_confirmation_ref(connection_id + 99, review_id, checker) is None
+    assert review.import_confirmation_ref(connection_id, review_id, maker) is None
+    # Immutable event drift and expiry refuse the old confirmation context.
+    event = db.session.get(AuditEvent, review_id)
+    prior = dict(event.metadata_json)
+    event.metadata_json = dict(prior, fingerprint='SHA256:' + base64.b64encode(bytes(range(32))).decode().rstrip('='))
+    db.session.commit()
+    changed_ref = review.import_confirmation_ref(connection_id, review_id, checker)
+    assert changed_ref and changed_ref != ref
+    event = db.session.get(AuditEvent, review_id)
+    event.metadata_json = dict(prior, fingerprint='SHA256:' + 'b' * 43)
+    db.session.commit()
+    assert review.import_confirmation_ref(connection_id, review_id, checker) is None
+    event = db.session.get(AuditEvent, review_id)
+    event.metadata_json = dict(prior, expires=(datetime.now(UTC) - timedelta(seconds=1)).isoformat())
+    db.session.commit()
+    assert review.import_confirmation_ref(connection_id, review_id, checker) is None
+    event = db.session.get(AuditEvent, review_id)
+    event.metadata_json = prior
+    db.session.commit()
+    assert review.import_confirmation_ref(connection_id, review_id, checker) == ref
+    checker.email = 'pending-import@test.invalid'
+    assert review.import_confirmation_ref(connection_id, review_id, checker) is None
+    assert checker in db.session.dirty
+    db.session.rollback()
+    assert ref == review.import_confirmation_ref(connection_id, review_id, checker)
+
+    monkeypatch.setattr(host_routes, 'current_user', checker)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **_: None)
+    monkeypatch.setattr(
+        host_routes, 'url_for', lambda *a, **kw: '/plans?ssh_import_event=' + str(kw.get('ssh_import_event'))
+    )
+    monkeypatch.setattr(
+        host_routes, 'review_import', lambda *a, **kw: pytest.fail('Stale review reached approval writer')
+    )
+    with current_app.test_request_context():
+        csrf = generate_csrf()
+        csrf_raw = session['csrf_token']
+    handler = unwrap(host_routes.ssh_import_review)
+    data = {'csrf_token': csrf, 'guard': ref}
+    for headers in ({}, {'HX-Request': 'true', 'HX-Target': f'automation-ssh-import-review-content-{connection_id}'}):
+        with current_app.test_request_context('/review', method='POST', data=data, headers=headers):
+            session['csrf_token'] = csrf_raw
+            response = handler(connection_id, review_id)
+            if headers:
+                assert (
+                    response.status_code == 204
+                    and response.headers['HX-Redirect'] == f'/plans?ssh_import_event={review_id}'
+                )
+            else:
+                assert response.status_code == 303 and response.location == f'/plans?ssh_import_event={review_id}'
+    for bad, code in [({'guard': '0' * 64}, 409), ({'csrf_token': 'invalid'}, 400)]:
+        with current_app.test_request_context('/review', method='POST', data=dict(data, **bad)):
+            session['csrf_token'] = csrf_raw
+            with pytest.raises(HTTPException) as e:
+                handler(connection_id, review_id)
+            assert e.value.code == code
+    assert AuditEvent.query.filter_by(target_type='automation_ssh_import_review').count() == 1
+    db.session.rollback()
+    with pytest.raises(review.ImportReviewDenied):
+        review.review_import(connection_id, review_id, actor_id=checker_id, approve=True, expected_guard='0' * 64)
+    db.session.rollback()
+    review.review_import(connection_id, review_id, actor_id=checker_id, approve=True, expected_guard=ref)
+    decision = AuditEvent.query.filter_by(
+        target_type='automation_ssh_import_review', action='automation.ssh_import.approved'
+    ).one()
+    assert decision.metadata_json['provider_write'] is False
+    assert review.import_confirmation_ref(connection_id, review_id, checker) is None
+    assert AuditEvent.query.filter_by(target_type='automation_ssh_import_review').count() == 2
+    assert JobExecution.query.count() == 0
+
+
+def test_prerequisite_confirmation_uses_exact_metadata_without_diagnostic_or_queue(activation_store, monkeypatch):
+    """Real local identity/role locks, selected source/host scope, no provider I/O."""
+    from inspect import unwrap
+
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import plan_routes
+    from app.infrastructure_automation import preflight_identity as preflight
+
+    _, maker, checker, policy_id, _ = _activation_draft(activation_store)
+    _disable_preparation_connection(policy_id)
+    connection_id = db.session.get(AutomationCredentialScopeTarget, policy_id).ansible_connection_id
+    maker_user = db.session.get(User, maker)
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '1')
+    before = AuditEvent.query.count()
+    first = preflight.read_preflight_confirmation(connection_id, maker_user)
+    assert first is not None and first.can_review is False
+    assert first == preflight.read_preflight_confirmation(connection_id, maker_user)
+    assert preflight.read_preflight_confirmation(connection_id + 99, maker_user) is None
+    assert preflight.prerequisite_confirmation_ref(connection_id, db.session.get(User, checker)) != first.ref
+    maker_user.email = 'pending-diagnostic@test.invalid'
+    assert preflight.read_preflight_confirmation(connection_id, maker_user) is None
+    assert maker_user in db.session.dirty
+    db.session.rollback()
+    connection = db.session.get(IntegrationInstance, connection_id)
+    original = dict(connection.metadata_json)
+    connection.metadata_json = dict(original, execution_environment_digest='sha256:' + 'f' * 64)
+    db.session.commit()
+    assert preflight.prerequisite_confirmation_ref(connection_id, maker_user) != first.ref
+    connection.metadata_json = original
+    db.session.commit()
+    assert preflight.prerequisite_confirmation_ref(connection_id, maker_user) == first.ref
+    host = db.session.query(AutomationHostAsset).first()
+    old_name = host.name
+    host.name = 'fixture-changed'
+    db.session.commit()
+    changed = preflight.prerequisite_confirmation_ref(connection_id, maker_user)
+    assert changed and changed != first.ref
+    # Preserve actual updated-at revision, never force an old fingerprint to match.
+    host.name = old_name
+    db.session.commit()
+    final = preflight.read_preflight_confirmation(connection_id, maker_user)
+    assert final is not None and final.can_review is False
+    monkeypatch.setattr(plan_routes, 'current_user', maker_user)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **_: None)
+    monkeypatch.setattr(plan_routes, 'url_for', lambda *a, **kw: '/plans?preflight_ref=' + str(kw.get('preflight_ref')))
+    monkeypatch.setattr(
+        plan_routes, '_check_preflight_from_ui', lambda *a, **kw: pytest.fail('Stale form reached diagnostic')
+    )
+    monkeypatch.setattr(
+        plan_routes, 'dispatch_remote_preflight_review', lambda *a, **kw: pytest.fail('Stale form queued job')
+    )
+    with current_app.test_request_context():
+        csrf = generate_csrf()
+        csrf_raw = session['csrf_token']
+    handler = unwrap(plan_routes.preflight_review)
+    with current_app.test_request_context('/review', method='POST', data={'csrf_token': csrf, 'action': 'check'}):
+        session['csrf_token'] = csrf_raw
+        response = handler(connection_id)
+        assert response.status_code == 303 and response.location == '/plans?preflight_ref=' + final.ref
+    with current_app.test_request_context('/review', method='POST', data={'csrf_token': csrf, 'action': 'review'}):
+        session['csrf_token'] = csrf_raw
+        with pytest.raises(HTTPException) as e:
+            handler(connection_id)
+        assert e.value.code == 409
+    with current_app.test_request_context('/review', method='POST', data={'csrf_token': 'invalid', 'action': 'check'}):
+        session['csrf_token'] = csrf_raw
+        with pytest.raises(HTTPException) as e:
+            handler(connection_id)
+        assert e.value.code == 400
+    assert AuditEvent.query.count() == before and JobExecution.query.count() == 0
+    monkeypatch.setenv('KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW', '0')
+    assert preflight.read_preflight_confirmation(connection_id, maker_user) is None
+
+
+def test_verified_inventory_snapshot_does_not_require_review_renewal_after_expiry(activation_store, monkeypatch):
+    """Real PostgreSQL audit + exact persisted OpenBao receipt projection; no provider publication."""
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit as reviews
+    from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+    from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent, plan_inventory_store
+
+    maker_id, checker_id, intent = activation_store
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled, connection.readiness_status = False, 'validation_required'
+    connection.metadata_json = {**connection.metadata_json, 'execution_enabled': False, 'mutation_authorized': False}
+    db.session.get(User, checker_id).is_super_admin = True
+    for i in (2, 3):
+        host = AutomationHostAsset(name=f'fixture-worker-{i}', environment='laboratory', address=f'10.0.0.{i}')
+        db.session.add(
+            AutomationInventoryAssignment(integration_instance_id=connection.id, host=host, role='worker', enabled=True)
+        )
+    provider = IntegrationInstance(
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='Fixture OpenBao',
+        enabled=True,
+        lifecycle_status='active',
+        readiness_status='ready',
+    )
+    db.session.add(provider)
+    db.session.flush()
+    cluster = str(uuid4())
+    db.session.add(
+        OpenBaoInstance(
+            integration_instance_id=provider.id,
+            ownership='internal',
+            internal_slot='bundled',
+            endpoint='https://secret-store:8200',
+            cluster_id=cluster,
+            auth_mount='approle',
+            role_id='synthetic',
+            secret_id='test-only',
+        )
+    )
+    connection_id, provider_id = connection.id, provider.id
+    db.session.commit()
+    import certifi
+
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://secret-store:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://secret-store:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', certifi.where())
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', str(provider_id))
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', 'kaori-automation')
+    request_intent = LocalInventoryStoreIntent(
+        connection_id, provider_id, cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18'
+    )
+    db.session.rollback()
+    snapshot = plan_inventory_store(request_intent)
+    monkeypatch.setattr(reviews, 'url_for', lambda *a, **kw: '/inventory')
+    pending = reviews.record_inventory_review_request(
+        request_intent, actor_id=maker_id, expected_snapshot=snapshot.fingerprint
+    )
+    reviews.record_inventory_review_decision(
+        request_intent, actor_id=checker_id, expected_request=pending['request_fingerprint']
+    )
+    connection = db.session.get(IntegrationInstance, connection_id)
+    assignments = AutomationInventoryAssignment.query.filter_by(
+        integration_instance_id=connection_id, enabled=True
+    ).all()
+    document = build_inventory_document(
+        connection,
+        assignments,
+        pod_cidr=request_intent.pod_cidr,
+        service_cidr=request_intent.service_cidr,
+        allow_source_only_preparation=True,
+    )
+    # Simulated already-committed historical readback, verified by the actual unchanged receipt validator.
+    receipt = {
+        'schema_version': 1,
+        'provider_origin_sha256': sha256(b'https://secret-store:8200').hexdigest(),
+        'source_repository': document['source_repository'],
+        'source_sha': document['source_sha'],
+        'pod_cidr': request_intent.pod_cidr,
+        'service_cidr': request_intent.service_cidr,
+        'provider_id': provider_id,
+        'provider_key': 'openbao',
+        'cluster_id': cluster,
+        'mount': 'kaori-automation',
+        'fingerprint': snapshot.fingerprint,
+        'host_registry_fingerprint': document['host_registry_fingerprint'],
+        'version': 1,
+        'observed_at': datetime.now(UTC).isoformat(),
+        'execution_authorized': False,
+        'ansible_inventory_parser': 'verified',
+        'ansible_core_version': ANSIBLE_CORE_VERSION,
+    }
+    connection.metadata_json = {**connection.metadata_json, 'local_inventory_store_receipt': receipt}
+    db.session.commit()
+    assert committed_inventory_receipt_review(connection).state == 'historical_aligned'
+    count = AuditEvent.query.filter_by(target_type=reviews._TARGET).count()
+    assert count == 2
+    db.session.rollback()
+    assert reviews.inventory_review_status(request_intent, viewer_id=maker_id) == 'verified'
+    db.session.rollback()
+    real_clock = reviews.datetime
+    monkeypatch.setattr(
+        reviews,
+        'datetime',
+        type('Later', (real_clock,), {'now': staticmethod(lambda tz: real_clock.now(tz) + timedelta(minutes=20))}),
+    )
+    assert reviews.inventory_review_status(request_intent, viewer_id=maker_id) == 'verified'
+    db.session.rollback()
+    with pytest.raises(InventoryPublicationReviewDenied):
+        reviews.record_inventory_review_request(
+            request_intent, actor_id=maker_id, expected_snapshot=snapshot.fingerprint
+        )
+    assert AuditEvent.query.filter_by(target_type=reviews._TARGET).count() == count
+    db.session.rollback()
+    changed = replace(request_intent, pod_cidr='10.234.64.0/18')
+    different = plan_inventory_store(changed)
+    assert different.fingerprint != snapshot.fingerprint
+    assert reviews.inventory_review_status(changed, viewer_id=maker_id) == 'expired'
+    db.session.rollback()
+    new = reviews.record_inventory_review_request(changed, actor_id=maker_id, expected_snapshot=different.fingerprint)
+    assert new['inventory_fingerprint'] == different.fingerprint and new['publication_authorized'] is False
+    assert AuditEvent.query.filter_by(target_type=reviews._TARGET).count() == count + 1
+
+
+def test_inventory_maker_confirmation_preserves_exact_preview_only(activation_store, monkeypatch):
+    from inspect import unwrap
+
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import inventory_maker_identity as identity
+    from app.infrastructure_automation import plan_routes
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit as reviews
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent, plan_inventory_store
+
+    maker_id, checker_id, intent = activation_store
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled, connection.readiness_status = False, 'validation_required'
+    connection.metadata_json = {**connection.metadata_json, 'execution_enabled': False, 'mutation_authorized': False}
+    db.session.get(User, checker_id).is_super_admin = True
+    for i in (2, 3):
+        host = AutomationHostAsset(name=f'fixture-worker-{i}', environment='laboratory', address=f'10.0.0.{i}')
+        db.session.add(
+            AutomationInventoryAssignment(integration_instance_id=connection.id, host=host, role='worker', enabled=True)
+        )
+    provider = IntegrationInstance(
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='Fixture OpenBao',
+        enabled=True,
+        lifecycle_status='active',
+        readiness_status='ready',
+    )
+    db.session.add(provider)
+    db.session.flush()
+    cluster = str(uuid4())
+    db.session.add(
+        OpenBaoInstance(
+            integration_instance_id=provider.id,
+            ownership='internal',
+            internal_slot='bundled',
+            endpoint='https://secret-store:8200',
+            cluster_id=cluster,
+            auth_mount='approle',
+            role_id='synthetic',
+            secret_id='test-only',
+        )
+    )
+    connection_id, provider_id = connection.id, provider.id
+    db.session.commit()
+    import certifi
+
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://secret-store:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://secret-store:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', certifi.where())
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', str(provider_id))
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', 'kaori-automation')
+    request_intent = LocalInventoryStoreIntent(
+        connection_id, provider_id, cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18'
+    )
+    db.session.rollback()
+    snapshot = plan_inventory_store(request_intent)
+
+    maker = db.session.get(User, maker_id)
+    generation = maker.auth_session_version
+    assert generation > 0
+    before = AuditEvent.query.count()
+    monkeypatch.setattr(plan_routes, 'current_user', maker)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kw: None)
+    monkeypatch.setattr(
+        plan_routes, 'url_for', lambda *a, **kw: '/inventory?inventory_confirm_ref=' + kw['inventory_confirm_ref']
+    )
+    monkeypatch.setattr(
+        plan_routes, 'record_inventory_review_request', lambda *a, **kw: pytest.fail('Stale request reached writer')
+    )
+    handler = unwrap(plan_routes.inventory_publication_review)
+    with current_app.test_request_context('/review', method='POST'):
+        csrf = generate_csrf()
+        csrf_raw = session['csrf_token']
+    data = {
+        'csrf_token': csrf,
+        'action': 'request',
+        'pod_cidr': request_intent.pod_cidr,
+        'service_cidr': request_intent.service_cidr,
+        'snapshot': snapshot.fingerprint,
+    }
+    with current_app.test_request_context('/review', method='POST', data=data):
+        session['_user_id'] = f'{maker_id}:{generation}'
+        session['csrf_token'] = csrf_raw
+        response = handler(connection_id)
+        assert response.status_code == 303
+        draft = session[identity.DRAFT_KEY]
+        ref = draft['ref']
+        assert response.location == '/inventory?inventory_confirm_ref=' + ref
+        assert identity.confirmation_matches(connection_id, ref, maker)
+        assert not identity.confirmation_matches(connection_id + 1, ref, maker)
+        assert not identity.confirmation_matches(connection_id, ref, db.session.get(User, checker_id))
+        session['unrelated_old_token'] = 'must-not-survive'
+        saved = identity.capture_for_rotation(
+            {'purpose': 'inventory_snapshot_review', 'connection_id': connection_id, 'fingerprint': ref}, maker_id
+        )
+        assert saved == draft
+        session.clear()
+        session['_user_id'] = f'{maker_id}:{generation + 1}'
+        identity.restore_after_rotation(saved, maker_id, generation + 1)
+        assert session[identity.DRAFT_KEY]['generation'] == generation + 1
+        assert 'csrf_token' not in session and 'unrelated_old_token' not in session
+        assert identity.capture_for_rotation({'purpose': 'runtime_preparation_review'}, maker_id) is None
+        assert not identity.confirmation_matches(connection_id, ref, maker)  # DB generation did not rotate
+        maker.auth_session_version = generation + 1
+        db.session.commit()
+        assert identity.confirmation_matches(connection_id, ref, maker)
+        restored = identity.preview_for_return(connection_id, ref, maker, fresh=True)
+        assert restored['pod_cidr'] == request_intent.pod_cidr
+        assert restored['review_snapshot'] == snapshot.fingerprint
+        assert restored['review_sign_in_required'] is False
+        assert restored['preview'] == {'control_planes': 1, 'workers': 2}
+        session[identity.DRAFT_KEY] = {**saved, 'generation': generation + 1, 'expires_at': 1}
+        assert not identity.confirmation_matches(connection_id, ref, maker)
+    with current_app.test_request_context('/review', method='POST', data={**data, 'snapshot': '0' * 64}):
+        session['_user_id'] = f'{maker_id}:{generation + 1}'
+        session['csrf_token'] = csrf_raw
+        with pytest.raises(HTTPException) as e:
+            handler(connection_id)
+        assert e.value.code == 409
+        assert identity.DRAFT_KEY not in session
+    with current_app.test_request_context(
+        '/review',
+        method='POST',
+        data=data,
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-request-' + str(connection_id)},
+    ):
+        session['_user_id'] = f'{maker_id}:{generation + 1}'
+        session['csrf_token'] = csrf_raw
+        body, status, headers = handler(connection_id)
+        assert status == 204 and body == ''
+        current_ref = session[identity.DRAFT_KEY]['ref']
+        assert headers['HX-Redirect'] == '/inventory?inventory_confirm_ref=' + current_ref
+        assert '10.233' not in headers['HX-Redirect']
+        changed_connection = db.session.get(IntegrationInstance, connection_id)
+        original = dict(changed_connection.metadata_json)
+        changed_connection.metadata_json = {**original, 'source_sha': 'e' * 40}
+        db.session.commit()
+        assert not identity.confirmation_matches(connection_id, current_ref, maker)
+        assert 'error' in identity.preview_for_return(connection_id, current_ref, maker, fresh=True)
+        changed_connection.metadata_json = original
+        db.session.commit()
+        assert identity.confirmation_matches(connection_id, current_ref, maker)
+        dirty = db.session.get(User, maker_id)
+        dirty.email = 'pending-change@test.invalid'
+        assert not identity.confirmation_matches(connection_id, current_ref, maker)
+        assert dirty in db.session.dirty
+        db.session.rollback()
+    assert AuditEvent.query.count() == before and JobExecution.query.count() == 0
+    db.session.rollback()
+    monkeypatch.setattr(reviews, 'url_for', lambda *a, **kw: '/inventory')
+    reviews.record_inventory_review_request(request_intent, actor_id=maker_id, expected_snapshot=snapshot.fingerprint)
+    with current_app.test_request_context():
+        session['_user_id'] = f'{maker_id}:{generation + 1}'
+        assert (
+            identity.stage_preview(
+                connection_id, maker, request_intent.pod_cidr, request_intent.service_cidr, snapshot.fingerprint
+            )
+            is None
+        )
+    assert AuditEvent.query.count() == before + 1
+    assert JobExecution.query.count() == 0

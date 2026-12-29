@@ -45,6 +45,10 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
         assert action.evaluate('(el)=>el.getBoundingClientRect().height>=36')
     elif state in ('preparing', 'held', 'unavailable'):
         expect(slot.get_by_role('link', name='Check Status')).to_be_visible()
+    elif state == 'access_required':
+        action = slot.get_by_role('link', name='Review Access Records')
+        expect(action).to_be_visible()
+        expect(action).to_have_attribute('hx-boost', 'false')
     elif state == 'ready':
         expect(slot.get_by_text('6/6', exact=True)).to_be_visible()
     page.locator('#automation-managed-ssh-evidence-slot').evaluate(

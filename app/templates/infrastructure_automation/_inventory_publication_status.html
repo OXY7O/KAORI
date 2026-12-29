@@ -16,6 +16,7 @@
 {% endmacro %}
 {% set review_badge = {
     'reviewed': ('Reviewed', 'success'),
+    'verified': ('Verified Snapshot', 'success'),
     'pending': ('Pending', 'info'),
     'expired': ('Expired', 'warning'),
     'changed': ('Changed', 'warning'),
@@ -40,7 +41,9 @@
 {% set verification_badge = ('Waiting for publication', 'unknown') if not receipt_recorded else (('Verified', 'success') if parser_verified else ('Pending', 'info')) %}
 <div class="divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface-card">
     {% call status_row('clipboard-check', 'Inventory review', review_badge[0], review_badge[1]) %}
-        {% if review_status == 'reviewed' %}
+        {% if review_status == 'verified' %}
+            The exact snapshot is already published and verified. No review renewal is required.
+        {% elif review_status == 'reviewed' %}
             Approval covers the current inventory snapshot, not the OpenBao write.
         {% elif review_status == 'pending' %}
             The assigned Super Admin can review this snapshot in Work Inbox.

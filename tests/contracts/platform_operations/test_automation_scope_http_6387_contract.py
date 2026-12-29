@@ -312,7 +312,8 @@ def test_preflight_progress_counts_only_remote_drafts(monkeypatch):
     )
 
     assert routes._check_preflight_from_ui(7, 12, source_only=True) == (
-        'access_review_unqualified', (3, 2, 1, 2),
+        'access_review_unqualified',
+        (3, 2, 1, 2),
     )
     session.rollback.assert_called_once()
 
@@ -442,3 +443,32 @@ def test_openbao_request_can_be_filed_from_active_nonfresh_session_but_not_appro
     else:
         record.assert_not_called()
         assert response.headers['X-Kaori-Issuer-Review'] == 'recent-sign-in-required'
+
+
+@pytest.mark.parametrize('action,allowed,code', [('check', False, 303), ('review', True, 303), ('review', False, 409)])
+def test_stale_prerequisites_return_without_check_or_dispatch(scope_http, monkeypatch, action, allowed, code):
+    from app.infrastructure_automation import plan_routes as routes
+
+    client, user, _ = scope_http
+    user.has_permission = lambda key: True
+    monkeypatch.setattr(routes, 'review_enabled', lambda: True)
+    monkeypatch.setattr(routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(routes, 'validate_csrf', Mock())
+    monkeypatch.setattr(
+        routes,
+        'read_preflight_confirmation',
+        lambda cid, actor: SimpleNamespace(ref='e' * 64, can_review=allowed),
+        raising=False,
+    )
+    diagnostic, dispatch = Mock(), Mock()
+    monkeypatch.setattr(routes, '_check_preflight_from_ui', diagnostic)
+    monkeypatch.setattr(routes, 'dispatch_remote_preflight_review', dispatch)
+    monkeypatch.setattr(routes, 'queue_transient_feedback', Mock())
+    response = client.post(BASE + '12/preflight-review', data={'csrf_token': 'fixture', 'action': action})
+    assert response.status_code == code
+    if code == 303:
+        location = urlsplit(response.headers['Location'])
+        assert parse_qs(location.query) == {'tab': ['plans'], 'connection_id': ['12'], 'preflight_ref': ['e' * 64]}
+        assert location.fragment == 'automation-preflight-prerequisites'
+    diagnostic.assert_not_called()
+    dispatch.assert_not_called()

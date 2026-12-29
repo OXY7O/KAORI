@@ -209,7 +209,7 @@
 {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
     {% include "infrastructure_automation/_runtime_preparation_dialog.html" %}
 {% endif %}
-{% if visible_hosts|selectattr("link_host_id", "defined")|list %}
+{% if access_reference_host|default(none) or visible_hosts|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
 {% for host in visible_hosts %}

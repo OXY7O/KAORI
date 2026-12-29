@@ -353,7 +353,16 @@ def test_selected_source_only_connection_renders_lifecycle_only():
                 can_inventory=True,
             )
             assert combined_rendered.count('data-kaori-combined-technical-evidence') == 1
-            assert 'data-kaori-remote-facts-evidence' not in combined_rendered
+            assert ('data-kaori-remote-facts-evidence' in combined_rendered) == (state != 'partial')
+            assert ('data-kaori-previous-remote-facts' in combined_rendered) == (state != 'partial')
+            assert ('Previously Recorded Facts' in combined_rendered) == (state != 'partial')
+            if state != 'partial':
+                assert 'Historical Evidence' in combined_rendered
+                assert (
+                    'Previous host observations remain recorded; the latest technical attempt is separate.'
+                    in combined_rendered
+                )
+                assert '2/3' in combined_rendered and '3/3' in combined_rendered
             assert label in combined_rendered and message in combined_rendered and next_action in combined_rendered
             assert ('Remaining Checks' in combined_rendered) == (state == 'partial')
             assert ('data-kaori-combined-remaining-count' in combined_rendered) == (state == 'partial')
@@ -559,7 +568,7 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'id="automation-inventory-check-form-11"' in body
     form_card = body.split('<fieldset', 1)[1].split('</fieldset>', 1)[0]
     assert 'Check Configuration' in form_card
-    assert 'Read-only preview' in form_card
+    assert 'Read-Only Preview' in form_card
     assert 'data-kaori-dialog-close' in footer and '>Close</button>' in footer
     assert 'Check Configuration' not in footer
     assert 'Checking does not submit a review request.' in footer
@@ -1179,7 +1188,7 @@ def test_inventory_preview_uses_config_only(monkeypatch):
             inventory_check_fallback=fallback['inventory_check_fallback'],
         )
     assert 'data-kaori-dialog-auto-open' in dialog
-    assert 'Configuration checked' in dialog
+    assert 'Configuration Checked' in dialog
     assert f'value="{payload["pod_cidr"]}"' in dialog
     actor.is_super_admin = True
     with app.test_request_context('/inventory-preview?request_event=7', method='GET'):
@@ -1240,11 +1249,14 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     assert 'inventory-publication-decision' not in body
     assert 'Close' in footer and 'Approval does not publish or provision.' in footer
     assert 'Approve Inventory Review' not in footer
-    for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):
+    for action, status in (
+        (plan_routes.inventory_publication_review, 400),
+        (plan_routes.inventory_publication_decision, 403),
+    ):
         with app.test_request_context(method='POST', data=payload):
             with pytest.raises(HTTPException) as denied:
                 unwrap(action)(11)
-            assert denied.value.code == 403
+            assert denied.value.code == status
     assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}] * 2
 
 
@@ -1260,8 +1272,10 @@ def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monke
     connection = SimpleNamespace(id=3)
     intent = object()
     calls = []
-    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: connection)
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id, **kw: connection)
     monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *a, **kw: True)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
     monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *args: intent)
     monkeypatch.setattr(plan_routes, 'record_inventory_review_request', lambda *args, **kwargs: calls.append(kwargs))
@@ -1316,8 +1330,10 @@ def test_inventory_request_modal_keeps_response_inline_and_writer_transaction_cl
         raise plan_routes.InventoryPublicationReviewDenied('internal detail')
 
     monkeypatch.setattr(plan_routes, 'current_user', ReloadingActor())
-    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: SimpleNamespace(id=3))
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id, **kw: SimpleNamespace(id=3))
     monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *args: object())
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *a, **kw: True)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
     monkeypatch.setattr(plan_routes, 'record_inventory_review_request', record)
     handler = unwrap(plan_routes.inventory_publication_review)
@@ -1715,13 +1731,15 @@ def test_issuer_enrollment_omits_redundant_intro_but_retains_accessible_panel():
 
 def test_lifecycle_review_sections_share_readiness_card_layout_and_contextual_actions():
     source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    controls = (ROOT / 'app/templates/infrastructure_automation/_preflight_prerequisite_controls.html').read_text()
+    assert '_preflight_prerequisite_controls.html' in source
     pilot = (ROOT / 'app/templates/infrastructure_automation/_pilot_access_progress.html').read_text()
     assert 'data-kaori-readiness-evidence-list' in source
     assert 'data-kaori-readiness-evidence-card' in source
-    assert "operational_callout.render('Preflight Prerequisites'" in source
+    assert "operational_callout.render('Preflight Prerequisites'" in controls
     assert "tone='warning', variant='semantic'" in source
-    assert 'data-kaori-preflight-heading' in source
-    assert 'Check committed evidence without connecting to hosts.' in source
+    assert 'data-kaori-preflight-heading' in controls
+    assert 'Check committed evidence without connecting to hosts.' in controls
     assert 'data-lucide="clipboard-check"' in source
     assert 'Access Checker' in pilot and 'Runtime Preparation' in pilot
     assert 'data-kaori-host-access-reference-action' in pilot
@@ -2285,3 +2303,54 @@ def test_managed_issuer_ui_has_one_action_and_no_tokens_or_copied_proof(stage):
     else:
         assert 'Preparing Evidence' in html and 'Check Status' in html
         assert 'name="operation" value="approve"' not in html
+
+
+def test_inventory_maker_return_opens_only_the_exact_inventory_dialog(monkeypatch):
+    from inspect import unwrap
+
+    import pytest
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11)
+    actor = SimpleNamespace(id=9, has_permission=lambda _: True)
+    monkeypatch.setattr(routes, 'current_user', actor)
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(routes, 'is_source_only_inventory_preparation', lambda selected: selected is connection)
+    monkeypatch.setattr(routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *a, **kw: True)
+    monkeypatch.setattr(routes, 'build_automation_workspace', lambda **kw: {'details': {'connection': connection}})
+    monkeypatch.setattr(routes, 'render_template', lambda name, **values: dict(template=name, **values))
+    ref = 'e' * 64
+    calls = []
+    fallback = {'preview': {'control_planes': 1, 'workers': 2}, 'review_snapshot': 'f' * 64}
+
+    def read(cid, digest, selected, *, fresh):
+        calls.append((cid, digest, selected, fresh))
+        return fallback
+
+    monkeypatch.setattr(routes, 'preview_for_return', read)
+    handler = unwrap(routes.index)
+    url = '/?tab=inventory&connection_id=11&inventory_confirm_ref=' + ref
+    for suffix in (
+        '&tab=plans',
+        '&connection_id=12',
+        '&inventory_confirm_ref=' + ref,
+        '&review_event=4',
+        '&runtime_review=1',
+        '&preflight_ref=' + ref,
+    ):
+        with app.test_request_context(url + suffix), pytest.raises(HTTPException) as denied:
+            handler()
+        assert denied.value.code == 404
+    with app.test_request_context(url, headers={'HX-Request': 'true'}), pytest.raises(HTTPException) as denied:
+        handler()
+    assert denied.value.code == 404 and calls == []
+    with app.test_request_context(url):
+        response = handler()
+        assert response['active_tab'] == 'inventory'
+        assert response['inventory_check_fallback'] == fallback
+        assert response['template'] == 'infrastructure_automation/index.html'
+    assert calls == [(11, ref, actor, True)]

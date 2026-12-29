@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -29,6 +28,12 @@ from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
+from app.infrastructure_automation.inventory_maker_identity import (
+    inventory_review_intent as _inventory_review_intent,
+)
+from app.infrastructure_automation.inventory_maker_identity import (
+    stage_preview as stage_inventory_maker_preview,
+)
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
@@ -37,6 +42,7 @@ from app.infrastructure_automation.kubernetes.inventory_parser_job import (
     parser_review_enabled,
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
+    InventorySnapshotAlreadyVerified,
     dispatch_inventory_approval,
     inventory_review_status,
     inventory_review_status_inputs,
@@ -51,7 +57,6 @@ from app.infrastructure_automation.kubernetes.inventory_review_confirmation impo
     CanonicalReviewIdentity,
 )
 from app.infrastructure_automation.kubernetes.inventory_store import (
-    LocalInventoryStoreIntent,
     plan_inventory_store,
     preview_inventory_configuration,
 )
@@ -63,6 +68,7 @@ from app.infrastructure_automation.kubernetes.plan_approval import (
 )
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
+from app.infrastructure_automation.preflight_identity import PREFLIGHT_PERMISSIONS, read_preflight_confirmation
 from app.infrastructure_automation.remote_job_review import RemoteReviewDenied, review_enabled
 from app.infrastructure_automation.remote_preflight_target import diagnose_remote_preflight_target
 from app.infrastructure_automation.remote_review_dispatch import dispatch_remote_preflight_review
@@ -74,7 +80,6 @@ from app.infrastructure_automation.security_review import (
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.infrastructure_automation.workspace import build_automation_workspace
 from app.models.integration import IntegrationInstance
-from app.models.openbao import OpenBaoInstance
 from app.models.user import User
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.service import queue_transient_feedback
@@ -174,40 +179,17 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
     )
 
 
-def _inventory_review_connection(connection_id: int) -> IntegrationInstance:
+def _inventory_review_connection(connection_id: int, *, require_fresh: bool = True) -> IntegrationInstance:
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+    if require_fresh and not (
+        login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    ):
         abort(403)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     return connection
-
-
-def _inventory_review_intent(
-    connection: IntegrationInstance, pod_cidr: str, service_cidr: str
-) -> LocalInventoryStoreIntent:
-    # Use only the independent local inventory configuration. The issuer
-    # receipt and the browser are not provider or mount selectors.
-    selected = os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '')
-    mount = os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', '')
-    if re.fullmatch(r'[1-9][0-9]{0,8}', selected) is None or mount != 'kaori-automation':
-        raise InventoryPublicationReviewDenied('A locally approved inventory scope is required.')
-    provider_id = int(selected)
-    row = (
-        db.session.query(OpenBaoInstance.cluster_id, OpenBaoInstance.endpoint, OpenBaoInstance.ownership)
-        .filter_by(integration_instance_id=provider_id)
-        .one_or_none()
-    )
-    if (
-        row is None
-        or row.ownership != 'internal'
-        or row.endpoint != 'https://secret-store:8200'
-        or not isinstance(row.cluster_id, str)
-    ):
-        raise InventoryPublicationReviewDenied('An exact internal OpenBao cluster is required.')
-    return LocalInventoryStoreIntent(connection.id, provider_id, row.cluster_id, mount, pod_cidr, service_cidr)
 
 
 _COMMITTED_INVENTORY_RECEIPTS = frozenset({'parser_unchecked', 'historical_aligned'})
@@ -439,7 +421,7 @@ def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
 @permission_required('inventory.view')
 def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
     """Request independent review of the exact configuration; never publish from HTTP."""
-    connection = _inventory_review_connection(connection_id)
+    connection = _inventory_review_connection(connection_id, require_fresh=False)
     fields = {'csrf_token', 'action', 'pod_cidr', 'service_cidr', 'snapshot'}
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
@@ -455,10 +437,35 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
     except ValidationError:
         abort(400)
     actor_id = int(current_user.id)
+    if not (login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))):
+        ref = stage_inventory_maker_preview(
+            connection_id,
+            current_user,
+            request.form['pod_cidr'],
+            request.form['service_cidr'],
+            request.form['snapshot'],
+        )
+        if ref is None:
+            abort(409, description='Check the current inventory configuration before requesting review.')
+        target = url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='inventory',
+            connection_id=connection_id,
+            inventory_confirm_ref=ref,
+        )
+        if is_htmx_request():
+            return '', 204, {'HX-Redirect': target, 'Cache-Control': 'no-store'}
+        return redirect(target, code=303)
+    already_verified = False
     try:
         intent = _inventory_review_intent(connection, request.form['pod_cidr'], request.form['service_cidr'])
         db.session.rollback()
         record_inventory_review_request(intent, actor_id=actor_id, expected_snapshot=request.form['snapshot'])
+    except InventorySnapshotAlreadyVerified:
+        db.session.rollback()
+        recorded, already_verified = False, True
+        title = 'Inventory Already Verified'
+        message = 'The matching inventory is recorded and validated. No new review was requested.'
     except (
         AutomationSecurityReviewDenied,
         InventoryPublicationReviewDenied,
@@ -475,7 +482,7 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         title = 'Inventory review requested'
         message = 'Waiting for a Super Admin to review this snapshot. Nothing was written to OpenBao.'
     queue_transient_feedback(
-        status='success' if recorded else 'warning',
+        status='success' if recorded or already_verified else 'warning',
         title=title,
         message=message,
         detail='Publication and Ansible verification remain separate.',
@@ -489,6 +496,7 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
             'infrastructure_automation/_inventory_request_feedback.html',
             connection_id=connection_id,
             recorded=recorded,
+            already_verified=already_verified,
             title=title,
             message=message,
         )
@@ -736,7 +744,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         )
         db.session.rollback()
         return _render_canonical_inventory_review(canonical_authority, arguments)
-    preview = error = review_snapshot = review_status = None
+    preview = error = review_snapshot = review_status = review_confirm_ref = None
     pod_cidr = service_cidr = ''
     decision_request = None
     if request.method == 'GET' and is_local_break_glass(cast(User, current_user)) and review_sign_in_required:
@@ -780,6 +788,9 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         except ValidationError:
             abort(400)
         pod_cidr, service_cidr = request.form['pod_cidr'].strip(), request.form['service_cidr'].strip()
+        review_sign_in_required = not (
+            login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+        )
         try:
             preview = preview_inventory_configuration(
                 connection=connection, pod_cidr=pod_cidr, service_cidr=service_cidr
@@ -795,6 +806,16 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             error = 'Check the pinned source, host roles, and non-overlapping private IPv4 networks.'
         finally:
             db.session.rollback()
+    if (
+        request.method == 'POST'
+        and preview
+        and review_snapshot
+        and review_sign_in_required
+        and review_status not in ('pending', 'reviewed', 'changed', 'verified')
+    ):
+        review_confirm_ref = stage_inventory_maker_preview(
+            connection_id, current_user, pod_cidr, service_cidr, review_snapshot
+        )
     inventory_check_modal = (
         request.method == 'POST'
         and is_htmx_request()
@@ -843,6 +864,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
                 'review_snapshot': review_snapshot,
                 'review_status': review_status,
                 'review_sign_in_required': review_sign_in_required,
+                'review_confirm_ref': review_confirm_ref,
             },
             **workspace,
         )
@@ -860,16 +882,11 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         review_status=review_status,
         decision_request=decision_request,
         review_sign_in_required=review_sign_in_required,
+        review_confirm_ref=review_confirm_ref,
     )
 
 
-_PREFLIGHT_VIEW_PERMISSIONS = {
-    'integrations.manage',
-    'inventory.view',
-    'jobs.execute',
-    'secrets_pki.view',
-    CREDENTIAL_USE_PERMISSION,
-}
+_PREFLIGHT_VIEW_PERMISSIONS = set(PREFLIGHT_PERMISSIONS)
 _PREFLIGHT_DIAGNOSIS = {
     'connection_unqualified': 'Select a current lab connection with an admitted runtime, or check its source-only setup.',
     'source_not_checked': 'Validate the pinned source on the connection first.',
@@ -946,8 +963,6 @@ def preflight_review(connection_id: int) -> ResponseReturnValue:
     """Check committed prerequisites or queue evidence-only review, never host preflight."""
     if not review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
-        abort(403)
     try:
         validate_csrf(str(request.form.get('csrf_token') or ''))
     except ValidationError:
@@ -955,6 +970,27 @@ def preflight_review(connection_id: int) -> ResponseReturnValue:
     action = request.form.get('action')
     if action not in ('check', 'review'):
         abort(400)
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+        confirmation = read_preflight_confirmation(connection_id, cast(User, current_user))
+        if confirmation is None:
+            abort(403)
+        if action == 'review' and not confirmation.can_review:
+            abort(409)
+        target = url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=connection_id,
+            preflight_ref=confirmation.ref,
+            _anchor='automation-preflight-prerequisites',
+        )
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Nothing was started. Confirm your identity, then choose the check again.',
+            action_url=target,
+            action_label='Open Prerequisites',
+        )
+        return redirect(target, code=303)
     actor_id = int(current_user.id)
     anchor = None
     try:

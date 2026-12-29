@@ -62,6 +62,7 @@ def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, 
         posture=posture,
         form={'csrf_token': Markup('<input name="csrf_token" value="test-token">')},
         fresh=fresh,
+        confirm_ref='e' * 64 if operation else None,
     )
     assert 'data-kaori-hero-header-accessory' in html
     assert 'data-kaori-runtime-preparation-content' in html
@@ -79,7 +80,9 @@ def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, 
     assert 'runtime-preparation-guide-tooltip' in html
     assert 'Independent Runtime Review' in html and 'Runtime Activation Request' in html
     assert label in html
-    assert ('Recent Sign-In Required' in html) is not fresh
+    assert ('Confirm Identity Required' in html) is (not fresh and operation is not None)
+    assert ('/auth.login' in html) is (not fresh and operation is not None)
+    assert 'Sign in again to submit a decision' not in html
     for op in ('request', 'acknowledge', 'withdraw'):
         assert (f'name="operation" value="{op}"' in ' '.join(html.split())) is (fresh and operation == op)
     if fresh and operation:
@@ -168,3 +171,20 @@ def test_runtime_inbox_card_uses_semantic_icon_and_compact_action():
     assert 'data-lucide="shield-check"' in html
     assert 'Pending Review' in html and 'Review Runtime' in html
     assert 'href="/runtime/2"' in html and 'hx-boost="false"' in html
+
+
+def test_runtime_modal_confirmation_ref_forwards_exact_scope():
+    env = Environment(
+        loader=FileSystemLoader(Path(__file__).resolve().parents[2] / 'app/templates'),
+        autoescape=True,
+    )
+    from urllib.parse import urlencode
+
+    env.globals['url_for'] = lambda view, **params: '/' + view + '?' + urlencode(params)
+    html = env.get_template('infrastructure_automation/_runtime_preparation_dialog.html').render(
+        details={'connection': {'id': 2, 'name': 'Kubespray Fixture'}},
+        runtime_review_open=True,
+        runtime_review_ref='e' * 64,
+    )
+    assert 'runtime_review_ref=' + 'e' * 64 in html
+    assert 'hx-trigger="load once"' in html

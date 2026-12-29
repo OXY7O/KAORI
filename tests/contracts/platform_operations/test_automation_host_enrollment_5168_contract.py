@@ -615,6 +615,9 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     )
     guard = 'a' * 64
     posture = {
+        'status': 'super_review_required',
+        'execution_authorized': False,
+        'mutation_authorized': False,
         'selection': None,
         'request': {'requested_by': 7, 'request_fingerprint': guard},
         'may_ack': True,
@@ -649,7 +652,20 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     denied({**data, 'guard': 'b' * 64}, 409)
     denied({**data, 'operation': 'execute'}, 400)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
-    denied(data, 403)
+    denied({**data, 'guard': 'b' * 64}, 409)
+    with app.test_request_context('/runtime-preparation', method='POST', data=data):
+        stale = handler(17)
+    assert stale.status_code == 303 and 'runtime_review=1' in stale.location
+    assert calls == []
+    with app.test_request_context(
+        '/runtime-preparation',
+        method='POST',
+        data=data,
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-runtime-preparation-slot'},
+    ):
+        fragment_stale = app.make_response(handler(17))
+    assert fragment_stale.status_code == 204 and 'runtime_review=1' in fragment_stale.headers['HX-Redirect']
+    assert calls == []
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
     posture['may_ack'] = False
     denied(data, 409)
@@ -673,6 +689,23 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
         '/runtime-preparation', headers={'HX-Request': 'true', 'HX-Target': 'automation-runtime-preparation-slot'}
     ):
         assert handler(17) == ('runtime-fragment', 200, {'Cache-Control': 'no-store'})
+    # Return to the exact modal and never use a caller-provided redirect.
+    with app.test_request_context('/runtime-preparation?runtime_review_ref=' + 'e' * 64):
+        assert 'runtime_review_ref=' + 'e' * 64 in handler(17).location
+    with app.test_request_context('/runtime-preparation?runtime_review_ref=invalid'):
+        with pytest.raises(HTTPException) as error:
+            handler(17)
+        assert error.value.code == 400
+    rendered = []
+    monkeypatch.setattr(
+        host_routes, 'render_template', lambda *args, **kwargs: rendered.append(kwargs) or 'runtime-fragment'
+    )
+    with app.test_request_context(
+        '/runtime-preparation?runtime_review_ref=' + 'e' * 64,
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-runtime-preparation-slot'},
+    ):
+        assert handler(17) == ('runtime-fragment', 200, {'Cache-Control': 'no-store'})
+    assert rendered[-1]['review_changed'] is True and rendered[-1]['confirm_ref'] is None
     assert feedback[-1]['status'] == 'success'
     assert feedback[-1]['message'] == 'Decision recorded.'
     assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]
@@ -715,6 +748,9 @@ def test_host_access_reference_post_never_accepts_key_material(monkeypatch):
     assert seen[0]['intent'].host_id == str(host_id)
     assert seen[0]['allow_source_only_preparation'] is True
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    from flask import abort
+
+    monkeypatch.setattr(host_routes, '_reference_identity_required', lambda *_a, **_kw: abort(403))
     with app.test_request_context(method='POST', data=fields):
         with pytest.raises(HTTPException) as denial:
             handler(17, host_id)
@@ -795,3 +831,185 @@ def test_reference_accepts_canonical_openssh_sha256_fingerprint():
         '-----BEGIN OPENSSH PRIVATE KEY-----',
     ):
         assert host_routes._host_reference_digest(invalid) is None
+
+
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        '&connection_id=18',
+        '&ssh_import_event=1',
+        '&review_event=1',
+        '&review_plan=' + 'a' * 64,
+        '&technical_review=1',
+        '&runtime_review=1',
+        '&runtime_review_ref=' + 'b' * 64,
+    ],
+)
+def test_runtime_modal_deep_link_rejects_mixed_or_duplicate_context(monkeypatch, suffix):
+    from unittest.mock import Mock
+
+    from werkzeug.exceptions import NotFound
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, username='super', has_permission=lambda _: True))
+    monkeypatch.setattr(routes, 'is_local_break_glass', lambda *_: True)
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    marker = Mock(side_effect=AssertionError('Mixed runtime context reached workspace selection'))
+    monkeypatch.setattr(routes, 'build_automation_workspace', marker)
+    target = '/?tab=plans&connection_id=17&runtime_review=1&runtime_review_ref=' + 'e' * 64 + suffix
+    with app.test_request_context(target), pytest.raises(NotFound):
+        unwrap(routes.index)()
+    marker.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        '&connection_id=18',
+        '&ssh_import_event=1',
+        '&review_event=1',
+        '&review_plan=' + 'a' * 64,
+        '&technical_review=1',
+        '&runtime_review=1',
+        '&access_reference_host=00000000-0000-4000-8000-000000000002',
+        '&access_reference_ref=' + 'b' * 64,
+        '&choose_scope=1',
+    ],
+)
+def test_reference_deep_link_rejects_duplicate_and_mixed_context(monkeypatch, suffix):
+    from unittest.mock import Mock
+
+    from werkzeug.exceptions import NotFound
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, has_permission=lambda _: True))
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    check = Mock(side_effect=AssertionError('Invalid link reached scoped target resolver'))
+    monkeypatch.setattr(routes, 'reference_confirmation_ref', check)
+    target = (
+        '/?tab=plans&connection_id=17&access_reference_host=00000000-0000-4000-8000-000000000001&access_reference_ref='
+        + 'e' * 64
+        + suffix
+    )
+    with app.test_request_context(target), pytest.raises(NotFound):
+        unwrap(routes.index)()
+    check.assert_not_called()
+
+
+def test_reference_deep_link_does_not_select_another_host_when_current_host_unavailable(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, has_permission=lambda _: True))
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    guard = Mock(return_value=None)
+    monkeypatch.setattr(routes, 'reference_confirmation_ref', guard)
+    monkeypatch.setattr(
+        routes, 'build_automation_workspace', Mock(side_effect=AssertionError('Unavailable host opened another modal'))
+    )
+    target = '/?tab=plans&connection_id=17&access_reference_host=00000000-0000-4000-8000-000000000001'
+    with app.test_request_context(target):
+        result = unwrap(routes.index)()
+    assert result.status_code == 303 and 'connection_id=17' in result.location
+    assert 'access_reference_host' not in result.location
+    assert guard.call_args.args[:2] == (17, '00000000-0000-4000-8000-000000000001')
+
+
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        '&connection_id=18',
+        '&ssh_import_event=1',
+        '&review_event=1',
+        '&review_plan=' + 'a' * 64,
+        '&technical_review=1',
+        '&review_ref=' + 'b' * 64,
+        '&runtime_review=1',
+        '&access_reference_host=00000000-0000-0000-0000-000000000001',
+        '&choose_scope=1',
+    ],
+)
+def test_technical_modal_deep_link_rejects_mixed_or_duplicate_context(monkeypatch, suffix):
+    from unittest.mock import Mock
+
+    from werkzeug.exceptions import NotFound
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, username='super', has_permission=lambda _: True))
+    monkeypatch.setattr(routes, 'is_local_break_glass', lambda *_: True)
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    marker = Mock(side_effect=AssertionError('Mixed Technical Review context reached workspace selection'))
+    monkeypatch.setattr(routes, 'build_automation_workspace', marker)
+    target = '/?tab=plans&connection_id=17&technical_review=1&review_ref=' + 'e' * 64 + suffix
+    with app.test_request_context(target), pytest.raises(NotFound):
+        unwrap(routes.index)()
+    marker.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        '&connection_id=18',
+        '&ssh_import_event=24',
+        '&ssh_import_ref=' + 'a' * 64,
+        '&technical_review=1',
+        '&runtime_review=1',
+        '&review_plan=' + 'b' * 64,
+        '&review_event=1',
+        '&choose_scope=1',
+    ],
+)
+def test_ssh_import_modal_rejects_mixed_and_duplicate_context(monkeypatch, suffix):
+    from unittest.mock import Mock
+
+    from werkzeug.exceptions import NotFound
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, username='super', has_permission=lambda _: True))
+    monkeypatch.setattr(routes, 'is_local_break_glass', lambda *_: True)
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    marker = Mock(side_effect=AssertionError('Mixed SSH import context reached workspace selection'))
+    monkeypatch.setattr(routes, 'build_automation_workspace', marker)
+    target = '/?tab=plans&connection_id=17&ssh_import_event=23&ssh_import_ref=' + 'e' * 64 + suffix
+    with app.test_request_context(target), pytest.raises(NotFound):
+        unwrap(routes.index)()
+    marker.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        '&connection_id=18',
+        '&ssh_import_event=23',
+        '&review_plan=' + 'a' * 64,
+        '&preflight_ref=' + 'b' * 64,
+        '&technical_review=1',
+        '&runtime_review=1',
+        '&access_reference_host=00000000-0000-0000-0000-000000000001',
+    ],
+)
+def test_prerequisite_context_rejects_mixed_and_duplicate_links(monkeypatch, suffix):
+    from unittest.mock import Mock
+
+    from werkzeug.exceptions import NotFound
+
+    from app.infrastructure_automation import routes
+
+    app = create_app('testing')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42, username='super', has_permission=lambda _: True))
+    marker = Mock(side_effect=AssertionError('Mixed prerequisite context reached workspace selection'))
+    monkeypatch.setattr(routes, 'build_automation_workspace', marker)
+    target = '/?tab=plans&connection_id=17&preflight_ref=' + 'e' * 64 + suffix
+    with app.test_request_context(target), pytest.raises(NotFound):
+        unwrap(routes.index)()
+    marker.assert_not_called()

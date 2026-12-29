@@ -22,7 +22,7 @@
         </header>
         <div id="automation-runtime-preparation-slot"
              {% if runtime_review_open|default(false) %}
-             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
+             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id, runtime_review_ref=runtime_review_ref|default(none)) }}"
              hx-trigger="load once"
              {% endif %}
              hx-boost="true" hx-target="#automation-runtime-preparation-slot"

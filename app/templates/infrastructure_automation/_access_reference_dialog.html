@@ -2,6 +2,7 @@
 {% import "components/operational_callout.html" as operational_callout %}
 <dialog id="automation-ssh-reference-dialog"
         data-kaori-native-dialog
+        {% if access_reference_host|default(none) %}data-kaori-dialog-auto-open{% endif %}
         aria-labelledby="automation-ssh-reference-title"
         aria-describedby="automation-ssh-reference-description"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
@@ -27,6 +28,10 @@
             </button>
         </header>
         <div id="automation-ssh-reference-slot"
+             {% if access_reference_host|default(none) %}
+             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=access_reference_host, review_ref=access_reference_ref|default(none)) }}"
+             hx-trigger="load once" hx-target="this" hx-select="[data-kaori-ssh-reference-content]" hx-swap="innerHTML" hx-push-url="false"
+             {% endif %}
              class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
             <div role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4">
                 <p class="text-sm text-content-secondary">Loading SSH reference…</p>

@@ -23,6 +23,7 @@ from app.infrastructure_automation.kubernetes.inventory_publication_review impor
 )
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
+    reference_and_topology_for_inventory_review,
     reference_for_inventory_review,
 )
 from app.infrastructure_automation.security_review import (
@@ -30,6 +31,7 @@ from app.infrastructure_automation.security_review import (
     local_security_review_enabled,
 )
 from app.models.audit import AuditEvent
+from app.models.integration import IntegrationInstance
 from app.models.notification import Notification
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.user import User
@@ -221,6 +223,26 @@ def inventory_review_status_inputs(connection_id: int, *, viewer_id: int) -> tup
     return event.id, pod_cidr, service_cidr
 
 
+class InventorySnapshotAlreadyVerified(InventoryPublicationReviewDenied):
+    """The exact historical published and parser-verified snapshot is intact."""
+
+
+def _snapshot_already_verified(intent: LocalInventoryStoreIntent, reference: InventoryStoreReference) -> bool:
+    """Read the committed historical projection, not a new publication or lease."""
+    from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
+
+    connection = db.session.get(IntegrationInstance, intent.connection_id, populate_existing=True)
+    if connection is None or reference.connection_id != connection.id:
+        return False
+    receipt = committed_inventory_receipt_review(connection)
+    return (
+        receipt.state == 'historical_aligned'
+        and receipt.parser_verified is True
+        and receipt.execution_authorized is False
+        and receipt.fingerprint == reference.fingerprint
+    )
+
+
 def inventory_review_status(
     intent: LocalInventoryStoreIntent, *, viewer_id: int, expected_event_id: int | None = None
 ) -> str | None:
@@ -248,8 +270,7 @@ def inventory_review_status(
     except InventoryPublicationReviewDenied:
         return 'changed'
     now = datetime.now(UTC)
-    if now >= expires:
-        return 'expired'
+    expired = now >= expires
     if (
         now < requested_at
         or maker is None
@@ -260,9 +281,9 @@ def inventory_review_status(
         or record.get('publication_authorized') is not False
         or record.get('execution_authorized') is not False
     ):
-        return 'changed'
+        return 'expired' if expired else 'changed'
     if event.action == _REQUESTED and record.get('state') == 'pending' and event.actor_user_id == maker_id:
-        return 'pending'
+        return 'expired' if expired else 'pending'
     reviewer_id = record.get('reviewer_id')
     if (
         event.action == _REVIEWED
@@ -272,8 +293,53 @@ def inventory_review_status(
     ):
         reviewer = viewer if viewer_id == reviewer_id else _read_actor(reviewer_id)
         if reviewer is not None and reviewer.is_super_admin is True and reviewer.auth_source == 'database':
-            return 'reviewed'
+            if _snapshot_already_verified(intent, reference):
+                return 'verified'
+            return 'expired' if expired else 'reviewed'
     return 'changed'
+
+
+def inventory_maker_confirmation_context(
+    intent: LocalInventoryStoreIntent, *, actor_id: int, generation: int, expected_snapshot: str
+) -> dict[str, Any]:
+    """Derive the same locked maker eligibility as the request writer without writes."""
+    reference, control_planes, workers = reference_and_topology_for_inventory_review(intent)
+    reviewer_id = _assigned_reviewer_id(actor_id)
+    if reviewer_id is None or reviewer_id == actor_id or reference.fingerprint != expected_snapshot:
+        raise _deny()
+    actors = {user_id: _current_actor(user_id) for user_id in sorted({actor_id, reviewer_id})}
+    maker, reviewer = actors[actor_id], actors[reviewer_id]
+    if (
+        maker.auth_source != 'database'
+        or maker.auth_session_version != generation
+        or reviewer.auth_source != 'database'
+        or reviewer.is_super_admin is not True
+    ):
+        raise _deny()
+    event = _latest(intent.connection_id)
+    if event is not None:
+        if event.action not in (_REQUESTED, _REVIEWED):
+            raise _deny()
+        record = event.metadata_json or {}
+        if datetime.now(UTC) < _utc(record.get('expires_at')):
+            raise _deny()
+        if (
+            event.action == _REVIEWED
+            and record.get('inventory_fingerprint') == reference.fingerprint
+            and _snapshot_already_verified(intent, reference)
+        ):
+            raise _deny()
+    return {
+        'actor_id': actor_id,
+        'maker_scope': _actor_scope(maker),
+        'reviewer_id': reviewer_id,
+        'reviewer_scope': _actor_scope(reviewer),
+        'connection_id': intent.connection_id,
+        'snapshot': reference.fingerprint,
+        'previous_event': event.id if event is not None else None,
+        'previous_record': event.metadata_json if event is not None else None,
+        'preview': {'control_planes': control_planes, 'workers': workers},
+    }
 
 
 def record_inventory_review_request(
@@ -295,6 +361,14 @@ def record_inventory_review_request(
         if reference.fingerprint != expected_snapshot:
             raise _deny()
         event = _latest(intent.connection_id)
+        if (
+            event is not None
+            and event.action == _REVIEWED
+            and isinstance(event.metadata_json, dict)
+            and event.metadata_json.get('inventory_fingerprint') == reference.fingerprint
+            and _snapshot_already_verified(intent, reference)
+        ):
+            raise InventorySnapshotAlreadyVerified('The exact inventory snapshot is already published and verified.')
         if event is not None and (
             event.action not in (_REQUESTED, _REVIEWED) or now < _utc((event.metadata_json or {}).get('expires_at'))
         ):

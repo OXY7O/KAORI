@@ -9,7 +9,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
 @pytest.mark.parametrize(
     ("choices", "ready", "pending", "reauth", "import_status", "title", "action"),
     [
-        ([], False, False, True, "approved", "Sign in again to continue", None),
+        ([], False, False, True, "approved", "Confirm Identity Required", None),
         ([], False, False, False, None, "SSH credential not available", "Request SSH Import"),
         ([], False, False, False, "approved", "Approved · Awaiting Import", None),
         ([], False, False, False, "pending", "SSH import review pending", None),
@@ -38,7 +38,7 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     env.globals.update(url_for=lambda view, **_: "/" + view, csrf_token=lambda: "test-token")
     html = env.get_template("infrastructure_automation/_access_reference_picker.html").render(
         choices=choices, metadata_ready=ready, metadata_pending=pending, reauth_required=reauth, ssh_import_status=import_status,
-        connection_id=2, host_id="test-host", host_name="k8s-master-01", host_revision="test",
+        connection_id=2, host_id="test-host", host_name="k8s-master-01", host_revision="test", confirm_ref="a"*64,
     )
 
     assert title in html
@@ -60,7 +60,9 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
         assert "Request a new review when the broker is ready." in html
     if reauth:
         assert 'bg-status-warning-soft' in html
-        assert 'Sign out, sign in, then reopen Choose Reference.' in html
+        assert 'Confirm your identity to continue without signing out.' in html
+        assert '/auth.login' in html
+        assert 'Sign out, sign in' not in html
         assert 'No credential information is shown until' not in html
     assert ("name=\"csrf_token\"" in html) is (action is not None)
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
@@ -101,21 +103,30 @@ def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
     assert content.count('name="csrf_token"') == 3
 
 
-@pytest.mark.parametrize(("fragment", "expected_status"), [(False, 403), (True, 200)])
+@pytest.mark.parametrize(("fragment", "expected_status"), [(False, 200), (True, 200)])
 def test_stale_picker_has_no_secret_lookup_and_varies_on_request(fragment, expected_status, monkeypatch):
     from inspect import unwrap
     from unittest.mock import Mock
+    from types import SimpleNamespace
 
     from flask import Flask
 
     from app.infrastructure_automation import host_routes
 
     app = Flask(__name__)
-    lookup = Mock(side_effect=AssertionError("stale requests must not inspect the connection"))
+    connection = SimpleNamespace(id=2)
+    lookup = Mock(return_value=connection)
+    choices = Mock(side_effect=AssertionError("stale requests must not enumerate credentials"))
     render = Mock(return_value="<div data-kaori-ssh-reference-content>Sign in again</div>")
     monkeypatch.setattr(host_routes, "local_security_review_enabled", lambda: True)
     monkeypatch.setattr(host_routes, "login_fresh", lambda: False)
     monkeypatch.setattr(host_routes, "get_enrollment_connection", lookup)
+    monkeypatch.setattr(host_routes, "is_source_only_inventory_preparation", lambda _: True)
+    monkeypatch.setattr(host_routes, "_scoped_assignment", lambda *_: SimpleNamespace(id="assignment", host=SimpleNamespace(name="Host")))
+    monkeypatch.setattr(host_routes.db.session, "get", lambda *_: None)
+    monkeypatch.setattr(host_routes, "reference_confirmation_ref", lambda *_: "a"*64)
+    monkeypatch.setattr(host_routes, "available_host_access_references", choices)
+    monkeypatch.setattr(host_routes, "current_user", SimpleNamespace(id=1))
     monkeypatch.setattr(host_routes, "render_template", render)
     headers = {"HX-Request": "true"} if fragment else {}
     with app.test_request_context(headers=headers):
@@ -128,7 +139,9 @@ def test_stale_picker_has_no_secret_lookup_and_varies_on_request(fragment, expec
     assert render.call_args.args[0].endswith(
         "_access_reference_content.html" if fragment else "_access_reference_picker.html"
     )
-    lookup.assert_not_called()
+    lookup.assert_called_once_with(2)
+    choices.assert_not_called()
+    assert render.call_args.kwargs["confirm_ref"] == "a"*64
 
 
 @pytest.mark.parametrize('fresh', [True, False])
@@ -149,7 +162,7 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
                       "effective_until": "raw-timestamp"}]
     html = env.get_template("infrastructure_automation/access_checker.html").render(
         connection={"id": 2, "name": "Kubespray X300"},
-        metadata_rows=metadata_rows, rows=[], fresh=fresh,
+        metadata_rows=metadata_rows, rows=[], fresh=fresh, confirm_ref="a" * 64,
         metadata_registry=_checker_registry(metadata_rows, 'metadata', ('username',), args={}),
         credential_registry=_checker_registry([], 'credential', ('host', 'principal', 'state'), args={}),
     )
@@ -168,7 +181,9 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
     assert ('Approve Metadata Visibility</button>' in html) is fresh
     assert ('name="csrf_token"' in html) is fresh
     assert ('name="revision" value="1"' in ' '.join(html.split())) is fresh
-    assert ('Recent Sign-In Required' in html) is not fresh
+    assert ('Confirm Identity Required' in html) is not fresh
+    assert ('/auth.login' in html) is not fresh
+    assert 'Sign out and sign in again' not in html
 
 
 def test_access_checker_breadcrumb_matches_infrastructure_automation_navigation():
@@ -283,7 +298,7 @@ def test_credential_checker_table_displays_review_and_trust_separately(fresh, ap
     assert ('Record Console Trust' in table) is (fresh and trust_ready)
     assert ('Console Evidence Required' in table) is not trust_ready
     assert ('data-kaori-credential-action-state="console-evidence-required"' in table) is not trust_ready
-    assert ('Sign-In Required' in table) is (not fresh and (approval_ready or trust_ready))
+    assert ('Confirm Identity Required' in table) is (not fresh and (approval_ready or trust_ready))
     assert 'name="requester_id"' not in table and 'name="verifier_id"' not in table
 
 

@@ -50,7 +50,7 @@ def test_auth_flow_heading_preserves_accessible_identity_and_visual_classes() ->
         assert '{% import "components/auth_flow_heading.html" as auth_flow_heading %}' in page
         if path.endswith('mfa_challenge.html'):
             assert (
-                "auth_flow_heading.title('mfa-challenge-title', 'Verify Your Identity' if (confirm_issuer or confirm_plan) else 'Verify Your Sign In', 'challenge')"
+                "auth_flow_heading.title('mfa-challenge-title', 'Verify Your Identity' if (confirm_issuer or confirm_plan or confirm_enrollment) else 'Verify Your Sign In', 'challenge')"
                 in page
             )
             confirmed = str(heading(heading_id, 'Verify Your Identity', variant))

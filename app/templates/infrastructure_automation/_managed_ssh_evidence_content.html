@@ -1,6 +1,6 @@
 {% import "components/action_button.html" as action_button %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
-{% set states = {'requestable': ('Ready to Prepare', 'info', 'shield-check', 'KAORI verifies the current credential evidence automatically.', 'Independent Checker approval remains required.'), 'preparing': ('Preparing Evidence', 'info', 'loader-circle', 'KAORI is verifying the six credential records.', 'Status refreshes automatically while this window is open.'), 'ready': ('Evidence Ready', 'success', 'shield-check', 'All six credential records have verified evidence.', 'Continue with independent access review.'), 'access_required': ('Access Records Required', 'warning', 'clipboard-list', 'Complete the local and remote credential drafts first.', 'Return to Host Access & Trust to review the missing records.'), 'held': ('Review Required', 'warning', 'shield-alert', 'This request could not be completed safely.', 'An administrator must review the current request before it can continue.'), 'unavailable': ('Preparation Unavailable', 'warning', 'circle-help', 'Automatic evidence preparation is not available yet.', 'Check the controller status or contact your administrator.')} %}
+{% set states = {'requestable': ('Ready to Prepare', 'info', 'shield-check', 'KAORI verifies the current credential evidence automatically.', 'Independent Checker approval remains required.'), 'preparing': ('Preparing Evidence', 'info', 'loader-circle', 'KAORI is verifying the six credential records.', 'Status refreshes automatically while this window is open.'), 'ready': ('Evidence Ready', 'success', 'shield-check', 'All six credential records have verified evidence.', 'Continue with independent access review.'), 'access_required': ('Access Preparation Required', 'warning', 'clipboard-list', 'Review the current access records before preparing evidence.', 'KAORI checks credential metadata automatically.'), 'held': ('Review Required', 'warning', 'shield-alert', 'This request could not be completed safely.', 'An administrator must review the current request before it can continue.'), 'unavailable': ('Preparation Unavailable', 'warning', 'circle-help', 'Credential evidence preparation is not ready yet.', 'Check again after setup, or ask your administrator for help.')} %}
 {% set state = states.get(view.state, states['unavailable']) %}
 <div data-kaori-managed-ssh-evidence-content class="space-y-4">
     <section aria-label="Credential Evidence"
@@ -41,7 +41,7 @@
                 </div>
             </dl>
         {% endif %}
-        {% if view.state == 'requestable' or view.state in ('preparing', 'held', 'unavailable') %}
+        {% if view.state == 'requestable' or view.state in ('preparing', 'held', 'unavailable', 'access_required') %}
             <div class="flex flex-wrap justify-end gap-2 border-t border-outline-subtle px-4 py-3">
                 {% if view.state == 'requestable' %}
                     <form method="post"
@@ -50,6 +50,9 @@
                         <input type="hidden" name="guard" value="{{ view.guard }}">
                         <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>Prepare Evidence</button>
                     </form>
+                {% elif view.state == 'access_required' %}
+                    <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
+                       hx-boost="false" class="{{ action_button.classes('secondary') }}"><i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>Review Access Records</a>
                 {% elif view.state == 'preparing' %}
                     <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=connection_id) }}"
                        data-kaori-managed-ssh-refresh

@@ -28,8 +28,8 @@
             </button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
-            {% set fallback = inventory_check_fallback|default({}) %}
-            {% with connection_id=details.connection.id, inventory_check_modal=true, pod_cidr=fallback.get('pod_cidr', ''), service_cidr=fallback.get('service_cidr', ''), preview=fallback.get('preview'), error=fallback.get('error'), review_snapshot=fallback.get('review_snapshot'), review_status=fallback.get('review_status'), review_sign_in_required=fallback.get('review_sign_in_required') %}
+            {% set fallback = inventory_check_fallback|default({}, true) %}
+            {% with connection_id=details.connection.id, inventory_check_modal=true, pod_cidr=fallback.get('pod_cidr', ''), service_cidr=fallback.get('service_cidr', ''), preview=fallback.get('preview'), error=fallback.get('error'), review_snapshot=fallback.get('review_snapshot'), review_status=fallback.get('review_status'), review_sign_in_required=fallback.get('review_sign_in_required'), review_confirm_ref=fallback.get('review_confirm_ref') %}
                 {% include "infrastructure_automation/_inventory_check_content.html" %}
             {% endwith %}
         </div>

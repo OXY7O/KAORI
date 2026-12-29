@@ -12,10 +12,8 @@ from flask import Blueprint, abort, current_app, make_response, redirect, render
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import aliased
-from werkzeug.exceptions import Forbidden
 from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
@@ -30,7 +28,9 @@ from app.common.http import htmx_target, is_htmx_request
 from app.common.pagination import paginate_sequence
 from app.extensions.db import db
 from app.infrastructure_automation.access_review_inbox import (
+    access_confirmation_ref,
     checker_candidates,
+    expired_checker_trust_rows,
 )
 from app.infrastructure_automation.access_review_inbox import (
     metadata_draft_rows as _metadata_draft_rows,
@@ -50,6 +50,7 @@ from app.infrastructure_automation.host_access_binding import (
     HostAccessBindingIntent,
     available_host_access_references,
     record_host_access_reference,
+    reference_confirmation_ref,
 )
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
@@ -84,6 +85,7 @@ from app.infrastructure_automation.remote_activation_request import (
     request_remote_runtime_activation,
     review_activation_handoff,
     revoke_remote_activation_acknowledgement,
+    runtime_review_digest,
 )
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import (
@@ -94,6 +96,7 @@ from app.infrastructure_automation.security_review import (
 )
 from app.infrastructure_automation.ssh_import_review import (
     ImportReviewDenied,
+    read_import_confirmation,
     request_import_review,
     review_import,
     ssh_import_review_status,
@@ -109,9 +112,6 @@ from app.infrastructure_automation.ssh_trust_lifecycle import (
 )
 from app.models.automation import (
     AutomationHostAccessBinding,
-    AutomationHostAsset,
-    AutomationHostTrustRevision,
-    AutomationInventoryAssignment,
 )
 from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
 from app.models.user import User
@@ -479,10 +479,57 @@ def _metadata_post(fields: set[str]) -> None:
         abort(400)
 
 
-def _metadata_review_connection(connection_id: int):
+def _access_checker_confirmation_required(connection_id: int) -> ResponseReturnValue:
+    if current_user.auth_source != 'database' or not current_user.is_active:
+        abort(403)
+    action_url = url_for(
+        'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
+    )
+    db.session.rollback()
+    queue_transient_feedback(
+        status='warning',
+        title='Confirm Identity Required',
+        message='Nothing was changed. Confirm your identity, then choose the review action again.',
+        action_url=action_url,
+        action_label='Open Access Checker',
+    )
+    return redirect(action_url, code=303)
+
+
+def _reference_identity_required(connection_id: int, host_id, *, expected_revision: str | None = None):
+    """A stale maker action returns to the exact host without replaying input."""
+    _metadata_review_connection(connection_id, require_fresh=False)
+    assignment = _scoped_assignment(connection_id, str(host_id))
+    if expected_revision is not None and host_revision(assignment) != expected_revision:
+        abort(409)
+    if not reference_confirmation_ref(connection_id, str(host_id), current_user):
+        abort(403)
+    plans = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        access_reference_host=str(host_id),
+    )
+    queue_transient_feedback(
+        status='warning',
+        title='Confirm Identity Required',
+        message='Nothing was changed. Confirm your identity, then choose the action again.',
+    )
+    if _is_ssh_reference_fragment():
+        return '', 204, {'HX-Redirect': plans}
+    return redirect(plans, code=303)
+
+
+def _reference_fresh() -> bool:
+    return login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+
+
+def _metadata_review_connection(connection_id: int, *, require_fresh: bool = True):
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+    if require_fresh and (
+        not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+    ):
         abort(403)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -495,9 +542,11 @@ def _metadata_review_connection(connection_id: int):
 @permission_required('inventory.view')
 @permission_required('secrets_pki.view')
 def request_metadata_review(connection_id: int, host_id) -> ResponseReturnValue:
-    _metadata_review_connection(connection_id)
+    _metadata_review_connection(connection_id, require_fresh=False)
     _metadata_post(set())
     _scoped_assignment(connection_id, str(host_id))
+    if not _reference_fresh():
+        return _reference_identity_required(connection_id, host_id)
     instance_id = _metadata_provider_id()
     if instance_id is None:
         abort(409)
@@ -546,7 +595,7 @@ def request_metadata_review(connection_id: int, host_id) -> ResponseReturnValue:
 @permission_required('roles.manage')
 @permission_required('users.manage')
 def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValue:
-    _metadata_review_connection(connection_id)
+    _metadata_review_connection(connection_id, require_fresh=False)
     _metadata_post({'revision'})
     if not current_user.is_super_admin or current_user.auth_source != 'database':
         abort(403)
@@ -560,6 +609,8 @@ def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValu
         for row in _metadata_draft_rows(instance_id, checker_id=reviewer_id)
     ):
         abort(409)
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+        return _access_checker_confirmation_required(connection_id)
     db.session.rollback()
     try:
         approve_kubespray_metadata_grant(
@@ -599,7 +650,7 @@ def _render_ssh_reference_picker(*, reauth_required: bool = False, **context) ->
             ssh_reference_modal=fragment,
             **context,
         ),
-        403 if reauth_required and not fragment else 200,
+        200,
     )
     response.vary.add('HX-Request')
     response.cache_control.no_store = True
@@ -611,9 +662,17 @@ def _render_ssh_reference_picker(*, reauth_required: bool = False, **context) ->
 @permission_required('inventory.view')
 @permission_required('secrets_pki.view')
 def ssh_import_request(connection_id: int, host_id) -> ResponseReturnValue:
-    _metadata_review_connection(connection_id)
+    _metadata_review_connection(connection_id, require_fresh=False)
     _metadata_post({'public_key'})
     _scoped_assignment(connection_id, str(host_id))
+    if not _reference_fresh():
+        from app.infrastructure_automation.ssh_import_review import public_fingerprint
+
+        try:
+            public_fingerprint(request.form['public_key'])
+        except ImportReviewDenied:
+            abort(400)
+        return _reference_identity_required(connection_id, host_id)
     actor_id = int(current_user.id)
     key = request.form['public_key']
     db.session.rollback()
@@ -656,7 +715,16 @@ def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue
         abort(404)
     approve = request.method == 'POST'
     fragment = is_htmx_request() and htmx_target() == f'automation-ssh-import-review-content-{connection_id}'
+    refs = request.args.getlist('review_ref')
+    if len(refs) > 1 or (refs and re.fullmatch(r'[a-f0-9]{64}', refs[0]) is None):
+        abort(400)
     plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        ssh_import_event=review_id,
+    )
     if not approve and not fragment:
         response = redirect(
             url_for(
@@ -664,51 +732,83 @@ def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue
                 tab='plans',
                 connection_id=connection_id,
                 ssh_import_event=review_id,
+                ssh_import_ref=refs[0] if refs else None,
             ),
             code=303,
         )
     else:
         response = _ssh_import_review_response(
-            connection_id, review_id, approve=approve, fragment=fragment, plans=plans
+            connection_id,
+            review_id,
+            approve=approve,
+            fragment=fragment,
+            plans=plans,
+            modal_url=modal_url,
+            review_ref=refs[0] if refs else None,
         )
     response.cache_control.no_store = True
     response.vary.update(('HX-Request', 'HX-Target'))
     return response
 
 
-def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: bool, fragment: bool, plans: str):
+def _ssh_import_review_response(
+    connection_id: int,
+    review_id: int,
+    *,
+    approve: bool,
+    fragment: bool,
+    plans: str,
+    modal_url: str,
+    review_ref: str | None,
+):
     template = 'infrastructure_automation/_ssh_import_review.html'
     context = {'connection_id': connection_id, 'review_id': review_id}
-    try:
-        _metadata_review_connection(connection_id)
-    except Forbidden:
-        if not fragment:
-            raise
-        return make_response(render_template(template, reauth=True, **context))
-    if approve:
-        _metadata_post(set())
+    _metadata_review_connection(connection_id, require_fresh=False)
+    fresh = _reference_fresh()
     actor_id = int(current_user.id)
+    if approve:
+        _metadata_post({'guard'})
+        guard = request.form['guard']
+        if review_ref is not None:
+            abort(400)
+        if re.fullmatch(r'[a-f0-9]{64}', guard) is None:
+            abort(400)
+    if not approve or not fresh:
+        review = read_import_confirmation(connection_id, review_id, cast(User, current_user))
+        if approve:
+            if review is None or not compare_digest(review['guard'], guard):
+                abort(409)
+            queue_transient_feedback(
+                status='warning',
+                title='Confirm Identity Required',
+                message='Nothing was changed. Confirm your identity, then review the fingerprint again.',
+                action_url=modal_url,
+                action_label='Open SSH Import Review',
+            )
+            return make_response('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+        if review is None:
+            return make_response(render_template(template, unavailable=True, **context))
+        if review_ref is not None and not compare_digest(review_ref, review['guard']):
+            return make_response(render_template(template, review_changed=True, **context))
+        return make_response(render_template(template, review=review, reauth=not fresh, **context))
     db.session.rollback()
     try:
-        review = review_import(connection_id, review_id, actor_id=actor_id, approve=approve)
+        review = review_import(connection_id, review_id, actor_id=actor_id, approve=True, expected_guard=guard)
     except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
         db.session.rollback()
         return make_response(render_template(template, unavailable=True, **context), 200 if fragment else 409)
-    if approve:
-        queue_transient_feedback(
-            status='success',
-            title='SSH Import Review Approved',
-            message='The public key fingerprint was reviewed.',
-            detail='The credential has not been imported. SSH access remains blocked.',
-            action_url=plans,
-            action_label='Open Plans',
-            committed_audit=True,
-        )
-        if not fragment:
-            return redirect(plans, code=303)
-    return make_response(
-        render_template(template, review=review, approved=approve, toast_fragment=approve and fragment, **context)
+    queue_transient_feedback(
+        status='success',
+        title='SSH Import Review Approved',
+        message='The public key fingerprint was reviewed.',
+        detail='The credential has not been imported. SSH access remains blocked.',
+        action_url=plans,
+        action_label='Open Plans',
+        committed_audit=True,
     )
+    if not fragment:
+        return redirect(plans, code=303)
+    return make_response(render_template(template, review=review, approved=True, toast_fragment=True, **context))
 
 
 @bp.route('/<int:connection_id>/credential-evidence', methods=['GET', 'POST'])
@@ -721,7 +821,7 @@ def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: 
 @permission_required('users.manage')
 def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
     """Owner requests public evidence preparation only; no credential or Run is approved."""
-    if not local_security_review_enabled() or controller_marker(connection_id) is None:
+    if not local_security_review_enabled():
         abort(404)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
@@ -729,7 +829,14 @@ def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
     actor_id = int(current_user.id)
     db.session.rollback()
     now = datetime.now(UTC)
-    view = managed_ssh_view(connection_id=connection_id, actor_id=actor_id, now=now)
+    # A missing status marker is a blocked preparation, not a missing page.
+    # Keep the independently qualified marker mandatory for request creation.
+    marker_present = controller_marker(connection_id) is not None
+    view = (
+        managed_ssh_view(connection_id=connection_id, actor_id=actor_id, now=now)
+        if marker_present
+        else {'state': 'unavailable'}
+    )
     if request.method == 'POST':
         if (
             request.mimetype != 'application/x-www-form-urlencoded'
@@ -742,7 +849,11 @@ def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
             validate_csrf(request.form['csrf_token'])
         except ValidationError:
             abort(400)
-        if view['state'] == 'requestable' and compare_digest(str(request.form['guard']), view['guard']):
+        if (
+            marker_present
+            and view['state'] == 'requestable'
+            and compare_digest(str(request.form['guard']), view['guard'])
+        ):
             try:
                 request_managed_evidence(
                     actor_id=actor_id,
@@ -771,18 +882,36 @@ def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
 def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
-        return _render_ssh_reference_picker(
-            reauth_required=True,
-            choices=(),
-            connection_id=connection_id,
-        )
+    refs = request.args.getlist('review_ref')
+    if len(refs) > 1 or (refs and re.fullmatch(r'[a-f0-9]{64}', refs[0]) is None):
+        abort(400)
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     assignment = _scoped_assignment(connection_id, str(host_id))
     if db.session.get(AutomationHostAccessBinding, assignment.id) is not None:
         abort(409)
+    fresh = _reference_fresh()
+    ref = reference_confirmation_ref(connection_id, str(host_id), current_user) if not fresh or refs else None
+    if not fresh:
+        if ref is None:
+            abort(403)
+        return _render_ssh_reference_picker(
+            reauth_required=True,
+            choices=(),
+            connection_id=connection_id,
+            host_id=host_id,
+            host_name=assignment.host.name,
+            confirm_ref=ref,
+        )
+    if refs and ref != refs[0]:
+        return _render_ssh_reference_picker(
+            review_changed=True,
+            choices=(),
+            connection_id=connection_id,
+            host_id=host_id,
+            host_name=assignment.host.name,
+        )
     try:
         choices = available_host_access_references(actor_id=int(current_user.id), connection=connection)
     except HostAccessBindingDenied:
@@ -814,8 +943,6 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
     """Link one pre-existing scoped identity, not a key, grant, trust decision or job."""
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
-        abort(403)
     if (
         request.mimetype != 'application/x-www-form-urlencoded'
         or not 0 < (request.content_length or 0) <= 4096
@@ -831,6 +958,13 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
     public_fingerprint = _host_reference_digest(request.form['host_key_digest'])
     if re.fullmatch(r'[1-9][0-9]{0,8}', version) is None or public_fingerprint is None:
         abort(400)
+    if not _reference_fresh():
+        if re.fullmatch(r'[a-f0-9]{64}', request.form['host_revision']) is None or any(
+            re.fullmatch(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}', request.form[field]) is None
+            for field in ('scope_ref', 'secret_identity_id')
+        ):
+            abort(400)
+        return _reference_identity_required(connection_id, host_id, expected_revision=request.form['host_revision'])
     actor_id = int(current_user.id)
     intent = HostAccessBindingIntent(
         connection_id=connection_id,
@@ -1001,57 +1135,10 @@ def _checker_registry(rows, prefix: str, fields: tuple[str, ...], *, args) -> di
 
 
 def _expired_checker_trust_rows(connection_id: int, checker_id: int, *, now: datetime) -> list[dict]:
-    """Bounded metadata-only fallback for exact expired trust with no current credential row."""
-    trust = AutomationHostTrustRevision
-    other = aliased(AutomationHostTrustRevision)
-    assignment = AutomationInventoryAssignment
-    latest = select(func.max(other.revision_number)).where(other.assignment_id == trust.assignment_id).scalar_subquery()
-    candidates = db.session.execute(
-        select(assignment.id, AutomationHostAsset.name, User.username, trust.revision_number, trust.effective_until)
-        .select_from(assignment)
-        .join(AutomationHostAsset, AutomationHostAsset.id == assignment.host_id)
-        .join(trust, trust.assignment_id == assignment.id)
-        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == assignment.id)
-        .join(User, User.id == trust.requested_by_user_id)
-        .where(
-            assignment.integration_instance_id == connection_id,
-            assignment.enabled.is_(True),
-            AutomationHostAsset.lifecycle_status == 'registered',
-            trust.lifecycle_status == 'active',
-            trust.revision_number == latest,
-            trust.effective_until <= now,
-            trust.source_kind == 'independent_console',
-            trust.requested_by_user_id != checker_id,
-            AutomationHostAccessBinding.recorded_by_user_id != checker_id,
-            trust.host_revision == AutomationHostAccessBinding.host_revision,
-            trust.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
-            trust.host_key_digest == AutomationHostAccessBinding.host_key_digest,
-            User.account_is_active.is_(True),
-            User.deleted_at.is_(None),
-        )
-        .order_by(AutomationHostAsset.name, assignment.id)
-        .limit(33)
-    ).all()
-    if len(candidates) > 32:
+    try:
+        return expired_checker_trust_rows(connection_id, checker_id, now=now)
+    except ValueError:
         abort(409)
-    return [
-        dict(
-            assignment_id=assignment_id,
-            host=host,
-            principal=requester,
-            state='trust_only',
-            trust_revision=revision,
-            trust_expires=expiry,
-            trust_expired=True,
-            trust_available=False,
-            revision=0,
-            expires=None,
-            approval_ready=False,
-            trust_ready=False,
-            renewal_ready=False,
-        )
-        for assignment_id, host, requester, revision, expiry in candidates
-    ]
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
@@ -1156,6 +1243,32 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         metadata_rows = _metadata_draft_rows(instance_id, checker_id=checker_id) if instance_id else []
         if len(metadata_rows) > 32:
             abort(409)
+        review_refs = request.args.getlist('review_ref')
+        confirmation_needed = bool(
+            metadata_rows or any(row['approval_ready'] or row['trust_ready'] or row['renewal_ready'] for row in rows)
+        )
+        confirm_ref = (
+            access_confirmation_ref(connection_id, cast(User, current_user))
+            if ((not fresh and confirmation_needed) or review_refs)
+            else None
+        )
+        if review_refs:
+            if len(review_refs) != 1 or re.fullmatch(r'[a-f0-9]{64}', review_refs[0]) is None:
+                abort(400)
+            if confirm_ref != review_refs[0]:
+                db.session.rollback()
+                queue_transient_feedback(
+                    status='warning',
+                    title='Review Queue Changed',
+                    message='Review the latest records. Nothing was changed automatically.',
+                )
+                return redirect(
+                    url_for(
+                        'platform_operations.infrastructure_automation_hosts.access_checker',
+                        connection_id=connection_id,
+                    ),
+                    code=303,
+                )
         return render_template(
             'infrastructure_automation/access_checker.html',
             metadata_rows=metadata_rows,
@@ -1167,11 +1280,11 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
             rows=rows,
             form=form,
             fresh=fresh,
+            confirm_ref=confirm_ref if not fresh else None,
+            confirmation_needed=confirmation_needed,
         )
     if not form.validate_on_submit():
         abort(400)
-    if not fresh:
-        abort(403)
     if form.operation.data == 'approve' and not super_checker:
         abort(403)
     selected = next(
@@ -1189,6 +1302,8 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         or selected['trust_revision'] != form.trust_revision.data
     ):
         abort(409)
+    if not fresh:
+        return _access_checker_confirmation_required(connection_id)
     # The authenticated session owns the checker identity. Writers start a
     # fresh governed transaction and recheck scope, roles, proof and revisions.
     db.session.rollback()
@@ -1256,7 +1371,12 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
     if assignment_id is None or expected_revision is None:
         abort(400)
     if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
-        abort(403)
+        if not any(
+            row['assignment_id'] == assignment_id and row['trust_revision'] == expected_revision
+            for row in _expired_checker_trust_rows(connection_id, int(current_user.id), now=datetime.now(UTC))
+        ):
+            abort(409)
+        return _access_checker_confirmation_required(connection_id)
     actor_id = int(current_user.id)
     action_url = url_for(
         'platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id
@@ -1304,11 +1424,13 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     if not review_enabled():
         abort(404)
     form = AutomationRuntimePreparationForm()
+    refs = request.args.getlist('runtime_review_ref')
+    if refs and (request.method != 'GET' or len(refs) != 1 or re.fullmatch(r'[a-f0-9]{64}', refs[0]) is None):
+        abort(400)
     if request.method == 'POST':
         if not form.validate_on_submit():
             abort(400)
-        if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
-            abort(403)
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
     actor_id = int(current_user.id)
     db.session.rollback()
     try:
@@ -1330,8 +1452,18 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         runtime_review='1',
     )
     if request.method == 'GET':
+        confirm_ref = runtime_review_digest(connection_id, actor_id, posture) if not fresh or refs else None
         if not fragment:
-            return redirect(modal_url, code=302)
+            return redirect(
+                url_for(
+                    'platform_operations.infrastructure_automation.index',
+                    tab='plans',
+                    connection_id=connection_id,
+                    runtime_review='1',
+                    runtime_review_ref=refs[0] if refs else None,
+                ),
+                code=302,
+            )
         return (
             render_template(
                 'infrastructure_automation/runtime_preparation.html',
@@ -1339,7 +1471,9 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 connection_name=name,
                 posture=posture,
                 form=form,
-                fresh=login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
+                fresh=fresh,
+                confirm_ref=confirm_ref if not fresh else None,
+                review_changed=bool(refs and refs[0] != confirm_ref),
             ),
             200,
             {'Cache-Control': 'no-store'},
@@ -1356,6 +1490,20 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         abort(409)
     if action == 'withdraw' and guard != posture['withdrawal']:
         abort(409)
+    if not fresh:
+        if current_user.auth_source != 'database' or not current_user.is_active:
+            abort(403)
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Nothing was changed. Confirm your identity, then choose the review action again.',
+            action_url=modal_url,
+            action_label='Open Runtime Preparation',
+        )
+        if fragment:
+            return '', 204, {'HX-Redirect': modal_url}
+        return redirect(modal_url, code=303)
     db.session.rollback()
     try:
         if action == 'request':
@@ -1428,8 +1576,6 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
         operation, guard = request.form['operation'], request.form['guard']
         if operation not in ('request', 'acknowledge', 'withdraw') or re.fullmatch(r'[a-f0-9]{64}', guard) is None:
             abort(400)
-        if not fresh:
-            abort(403)
 
     connection = get_enrollment_connection(connection_id)
     if (
@@ -1441,6 +1587,8 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
     ):
         db.session.rollback()
         abort(404)
+    viewer_id = int(current_user.id)
+    local_actor = current_user.auth_source == 'database' and current_user.is_active
     db.session.rollback()
     modal_url = url_for(
         'platform_operations.infrastructure_automation.index',
@@ -1466,21 +1614,54 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             if review_ref
             else modal_url
         )
-    viewer_id = int(current_user.id)
     posture = ui.unavailable()
+    confirm_ref = None
     feedback = None
 
-    def read_posture():
+    def read_posture(*, include_setup=False):
         source = ui.read_combined_review_source()
         if source is None:
-            return ui.unavailable()
+            return ui.unavailable(), None
         try:
             begin_security_review_transaction()
-            return ui.review_combined_request(
-                source=source, connection_id=connection_id, viewer_id=viewer_id, now=datetime.now(UTC)
+            posture = ui.review_combined_request(
+                source=source,
+                connection_id=connection_id,
+                viewer_id=viewer_id,
+                now=datetime.now(UTC),
+                include_setup=include_setup,
             )
+            if ui.read_combined_review_source() != source:
+                return ui.unavailable(), None
+            return posture, ui.combined_review_digest(connection_id, viewer_id, source, posture)
         finally:
             db.session.rollback()
+
+    if request.method == 'POST' and not fresh:
+        if not local_actor:
+            abort(403)
+        try:
+            current, ref = read_posture()
+        except (AutomationSecurityReviewDenied, SQLAlchemyError, ValueError):
+            db.session.rollback()
+            abort(409)
+        allowed = {
+            'request': current.may_request,
+            'acknowledge': current.may_acknowledge,
+            'withdraw': current.may_withdraw,
+        }
+        if ref is None or current.guard != guard or not allowed[operation]:
+            abort(409)
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Nothing was changed. Confirm your identity, then choose the review action again.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        if fragment:
+            return '', 204, {'HX-Redirect': modal_url}
+        return redirect(modal_url, code=303)
 
     if request.method == 'POST':
         result = None
@@ -1534,10 +1715,15 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             }
 
     try:
-        posture = read_posture()
+        posture, confirm_ref = read_posture(include_setup=fragment)
     except (AutomationSecurityReviewDenied, SQLAlchemyError, ValueError):
         db.session.rollback()
-    if review_ref and review_ref != posture.guard:
+    # Existing Work Inbox links carry the exact pending request guard.
+    # It selects a current eligible checker view only, never identity proof.
+    review_changed = bool(
+        review_ref and review_ref != confirm_ref and not (posture.may_acknowledge and review_ref == posture.guard)
+    )
+    if review_changed:
         feedback = {
             'tone': 'warning',
             'title': 'Review Changed',
@@ -1560,7 +1746,8 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             posture=posture.presentation(),
             fresh=fresh,
             feedback=feedback,
-            review_changed=bool(review_ref and review_ref != posture.guard),
+            confirm_ref=confirm_ref if not fresh and local_actor else None,
+            review_changed=review_changed,
         ),
         200,
         {'Cache-Control': 'no-store'},

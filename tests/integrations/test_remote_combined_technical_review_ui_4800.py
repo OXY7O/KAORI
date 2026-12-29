@@ -159,3 +159,47 @@ def test_review_action_uses_exact_server_discovered_maker_and_no_duplicate(contr
             )
             is None
         )
+
+
+def test_setup_is_presentation_only_for_authorized_current_review(controller, monkeypatch):
+    from app.infrastructure_automation import remote_combined_setup_status as setup
+
+    session, values, state, now = controller
+    binding = values['binding']
+    source = state[0].source
+    viewer = binding.actor_id
+    calls = []
+
+    def projection(**kw):
+        assert kw['source'] == source and kw['target'].context.connection_id == binding.connection_id
+        calls.append(viewer)
+        return setup.not_recorded()
+
+    monkeypatch.setattr(ui, 'read_native_setup_status', projection)
+    with session.begin():
+        baseline = ui.review_combined_request(
+            source=source, connection_id=binding.connection_id, viewer_id=viewer, now=now + timedelta(seconds=2)
+        )
+        assert calls == []
+    with session.begin():
+        result = ui.review_combined_request(
+            source=source,
+            connection_id=binding.connection_id,
+            viewer_id=viewer,
+            now=now + timedelta(seconds=2),
+            include_setup=True,
+        )
+    assert calls == [viewer] and result.source_setup.state == 'not_recorded'
+    assert replace(result, source_setup=None) == baseline
+    assert ui.combined_review_digest(binding.connection_id, viewer, source, result) == ui.combined_review_digest(
+        binding.connection_id, viewer, source, baseline
+    )
+    with session.begin():
+        outsider = ui.review_combined_request(
+            source=source,
+            connection_id=binding.connection_id,
+            viewer_id=viewer + 80,
+            now=now + timedelta(seconds=2),
+            include_setup=True,
+        )
+    assert outsider.source_setup is None and calls == [viewer]

@@ -10,7 +10,7 @@
           {% if inventory_check_modal %} hx-post="{{ check_url }}" hx-target="#{{ check_content_id }}" hx-swap="outerHTML" {% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <fieldset class="min-w-0 rounded-xl border border-outline-subtle bg-surface-card p-4">
-            <legend class="sr-only">Network ranges</legend>
+            <legend class="sr-only">Network Ranges</legend>
             <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
                 <div class="flex min-w-0 items-start gap-2.5">
                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
@@ -18,13 +18,13 @@
                         <i data-lucide="network" class="h-4 w-4"></i>
                     </span>
                     <div>
-                        <p class="text-sm font-semibold text-content-primary">Network ranges</p>
+                        <p class="text-sm font-semibold text-content-primary">Network Ranges</p>
                         <p class="mt-0.5 text-xs leading-5 text-content-secondary">Enter private IPv4 CIDRs for Pods and Services.</p>
                     </div>
                 </div>
                 <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-content-secondary">
                     <i data-lucide="eye" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                    Read-only preview
+                    Read-Only Preview
                 </span>
             </div>
             <div class="grid gap-4 sm:grid-cols-2">
@@ -68,13 +68,13 @@
                     <i data-lucide="check" class="h-4 w-4"></i>
                 </span>
                 <div>
-                    <p class="text-sm font-semibold text-content-primary">Configuration checked</p>
+                    <p class="text-sm font-semibold text-content-primary">Configuration Checked</p>
                     <p class="text-xs text-content-secondary">No inventory saved or execution authorized.</p>
                 </div>
             </div>
             <dl class="grid grid-cols-2 divide-x divide-outline-subtle px-1 py-3">
                 <div class="px-3">
-                    <dt class="text-xs font-medium text-content-secondary">Control plane</dt>
+                    <dt class="text-xs font-medium text-content-secondary">Control Plane</dt>
                     <dd class="text-lg font-semibold tabular-nums text-content-primary">
                         {{ preview.control_planes }}
                     </dd>
@@ -87,10 +87,12 @@
                 </div>
             </dl>
         </div>
-        {% if review_status in ('pending', 'reviewed', 'expired', 'changed') %}
+        {% if review_status in ('pending', 'reviewed', 'expired', 'changed', 'verified') %}
             <p class="text-sm text-content-primary" role="status">
                 {% if review_status == 'pending' %}
                     Waiting for review by a Super Admin.
+                {% elif review_status == 'verified' %}
+                    Inventory Published and Verified. No new review is required for this snapshot.
                 {% elif review_status == 'reviewed' %}
                     Snapshot approved. An authorized publisher must still save it to OpenBao. No provisioning was started.
                 {% elif review_status == 'expired' %}
@@ -100,7 +102,7 @@
                 {% endif %}
             </p>
         {% endif %}
-        {% if review_status == 'reviewed' and inventory_check_modal %}
+        {% if review_status in ('reviewed', 'verified') and inventory_check_modal %}
             <button type="button"
                     class="{{ action_button.classes('secondary') }}"
                     data-kaori-dialog-open
@@ -120,16 +122,24 @@
                 <input type="hidden" name="review_request" value="{{ decision_request }}">
                 <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
             </form>
-        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') and review_sign_in_required %}
-            <div class="flex items-start gap-2 rounded-lg bg-surface-subtle px-3 py-2.5">
-                <i data-lucide="lock-keyhole"
-                   class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary"
-                   aria-hidden="true"></i>
-                <p class="text-xs leading-5 text-content-secondary">
-                    <strong class="font-semibold text-content-primary">Request a review:</strong> sign in again to continue.
-                </p>
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed', 'verified') and review_sign_in_required %}
+            <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-warning-border bg-status-warning-soft px-3 py-3">
+                <div class="flex min-w-0 items-start gap-2.5">
+                    <i data-lucide="shield-check" class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text" aria-hidden="true"></i>
+                    <div>
+                        <p class="text-sm font-semibold text-content-primary">{{ "Confirm Identity Required" if review_confirm_ref else "Review Not Ready" }}</p>
+                        <p class="text-xs leading-5 text-content-secondary">{{ 'Confirm your identity, then submit the review.' if review_confirm_ref else 'Check the current inventory scope and review access.' }}</p>
+                    </div>
+                </div>
+                {% if review_confirm_ref %}
+                    <a href="{{ url_for('auth.login', confirm_plan=connection_id, plan_ref=review_confirm_ref, review_kind='inventory-request') }}"
+                       hx-boost="false" class="{{ action_button.classes('secondary') }} w-full justify-center sm:w-auto">
+                        <i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>
+                        Confirm Identity
+                    </a>
+                {% endif %}
             </div>
-        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') %}
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed', 'verified') %}
             <div id="automation-inventory-request-{{ connection_id }}">
                 <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
                       method="post"

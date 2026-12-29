@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import cast
 
-from flask import Blueprint, abort, render_template, request
+from flask import Blueprint, abort, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 
@@ -15,9 +15,12 @@ from app.access.rbac.decorators import permission_required
 from app.access.rbac.policy import is_local_break_glass
 from app.common.http import htmx_target, is_htmx_request
 from app.extensions.db import db
+from app.infrastructure_automation.host_access_binding import reference_confirmation_ref
+from app.infrastructure_automation.inventory_maker_identity import preview_for_return
 from app.infrastructure_automation.issuer_setup_review import setup_review_posture
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.plan_approval import plan_acknowledgement_posture
+from app.infrastructure_automation.preflight_identity import read_preflight_confirmation
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.infrastructure_automation.workspace import (
@@ -76,9 +79,73 @@ def index() -> ResponseReturnValue:
     connection_id = request.args.get('connection_id', type=int)
     if 'connection_id' in request.args and (connection_id is None or connection_id <= 0):
         abort(404)
+    inventory_confirm_ref = request.args.get('inventory_confirm_ref')
+    if inventory_confirm_ref is not None and (
+        tab != 'inventory'
+        or request.args.getlist('tab') != ['inventory']
+        or connection_id is None
+        or len(request.args.getlist('connection_id')) != 1
+        or len(request.args.getlist('inventory_confirm_ref')) != 1
+        or re.fullmatch(r'[a-f0-9]{64}', inventory_confirm_ref) is None
+        or any(
+            key in request.args
+            for key in (
+                'choose_scope',
+                'review_plan',
+                'runtime_review',
+                'runtime_review_ref',
+                'technical_review',
+                'review_ref',
+                'access_reference_host',
+                'access_reference_ref',
+                'ssh_import_event',
+                'ssh_import_ref',
+                'review_event',
+                'preflight_ref',
+            )
+        )
+        or is_htmx_request()
+    ):
+        abort(404)
+    preflight_ref = request.args.get('preflight_ref')
+    if preflight_ref is not None and (
+        tab != 'lifecycle'
+        or connection_id is None
+        or len(request.args.getlist('connection_id')) != 1
+        or len(request.args.getlist('preflight_ref')) != 1
+        or re.fullmatch(r'[a-f0-9]{64}', preflight_ref) is None
+        or any(
+            key in request.args
+            for key in (
+                'choose_scope',
+                'review_plan',
+                'runtime_review',
+                'runtime_review_ref',
+                'technical_review',
+                'review_ref',
+                'access_reference_host',
+                'access_reference_ref',
+                'ssh_import_event',
+                'ssh_import_ref',
+                'review_event',
+            )
+        )
+    ):
+        abort(404)
     runtime_review = request.args.get('runtime_review')
-    if runtime_review is not None and (
-        runtime_review != '1' or tab != 'lifecycle' or connection_id is None or choose_scope is not None
+    runtime_review_ref = request.args.get('runtime_review_ref')
+    if (runtime_review is not None or runtime_review_ref is not None) and (
+        runtime_review != '1'
+        or tab != 'lifecycle'
+        or connection_id is None
+        or choose_scope is not None
+        or review_plan is not None
+        or request.args.get('ssh_import_event') is not None
+        or request.args.get('review_event') is not None
+        or len(request.args.getlist('connection_id')) != 1
+        or len(request.args.getlist('runtime_review')) != 1
+        or len(request.args.getlist('runtime_review_ref')) > 1
+        or (runtime_review_ref is not None and re.fullmatch(r'[a-f0-9]{64}', runtime_review_ref) is None)
     ):
         abort(404)
     technical_review = request.args.get('technical_review')
@@ -90,19 +157,85 @@ def index() -> ResponseReturnValue:
         or choose_scope is not None
         or runtime_review is not None
         or review_plan is not None
+        or len(request.args.getlist('connection_id')) != 1
+        or any(
+            key in request.args
+            for key in (
+                'ssh_import_event',
+                'review_event',
+                'access_reference_host',
+                'access_reference_ref',
+                'runtime_review_ref',
+            )
+        )
         or len(request.args.getlist('technical_review')) != 1
         or len(request.args.getlist('review_ref')) > 1
         or (technical_review_ref is not None and re.fullmatch(r'[a-f0-9]{64}', technical_review_ref) is None)
     ):
         abort(404)
+    access_reference_host = request.args.get('access_reference_host')
+    access_reference_ref = request.args.get('access_reference_ref')
+    if (access_reference_host is not None or access_reference_ref is not None) and (
+        access_reference_host is None
+        or re.fullmatch(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}', access_reference_host) is None
+        or tab != 'lifecycle'
+        or connection_id is None
+        or len(request.args.getlist('connection_id')) != 1
+        or len(request.args.getlist('access_reference_host')) != 1
+        or len(request.args.getlist('access_reference_ref')) > 1
+        or (access_reference_ref is not None and re.fullmatch(r'[a-f0-9]{64}', access_reference_ref) is None)
+        or any(
+            key in request.args
+            for key in (
+                'choose_scope',
+                'review_plan',
+                'runtime_review',
+                'runtime_review_ref',
+                'technical_review',
+                'review_ref',
+                'ssh_import_event',
+                'review_event',
+            )
+        )
+        or not local_security_review_enabled()
+        or not all(current_user.has_permission(key) for key in ('inventory.view', 'secrets_pki.view'))
+    ):
+        abort(404)
+    if access_reference_host is not None and not reference_confirmation_ref(
+        connection_id, access_reference_host, current_user
+    ):
+        # The selected host was linked/removed or is no longer eligible. Never switch targets.
+        return redirect(
+            url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id),
+            code=303,
+        )
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
     ssh_import_event = request.args.get('ssh_import_event')
-    if ssh_import_event is not None and (
+    ssh_import_ref = request.args.get('ssh_import_ref')
+    if (ssh_import_event is not None or ssh_import_ref is not None) and (
         tab != 'lifecycle'
         or connection_id is None
-        or choose_scope is not None
+        or ssh_import_event is None
+        or len(request.args.getlist('connection_id')) != 1
+        or len(request.args.getlist('ssh_import_event')) != 1
+        or len(request.args.getlist('ssh_import_ref')) > 1
         or re.fullmatch(r'[1-9][0-9]{0,17}', ssh_import_event) is None
+        or (ssh_import_ref is not None and re.fullmatch(r'[a-f0-9]{64}', ssh_import_ref) is None)
+        or any(
+            key in request.args
+            for key in (
+                'choose_scope',
+                'review_plan',
+                'runtime_review',
+                'runtime_review_ref',
+                'technical_review',
+                'review_ref',
+                'access_reference_host',
+                'access_reference_ref',
+                'review_event',
+            )
+        )
         or not can_inventory
         or not current_user.has_permission('secrets_pki.view')
         or not local_security_review_enabled()
@@ -201,6 +334,20 @@ def index() -> ResponseReturnValue:
             and is_source_only_inventory_preparation(details['connection'])
         ):
             details['inventory_preview_available'] = True
+    inventory_check_fallback = None
+    if inventory_confirm_ref is not None:
+        if (
+            details is None
+            or details['connection'].id != connection_id
+            or not details.get('inventory_preview_available')
+        ):
+            abort(404)
+        inventory_check_fallback = preview_for_return(
+            connection_id,
+            inventory_confirm_ref,
+            current_user,
+            fresh=login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
+        )
     if tab == 'lifecycle' and details is not None:
         details['issuer_setup_available'] = issuer_setup_entry()
         issuer_scope = local_issuer_setup_review_scope()
@@ -243,10 +390,21 @@ def index() -> ResponseReturnValue:
         and details['connection'].environment in ('development', 'testing', 'laboratory', 'sandbox')
         and details['connection'].lifecycle_status == 'active'
     ):
+        fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
+        can_review = details['connection'].enabled is True
+        confirmation = (
+            read_preflight_confirmation(details['connection'].id, current_user) if not fresh or preflight_ref else None
+        )
         details['preflight_ui'] = {
-            'fresh': login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
-            'can_review': details['connection'].enabled is True,
+            'fresh': fresh,
+            'can_review': confirmation.can_review if confirmation else can_review,
+            'confirm_ref': confirmation.ref if confirmation and not fresh else None,
+            'review_changed': bool(preflight_ref and (confirmation is None or confirmation.ref != preflight_ref)),
         }
+    if preflight_ref is not None and (
+        details is None or details['connection'].id != connection_id or 'preflight_ui' not in details
+    ):
+        abort(404)
     if (
         details is not None
         and review_plan is not None
@@ -280,6 +438,13 @@ def index() -> ResponseReturnValue:
         details is None or details['connection'].id != connection_id or not details.get('combined_review_ui')
     ):
         abort(404)
+    if access_reference_host is not None and (
+        details is None or details['connection'].id != connection_id or not details.get('pilot_access')
+    ):
+        return redirect(
+            url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id),
+            code=303,
+        )
     runtime_review_open = runtime_review == '1'
     if runtime_review_open and (
         details is None or details['connection'].id != connection_id or not details.get('runtime_preparation_available')
@@ -288,12 +453,17 @@ def index() -> ResponseReturnValue:
     return render_template(
         template,
         active_tab=tab,
+        access_reference_host=access_reference_host,
+        access_reference_ref=access_reference_ref,
         runtime_review_open=runtime_review_open,
+        runtime_review_ref=runtime_review_ref,
         technical_review_open=technical_review_open,
         technical_review_ref=technical_review_ref,
         selecting_scope=selecting_scope,
         review_event=review_event,
+        inventory_check_fallback=inventory_check_fallback,
         ssh_import_event=ssh_import_event,
+        ssh_import_ref=ssh_import_ref,
         **context,
     )
 

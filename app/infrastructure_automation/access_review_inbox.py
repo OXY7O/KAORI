@@ -12,18 +12,30 @@ from os import getenv
 from typing import Any
 
 from flask import url_for
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
 
 from app.access.scope_policy import KUBESPRAY_METADATA_REVIEW_REASON
+from app.common.kubespray_inventory_contracts import digest
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
-from app.infrastructure_automation.security_review import is_local_super_checker, local_security_review_enabled
+from app.infrastructure_automation.security_review import (
+    LOCAL_SUPER_CHECKER_PERMISSIONS,
+    is_local_super_checker,
+    local_security_review_enabled,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     current_local_inventory_source,
 )
-from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostAsset,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.user import User
@@ -116,7 +128,7 @@ def metadata_work_item(checker_id: int) -> dict[str, Any] | None:
     }
 
 
-def checker_candidates(connection_id: int | None, checker_id: int, *, drafts_only: bool = False):
+def checker_candidates(connection_id: int | None, checker_id: int, *, drafts_only: bool = False, refresh: bool = False):
     """Only current local-operation records; bounded and metadata-only."""
     policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
     now = datetime.now(UTC)
@@ -164,6 +176,8 @@ def checker_candidates(connection_id: int | None, checker_id: int, *, drafts_onl
             IntegrationInstance.lifecycle_status == 'active',
             IntegrationInstance.readiness_status == 'validation_required',
         )
+    if refresh:
+        query = query.execution_options(populate_existing=True)
     return db.session.execute(query.order_by(AutomationHostAsset.name, policy.id).limit(33)).all()
 
 
@@ -199,3 +213,142 @@ def get_local_credential_work_inbox(*, user_id: int) -> dict[str, Any]:
     items = ([metadata] if metadata else []) + list(groups.values())
     pending = sum(item['pending_count'] for item in items)
     return {'items': items[:8], 'pending_count': pending, 'total_count': pending}
+
+
+def expired_checker_trust_rows(connection_id: int, checker_id: int, *, now: datetime) -> list[dict]:
+    """Bounded metadata-only fallback for exact expired trust with no current credential row."""
+    trust = AutomationHostTrustRevision
+    other = aliased(AutomationHostTrustRevision)
+    assignment = AutomationInventoryAssignment
+    latest = select(func.max(other.revision_number)).where(other.assignment_id == trust.assignment_id).scalar_subquery()
+    candidates = db.session.execute(
+        select(assignment.id, AutomationHostAsset.name, User.username, trust.revision_number, trust.effective_until)
+        .select_from(assignment)
+        .join(AutomationHostAsset, AutomationHostAsset.id == assignment.host_id)
+        .join(trust, trust.assignment_id == assignment.id)
+        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == assignment.id)
+        .join(User, User.id == trust.requested_by_user_id)
+        .where(
+            assignment.integration_instance_id == connection_id,
+            assignment.enabled.is_(True),
+            AutomationHostAsset.lifecycle_status == 'registered',
+            trust.lifecycle_status == 'active',
+            trust.revision_number == latest,
+            trust.effective_until <= now,
+            trust.source_kind == 'independent_console',
+            trust.requested_by_user_id != checker_id,
+            AutomationHostAccessBinding.recorded_by_user_id != checker_id,
+            trust.host_revision == AutomationHostAccessBinding.host_revision,
+            trust.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
+            trust.host_key_digest == AutomationHostAccessBinding.host_key_digest,
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+        .order_by(AutomationHostAsset.name, assignment.id)
+        .limit(33)
+    ).all()
+    if len(candidates) > 32:
+        raise ValueError('Access review queue exceeds its bound.')
+    return [
+        dict(
+            assignment_id=assignment_id,
+            host=host,
+            principal=requester,
+            state='trust_only',
+            trust_revision=revision,
+            trust_expires=expiry,
+            trust_expired=True,
+            trust_available=False,
+            revision=0,
+            expires=None,
+            approval_ready=False,
+            trust_ready=False,
+            renewal_ready=False,
+        )
+        for assignment_id, host, requester, revision, expiry in candidates
+    ]
+
+
+def access_confirmation_ref(connection_id: int, actor: User) -> str | None:
+    """Bind same-account confirmation to the exact current local review queue.
+
+    This is a read-only context digest, not a decision token. Every actual
+    approval still requires the existing fresh session, CSRF, actor, scope,
+    evidence and revision checks in its independent writer.
+    """
+    if not (
+        local_security_review_enabled()
+        and actor.is_authenticated
+        and actor.is_active
+        and actor.auth_source == 'database'
+        and all(actor.has_permission(key) for key in LOCAL_SUPER_CHECKER_PERMISSIONS)
+    ):
+        return None
+    try:
+        from app.infrastructure_automation.ssh_trust_lifecycle import expired_console_trust, latest_host_trust_revision
+
+        connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True)
+        if connection is None or not is_source_only_inventory_preparation(connection):
+            return None
+        now = datetime.now(UTC)
+        super_checker = is_local_super_checker(actor)
+        candidates = checker_candidates(connection_id, int(actor.id), refresh=True)
+        if len(candidates) > 32:
+            return None
+        rows = []
+        for policy, target, revision, _, _ in candidates:
+            if revision.lifecycle_status == 'draft' and not super_checker:
+                continue
+            trust = latest_host_trust_revision(target.assignment_id)
+            rows.append(
+                [
+                    str(policy.id),
+                    target.assignment_id,
+                    revision.revision_number,
+                    revision.lifecycle_status,
+                    int(revision.requested_by_user_id),
+                    revision.effective_until.isoformat(),
+                    target.host_revision,
+                    target.reference_fingerprint,
+                    target.secret_representation_id,
+                    target.secret_version,
+                    [
+                        trust.revision_number,
+                        trust.lifecycle_status,
+                        trust.effective_until.isoformat(),
+                        expired_console_trust(trust, now=now),
+                    ]
+                    if trust
+                    else None,
+                ]
+            )
+        provider_id = metadata_provider_id() if super_checker else None
+        metadata = metadata_draft_rows(provider_id, checker_id=int(actor.id)) if provider_id else []
+        retired = expired_checker_trust_rows(connection_id, int(actor.id), now=now) if super_checker else []
+        active_assignments = {row[1] for row in rows if row[3] == 'active'}
+        retired = [row for row in retired if row['assignment_id'] not in active_assignments]
+        if len(metadata) > 32 or len(rows) + len(retired) > 32:
+            return None
+        return digest(
+            {
+                'schema': 'kaori.access_checker_confirmation.v1',
+                'actor_id': int(actor.id),
+                'super_checker': super_checker,
+                'connection_id': connection.id,
+                'environment': connection.environment,
+                'source_revision': SOURCE_CANDIDATE_SHA,
+                'profile': PROFILE_KEY,
+                'connection_metadata': connection.metadata_json,
+                'provider_id': provider_id,
+                'credentials': rows,
+                'metadata_requests': [
+                    [str(row['id']), row['revision_number'], row['effective_until'].isoformat()] for row in metadata
+                ],
+                'expired_console_trust': [
+                    [row['assignment_id'], row['trust_revision'], row['trust_expires'].isoformat()] for row in retired
+                ],
+            }
+        )
+    except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+        db.session.rollback()
+        return None
