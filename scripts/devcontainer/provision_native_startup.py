@@ -42,6 +42,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     CHECKPOINT_MOUNT,
     CHECKPOINT_POLICY,
+    TECHNICAL_WITNESS_CUSTODY_PURPOSES,
     WorkloadEnrollment,
     acquire_checkpoint_token,
     checkpoint_workload_enrollment,
@@ -370,7 +371,7 @@ class WorkerCustodyEnrollmentPlan:
     project: str
     cluster_id: str
     transit_mount: str
-    purposes: tuple[WorkerCustodyPurpose, WorkerCustodyPurpose]
+    purposes: tuple[WorkerCustodyPurpose, ...]
     fingerprint: str
 
 
@@ -396,10 +397,28 @@ def plan_runtime_authority_enrollment(
     )
 
 
-def _plan_custody_pair(
-    *, project: str, cluster_id: str, keys: tuple[rsa.RSAPublicKey, rsa.RSAPublicKey], purposes: tuple[str, str]
+def plan_technical_witness_enrollment(
+    *, project: str, cluster_id: str, keys: dict[str, rsa.RSAPublicKey]
 ) -> WorkerCustodyEnrollmentPlan:
-    _require(purposes in (('review', 'measurement'), ('admission', 'transition')))
+    """Six separate nonexportable technical authority purpose-key enrollments.
+
+    Public-only plan; never invent provider observation authority. Native
+    provisioning still needs exact independently approved deployment custody.
+    """
+    _require(type(keys) is dict and set(keys) == set(TECHNICAL_WITNESS_CUSTODY_PURPOSES))
+    return _plan_custody_pair(
+        project=project,
+        cluster_id=cluster_id,
+        keys=tuple(keys[p] for p in TECHNICAL_WITNESS_CUSTODY_PURPOSES),
+        purposes=TECHNICAL_WITNESS_CUSTODY_PURPOSES,
+    )
+
+
+def _plan_custody_pair(
+    *, project: str, cluster_id: str, keys: tuple[rsa.RSAPublicKey, ...], purposes: tuple[str, ...]
+) -> WorkerCustodyEnrollmentPlan:
+    _require(purposes in (('review', 'measurement'), ('admission', 'transition'), TECHNICAL_WITNESS_CUSTODY_PURPOSES))
+    _require(len(keys) == len(purposes))
 
     def purpose_plan(purpose: str, public_key: rsa.RSAPublicKey) -> tuple[str, WorkerCustodyPurpose]:
         enrollment = worker_custody_enrollment(
@@ -413,10 +432,11 @@ def _plan_custody_pair(
             purpose, key, policy, worker_custody_policy(project, purpose), fingerprint, enrollment
         )
 
-    mount, first = purpose_plan(purposes[0], keys[0])
-    other_mount, second = purpose_plan(purposes[1], keys[1])
-    _require(mount == other_mount and first.public_sha256 != second.public_sha256)
-    items = (first, second)
+    planned = tuple(purpose_plan(purpose, key) for purpose, key in zip(purposes, keys, strict=True))
+    mounts = {mount for mount, _ in planned}
+    items = tuple(item for _, item in planned)
+    _require(len(mounts) == 1 and len({item.public_sha256 for item in items}) == len(items))
+    mount = planned[0][0]
     statement = {
         'project': project,
         'cluster_id': cluster_id,
@@ -476,8 +496,8 @@ def provision_worker_custody(
         if not isinstance(key, rsa.RSAPublicKey):
             raise RuntimeError('Worker custody enrollment plan invalid.')
         keys.append(key)
-    _require(len(keys) == 2)
     pair = tuple(item.purpose for item in plan.purposes)
+    _require(len(keys) == len(pair))
     if pair == ('review', 'measurement'):
         qualified = plan_worker_custody_enrollment(
             project=plan.project, cluster_id=plan.cluster_id, review_key=keys[0], measurement_key=keys[1]
@@ -486,8 +506,12 @@ def provision_worker_custody(
         qualified = plan_runtime_authority_enrollment(
             project=plan.project, cluster_id=plan.cluster_id, admission_key=keys[0], transition_key=keys[1]
         )
+    elif pair == TECHNICAL_WITNESS_CUSTODY_PURPOSES:
+        qualified = plan_technical_witness_enrollment(
+            project=plan.project, cluster_id=plan.cluster_id, keys=dict(zip(pair, keys, strict=True))
+        )
     else:
-        raise RuntimeError('Worker custody enrollment pair invalid.')
+        raise RuntimeError('Worker custody enrollment purpose set invalid.')
     _require(qualified == plan)
     plan = qualified
 
@@ -553,7 +577,7 @@ def provision_worker_custody(
                 )
             )
     current()
-    _require(set(pins) == set(pair) and len(set(pins.values())) == 2)
+    _require(set(pins) == set(pair) and len(set(pins.values())) == len(pair))
     return pins
 
 
