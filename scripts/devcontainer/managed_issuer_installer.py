@@ -87,6 +87,54 @@ def install_unit_definition(directory: Path, project: str, content: str) -> str:
         os.close(fd)
 
 
+def install_wsl_identity(directory: Path, unit: str, distro: str) -> Path | None:
+    if not distro:
+        return None
+    if (
+        re.fullmatch(r'kaori-managed-issuer-[a-f0-9]{16}\.service', unit) is None
+        or re.fullmatch(r'[A-Za-z0-9_.-]+', distro) is None
+    ):
+        raise _deny()
+    _owned_directory(directory)
+    dropin = directory / (unit + '.d')
+    dropin.mkdir(mode=0o700, exist_ok=True)
+    _owned_directory(dropin)
+    name = '10-wsl-identity.conf'
+    expected = f'[Service]\nEnvironment=WSL_DISTRO_NAME={distro}\n'.encode()
+    fd = os.open(dropin, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+
+        def current():
+            filefd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(filefd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise _deny()
+                return stream.read(4096)
+
+        try:
+            if current() != expected:
+                raise _deny()
+            return dropin / name
+        except FileNotFoundError:
+            pass
+        with tempfile.NamedTemporaryFile(prefix='.managed-issuer-wsl-', dir=dropin) as staged:
+            staged.write(expected)
+            staged.flush()
+            os.fchmod(staged.fileno(), 0o600)
+            os.fsync(staged.fileno())
+            try:
+                os.link(Path(staged.name).name, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                os.fsync(fd)
+            except FileExistsError:
+                pass
+        if current() != expected:
+            raise _deny()
+        return dropin / name
+    finally:
+        os.close(fd)
+
+
 def prepare_service(
     raw: bytes,
     *,
@@ -187,6 +235,10 @@ def main() -> int:
             )
             if result.returncode:
                 raise _deny()
+
+        unit_name = 'kaori-managed-issuer-' + project[-16:] + '.service'
+        if install_wsl_identity(unit_directory, unit_name, os.environ.get('WSL_DISTRO_NAME', '')):
+            reload()
 
         if sys.argv[1] == '--activate':
 

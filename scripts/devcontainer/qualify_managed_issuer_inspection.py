@@ -354,6 +354,13 @@ def main() -> int:
                 'never',
                 '--name',
                 name,
+                # Source-bearing developer images may inherit the actual
+                # workspace Compose labels. The unique fixture labels must
+                # override these before a container can become observable.
+                '--label',
+                'com.docker.compose.project=' + network,
+                '--label',
+                'com.docker.compose.service=' + suffix,
                 '--network',
                 network_mode,
                 '--read-only',
@@ -410,6 +417,8 @@ def main() -> int:
                 or not host['ReadonlyRootfs']
                 or host.get('PortBindings')
                 or host['NetworkMode'] != network_mode
+                or meta['Config']['Labels'].get('com.docker.compose.project') != network
+                or meta['Config']['Labels'].get('com.docker.compose.service') != suffix
             ):
                 raise RuntimeError('Fixture isolation mismatch.')
             return cid
@@ -430,6 +439,10 @@ def main() -> int:
                     'postgres',
                     '--name',
                     network + '-postgres',
+                    '--label',
+                    'com.docker.compose.project=' + network,
+                    '--label',
+                    'com.docker.compose.service=postgres',
                     '-e',
                     'POSTGRES_PASSWORD=fixture-only',
                     '-e',
@@ -689,6 +702,146 @@ def main() -> int:
         if approval != 'MANAGED_POSTGRES_CHECKER_COMMIT_AND_REPLAY_REFUSAL=PASS':
             raise RuntimeError('Fixture checker result invalid.')
         print(approval, flush=True)
+        stage = 'EXISTING_NATIVE_AUTHORITY_SOURCE_REBIND'
+        # Reuse this exact disposable native issuer and committed PostgreSQL
+        # lifecycle. No new native root, key, grant, or workload identity.
+        from datetime import UTC, datetime, timedelta
+
+        from scripts.devcontainer.managed_issuer_host_controller import (
+            activate_controller_permit,
+            controller_activation_ready,
+            install_controller_permit,
+            read_controller_permit,
+        )
+        from scripts.devcontainer.managed_issuer_protocol import canonical_statement
+        from scripts.devcontainer.managed_issuer_rebind import activate_rebind, prepare_rebind
+
+        with tempfile.TemporaryDirectory(prefix='kaori-rebind-fixture-') as folder:
+            custody = Path(folder)
+            public_pin = _run(['docker', 'exec', operator, 'cat', '/run/kaori/issuer-authority/root.pub']).strip()
+            (custody / 'root.pub').write_bytes(public_pin)
+            (custody / 'root.pub').chmod(0o600)
+            pin = bytes.fromhex(public_pin.decode())
+
+            def fixture_sign(statement):
+                # The synthetic deployment key remains in its isolated
+                # operator container and is never exported from fixture RAM.
+                return _run(
+                    [
+                        'docker',
+                        'exec',
+                        '-i',
+                        operator,
+                        'python',
+                        '-B',
+                        '-c',
+                        'import sys; from pathlib import Path; from cryptography.hazmat.primitives.serialization import load_pem_private_key; '
+                        'key=load_pem_private_key(Path("/tmp/fixture-deployment.key").read_bytes(),password=None); '
+                        'sys.stdout.buffer.write(key.sign(sys.stdin.buffer.read()))',
+                    ],
+                    statement,
+                )
+
+            now = datetime.now(UTC)
+            project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+            payload = {
+                'schema': 'kaori.issuer.managed_controller.v1',
+                'purpose': 'publish-issuer-evidence',
+                'project': project,
+                'source_sha': 'a' * 40,
+                'workspace_image': APP_IMAGE,
+                'job_image': 'sha256:' + 'b' * 64,
+                'provider_image': 'sha256:' + 'c' * 64,
+                'cluster_id': result['cluster'],
+                'connection_id': 2,
+                'issuer_instance_id': target['integration_instance_id'],
+                'key_version': 1,
+                'deployment_ref': target['deployment_ref'],
+                'key_sha256': result['public_sha256'],
+                'source_owner_id': before['possession']['source_owner_id'],
+                'checker_id': before['checker_id'],
+                'authority_volume': project + '-issuer-authority',
+                'issued_at': now.isoformat(),
+                'expires_at': (now + timedelta(minutes=10)).isoformat(),
+            }
+            raw = canonical_statement(
+                {'payload': payload, 'signature': fixture_sign(canonical_statement(payload)).hex()}
+            )
+            install_controller_permit(custody, raw, project=project, source='a' * 40, now=now)
+            predecessor = read_controller_permit(custody, project=project, source='a' * 40, now=now)
+            activate_controller_permit(custody, predecessor)
+            state = {'running': True}
+
+            def qualify_existing():
+                for role, cid in (('readers', consumer), ('possession', signer)):
+                    packet = {
+                        'role': role,
+                        'issuer_instance_id': payload['issuer_instance_id'],
+                        'deployment_ref': payload['deployment_ref'],
+                        'cluster_id': payload['cluster_id'],
+                        'key_sha256': payload['key_sha256'],
+                        'source_owner_id': payload['source_owner_id'],
+                        'checker_id': payload['checker_id'],
+                    }
+                    response = _run(
+                        [
+                            'docker',
+                            'exec',
+                            '-i',
+                            cid,
+                            'python',
+                            '-B',
+                            '-m',
+                            'scripts.devcontainer.managed_issuer_health',
+                        ],
+                        canonical_statement(packet),
+                        timeout=30,
+                    )
+                    if response != canonical_statement(
+                        {'schema': 'kaori.issuer.health.v1', 'role': role, 'status': 'qualified'}
+                    ):
+                        raise RuntimeError('Existing role health refused.')
+                return 'QUALIFIED'
+
+            def idle():
+                return pending_readback() is None
+
+            receipt_path = '/run/kaori/issuer-authority/deployment-' + payload['deployment_ref'] + '.json'
+            old_receipt = _run(['docker', 'exec', operator, 'cat', receipt_path])
+            successor = prepare_rebind(
+                directory=custody,
+                previous=predecessor,
+                pin=pin,
+                project=project,
+                target_source='b' * 40,
+                target_image='sha256:' + 'd' * 64,
+                now=now,
+                qualify=qualify_existing,
+                idle=idle,
+                running=lambda: state['running'],
+                sign=fixture_sign,
+                stop=lambda: state.update(running=False),
+                stopped=lambda: not state['running'],
+                report=lambda outcome: None,
+            )
+            assert not controller_activation_ready(custody, successor)
+            activate_rebind(
+                directory=custody,
+                previous=predecessor,
+                target=successor,
+                now=datetime.now(UTC),
+                stopped=lambda: not state['running'],
+                qualify=qualify_existing,
+                idle=idle,
+                activate=lambda: activate_controller_permit(custody, successor),
+            )
+            assert controller_activation_ready(custody, successor) and controller_activation_ready(custody, predecessor)
+            assert successor.expires_at == predecessor.expires_at and idle()
+            assert _run(['docker', 'exec', operator, 'cat', receipt_path]) == old_receipt
+            print(
+                'MANAGED_NATIVE_REBIND_SCOPE_HEALTH_IDLE=PASS; existing receipt unchanged; no native recovery repeated.',
+                flush=True,
+            )
         return 0
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
         print('MANAGED_ISSUER_FIXTURE=REFUSED; stage=' + stage, flush=True)
