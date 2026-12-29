@@ -143,6 +143,9 @@ COPY --chown=0:0 migrations/ /workspace/kaori/migrations/
 COPY --chown=0:0 run.py /workspace/kaori/run.py
 COPY --chown=0:0 .vscode/automation-review.py /workspace/kaori/.vscode/automation-review.py
 COPY --chown=0:0 --chmod=0444 deploy/server/secret-store/issuer-owner-proxy.hcl deploy/server/secret-store/issuer-checker-proxy.hcl deploy/server/secret-store/issuer-possession-proxy.hcl /workspace/kaori/deploy/server/secret-store/
+USER root
+RUN chmod 0555 /workspace/kaori/deploy /workspace/kaori/deploy/server /workspace/kaori/deploy/server/secret-store
+USER vscode
 COPY --from=frontend-build --chown=0:0 /build/app/static/css/output.css /workspace/kaori/app/static/css/output.css
 
 # Retain the named editor user; the publisher overlay runs as a separate UID.
