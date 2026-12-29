@@ -42,3 +42,104 @@ def test_service_unit_is_separate_and_has_no_http_listener():
     assert 'managed_issuer_host_service.py' not in unit
     with pytest.raises(Exception, match='Managed SSH'):
         host.service_unit('/home/fixture/../private', '/usr/bin/python3')
+
+
+@pytest.mark.parametrize(
+    ('failure', 'stage'),
+    [
+        ('reservation', 'reserve-preparation'),
+        ('spec', 'warm-specifications'),
+        ('ready', 'warm-ready-sign-login'),
+        ('reobserve', 'cohort-reobserve'),
+    ],
+)
+def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, tmp_path, capsys):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer import managed_ssh_evidence_host_service as host
+
+    service = object.__new__(host.ManagedSSHHostService)
+    service.attempts = tmp_path / 'attempts'
+    service.runtime = lambda: None
+    statuses = []
+    service.status = lambda _, status: statuses.append(status)
+    request = {'cohort_ref': 'a' * 64, 'issuer_ref': 'b' * 64, 'nonce': 'd' * 64}
+    observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)
+    count = 0
+
+    def observe():
+        nonlocal count
+        count += 1
+        if failure == 'reobserve' and count == 2:
+            raise ValueError('SECRET-EXCEPTION-TEXT')
+        return observation
+
+    def refuse():
+        raise ValueError('SECRET-EXCEPTION-TEXT')
+
+    service.observe = observe
+    service.warm_specs = refuse if failure == 'spec' else lambda: {}
+    monkeypatch.setattr(host, 'scope_claimed', lambda *a, **kw: False)
+    monkeypatch.setattr(
+        host, 'reserve_preparation', lambda *a, **kw: refuse() if failure == 'reservation' else 'reserved'
+    )
+    monkeypatch.setattr(host, 'claim', lambda *a, **kw: pytest.fail('No attempt may be claimed'))
+
+    @contextmanager
+    def warm(_specs, *, timeout, report=None):
+        if failure == 'ready':
+            if report is not None:
+                report('warm-ready-sign-login')
+            refuse()
+        yield {}
+
+    monkeypatch.setattr(host, 'warm_jobs', warm)
+    assert service.cycle() == 'attention'
+    assert statuses == ['preparing', 'attention']
+    out = capsys.readouterr().out
+    assert 'MANAGED_SSH_STAGE_REFUSED=' + stage in out
+    assert 'SECRET-EXCEPTION-TEXT' not in out
+
+
+def test_diagnostic_output_failure_cannot_skip_attempt_failure_retirement(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer import managed_ssh_evidence_host_service as host
+
+    service = object.__new__(host.ManagedSSHHostService)
+    service.attempts = tmp_path / 'attempts'
+    service.runtime = lambda: None
+    service.issuer = SimpleNamespace(
+        project='fixture', connection_id=2, source_sha='source', job_image='image', cluster_id='cluster'
+    )
+    service.installation = SimpleNamespace(raw=b'fixture', identity_pins=())
+    service.receipt = SimpleNamespace(name='fixture')
+    service.warm_specs = lambda: {}
+    service.sign = lambda _: pytest.fail('No real signer allowed')
+    request = {'cohort_ref': 'a' * 64, 'issuer_ref': 'b' * 64, 'nonce': 'd' * 64}
+    observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)
+    service.observe = lambda: observation
+    statuses = []
+    service.status = lambda _, status: statuses.append(status)
+    retired = []
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError('fixture refusal')
+
+    @contextmanager
+    def warm(*_args, **_kwargs):
+        yield {}
+
+    def broken_output(*_args, **_kwargs):
+        raise BrokenPipeError('fixture diagnostic sink closed')
+
+    service.produce_warm = refuse
+    monkeypatch.setattr(host, 'scope_claimed', lambda *a, **kw: False)
+    monkeypatch.setattr(host, 'reserve_preparation', lambda *a, **kw: 'reserved')
+    monkeypatch.setattr(host, 'warm_jobs', warm)
+    monkeypatch.setattr(host, 'prepare_attempt', lambda **kw: (b'fixture', object()))
+    monkeypatch.setattr(host, 'claim', lambda *a, **kw: SimpleNamespace(failed=lambda: retired.append(True)))
+    monkeypatch.setattr(host, 'print', broken_output, raising=False)
+    assert service.cycle() == 'attention'
+    assert retired == [True]
+    assert statuses == ['preparing', 'preparing', 'attention']

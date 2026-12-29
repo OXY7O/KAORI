@@ -86,7 +86,7 @@ class WarmJob:
 
 
 @contextmanager
-def warm_jobs(specs, *, timeout=60):
+def warm_jobs(specs, *, timeout=60, report=None):
     """All children must report exact readiness before the caller may start an attempt."""
     if type(specs) is not dict or not 1 <= len(specs) <= 6 or type(timeout) is not int or not 1 <= timeout <= 90:
         raise _deny()
@@ -94,8 +94,12 @@ def warm_jobs(specs, *, timeout=60):
     deadline = time.monotonic() + timeout
     try:
         for name, (command, expected, stop_owned) in specs.items():
+            if report is not None:
+                report('warm-start-' + name)
             jobs[name] = WarmJob(command, expected, stop_owned)
-        for job in jobs.values():
+        for name, job in jobs.items():
+            if report is not None:
+                report('warm-ready-' + name)
             job.ready(deadline)
         yield jobs
     except Exception:
