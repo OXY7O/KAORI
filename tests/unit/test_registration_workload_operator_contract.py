@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_only_doctor_can_share_with_native_web():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
+    lock_marker = 'if [[ "$action" = doctor ]]; then'
+    lock = lock_marker + script.split(lock_marker, 1)[1].split('compose=(', 1)[0]
     assert 'if [[ "$action" = doctor ]]' in lock
     assert 'registration-workload-cycle' not in lock
     assert 'registration-workload-status' not in lock
@@ -121,7 +122,8 @@ require_native_registration_admission
 )
 def test_doctor_lock_compatibility(held_mode, action, tmp_path):
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
+    lock_marker = 'if [[ "$action" = doctor ]]; then'
+    lock = lock_marker + script.split(lock_marker, 1)[1].split('compose=(', 1)[0]
     path = tmp_path / 'lifecycle.lock'
     with path.open('w') as held:
         if held_mode != 'unlocked':

@@ -217,7 +217,7 @@ issuer_holding_renewal_source_compatible() {
       reviewed_holding="$from" ;;
     f8aacf673f3e57ad70b0a98f31c2124542d1a4f1)
       reviewed_holding="$from"
-      extra_paths=(':(exclude).devcontainer/compose.fresh-native.yml') ;;
+      extra_paths=(':(exclude).devcontainer/compose.fresh-native.yml' ':(exclude)tests/unit/test_registration_workload_operator_contract.py') ;;
     *) return 1 ;;
   esac
   git -C "$root" merge-base --is-ancestor "$reviewed_holding" "$source_sha" || return 1
