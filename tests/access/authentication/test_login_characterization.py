@@ -605,6 +605,7 @@ def test_enrollment_password_confirmation_returns_only_to_exact_scope(app, monke
 def test_enrollment_mfa_preserves_session_and_rejects_changed_generation(app, monkeypatch, enrollment_actor):
     from flask import session
     from werkzeug.exceptions import Forbidden
+
     from app.access.authentication.mfa.policy import MfaGate
 
     ref = 'a' * 64
@@ -631,7 +632,9 @@ def test_enrollment_mfa_preserves_session_and_rejects_changed_generation(app, mo
 
 def test_enrollment_mfa_renders_and_returns_to_same_scope(app, monkeypatch, enrollment_actor):
     from datetime import UTC, datetime
+
     from flask import session
+
     from app.access.authentication.mfa.policy import MfaGate
 
     ref = 'a' * 64
@@ -656,6 +659,7 @@ def test_enrollment_mfa_renders_and_returns_to_same_scope(app, monkeypatch, enro
 
 def test_expired_enrollment_mfa_restarts_same_workflow_without_logout(app, enrollment_actor):
     from datetime import UTC, datetime
+
     from flask import session
 
     ref = 'a' * 64
