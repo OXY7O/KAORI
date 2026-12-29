@@ -49,9 +49,9 @@ def test_host_combined_order(authority, monkeypatch, variant):  # noqa: F811
         pin = root.public_key().public_bytes_raw()
         issuer = issuer_value
 
-        def prepare(self, **k):
+        def prepare_combined_proof(self):
             calls.append('prepare')
-            return {'observed': True}, proof, b'bound', {'schema': 'native-proof'}
+            return {'observed': True}, proof, b'bound', {'schema': 'native-proof'}, False
 
     class Process:
         def wait(self, **k):
@@ -96,3 +96,41 @@ def test_host_combined_order(authority, monkeypatch, variant):  # noqa: F811
         with pytest.raises(Exception, match='Managed SSH metadata'):
             host.coordinate_combined(Installer(), Meta(), prepared, Process(), None, None, session, timeout=300)
         assert 'proof.json' not in calls if variant in ('bad-ready', 'collection-fails') else 'proof.json' in calls
+
+
+@pytest.mark.parametrize('variant', ['fresh', 'legacy', 'changed-origin', 'partial-current'])
+def test_prepare_combined_proof_requires_exact_historical_custody(tmp_path, monkeypatch, variant):
+    from scripts.devcontainer import managed_ssh_evidence_deployment as deployment
+
+    tmp_path.chmod(0o700)
+    if variant != 'fresh':
+        record = tmp_path / ('managed-ssh-evidence-readback-' + 'a' * 40 + '.json')
+        record.write_bytes(b'fixture')
+        record.chmod(0o600)
+    installer = deployment.InstallerHost.__new__(deployment.InstallerHost)
+    installer.host = SimpleNamespace(directory=tmp_path)
+    installer.issuer = SimpleNamespace(source_sha='b' * 40)
+    installer.pin = b'fixture'
+    installer.receipt = object()
+    monkeypatch.setattr(deployment, 'prepared_exists', lambda *a: variant == 'partial-current')
+    installation = SimpleNamespace(plan_ref='c' * 64, identity_pins=('d' * 64, 'e' * 64))
+    calls = []
+
+    def prepare(*, allow_create):
+        calls.append(('prepare', allow_create))
+        return {'observed': True}, installation, b'bound', {'schema': 'native-proof'}
+
+    def origin(*args, **kwargs):
+        assert args[3] is installation
+        calls.append(('origin', True))
+        return None if variant == 'changed-origin' else (b'legacy', {'kind': 'native'})
+
+    monkeypatch.setattr(installer, 'prepare', prepare)
+    monkeypatch.setattr(deployment, 'find_native_origin', origin)
+    if variant in ('fresh', 'legacy'):
+        assert installer.prepare_combined_proof()[-1] is (variant == 'legacy')
+        assert calls == ([('prepare', True)] if variant == 'fresh' else [('prepare', False), ('origin', True)])
+    else:
+        with pytest.raises(ValueError, match='Managed SSH'):
+            installer.prepare_combined_proof()
+        assert calls == ([] if variant == 'partial-current' else [('prepare', False), ('origin', True)])

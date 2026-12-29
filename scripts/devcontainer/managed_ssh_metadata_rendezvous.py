@@ -58,12 +58,13 @@ def verify_ready(ready, session_ref, metadata_ref, plan_ref, *, now):
         raise _deny() from None
 
 
-def continuation_payload(ready, proof, count, *, collected_at, issuer_expiry, now):
+def continuation_payload(ready, proof, count, *, collected_at, issuer_expiry, now, require_existing=False):
     try:
         ready_at = _time(ready['ready_at'])
         if (
             ready != ready_payload(ready['session_ref'], ready['metadata_ref'], ready['plan_ref'], now=ready_at)
             or type(proof) is not dict
+            or type(require_existing) is not bool
             or type(count) is not int
             or not 0 < count <= 200
             or collected_at.utcoffset() != timedelta(0)
@@ -81,6 +82,7 @@ def continuation_payload(ready, proof, count, *, collected_at, issuer_expiry, no
             ready_ref=sha256(canonical_statement(ready)).hexdigest(),
             proof_ref=sha256(canonical_statement(proof)).hexdigest(),
             count=count,
+            require_existing=require_existing,
             collected_at=collected_at.isoformat(),
             issued_at=now.isoformat(),
             expires_at=expires.isoformat(),
@@ -104,7 +106,13 @@ def verify_continuation(raw, pin, ready, proof, *, issuer_expiry, now):
         body = value['payload']
         issued, expires, collected = (_time(body[k]) for k in ('issued_at', 'expires_at', 'collected_at'))
         if not issued <= now < expires or body != continuation_payload(
-            ready, proof, body['count'], collected_at=collected, issuer_expiry=issuer_expiry, now=issued
+            ready,
+            proof,
+            body['count'],
+            collected_at=collected,
+            issuer_expiry=issuer_expiry,
+            now=issued,
+            require_existing=body['require_existing'],
         ):
             raise _deny()
         executable = shutil.which('openssl')

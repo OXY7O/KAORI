@@ -32,7 +32,19 @@ def test_ready_is_exact_and_fresh(authority, variant):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    'variant', ['valid', 'wrong-proof', 'wrong-session', 'wrong-count', 'expired', 'tampered', 'old-collection']
+    'variant',
+    [
+        'valid',
+        'legacy',
+        'wrong-proof',
+        'wrong-session',
+        'wrong-count',
+        'expired',
+        'tampered',
+        'old-collection',
+        'wrong-mode',
+        'tampered-mode',
+    ],
 )
 def test_signed_continuation_binds_ready_proof_and_fresh_count(authority, variant):  # noqa: F811
     from scripts.devcontainer.managed_ssh_metadata_rendezvous import (
@@ -47,14 +59,26 @@ def test_signed_continuation_binds_ready_proof_and_fresh_count(authority, varian
     proof = {'schema': 'fixture-proof', 'public': 'independent'}
     collected = now + timedelta(seconds=20)
     issued = now + timedelta(seconds=40)
-    body = continuation_payload(ready, proof, 2, collected_at=collected, issuer_expiry=issuer.expires_at, now=issued)
+    body = continuation_payload(
+        ready,
+        proof,
+        2,
+        collected_at=collected,
+        issuer_expiry=issuer.expires_at,
+        now=issued,
+        require_existing=variant in ('legacy', 'tampered-mode'),
+    )
     if variant == 'wrong-session':
         body['session_ref'] = 'c' * 64
     if variant == 'wrong-count':
         body['count'] = 0
     if variant == 'old-collection':
         body['collected_at'] = (now - timedelta(seconds=1)).isoformat()
+    if variant == 'wrong-mode':
+        body['require_existing'] = 1
     signature = root.sign(canonical_statement(body)).hex()
+    if variant == 'tampered-mode':
+        body['require_existing'] = False
     if variant == 'tampered':
         signature = '0' * 128
     raw = canonical_statement({'payload': body, 'signature': signature})
@@ -62,7 +86,7 @@ def test_signed_continuation_binds_ready_proof_and_fresh_count(authority, varian
         proof = {'schema': 'fixture-proof', 'public': 'different'}
     if variant == 'expired':
         issued += timedelta(minutes=5)
-    if variant == 'valid':
+    if variant in ('valid', 'legacy'):
         assert (
             verify_continuation(
                 raw, root.public_key().public_bytes_raw(), ready, proof, issuer_expiry=issuer.expires_at, now=issued

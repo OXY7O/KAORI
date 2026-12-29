@@ -321,6 +321,34 @@ class InstallerHost:
         except Exception:
             raise ValueError('Managed SSH deployment refused at ' + stage) from None
 
+    def prepare_combined_proof(self):
+        # Any historical proof custody makes this a reuse-only migration, even
+        # if the current observation produces a different plan. A different
+        # plan or missing/invalid historical origin must never create keys.
+        fd = _directory_fd(self.host.directory)
+        try:
+            names = os.listdir(fd)
+            if len(names) > 4096:
+                raise _deny()
+            historical = any(
+                re.fullmatch(r'managed-ssh-evidence-(?:(?:readback|receipt|active)-)?[a-f0-9]{40}\.json', n)
+                for n in names
+            )
+        finally:
+            os.close(fd)
+        if prepared_exists(self.host.directory, self.issuer):
+            raise _deny()
+        observation, installation, bound, native = self.prepare(allow_create=not historical)
+        if (
+            historical
+            and find_native_origin(
+                self.host.directory, self.pin, self.issuer, installation, self.receipt, now=datetime.now(UTC)
+            )
+            is None
+        ):
+            raise _deny()
+        return observation, installation, bound, native, historical
+
     def install(self, *, native_installer=None, units, before_activate=None):
         """Single approved installer transaction; no generic root credential."""
         stage = 'prepare'
@@ -682,15 +710,23 @@ def rebind_existing_after_issuer_upgrade(host, *, units=None):
             raise _deny()
         records = [name for name in names if re.fullmatch(r'managed-ssh-evidence-readback-[a-f0-9]{40}\.json', name)]
         if not records:
+            if any(
+                re.fullmatch(r'managed-ssh-evidence-(?:(?:readback|receipt|active)-)?[a-f0-9]{40}\.json', name)
+                for name in names
+            ):
+                raise _deny()
             return None
         metadata_records = [
             name for name in names if re.fullmatch(r'managed-ssh-metadata-readback-[a-f0-9]{40}\.json', name)
         ]
     finally:
         os.close(fd)
-    installer = InstallerHost(host)
     if not metadata_records:
-        return installer.install(units=units or UserUnits(host.permit.project))
+        # The old proof-only service cannot meet the current runtime's
+        # metadata prerequisite. Leave its custody intact; the separately
+        # authorized combined transition will migrate it to a new source.
+        raise _deny()
+    installer = InstallerHost(host)
 
     from scripts.devcontainer import managed_ssh_metadata_readback as metadata_record
     from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost, PreparedMetadata
@@ -729,6 +765,9 @@ def rebind_existing_after_issuer_upgrade(host, *, units=None):
                     raise _deny()
 
             return installer.install(units=units or UserUnits(host.permit.project), before_activate=verify_existing)
+        # A current-source proof preparation without its exact metadata
+        # retirement cannot be silently reconciled from historical records.
+        raise _deny()
     prepared = metadata.prepare(allow_create=False)
     historical = metadata_record.find_native_origin(
         host.directory, installer.pin, installer.issuer, installer.receipt, prepared.permit, now=datetime.now(UTC)

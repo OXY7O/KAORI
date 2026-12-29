@@ -73,7 +73,7 @@ def coordinate_combined(installer, metadata, prepared, process, requests, result
             raise _deny()
         count = metadata.collect(prepared)
         collected = datetime.now(UTC)
-        observation, installation, bound, native = installer.prepare(allow_create=True)
+        observation, installation, bound, native, require_existing = installer.prepare_combined_proof()
         if metadata.current(prepared) is not True:
             raise _deny()
         payload = continuation_payload(
@@ -83,6 +83,7 @@ def coordinate_combined(installer, metadata, prepared, process, requests, result
             collected_at=collected,
             issuer_expiry=installer.issuer.expires_at,
             now=datetime.now(UTC),
+            require_existing=require_existing,
         )
         signed = canonical_statement(
             {

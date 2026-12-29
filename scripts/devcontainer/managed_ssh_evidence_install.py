@@ -97,6 +97,7 @@ def install_managed_evidence(
     bootstrap_root: str,
     authority_current: Callable[[str], bool],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    require_existing: bool = False,
 ) -> str:
     """Install absent-only after complete read-before-write; exact complete is a no-op.
 
@@ -106,6 +107,8 @@ def install_managed_evidence(
     signed permit, source, identities and deployment authority at every write.
     """
     try:
+        if type(require_existing) is not bool:
+            raise _deny()
         initial = clock()
         plan = managed_evidence_plan(selection, project=project, connection_id=connection_id, now=initial)
         enrolled = managed_enrollments(plan, selection, identities)
@@ -191,6 +194,8 @@ def install_managed_evidence(
         if snapshot():
             verify()
             return 'complete'
+        if require_existing:
+            raise _deny()
 
         current()
         for role, enrollment in zip(plan.roles, enrolled, strict=True):

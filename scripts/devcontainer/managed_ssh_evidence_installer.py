@@ -106,7 +106,17 @@ def installation_payload(selection, issuer, public_bundle, *, now):
 
 
 def reconcile_installed_role_metadata(
-    selection, issuer, public_bundle, *, raw, pin, transport, bootstrap_root, authority_current, clock
+    selection,
+    issuer,
+    public_bundle,
+    *,
+    raw,
+    pin,
+    transport,
+    bootstrap_root,
+    authority_current,
+    clock,
+    require_existing=False,
 ):
     """Inside existing authorized native installer only, no runtime root fallback."""
     try:
@@ -131,6 +141,7 @@ def reconcile_installed_role_metadata(
             bootstrap_root=bootstrap_root,
             authority_current=authority_current,
             clock=clock,
+            require_existing=require_existing,
         )
     except Exception:
         raise _deny() from None

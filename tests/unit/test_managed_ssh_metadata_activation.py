@@ -86,7 +86,7 @@ def test_combined_installer_uses_one_native_ceremony(monkeypatch, variant):
         assert 'activate' not in order and 'metadata-retirement' not in order
 
 
-@pytest.mark.parametrize('variant', ['valid', 'health-refused', 'candidate-drift'])
+@pytest.mark.parametrize('variant', ['valid', 'health-refused', 'candidate-drift', 'missing-current-metadata'])
 def test_same_source_rebind_reuses_immutable_metadata_record(monkeypatch, tmp_path, variant):
     from scripts.devcontainer import managed_ssh_evidence_deployment as deployment
     from scripts.devcontainer import managed_ssh_metadata_host as metadata_host
@@ -144,7 +144,9 @@ def test_same_source_rebind_reuses_immutable_metadata_record(monkeypatch, tmp_pa
     monkeypatch.setattr(deployment, 'prepared_exists', lambda *a: True)
     monkeypatch.setattr(deployment, 'read_prepared_installation', lambda *a, **k: proof)
     monkeypatch.setattr(metadata_host, 'MetadataHost', Meta)
-    monkeypatch.setattr(metadata_readback, 'read_bound', lambda *a, **k: permit)
+    monkeypatch.setattr(
+        metadata_readback, 'read_bound', lambda *a, **k: None if variant == 'missing-current-metadata' else permit
+    )
     monkeypatch.setattr(metadata_readback, 'find_native_origin', forbidden)
     monkeypatch.setattr(metadata_readback, 'persist', forbidden)
     if variant == 'valid':

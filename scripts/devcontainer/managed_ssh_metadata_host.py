@@ -269,11 +269,16 @@ class MetadataHost:
 
     def maybe_refresh(self, prepared):
         """Refresh an aged generation once; no blind retry even after crash."""
-        from scripts.devcontainer.managed_ssh_metadata_refresh_ledger import complete_refresh, reserve_refresh
+        from scripts.devcontainer.managed_ssh_metadata_refresh_ledger import (
+            complete_refresh,
+            require_refresh_clear,
+            reserve_refresh,
+        )
 
         try:
             previous = self.status(prepared)
             if previous['due'] is False:
+                require_refresh_clear(self.host.directory, self.plan.fingerprint)
                 return None
             claim = reserve_refresh(self.host.directory, self.plan.fingerprint, previous['generation'])
             count = self.collect(prepared)

@@ -86,7 +86,7 @@ class ManagedSSHInstallRecovery:
         _, install, _ = self.validate()
         return install.plan_fingerprint
 
-    def enroll(self, transport, root, *, boundary_current=lambda: True):
+    def enroll(self, transport, root, *, boundary_current=lambda: True, require_existing=False):
         if self.completed or boundary_current() is not True:
             raise _deny()
         verified, install, raw = self.validate()
@@ -115,6 +115,7 @@ class ManagedSSHInstallRecovery:
                 bootstrap_root=root,
                 authority_current=current,
                 clock=lambda: datetime.now(UTC),
+                require_existing=require_existing,
             )
             != 'complete'
         ):

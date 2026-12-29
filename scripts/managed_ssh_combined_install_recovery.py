@@ -197,6 +197,7 @@ class CombinedMetadataRecovery:
             admission.enroll(
                 transport,
                 root,
+                require_existing=continuation['require_existing'],
                 boundary_current=lambda: (
                     current(permit.evidence_ref)
                     and datetime.now(UTC) < datetime.fromisoformat(continuation['expires_at'])

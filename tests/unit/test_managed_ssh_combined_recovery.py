@@ -23,7 +23,9 @@ def public():
     return {'public_der': base64.b64encode(der).decode(), 'public_sha256': sha256(der).hexdigest()}
 
 
-@pytest.mark.parametrize('variant', ['valid', 'metadata-refused', 'bad-continuation', 'no-proof', 'wrong-pin', 'abort'])
+@pytest.mark.parametrize(
+    'variant', ['valid', 'legacy', 'metadata-refused', 'bad-continuation', 'no-proof', 'wrong-pin', 'abort']
+)
 def test_combined_recovery_order(authority, public, monkeypatch, variant):  # noqa: F811
     from scripts import managed_ssh_combined_install_recovery as combined
 
@@ -73,7 +75,15 @@ def test_combined_recovery_order(authority, public, monkeypatch, variant):  # no
         if variant == 'no-proof':
             raise ValueError('fixture unavailable')
         issued = datetime.now(UTC)
-        body = continuation_payload(ready, proof, 2, collected_at=issued, issuer_expiry=issuer.expires_at, now=issued)
+        body = continuation_payload(
+            ready,
+            proof,
+            2,
+            collected_at=issued,
+            issuer_expiry=issuer.expires_at,
+            now=issued,
+            require_existing=variant == 'legacy',
+        )
         signature = root.sign(canonical_statement(body)).hex() if variant != 'bad-continuation' else '0' * 128
         return {
             'schema': combined.PROOF,
@@ -103,6 +113,7 @@ def test_combined_recovery_order(authority, public, monkeypatch, variant):  # no
             )
 
         def enroll(self, *a, **k):
+            assert k['require_existing'] is (variant == 'legacy')
             order.append('proof')
 
     monkeypatch.setattr(combined, 'ManagedSSHInstallRecovery', Proof)
@@ -110,7 +121,7 @@ def test_combined_recovery_order(authority, public, monkeypatch, variant):  # no
     admission = combined.CombinedMetadataRecovery(
         issuer.project, issuer.source_sha, issuer.job_image, issuer.cluster_id, message
     )
-    if variant == 'valid':
+    if variant in ('valid', 'legacy'):
         admission.enroll(None, 'fixture')
         assert order == ['metadata', 'metadata-ready.json', 'wait', 'proof']
         assert admission.completed

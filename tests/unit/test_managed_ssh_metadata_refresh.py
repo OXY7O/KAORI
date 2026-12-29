@@ -144,3 +144,109 @@ def test_status_serializes_snapshot_with_canonical_provider_lock(monkeypatch, au
     )
     assert result['due'] is True
     assert calls == ['provider-lock', 'native-lock', 'scope', 'collection', 'rows', 'rollback']
+
+
+@pytest.mark.parametrize('failure', ['lost-retirement', 'completion-write'])
+def test_refresh_holds_new_fresh_generation_after_uncertainty(tmp_path, monkeypatch, failure):
+    from scripts.devcontainer import managed_ssh_metadata_refresh_ledger as ledger
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost
+
+    tmp_path.chmod(0o700)
+    state = {'generation': 'b' * 64, 'due': True}
+    collected = []
+
+    def collect(_prepared):
+        collected.append(True)
+        # Collection commits before native retirement is acknowledged.
+        state.update(generation='c' * 64, due=False)
+        if failure == 'lost-retirement':
+            raise RuntimeError('synthetic retirement acknowledgement lost')
+        return 1
+
+    original_write = ledger._write
+
+    def write(fd, name, raw):
+        if failure == 'completion-write' and name.endswith('.complete'):
+            raise OSError('synthetic completion write failed')
+        return original_write(fd, name, raw)
+
+    monkeypatch.setattr(ledger, '_write', write)
+    host = SimpleNamespace(
+        plan=SimpleNamespace(fingerprint='a' * 64),
+        host=SimpleNamespace(directory=tmp_path),
+        status=lambda _: dict(state),
+        collect=collect,
+    )
+    with pytest.raises(ValueError, match='Managed SSH metadata'):
+        MetadataHost.maybe_refresh(host, object())
+    assert not state['due'] and collected == [True]
+    with pytest.raises(ValueError, match='Managed SSH metadata'):
+        MetadataHost.maybe_refresh(host, object())
+    state.update(generation='d' * 64, due=True)
+    with pytest.raises(ValueError, match='Managed SSH metadata'):
+        MetadataHost.maybe_refresh(host, object())
+    assert collected == [True]
+
+
+def test_refresh_reservation_is_atomic_across_generations(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from scripts.devcontainer.managed_ssh_metadata_refresh_ledger import reserve_refresh
+
+    tmp_path.chmod(0o700)
+    barrier = Barrier(2)
+
+    def reserve(generation):
+        barrier.wait(timeout=5)
+        try:
+            return reserve_refresh(tmp_path, 'a' * 64, generation)
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, ['b' * 64, 'c' * 64]))
+    assert sum(result is not None for result in results) == 1
+
+
+@pytest.mark.parametrize('malformation', ['invalid-completion', 'orphan-completion', 'mismatched-claim'])
+def test_refresh_refuses_malformed_ledger_even_when_metadata_fresh(tmp_path, malformation):
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost
+    from scripts.devcontainer.managed_ssh_metadata_refresh_ledger import complete_refresh, reserve_refresh
+
+    tmp_path.chmod(0o700)
+    plan = 'a' * 64
+    claim = reserve_refresh(tmp_path, plan, 'b' * 64)
+    complete_refresh(tmp_path, claim, 'c' * 64)
+    claim_file = tmp_path / ('managed-ssh-metadata-refresh-' + claim.ref + '.claim')
+    complete_file = tmp_path / ('managed-ssh-metadata-refresh-' + claim.ref + '.complete')
+    if malformation == 'invalid-completion':
+        complete_file.write_bytes(b'{}')
+    elif malformation == 'orphan-completion':
+        claim_file.unlink()
+    else:
+        claim_file.write_bytes(claim_file.read_bytes().replace(b'b' * 64, b'd' * 64))
+    host = SimpleNamespace(
+        plan=SimpleNamespace(fingerprint=plan),
+        host=SimpleNamespace(directory=tmp_path),
+        status=lambda _: {'generation': 'c' * 64, 'due': False},
+    )
+    with pytest.raises(ValueError, match='Managed SSH metadata'):
+        MetadataHost.maybe_refresh(host, object())
+
+
+def test_completed_refresh_and_other_plan_pending_do_not_hold_current_plan(tmp_path):
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost
+    from scripts.devcontainer.managed_ssh_metadata_refresh_ledger import complete_refresh, reserve_refresh
+
+    tmp_path.chmod(0o700)
+    plan = 'a' * 64
+    claim = reserve_refresh(tmp_path, plan, 'b' * 64)
+    complete_refresh(tmp_path, claim, 'c' * 64)
+    reserve_refresh(tmp_path, 'd' * 64, 'b' * 64)
+    host = SimpleNamespace(
+        plan=SimpleNamespace(fingerprint=plan),
+        host=SimpleNamespace(directory=tmp_path),
+        status=lambda _: {'generation': 'c' * 64, 'due': False},
+    )
+    assert MetadataHost.maybe_refresh(host, object()) is None

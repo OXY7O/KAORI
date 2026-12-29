@@ -1,5 +1,7 @@
 """One refresh per exact committed generation, even after uncertainty."""
 
+import fcntl
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -48,12 +50,65 @@ def _write(fd, name, raw):
     os.fsync(fd)
 
 
+def _complete(claim, generation):
+    if not _digest(generation) or generation == claim.generation:
+        raise _deny()
+    return canonical_statement(
+        dict(schema='kaori.local.managed_ssh_metadata.refresh_complete.v1', claim_ref=claim.ref, generation=generation)
+    )
+
+
+def _entries(fd):
+    """Read the entire immutable ledger under a directory lock; unknown state holds."""
+    claims = {}
+    completions = {}
+    for name in os.listdir(fd):
+        if not name.startswith('managed-ssh-metadata-refresh-'):
+            continue
+        match = re.fullmatch(r'managed-ssh-metadata-refresh-([a-f0-9]{64})\.(claim|complete)', name)
+        if match is None or len(claims) + len(completions) >= 4096:
+            raise _deny()
+        ref, kind = match.groups()
+        raw = _read(fd, name, 4096)
+        data = json.loads(raw)
+        if kind == 'claim':
+            claim = RefreshClaim(data['plan'], data['generation'])
+            if _name(claim) + '.claim' != name or raw != _claim(claim):
+                raise _deny()
+            claims[ref] = claim
+        else:
+            completions[ref] = (raw, data)
+    for ref, (raw, data) in completions.items():
+        if ref not in claims or raw != _complete(claims[ref], data['generation']):
+            raise _deny()
+    return {claim for ref, claim in claims.items() if ref not in completions}
+
+
+def require_refresh_clear(directory, plan):
+    """A fresh database generation cannot supersede an uncertain prior retirement."""
+    try:
+        if not _digest(plan):
+            raise _deny()
+        fd = _directory_fd(directory)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if any(claim.plan == plan for claim in _entries(fd)):
+                raise _deny()
+        finally:
+            os.close(fd)
+    except Exception:
+        raise _deny() from None
+
+
 def reserve_refresh(directory, plan, generation):
     try:
         ticket = RefreshClaim(plan, generation)
         name = _name(ticket)
         fd = _directory_fd(directory)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if any(claim.plan == plan for claim in _entries(fd)):
+                raise _deny()
             _write(fd, name + '.claim', _claim(ticket))
         finally:
             os.close(fd)
@@ -64,24 +119,14 @@ def reserve_refresh(directory, plan, generation):
 
 def complete_refresh(directory, claim, new_generation):
     try:
-        if not _digest(new_generation) or new_generation == claim.generation:
-            raise _deny()
         name = _name(claim)
+        raw = _complete(claim, new_generation)
         fd = _directory_fd(directory)
         try:
-            if _read(fd, name + '.claim', 4096) != _claim(claim):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if {pending for pending in _entries(fd) if pending.plan == claim.plan} != {claim}:
                 raise _deny()
-            _write(
-                fd,
-                name + '.complete',
-                canonical_statement(
-                    dict(
-                        schema='kaori.local.managed_ssh_metadata.refresh_complete.v1',
-                        claim_ref=claim.ref,
-                        generation=new_generation,
-                    )
-                ),
-            )
+            _write(fd, name + '.complete', raw)
         finally:
             os.close(fd)
     except Exception:
