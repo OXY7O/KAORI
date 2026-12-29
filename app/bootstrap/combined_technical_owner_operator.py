@@ -11,6 +11,11 @@ from app.bootstrap.combined_technical_owner_transaction import run_verified_owne
 from app.bootstrap.combined_technical_request_operator import SOURCE_PATH
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.remote_combined_dns_policy import (
+    _DNS_FIELDS,
+    decode_combined_dns_correlation,
+    encode_combined_dns_correlation,
+)
 from app.infrastructure_automation.remote_combined_technical_admission import (
     CombinedAttemptEvidence,
     verify_combined_attempt_admission,
@@ -69,12 +74,7 @@ class CombinedAdmissionOutcome:
 
 
 def admission_request_wire(operation, binding, targets, authority):
-    if (
-        operation not in READ_ACTIONS
-        or authority.replacement_evidence is not None
-        or authority.dns_policy_ref is not None
-        or authority.dns_requirements != ()
-    ):
+    if operation not in READ_ACTIONS or authority.replacement_evidence is not None:
         raise ValueError('Unsupported combined admission scope')
     e = authority.evidence
     return canonical_statement(
@@ -89,6 +89,7 @@ def admission_request_wire(operation, binding, targets, authority):
             'intent': e.intent_wire.hex(),
             'maker_signature': e.maker_signature.hex(),
             'checker_signature': e.checker_signature.hex(),
+            **encode_combined_dns_correlation(authority.dns_policy_ref, authority.dns_requirements, targets),
             **FLAGS,
         }
     )
@@ -112,6 +113,7 @@ def decode_admission_request(raw, p, *, read_pins, now, require_fresh=False):
             },
             limit=MAX_REQUEST,
             schema='kaori.automation.combined_admission_owner_request.v1',
+            optional_keys=_DNS_FIELDS,
         )
         if (
             obj['operation'] not in READ_ACTIONS
@@ -159,8 +161,16 @@ def decode_admission_request(raw, p, *, read_pins, now, require_fresh=False):
         source = CombinedTechnicalSourceReview(
             TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
         )
+        dns_ref, dns_requirements = decode_combined_dns_correlation(obj, targets)
         authority = CombinedControllerAuthority(
-            source, e, pins.result_root_key, pins.result_root_ref, pins.reviewer_key, pins.reviewer_ref
+            source,
+            e,
+            pins.result_root_key,
+            pins.result_root_ref,
+            pins.reviewer_key,
+            pins.reviewer_ref,
+            dns_policy_ref=dns_ref,
+            dns_requirements=dns_requirements,
         )
         request = CombinedAdmissionRequest(obj['operation'], binding, targets, authority)
         return request if admission_request_wire(request.operation, binding, targets, authority) == raw else None

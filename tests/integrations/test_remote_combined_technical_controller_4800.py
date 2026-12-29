@@ -40,7 +40,7 @@ class FixtureAuthorityState(list):
 
 
 @pytest.fixture
-def controller(monkeypatch):
+def controller(monkeypatch, request):
     if os.getenv('KAORI_QA_POSTGRES_RESULT_ATTEMPT') != '1':
         pytest.skip('Requires disposable PostgreSQL CI fixture')
     from app import create_app
@@ -81,6 +81,12 @@ def controller(monkeypatch):
                     execution_environment_digest=selected_ee_release().manifest_digest,
                 ),
             )
+            if getattr(request, 'param', None) == 'dns':
+                from test_remote_combined_dns_policy_4800 import qualify
+
+                context = qualify(
+                    context, _TARGETS, issued=now - timedelta(seconds=1), expires=now + timedelta(seconds=150), now=now
+                ).context
             binding = replace(
                 _binding(),
                 ee_digest=selected_ee_release().manifest_digest,
@@ -136,6 +142,8 @@ def controller(monkeypatch):
             'e' * 64,
             reviewer_signer.public_key().public_bytes_raw(),
             'f' * 64,
+            dns_policy_ref=context.dns_policy_ref,
+            dns_requirements=context.dns_requirements,
         )
         state = FixtureAuthorityState([authority, result_root, reviewer_signer])
         state.checker_signer = checker_signer

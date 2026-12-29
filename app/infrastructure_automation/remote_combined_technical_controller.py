@@ -173,6 +173,8 @@ def _context(
     if (
         current is None
         or current.targets != targets
+        or current.context.dns_policy_ref != authority.dns_policy_ref
+        or current.context.dns_requirements != authority.dns_requirements
         or current.context_fingerprint != binding.target_review_fingerprint
         or current.context.host_registry_fingerprint != binding.host_registry_fingerprint
         or current.context.host_access_fingerprint != binding.host_access_fingerprint
@@ -221,6 +223,21 @@ def _record(
         'result_root_authority_ref': authority.result_root_authority_ref,
         'reviewer_key_fingerprint': sha256(authority.reviewer_key).hexdigest(),
         'reviewer_authority_ref': authority.reviewer_authority_ref,
+        **(
+            {
+                'dns_policy_ref': authority.dns_policy_ref,
+                'dns_requirements_fingerprint': payload_fingerprint(
+                    {
+                        'requirements': [
+                            {'asset_id': item.asset_id, 'name': item.name, 'expected_ipv4': item.expected_ipv4}
+                            for item in authority.dns_requirements
+                        ]
+                    }
+                ),
+            }
+            if authority.dns_policy_ref is not None
+            else {}
+        ),
         'consumed_at': consumed.consumed_at.isoformat(),
         'freshness_expires_at': consumed.freshness_expires_at.isoformat(),
         'expires_at': consumed.expires_at.isoformat(),

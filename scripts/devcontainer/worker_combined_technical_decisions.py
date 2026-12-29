@@ -143,10 +143,7 @@ def combined_observation_selector(request: CombinedNativeRequest) -> dict:
         or t.source_revision != s.revision
         or t.execution_authorized is not False
         or t.mutation_authorized is not False
-        or t.context.dns_policy_ref is not None
-        or t.context.dns_requirements != ()
     ):
-        # A distinct accepted effective DNS policy reader is not connected yet.
         raise _deny()
     return {
         'operation': 'linux.remote_preflight.technical.v4',
@@ -556,7 +553,14 @@ def assemble_combined_native_authority(
             binding=intent.binding, targets=request.target.targets, evidence=evidence, consumed_at=now
         )
         return CombinedControllerAuthority(
-            request.source, evidence, pins.result_root_key, pins.result_root_ref, pins.reviewer_key, pins.reviewer_ref
+            request.source,
+            evidence,
+            pins.result_root_key,
+            pins.result_root_ref,
+            pins.reviewer_key,
+            pins.reviewer_ref,
+            dns_policy_ref=request.target.context.dns_policy_ref,
+            dns_requirements=request.target.context.dns_requirements,
         )
     except Exception:
         return None

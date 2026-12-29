@@ -9,6 +9,7 @@ from hashlib import sha256
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.remote_combined_dns_policy import decode_combined_dns_correlation
 from app.infrastructure_automation.remote_combined_technical_context import CombinedTechnicalContextSnapshot
 from app.infrastructure_automation.remote_combined_technical_request import (
     CombinedRequest,
@@ -129,16 +130,26 @@ def decode_projection(raw, p, scope, *, nonce, now):
             return None
         row = obj['target']
         c = row['context']
-        if c['dns_policy_ref'] is not None or c['dns_requirements'] != []:
-            return None
+        targets = tuple(RemoteFactsTarget(**x) for x in row['targets'])
+        dns = (
+            {k: c[k] for k in ('dns_policy_ref', 'dns_requirements')}
+            if c['dns_policy_ref'] is not None or c['dns_requirements'] != []
+            else {}
+        )
+        dns_ref, dns_requirements = decode_combined_dns_correlation(dns, targets)
         context = TechnicalReviewContext(
-            **{**c, 'members': tuple(TechnicalInventoryMember(**x) for x in c['members']), 'dns_requirements': ()}
+            **{
+                **c,
+                'members': tuple(TechnicalInventoryMember(**x) for x in c['members']),
+                'dns_policy_ref': dns_ref,
+                'dns_requirements': dns_requirements,
+            }
         )
         target = CombinedTechnicalContextSnapshot(
             **{
                 **row,
                 'context': context,
-                'targets': tuple(RemoteFactsTarget(**x) for x in row['targets']),
+                'targets': targets,
                 'expires_at': _timestamp(row['expires_at']),
             }
         )

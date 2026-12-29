@@ -49,6 +49,8 @@ def clock():
         'foreign-closure',
         'result-lost-reply',
         'terminal-audit-drift',
+        'witness-bundle',
+        'witness-disappeared',
     ],
 )
 def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
@@ -209,6 +211,95 @@ def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
                 )
             ),
         )
+    mounted_witnesses = None
+    if fault in ('witness-bundle', 'witness-disappeared'):
+        from hashlib import sha256
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from test_remote_combined_technical_witness_4800 import make_appointment
+        from test_remote_combined_technical_witness_readback_4800 import fixture_mount
+        from test_remote_technical_signed_handoff_4800 import _envelope
+
+        from app.common.credential_version_proof import canonical_statement
+        from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+
+        # Separate synthetic purpose key and owner appointment; no real native
+        # authority or host observation is created in this disposable fixture.
+        purpose = 'network_path_policy'
+        observer = Ed25519PrivateKey.generate()
+        ref = sha256(purpose.encode()).hexdigest()
+        ctx = req.target.context
+        expiry = started.attempt.consumed.expires_at
+        actual = sha256(wire).hexdigest()
+        witness_keys = {purpose: observer}
+        refs = {purpose: ref}
+        if ctx.dns_requirements:
+            witness_keys['dns_resolution'] = Ed25519PrivateKey.generate()
+            refs['dns_resolution'] = sha256(b'dns_resolution').hexdigest()
+        appointment = make_appointment(intent.binding, witness_keys, refs, issued=start.started_at, expires=expiry)
+        rows = [
+            {
+                'kind': x.kind,
+                'source_asset': x.source_asset,
+                'destination_asset': x.destination_asset,
+                'protocol': x.protocol,
+                'port': x.port,
+                'state': 'allowed',
+                'native_evidence_ref': 'a' * 64,
+            }
+            for x in assess_technical_topology(ctx.inventory(), ctx.topology()).peer_paths
+        ]
+        evidence = _envelope(
+            {
+                'schema': 'kaori.automation.combined_technical_independent_witness.v1',
+                'purpose': purpose,
+                'binding': intent.binding.statement(),
+                'result_fingerprint': actual,
+                'context_fingerprint': ctx.fingerprint(req.target.targets),
+                'authority_ref': ref,
+                'issued_at': clock().isoformat(),
+                'expires_at': expiry.isoformat(),
+                'observations': rows,
+            },
+            observer,
+        )
+        witness_wires = {purpose: evidence.hex()}
+        if ctx.dns_requirements:
+            wire_dns = _envelope(
+                {
+                    'schema': 'kaori.automation.combined_technical_independent_witness.v1',
+                    'purpose': 'dns_resolution',
+                    'binding': intent.binding.statement(),
+                    'result_fingerprint': actual,
+                    'context_fingerprint': ctx.fingerprint(req.target.targets),
+                    'authority_ref': refs['dns_resolution'],
+                    'issued_at': clock().isoformat(),
+                    'expires_at': expiry.isoformat(),
+                    'observations': [
+                        {
+                            'asset_id': r.asset_id,
+                            'name': r.name,
+                            'state': 'resolved',
+                            'answers': [r.expected_ipv4],
+                            'native_evidence_ref': 'b' * 64,
+                        }
+                        for r in ctx.dns_requirements
+                    ],
+                },
+                witness_keys['dns_resolution'],
+            )
+            witness_wires['dns_resolution'] = wire_dns.hex()
+        bundle = canonical_statement(
+            {
+                'schema': 'kaori.automation.combined_technical_witness_bundle.v1',
+                'binding': intent.binding.statement(),
+                'result_fingerprint': actual,
+                'appointment_fingerprint': appointment.expected_fingerprint,
+                'witnesses': witness_wires,
+                'clock': None,
+            }
+        )
+        mounted_witnesses, _present = fixture_mount(monkeypatch, intent.binding, appointment, bundle, actual)
     result_raw = owner.poststart_request_wire(
         'result', basis, started, replacement_proof=proof, receipt=receipt, result_wire=wire, removed=removed
     )
@@ -235,6 +326,19 @@ def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
             select(JobExecution).where(JobExecution.public_id == intent.binding.job_public_id)
         ).scalar_one()
         assert job.status == 'partially_succeeded' and not job.result_summary_json['full_preflight_verified']
+        if mounted_witnesses is not None:
+            assert job.result_summary_json['network_policy_status'] == 'observed_policy'
+            assert job.result_summary_json['dns_status'] == (
+                'observed_resolution' if req.target.context.dns_requirements else 'unknown'
+            )
+            assert job.result_summary_json['privilege_status'] == 'unknown'
+            row = session.execute(
+                select(Notification).where(
+                    Notification.event_type == 'automation_combined_technical_observations_recorded',
+                    Notification.metadata_json['job_execution_id'].as_integer() == job.id,
+                )
+            ).scalar_one()
+            assert len(row.metadata_json['independent_witness_readback_ref']) == 64
         if fault == 'terminal-audit-drift':
             row = session.execute(
                 select(Notification).where(
@@ -243,7 +347,10 @@ def test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, fault):
                 )
             ).scalar_one()
             row.metadata_json = {**row.metadata_json, 'material_fingerprint': '0' * 64}
-    if fault == 'terminal-audit-drift':
+    if fault == 'witness-disappeared':
+        mounted_witnesses.clear()
+        assert invoke(read_raw).status == 'refused'
+    elif fault == 'terminal-audit-drift':
         assert invoke(read_raw).status == 'refused'
     else:
         later = started.attempt.consumed.expires_at + timedelta(seconds=1)
@@ -385,3 +492,15 @@ def test_bound_poststart_client_is_one_sequence_without_manual_approval(ready, m
     before = list(calls)
     assert client.replace(opened, started).status == 'refused'
     assert calls == before
+
+
+@pytest.mark.parametrize('controller', ['dns'], indirect=True)
+def test_source_only_native_chain_preserves_owned_dns_correlation_to_terminal_result(ready, monkeypatch):
+    candidate, _context, _start, _worker, _args = ready
+    _session, _p, _pins, _roots, req, authority, _intent, _keys = candidate
+    assert req.target.context.dns_policy_ref is not None
+    assert authority.dns_policy_ref == req.target.context.dns_policy_ref
+    assert authority.dns_requirements == req.target.context.dns_requirements
+    # Full canonical owner chain uses actual DB markers and native wire with
+    # separately signed synthetic DNS/network observations; no live authority.
+    test_combined_poststart_owner_chain_no_fallback(ready, monkeypatch, 'witness-bundle')

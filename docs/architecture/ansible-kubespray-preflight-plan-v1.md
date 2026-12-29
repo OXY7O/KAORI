@@ -1179,3 +1179,67 @@ subphase time was 108.23 ms sequential and 80.90 ms overlapped; sample p95
 passed and the generated container was removed. This is approximately
 25% median improvement of that subphase only, not an installed binding
 or complete start-path benchmark; no readiness claim is advanced.
+
+
+### Independent native witness and effective DNS handoff (candidate)
+
+The combined passive collector remains source-pinned, unprivileged and
+read-only. Its effective UID does not prove prospective Kubespray privilege;
+local route/interface/port facts do not prove network policy; resolver
+configuration does not prove DNS resolution; local time does not establish
+independent clock skew. The new consumer can correlate independently
+qualified evidence without granting an additional action, source admission,
+credential permission, remote cessation, Full Preflight, Plan or Run.
+
+The deployment owner must separately admit the following immutable read-only
+public inputs before qualifying an actual native attempt. These mounts are
+candidate contracts, not installed components or instructions to create them
+manually on a running environment.
+
+| Owner | Fixed protected input | Exact qualification |
+| --- | --- | --- |
+| Provider DNS policy owner | `/run/kaori/combined-provider-dns-policy`: `policy-root.pub`, `connection-<id>-pin`, `connection-<id>-policy.json` | A separately authenticated provider-policy digest and signed policy root bind the exact canonical context without DNS, connection, approved provider policy reference, complete required names/expected addresses per host, and a validity window bounded by the source/access scope. Unappointed caller DNS requirements are refused. The verified digest enters the canonical target fingerprint; a later changed or expired policy denies currentness. |
+| Independent witness appointment owner | `/run/kaori/combined-independent-witness-authority`: `root.pub`, `attempt-<nonce>.json`, `attempt-<nonce>.appointment` | Exact attempt binding/result fingerprint, independently pinned signed appointment, four distinct role keys and purpose references, and exact bounded bundle size/digest. Root/pins remain external to the worker and evidence producer; existing result/reviewer/measurement/admission/transition keys must not be reused. |
+| Independent observation producer | `/run/kaori/combined-independent-witness-evidence`: `attempt-<nonce>-part-00.bin` through the exact manifest-bound final part | Immutable public, signed evidence only, maximum 16 × 16 KiB parts; no provided key choice, path, credential or action. Exact context/result/attempt match; all part bytes, digest and appointment are requalified before canonical commit and terminal readback. |
+
+The trusted roots are exact 32-byte Ed25519 public keys; the DNS pin is
+the exact lowercase 64-byte ASCII SHA-256 of the canonical signed policy.
+The two witness mounts must be independently authenticated and read-only,
+not caller-controlled files. All evidence selection uses the exact current
+connection or attempt; absence of an entire admission is explicit Unknown,
+whereas partial files, an unqualified mount, stale/malformed policy,
+mismatched digest or disappearing readback fail closed. No older success
+replaces an incomplete combined attempt.
+
+The future native producers must still be admitted and independently
+qualified on their own merits: (1) the provider's actual effective DNS
+policy and bounded resolution from each required host, (2) independently
+observed exact prospective API/kubelet/Calico path policy, not broad scans
+or temporary listeners, (3) a current native scoped privilege-eligibility
+policy without performing privilege escalation, and (4) a synchronized
+independent reference clock and actual per-host bounded observation
+interval. Local-only worker claims, copied test fixture proofs or an
+approval entered in KAORI are not evidence of those native outcomes.
+The protected appointment owner and the separate purpose-specific
+producers/transport require their own exact source/EE, custody, attestation,
+currentness, lifecycle, and failure/cleanup qualification.
+
+Normal installed KAORI operation must not ask customers to sign files,
+copy public roots, provision temporary tokens, switch sessions or execute
+routine CLI steps. The deployment/installer owns the initial protected
+identity and purpose-key appointment, and the native controller performs
+subsequent bounded evidence collection, signing, publication, verification
+and cleanup automatically after independently authenticated authorization.
+The existing UI handles review request, same-account identity confirmation
+and current acknowledgement, not external terminal work. A human-only
+custody recovery is a separate exceptional installation/recovery boundary,
+not part of each preflight. Existing maker/checker and deployment
+governance remain, without repeated independent reviews of routine code
+changes or re-running previously verified steps.
+
+These are source-only contracts. Until the actual provider and producer
+authorities are separately admitted, the combined result remains Partial
+Evidence Recorded; final source/EE admission, canonical full-result
+verification and remote-operation cessation remain HOLD. The Plan guard
+does not reuse legacy host preflight after a combined attempt; no Plan
+materialization or execution is authorized by this handoff.

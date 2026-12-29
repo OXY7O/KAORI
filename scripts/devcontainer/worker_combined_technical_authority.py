@@ -13,6 +13,11 @@ from hashlib import sha256
 from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.remote_combined_dns_policy import (
+    _DNS_FIELDS,
+    decode_combined_dns_correlation,
+    encode_combined_dns_correlation,
+)
 from app.infrastructure_automation.remote_combined_technical_admission import (
     CombinedAttemptEvidence,
     verify_combined_attempt_admission,
@@ -161,9 +166,6 @@ def qualify_combined_native_pins(
 def combined_authority_files(value: MountedCombinedAuthority) -> tuple[bytes, bytes, bytes]:
     """Public signed evidence only; writer admission/mount preparation is external."""
     authority, evidence = value.authority, value.authority.evidence
-    if authority.dns_policy_ref is not None or authority.dns_requirements != ():
-        # A separate accepted effective provider DNS policy reader is required.
-        raise _deny()
     metadata = canonical_statement(
         {
             'schema': 'kaori.automation.combined_mounted_authority.v1',
@@ -177,6 +179,7 @@ def combined_authority_files(value: MountedCombinedAuthority) -> tuple[bytes, by
             'checker_signature': evidence.checker_signature.hex(),
             'measurement_sha256': sha256(evidence.measurement_wire).hexdigest(),
             'intent_sha256': sha256(evidence.intent_wire).hexdigest(),
+            **encode_combined_dns_correlation(authority.dns_policy_ref, authority.dns_requirements, value.targets),
         }
     )
     return metadata, evidence.measurement_wire, evidence.intent_wire
@@ -213,6 +216,7 @@ def decode_mounted_combined_authority(
             },
             limit=16384,
             schema='kaori.automation.combined_mounted_authority.v1',
+            optional_keys=_DNS_FIELDS,
         )
         binding = _binding(row['binding'])
         targets = tuple(RemoteFactsTarget(**_fields(t, RemoteFactsTarget)) for t in row['targets'])
@@ -253,8 +257,16 @@ def decode_mounted_combined_authority(
         source = CombinedTechnicalSourceReview(
             TECHNICAL_CANDIDATE_SHA, combined_technical_source_fingerprint(), policy, profile
         )
+        dns_ref, dns_requirements = decode_combined_dns_correlation(row, targets)
         authority = CombinedControllerAuthority(
-            source, evidence, pins.result_root_key, pins.result_root_ref, pins.reviewer_key, pins.reviewer_ref
+            source,
+            evidence,
+            pins.result_root_key,
+            pins.result_root_ref,
+            pins.reviewer_key,
+            pins.reviewer_ref,
+            dns_policy_ref=dns_ref,
+            dns_requirements=dns_requirements,
         )
         consumed = verify_combined_attempt_admission(
             binding=binding, targets=targets, evidence=evidence, consumed_at=attempt.consumed.consumed_at

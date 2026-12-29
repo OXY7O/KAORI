@@ -22,6 +22,7 @@ from app.infrastructure_automation.kubernetes.inventory_receipt import (
     plan_inventory_store_binding,
 )
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.remote_combined_dns_policy import read_protected_combined_dns_policy
 from app.infrastructure_automation.remote_combined_technical_source import (
     TECHNICAL_CANDIDATE_SHA,
     CombinedTechnicalSourceReview,
@@ -198,14 +199,24 @@ def read_combined_technical_context(
             ),
             pod_cidr=receipt['pod_cidr'],
             service_cidr=receipt['service_cidr'],
-            dns_policy_ref=dns_policy_ref,
-            dns_requirements=dns_requirements,
         )
+        policy = read_protected_combined_dns_policy(
+            base_context=context, targets=targets, scope_expires_at=intent.expires_at, now=now
+        )
+        expiry = intent.expires_at
+        if policy is not None:
+            context = policy.context
+            expiry = min(expiry, policy.expires_at)
+        # Caller-supplied values are correlation only, never policy authority.
+        if (dns_policy_ref is not None or dns_requirements != ()) and (
+            context.dns_policy_ref != dns_policy_ref or context.dns_requirements != dns_requirements
+        ):
+            return None
         fingerprint = context.fingerprint(targets)
         if not scope._same_transaction():
             return None
         return CombinedTechnicalContextSnapshot(
-            context, targets, fingerprint, source.revision, intent.source_sha, intent.ee_digest, intent.expires_at
+            context, targets, fingerprint, source.revision, intent.source_sha, intent.ee_digest, expiry
         )
     except Exception:
         return None
@@ -297,8 +308,16 @@ def _read_replaced_combined_context(
             pod_cidr=receipt['pod_cidr'],
             service_cidr=receipt['service_cidr'],
         )
-        if context.fingerprint(targets) != prior.context_fingerprint:
+        base = replace(context, dns_policy_ref=None, dns_requirements=())
+        policy = read_protected_combined_dns_policy(
+            base_context=base,
+            targets=targets,
+            scope_expires_at=prior.expires_at,
+            now=now,
+        )
+        qualified = policy.context if policy is not None else base
+        if qualified != context or qualified.fingerprint(targets) != prior.context_fingerprint:
             return None
-        return replace(prior, context=context, expires_at=min(prior.expires_at, replacement_expires_at))
+        return replace(prior, context=qualified, expires_at=min(prior.expires_at, replacement_expires_at))
     except Exception:
         return None

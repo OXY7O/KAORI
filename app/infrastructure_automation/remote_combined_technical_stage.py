@@ -209,6 +209,24 @@ def _authority_identity(
     ).hexdigest()
 
 
+def witness_readback_ref(authority: CombinedTechnicalStageAuthority) -> str | None:
+    if authority.witness_bundle_wire is None:
+        return None
+    appointment = authority.witness_appointment
+    if type(appointment) is not CombinedWitnessAppointment or type(authority.witness_bundle_wire) is not bytes:
+        raise _deny()
+    return sha256(
+        canonical_statement(
+            {
+                'appointment': sha256(appointment.wire).hexdigest(),
+                'appointment_pin': appointment.expected_fingerprint,
+                'root': appointment.root_public_key.hex(),
+                'bundle': sha256(authority.witness_bundle_wire).hexdigest(),
+            }
+        )
+    ).hexdigest()
+
+
 def _require_current_material(
     authority: CombinedTechnicalStageAuthority,
     binding: CombinedTechnicalResultBinding,
@@ -370,6 +388,11 @@ def stage_combined_technical_result(
                     'replacement_fingerprint': authority.material_receipt.replacement_fingerprint,
                     'execution_authorized': False,
                     'full_preflight_verified': False,
+                    **(
+                        {'independent_witness_readback_ref': witness_readback_ref(authority)}
+                        if authority.witness_bundle_wire is not None
+                        else {}
+                    ),
                     **(
                         {'local_worker_removal_ref': authority.local_lifecycle_ref}
                         if authority.local_lifecycle_ref

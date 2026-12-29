@@ -514,7 +514,7 @@ def current_native_combined_request(
     Discover the actor from the immutable current audit row, then acquire
     normal permission/target locks and re-read the locked exact request.
     The caller cannot choose maker/checker, DNS endpoints or target members.
-    The current disabled source has no independently selected DNS policy.
+    DNS policy, if present, is independently read from the protected provider mount.
     """
     try:
         if (
@@ -548,13 +548,7 @@ def current_native_combined_request(
             dns_policy_ref=None,
             dns_requirements=(),
         )
-        if (
-            target is None
-            or target.context.connection_id != connection_id
-            or target.context.dns_policy_ref is not None
-            or target.context.dns_requirements != ()
-            or target.expires_at <= now
-        ):
+        if target is None or target.context.connection_id != connection_id or target.expires_at <= now:
             return None
         acquire_resource_admission_locks(f'combined-technical-request:{connection_id}')
         request = _read_request(source, target, actor_id=discovered.actor_id, now=now)

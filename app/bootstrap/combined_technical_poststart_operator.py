@@ -25,6 +25,7 @@ from app.bootstrap.combined_technical_start_operator import (
     start_owner_request_wire,
     started_wire,
 )
+from app.bootstrap.combined_technical_witness_readback import read_protected_combined_witnesses
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation import remote_combined_technical_material as material
@@ -421,6 +422,12 @@ def _local_closure_ref(request):
 def _stage_authority(request):
     a = request.basis.admission
     start = request.basis.start
+    if type(request.result_wire) is not bytes:
+        raise ValueError('Exact committed result required')
+    witness = read_protected_combined_witnesses(
+        binding=a.binding,
+        result_fingerprint=sha256(request.result_wire).hexdigest(),
+    )
     return stage.CombinedTechnicalStageAuthority(
         request.replacement.review.predecessor.context,
         a.binding.attempt_authority_fingerprint,
@@ -431,6 +438,8 @@ def _stage_authority(request):
         start,
         request.receipt,
         _local_closure_ref(request),
+        witness_appointment=witness.appointment if witness is not None else None,
+        witness_bundle_wire=witness.bundle_wire if witness is not None else None,
     )
 
 
@@ -486,9 +495,8 @@ def _terminal_readback(request):
             return None
         # Recompute exact previously signed evidence at its durable completion,
         # and ensure the private marker has the exact current request identity.
-        summary = stage._summary(
-            _stage_authority(request), job, binding, a.targets, request.result_wire, job.completed_at
-        )
+        staged_authority = _stage_authority(request)
+        summary = stage._summary(staged_authority, job, binding, a.targets, request.result_wire, job.completed_at)
         if (
             job.result_summary_json != summary
             or summary.get('full_preflight_verified') is not False
@@ -572,6 +580,8 @@ def _terminal_readback(request):
             'execution_authorized': False,
             'full_preflight_verified': False,
         }
+        if data.get('independent_witness_readback_ref') != stage.witness_readback_ref(staged_authority):
+            return None
         if not _digest(ref) or any(data.get(k) != v for k, v in required.items()):
             return None
         return CombinedTerminalReadback(binding.job_public_id, ref)

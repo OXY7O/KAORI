@@ -110,13 +110,13 @@ def _data(obj):
     return _value(asdict(obj))
 
 
-def _obj(raw: bytes, keys: set[str], *, limit: int, schema: str) -> dict:
+def _obj(raw: bytes, keys: set[str], *, limit: int, schema: str, optional_keys: frozenset[str] = frozenset()) -> dict:
     if type(raw) is not bytes or not 0 < len(raw) <= limit:
         raise _deny()
     row = json.loads(raw)
     if (
         type(row) is not dict
-        or set(row) != keys | {'schema'}
+        or set(row) not in (keys | {'schema'}, keys | {'schema'} | optional_keys)
         or row['schema'] != schema
         or canonical_statement(row) != raw
     ):

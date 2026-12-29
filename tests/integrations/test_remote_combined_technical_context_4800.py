@@ -88,3 +88,65 @@ def test_no_context_if_source_scope_drift_or_expired(records, drift):
     elif drift == 'network':
         connection.metadata_json['local_inventory_store_receipt']['pod_cidr'] = '10.0.0.0/24'
     assert service.read_combined_technical_context(actor_id=7, connection_id=31, now=now, source=source) is None
+
+
+def test_unappointed_caller_dns_requirements_cannot_change_native_context(records):
+    from app.infrastructure_automation.remote_technical_context import TechnicalDnsRequirement
+
+    _connection, assignments, _preview, _receipt, _access, now, source = records
+    requirements = tuple(
+        TechnicalDnsRequirement(a.host_id, 'fixture.example.invalid', '192.0.2.10') for a in assignments
+    )
+    assert (
+        service.read_combined_technical_context(
+            actor_id=7,
+            connection_id=31,
+            now=now,
+            source=source,
+            dns_policy_ref='a' * 64,
+            dns_requirements=requirements,
+        )
+        is None
+    )
+
+
+def test_only_protected_provider_policy_is_derived_and_caller_correlation_must_match(records, monkeypatch):
+    from datetime import timedelta
+
+    from test_remote_combined_dns_policy_4800 import qualify
+
+    _connection, _assignments, _preview, _receipt, _access, now, source = records
+    args = dict(actor_id=7, connection_id=31, now=now, source=source)
+    base = service.read_combined_technical_context(**args)
+    assert base is not None and base.context.dns_policy_ref is None
+
+    def resolve(**kw):
+        return qualify(
+            kw['base_context'],
+            kw['targets'],
+            issued=now - timedelta(seconds=1),
+            expires=min(now + timedelta(seconds=60), kw['scope_expires_at']),
+            now=now,
+        )
+
+    # Reuse the exact provider receipt across reads (no regenerated identity).
+    policy = resolve(base_context=base.context, targets=base.targets, scope_expires_at=base.expires_at, now=now)
+    monkeypatch.setattr(service, 'read_protected_combined_dns_policy', lambda **kw: policy)
+    target = service.read_combined_technical_context(**args)
+    assert target is not None and target.context == policy.context and target.expires_at == policy.expires_at
+    assert (
+        service.read_combined_technical_context(
+            **args,
+            dns_policy_ref=policy.policy_fingerprint,
+            dns_requirements=policy.context.dns_requirements,
+        )
+        == target
+    )
+    assert (
+        service.read_combined_technical_context(
+            **args,
+            dns_policy_ref='0' * 64,
+            dns_requirements=policy.context.dns_requirements,
+        )
+        is None
+    )

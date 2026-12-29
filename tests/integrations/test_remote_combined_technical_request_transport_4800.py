@@ -225,3 +225,11 @@ def test_parent_request_exchange_is_exact_and_never_retries(native, monkeypatch,
         else ['combined-request-prove', 'combined-request-read']
     )
     assert not session.in_transaction()
+
+
+@pytest.mark.parametrize('controller', ['dns'], indirect=True)
+def test_protected_provider_dns_policy_survives_exact_request_read(native, monkeypatch):
+    _controller, _keys, _p, _pins, _roots, req, *_ = native
+    assert req.target.context.dns_policy_ref is not None
+    assert len(req.target.context.dns_requirements) == 3
+    test_protected_request_read_exact_and_rollback(native, monkeypatch, None)
