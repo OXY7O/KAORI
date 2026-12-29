@@ -18,9 +18,9 @@
                       aria-hidden="true">
                     <i data-lucide="shield-check" class="h-7 w-7"></i>
                 </span>
-                <p class="mt-3 text-xs font-semibold tracking-wider text-kaori-primary">{{ "Technical Preflight Review" if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Immutable Plan Review" if confirm_plan else "OpenBao Issuer Review" }}</p>
+                <p class="mt-3 text-xs font-semibold tracking-wider text-kaori-primary">{{ "Technical Preflight Review" if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Immutable Plan Review" if confirm_plan else "Issuer Enrollment" if confirm_enrollment else "OpenBao Issuer Review" }}</p>
                 <h2 class="mt-2 text-2xl font-bold tracking-tight text-content-primary">Confirm Your Identity</h2>
-                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ "Confirm the current account to return to Technical Review without signing out. This will not record a review." if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Confirm the current account to return to your Plan without signing out. This will not approve the Plan." if confirm_plan else "Confirm the current account to return to your OpenBao issuer review without signing out. This will not approve the request." }}</p>
+                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ "Confirm without signing out or recording a review." if confirm_plan and confirm_plan.purpose == "combined_technical_review" else "Confirm without signing out or approving the Plan." if confirm_plan else "Confirm without signing out or approving the request." }}</p>
             </header>
         {% else %}
             <div class="mb-6 flex items-center gap-3 lg:hidden">
@@ -37,7 +37,7 @@
                     Secure Platform Access
                 </span>
                 <h2 class="mt-4 text-2xl font-bold tracking-tight text-content-primary sm:text-3xl">{{ "Confirm Your Identity" if confirmation_return else "Welcome Back" }}</h2>
-                <p class="mt-2 text-sm leading-5 text-content-muted">{{ "Confirm the current account to return to your OpenBao issuer review without signing out. This will not approve the request." if confirmation_return else "Sign in to continue to your permitted KAORI workspace." }}</p>
+                <p class="mt-2 text-sm leading-5 text-content-muted">{{ "Confirm without signing out or approving the request." if confirmation_return else "Sign in to continue to your permitted KAORI workspace." }}</p>
             </header>
         {% endif %}
         {% include "access/authentication/partials/_login_alerts.html" %}

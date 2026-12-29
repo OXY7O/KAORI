@@ -93,7 +93,7 @@
                     </div>
                     {% if not fresh %}
                         <div role="status">
-                            {{ operational_callout.render('Recent sign-in required', 'Sign in again before submitting a decision.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                            {{ operational_callout.render('Confirm Identity Required', 'Confirm your identity without signing out.', icon='shield-check', tone='warning', variant='semantic', compact_message=true, action_href=url_for('auth.login', confirm_enrollment=deployment_ref), action_label='Confirm Identity', action_icon='shield-check') }}
                         </div>
                     {% endif %}
                     <div data-kaori-issuer-roles-header>

@@ -108,6 +108,7 @@ def _complete_successful_login(
     next_url: object = None,
     confirm_issuer: int | None = None,
     confirm_plan: dict[str, object] | None = None,
+    confirm_enrollment: str | None = None,
 ):
     user = result.user
     if user is None:
@@ -125,7 +126,7 @@ def _complete_successful_login(
     # Every required factor must be verified before generation issuance (#3121).
     decision = mfa_decision(user)
     if decision.gate in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
-        if confirm_issuer is None and confirm_plan is None:
+        if confirm_issuer is None and confirm_plan is None and confirm_enrollment is None:
             session.clear()
         elif decision.gate == MfaGate.ENROLLMENT_REQUIRED:
             raise AuthSessionError('Complete authenticator enrollment before confirming this decision.')
@@ -150,6 +151,8 @@ def _complete_successful_login(
             pending_context['confirm_issuer'] = confirm_issuer
         if confirm_plan is not None:
             pending_context['confirm_plan'] = confirm_plan
+        if confirm_enrollment is not None:
+            pending_context['confirm_enrollment'] = confirm_enrollment
         session[MFA_PENDING_SESSION_KEY] = pending_context
         return redirect(url_for('auth.mfa_challenge'))
     remember_requested = bool(remember_requested and read_session_policy().regular_remember)
@@ -202,6 +205,38 @@ def _active_local_issuer_checker() -> bool:
     except (TypeError, ValueError):
         return False
     return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+
+
+def _valid_enrollment_confirmation(value: object) -> bool:
+    return type(value) is str and re.fullmatch(r'[a-f0-9]{64}', value) is not None
+
+
+def _enrollment_return_url(deployment_ref: str) -> str:
+    return url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=deployment_ref)
+
+
+def _active_local_enrollment_participant(deployment_ref: str) -> bool:
+    # Reauthenticate only a current local account already entitled to the
+    # exact signed enrollment surface; this never grants permission.
+    if not (
+        _issuer_confirmation_available()
+        and _valid_enrollment_confirmation(deployment_ref)
+        and current_user.is_authenticated
+        and current_user.is_active
+        and current_user.auth_source == 'database'
+        and current_user.has_permission('integrations.manage')
+        and current_user.has_permission('secrets_pki.view')
+    ):
+        return False
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    except (TypeError, ValueError):
+        return False
+    if generation is None or (user_id, generation) != (current_user.id, current_user.auth_session_version):
+        return False
+    from app.secrets_pki.issuer_web import issuer_enrollment_confirmation_available
+
+    return issuer_enrollment_confirmation_available(deployment_ref)
 
 
 def _valid_plan_confirmation(value: object) -> bool:
@@ -299,13 +334,19 @@ def login():
 
     confirm_values = request.args.getlist('confirm_issuer')
     plan_values = request.args.getlist('confirm_plan')
+    enrollment_values = request.args.getlist('confirm_enrollment')
     plan_refs = request.args.getlist('plan_ref')
     review_kinds = request.args.getlist('review_kind')
-    if review_kinds and (review_kinds != ['combined'] or not plan_values or confirm_values):
+    if review_kinds and (review_kinds != ['combined'] or not plan_values or confirm_values or enrollment_values):
         abort(400)
     confirm_issuer = None
     confirm_plan = None
-    if (confirm_values and (plan_values or plan_refs)) or (plan_refs and not plan_values):
+    confirm_enrollment = None
+    if (
+        (confirm_values and (plan_values or plan_refs or enrollment_values))
+        or (plan_refs and not plan_values)
+        or (enrollment_values and (plan_values or plan_refs))
+    ):
         abort(400)
     if plan_values:
         if not _plan_confirmation_available():
@@ -331,6 +372,16 @@ def login():
             return redirect(url_for('auth.login', next=_issuer_return_url(confirm_issuer)))
         if not _active_local_issuer_checker():
             abort(403)
+    elif enrollment_values:
+        if not _issuer_confirmation_available():
+            abort(404)
+        if len(enrollment_values) != 1 or not _valid_enrollment_confirmation(enrollment_values[0]):
+            abort(400)
+        confirm_enrollment = enrollment_values[0]
+        if not current_user.is_authenticated:
+            return redirect(url_for('auth.login', next=_enrollment_return_url(confirm_enrollment)))
+        if not _active_local_enrollment_participant(confirm_enrollment):
+            abort(403)
     elif current_user.is_authenticated:
         return redirect(safe_next_url(request.args.get('next')) or url_for('welcome.index'))
 
@@ -339,6 +390,8 @@ def login():
         if confirm_plan is not None
         else _issuer_return_url(confirm_issuer)
         if confirm_issuer is not None
+        else _enrollment_return_url(confirm_enrollment)
+        if confirm_enrollment is not None
         else None
     )
     confirming = confirmation_return is not None
@@ -379,6 +432,8 @@ def login():
                     review_kind='combined' if confirm_plan.get('purpose') == 'combined_technical_review' else None,
                 )
                 if confirm_plan is not None
+                else url_for('auth.login', confirm_enrollment=confirm_enrollment)
+                if confirm_enrollment is not None
                 else url_for('auth.login', confirm_issuer=confirm_issuer)
             )
         username = form.username.data or ''
@@ -411,6 +466,8 @@ def login():
                     if confirm_plan is not None
                     else {'confirm_issuer': confirm_issuer}
                     if confirm_issuer is not None
+                    else {'confirm_enrollment': confirm_enrollment}
+                    if confirm_enrollment is not None
                     else {}
                 )
                 response = _complete_successful_login(
@@ -464,6 +521,7 @@ def login():
         bot_state=bot_state,
         confirmation_return=confirmation_return,
         confirm_plan=confirm_plan,
+        confirm_enrollment=confirm_enrollment,
     )
 
 
@@ -783,12 +841,25 @@ def mfa_challenge():
     pending = raw if isinstance(raw, dict) else {}
     if not _pending_mfa_session_valid(pending):
         session.pop(MFA_PENDING_SESSION_KEY, None)
+        enrollment = pending.get('confirm_enrollment')
+        if (
+            _valid_enrollment_confirmation(enrollment)
+            and pending.get('confirm_issuer') is None
+            and pending.get('confirm_plan') is None
+            and pending.get('source') == 'database'
+            and session.get('_user_id') == f'{pending.get("user_id")}:{pending.get("version")}'
+            and _active_local_enrollment_participant(enrollment)
+            and pending.get('next_url') == _enrollment_return_url(enrollment)
+        ):
+            return redirect(url_for('auth.login', confirm_enrollment=enrollment))
         return redirect(url_for('auth.login'))
 
     confirm_issuer = pending.get('confirm_issuer')
     confirm_plan = pending.get('confirm_plan')
+    confirm_enrollment = pending.get('confirm_enrollment')
     if confirm_plan is not None and (
         confirm_issuer is not None
+        or confirm_enrollment is not None
         or not _plan_confirmation_available()
         or not _valid_plan_confirmation(confirm_plan)
         or not _active_local_plan_participant()
@@ -800,13 +871,24 @@ def mfa_challenge():
         session.pop(MFA_PENDING_SESSION_KEY, None)
         abort(403)
     if confirm_issuer is not None and (
-        not _issuer_confirmation_available()
+        confirm_enrollment is not None
+        or not _issuer_confirmation_available()
         or type(confirm_issuer) is not int
         or not 0 < confirm_issuer < 1_000_000_000
         or not _active_local_issuer_checker()
         or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
         or pending.get('source') != 'database'
         or pending.get('next_url') != _issuer_return_url(confirm_issuer)
+    ):
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        abort(403)
+
+    if confirm_enrollment is not None and (
+        not _valid_enrollment_confirmation(confirm_enrollment)
+        or not _active_local_enrollment_participant(confirm_enrollment)
+        or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
+        or pending.get('source') != 'database'
+        or pending.get('next_url') != _enrollment_return_url(confirm_enrollment)
     ):
         session.pop(MFA_PENDING_SESSION_KEY, None)
         abort(403)
@@ -836,7 +918,7 @@ def mfa_challenge():
 
     form = MfaChallengeForm()
     if decision.gate == MfaGate.ENROLLMENT_REQUIRED:
-        if confirm_issuer is not None or confirm_plan is not None:
+        if confirm_issuer is not None or confirm_plan is not None or confirm_enrollment is not None:
             session.pop(MFA_PENDING_SESSION_KEY, None)
             abort(403, description='Complete authenticator enrollment before confirming this decision.')
         return pending_enrollment_response(user, pending, form, external_proof)
@@ -885,6 +967,7 @@ def mfa_challenge():
         error=error,
         confirm_issuer=confirm_issuer,
         confirm_plan=confirm_plan,
+        confirm_enrollment=confirm_enrollment,
     )
 
 
