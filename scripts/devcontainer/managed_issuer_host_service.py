@@ -30,7 +30,7 @@ from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
     sign_with_existing_host_key,
     verify_runtime_binding,
 )
-from scripts.devcontainer.managed_issuer_protocol import run_public_possession_process  # noqa: E402
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement, run_public_possession_process  # noqa: E402
 
 _SERVICE_NAMES = (
     'workspace',
@@ -87,7 +87,6 @@ class HostService:
         )
         self.pin = read_existing_host_pin(self.directory)
         self.attempts = self.directory / ('managed-issuer-attempts-' + self.source)
-        self.attempts.mkdir(mode=0o700, exist_ok=True)
 
     def invoke(self, args: list[str], data: bytes = b'', timeout: int = 20) -> bytes:
         result = subprocess.run(
@@ -207,7 +206,82 @@ class HostService:
                 raise _deny()
         return binding
 
+    def qualify(self) -> str:
+        """Read-only installer probe; never consumes a pending challenge."""
+        binding = self.runtime()
+        permit = self.permit
+        packet = {
+            'issuer_instance_id': permit.issuer_instance_id,
+            'deployment_ref': permit.deployment_ref,
+            'cluster_id': permit.cluster_id,
+            'key_sha256': permit.key_sha256,
+            'source_owner_id': permit.source_owner_id,
+            'checker_id': permit.checker_id,
+        }
+        for role, args in (
+            (
+                'readers',
+                [
+                    'exec',
+                    '-i',
+                    '--user',
+                    '1000:1000',
+                    '--workdir',
+                    '/workspace/kaori',
+                    binding.workspace,
+                    'python',
+                ],
+            ),
+            (
+                'possession',
+                [
+                    'run',
+                    '--rm',
+                    '-i',
+                    '--pull',
+                    'never',
+                    '--network',
+                    'container:' + binding.possession_proxy,
+                    '--read-only',
+                    '--user',
+                    '1000:1000',
+                    '--cap-drop',
+                    'ALL',
+                    '--security-opt',
+                    'no-new-privileges:true',
+                    '--tmpfs',
+                    '/tmp:rw,noexec,nosuid,nodev,size=32m',
+                    '--mount',
+                    f'type=volume,source={permit.authority_volume},target=/run/kaori/issuer-authority,volume-nocopy,readonly',
+                    '--workdir',
+                    '/workspace/kaori',
+                    '--env',
+                    'APP_ENV=development',
+                    '--env',
+                    'PYTHONDONTWRITEBYTECODE=1',
+                    '--env',
+                    'FLASK_SKIP_DOTENV=1',
+                    '--entrypoint',
+                    'python',
+                    permit.job_image,
+                ],
+            ),
+        ):
+            expected = {'schema': 'kaori.issuer.health.v1', 'role': role, 'status': 'qualified'}
+            raw = self.invoke(
+                args + ['-B', '-m', 'scripts.devcontainer.managed_issuer_health'],
+                canonical_statement({**packet, 'role': role}),
+                30,
+            )
+            if raw != canonical_statement(expected):
+                raise _deny()
+            self.runtime()
+        return 'QUALIFIED'
+
     def cycle(self) -> str:
+        self.runtime()
+        self.attempts.mkdir(mode=0o700, exist_ok=True)
+
         def independent_sign(statement: bytes) -> bytes:
             # Revalidate permit/source and the runtime before the protected host key is used.
             self.runtime()
@@ -234,13 +308,20 @@ class HostService:
 
 
 def main() -> int:
-    if sys.argv[1:] not in (['--once'], ['--loop']):
+    if sys.argv[1:] not in (['--once'], ['--loop'], ['--qualify']):
         return 2
     try:
         service = HostService()
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         print('MANAGED_ISSUER_CONTROLLER=NOT_QUALIFIED', flush=True)
         return 1
+    if sys.argv[1] == '--qualify':
+        try:
+            print('MANAGED_ISSUER_CONTROLLER=' + service.qualify(), flush=True)
+            return 0
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            print('MANAGED_ISSUER_CONTROLLER=NOT_QUALIFIED', flush=True)
+            return 1
     last = None
     while True:
         try:

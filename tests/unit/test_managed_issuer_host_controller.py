@@ -403,3 +403,164 @@ def test_controller_service_unit_is_fixed_no_shell_no_credential():
     )
     assert '/bin/sh' not in text and 'TOKEN' not in text and 'root.key' not in text
     assert 'Restart=on-failure' in text and 'NoNewPrivileges=true' in text
+
+
+@pytest.mark.parametrize('refuse_role', [None, 'readers', 'possession'])
+def test_installer_qualifies_both_native_namespaces_without_signing(monkeypatch, refuse_role):
+    import json
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_host_service as service
+
+    host = service.HostService.__new__(service.HostService)
+    host.permit = SimpleNamespace(**payload())
+    binding = SimpleNamespace(workspace='workspace', possession_proxy='isolated-possession')
+    calls = []
+    host.runtime = lambda: binding
+
+    def invoke(args, data=b'', timeout=20):
+        packet = json.loads(data)
+        role = packet['role']
+        calls.append(role)
+        assert 'scripts.devcontainer.managed_issuer_health' in args
+        assert packet['deployment_ref'] == host.permit.deployment_ref
+        assert 'scripts.devcontainer.managed_issuer_job' not in args
+        if role == 'readers':
+            assert args[0] == 'exec' and 'workspace' in args
+        else:
+            assert args[0] == 'run' and 'container:isolated-possession' in args
+            assert '--read-only' in args and args[args.index('--user') + 1] == '1000:1000'
+            assert args[args.index('--mount') + 1].endswith(',readonly')
+        if role == refuse_role:
+            return b'not-qualified'
+        return canonical_statement({'schema': 'kaori.issuer.health.v1', 'role': role, 'status': 'qualified'})
+
+    host.invoke = invoke
+    if refuse_role:
+        with pytest.raises(ValueError):
+            host.qualify()
+    else:
+        assert host.qualify() == 'QUALIFIED'
+    assert calls == (['readers'] if refuse_role == 'readers' else ['readers', 'possession'])
+
+
+@pytest.mark.parametrize('bad', ['wrong-cluster', 'wrong-actor', 'wrong-key', 'unknown-role', 'unknown-field'])
+def test_native_health_refuses_unbound_public_scope(monkeypatch, bad):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_health as health
+
+    monkeypatch.setenv('APP_ENV', 'development')
+    value = payload()
+    packet = {
+        key: value[key]
+        for key in ('issuer_instance_id', 'deployment_ref', 'cluster_id', 'key_sha256', 'source_owner_id', 'checker_id')
+    }
+    packet['role'] = 'readers'
+    actual = SimpleNamespace(
+        transit=SimpleNamespace(cluster_id=value['cluster_id'], key_sha256=value['key_sha256'], key_version=1),
+        source_owner_id=1,
+        checker_id=2,
+    )
+    monkeypatch.setattr(health, 'resolve_deployment_authority', lambda *a, **k: actual)
+    monkeypatch.setattr(health, 'observe_managed_issuer', lambda *a, **k: pytest.fail('Native calls must not run'))
+    if bad == 'wrong-cluster':
+        packet['cluster_id'] = 'wrong'
+    if bad == 'wrong-actor':
+        packet['checker_id'] = 3
+    if bad == 'wrong-key':
+        packet['key_sha256'] = 'f' * 64
+    if bad == 'unknown-role':
+        packet['role'] = 'sign'
+    if bad == 'unknown-field':
+        packet['token'] = 'fixture'
+    with pytest.raises(ValueError):
+        health.qualify_health(packet)
+
+
+def test_reader_health_checks_both_roles_no_token_output(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_health as health
+
+    monkeypatch.setenv('APP_ENV', 'development')
+    value = payload()
+    packet = {
+        key: value[key]
+        for key in ('issuer_instance_id', 'deployment_ref', 'cluster_id', 'key_sha256', 'source_owner_id', 'checker_id')
+    }
+    packet['role'] = 'readers'
+    transit = SimpleNamespace(cluster_id=value['cluster_id'], key_sha256=value['key_sha256'], key_version=1)
+    authority = SimpleNamespace(transit=transit, source_owner_id=1, checker_id=2)
+    monkeypatch.setattr(health, 'resolve_deployment_authority', lambda *a, **k: authority)
+    roles = []
+    monkeypatch.setattr(health, 'observe_managed_issuer', lambda binding, purpose: roles.append(purpose))
+    assert health.qualify_health(packet) == {
+        'schema': 'kaori.issuer.health.v1',
+        'role': 'readers',
+        'status': 'qualified',
+    }
+    assert roles == ['owner', 'checker']
+
+
+@pytest.mark.parametrize('fault', [None, 'invalid-signature', 'health-refused', 'existing-conflict'])
+def test_installer_preparation_is_bound_and_never_starts_service(tmp_path, fault):
+    from scripts.devcontainer import managed_issuer_installer as installer
+
+    custody = tmp_path / 'custody'
+    custody.mkdir(mode=0o700)
+    unit_dir = tmp_path / 'units'
+    unit_dir.mkdir(mode=0o700)
+    key = Ed25519PrivateKey.generate()
+    (custody / 'root.pub').write_text(key.public_key().public_bytes_raw().hex())
+    (custody / 'root.pub').chmod(0o600)
+    value = payload()
+    signing = Ed25519PrivateKey.generate() if fault == 'invalid-signature' else key
+    raw = canonical_statement({'payload': value, 'signature': signing.sign(canonical_statement(value)).hex()})
+    unit = unit_dir / ('kaori-managed-issuer-' + PROJECT[-16:] + '.service')
+    if fault == 'existing-conflict':
+        unit.write_text('preserve existing service')
+        unit.chmod(0o600)
+    calls = []
+
+    def health():
+        calls.append('qualify')
+        return 'REFUSED' if fault == 'health-refused' else 'QUALIFIED'
+
+    arguments = dict(
+        directory=custody,
+        project=PROJECT,
+        source=SOURCE,
+        root=tmp_path,
+        unit_directory=unit_dir,
+        qualify=health,
+        reload=lambda: calls.append('reload'),
+        now=NOW,
+    )
+    if fault:
+        with pytest.raises(ValueError):
+            installer.prepare_service(raw, **arguments)
+        assert 'reload' not in calls
+        if fault == 'existing-conflict':
+            assert unit.read_text() == 'preserve existing service'
+        else:
+            assert not unit.exists()
+    else:
+        name = installer.prepare_service(raw, **arguments)
+        assert name == unit.name and unit.is_file()
+        assert calls == ['qualify', 'reload', 'qualify']
+        assert 'ExecStart=' in unit.read_text() and '--loop' in unit.read_text()
+        assert 'KAORI_MANAGED_ISSUER_WORKFLOW' not in unit.read_text()
+        assert installer.prepare_service(raw, **arguments) == name
+
+
+def test_installer_refuses_symlink_unit(tmp_path):
+    from scripts.devcontainer.managed_issuer_installer import install_unit_definition
+
+    unit = tmp_path / ('kaori-managed-issuer-' + PROJECT[-16:] + '.service')
+    outside = tmp_path / 'other'
+    outside.write_text('preserve')
+    unit.symlink_to(outside)
+    with pytest.raises((ValueError, OSError)):
+        install_unit_definition(tmp_path, PROJECT, 'expected')
+    assert outside.read_text() == 'preserve'

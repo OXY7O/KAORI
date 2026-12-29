@@ -291,4 +291,6 @@ def test_fresh_installer_prepares_only_public_leaves_without_runtime_activation(
     compose = (root / 'scripts/devcontainer/fresh-compose.sh').read_text()
     assert '--native-managed-issuer' in installer and 'managed-issuer-prepared-source' in installer
     assert 'compose.managed-issuer-prepare.yml' in compose
+    lifecycle = (root / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'fresh-native-managed-issuer' in lifecycle and 'options=(--native-managed-issuer)' in lifecycle
     assert 'KAORI_MANAGED_ISSUER_WORKFLOW' not in installer + compose

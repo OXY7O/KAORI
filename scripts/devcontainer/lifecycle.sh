@@ -6,7 +6,7 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|editor|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|fresh-native-managed-issuer|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|editor|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 case "$action" in
   fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
@@ -62,7 +62,7 @@ validate_native_backup() {
 }
 
 case "$action" in
-  fresh-native|prepare-native-recovery)
+  fresh-native|fresh-native-managed-issuer|prepare-native-recovery)
     if [[ "$action" = prepare-native-recovery ]]; then
       [[ $# -eq 2 ]] || abort 'supply alternate loopback web port and absolute native checkpoint'
       git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
@@ -73,6 +73,7 @@ case "$action" in
     fi
     options=()
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
+    if [[ "$action" = fresh-native-managed-issuer ]]; then options=(--native-managed-issuer); fi
     if [[ "$action" = prepare-native-recovery ]]; then options=(--prepare-native-recovery); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;

@@ -1,0 +1,164 @@
+"""Authorized Development installer-owned service preparation.
+
+This is an internal installation step, not an operator renewal CLI. An
+independently signed, exact-source permit is required. It never enables the
+managed UI or starts signing; activation and post-start readback are separate.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
+    install_controller_permit,
+    read_existing_host_pin,
+    verify_install_permit,
+)
+from scripts.devcontainer.managed_issuer_host_service import HostService, service_unit  # noqa: E402
+
+
+def _deny() -> ValueError:
+    return ValueError('Managed issuer installation is not qualified; preserve existing state.')
+
+
+def _owned_directory(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        raise _deny()
+    info = path.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise _deny()
+
+
+def install_unit_definition(directory: Path, project: str, content: str) -> str:
+    """Create only the exact project unit; refuse replacing different bytes."""
+    if re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None:
+        raise _deny()
+    _owned_directory(directory)
+    name = 'kaori-managed-issuer-' + project[-16:] + '.service'
+    expected = content.encode('utf-8')
+    if not 0 < len(expected) < 16384:
+        raise _deny()
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+
+        def read_current() -> bytes:
+            filefd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(filefd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise _deny()
+                return stream.read(16384)
+
+        try:
+            if read_current() != expected:
+                raise _deny()
+            return name
+        except FileNotFoundError:
+            pass
+        with tempfile.NamedTemporaryFile(prefix='.managed-issuer-', dir=directory) as staged:
+            staged.write(expected)
+            staged.flush()
+            os.fchmod(staged.fileno(), 0o600)
+            os.fsync(staged.fileno())
+            try:
+                os.link(Path(staged.name).name, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            except FileExistsError:
+                pass
+            os.fsync(fd)
+        if read_current() != expected:
+            raise _deny()
+        return name
+    finally:
+        os.close(fd)
+
+
+def prepare_service(
+    raw: bytes,
+    *,
+    directory: Path,
+    project: str,
+    source: str,
+    root: Path,
+    unit_directory: Path,
+    qualify,
+    reload,
+    now: datetime,
+) -> str:
+    """Verify independent permit, qualify all role namespaces, install unit definition."""
+    pin = read_existing_host_pin(directory)
+    permit = verify_install_permit(raw, pin, project=project, source=source, now=now)
+    if permit.source_sha != source:
+        raise _deny()
+    # The installer-owned permit is immutable, but does not start the service.
+    install_controller_permit(directory, raw, project=project, source=source, now=now)
+    if qualify() != 'QUALIFIED':
+        raise _deny()
+    unit = install_unit_definition(unit_directory, project, service_unit(str(root), sys.executable))
+    reload()
+    if qualify() != 'QUALIFIED':
+        raise _deny()
+    return unit
+
+
+def main() -> int:
+    try:
+        if sys.argv[1:] != ['--prepare'] or os.name != 'posix':
+            raise _deny()
+        raw = sys.stdin.buffer.read(16385)
+        if not 0 < len(raw) <= 16384:
+            raise _deny()
+        portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+        _, _, identity, source = portable['preflight']()
+        project = 'kaori-dev-fresh-vscode-' + identity[:16]
+        directory = Path.home() / '.kaori-deployment-signers' / identity
+        verify_install_permit(
+            raw, read_existing_host_pin(directory), project=project, source=source, now=datetime.now(UTC)
+        )
+        unit_directory = Path.home() / '.config' / 'systemd' / 'user'
+        for parent in (Path.home() / '.config', Path.home() / '.config' / 'systemd', unit_directory):
+            parent.mkdir(mode=0o700, exist_ok=True)
+            _owned_directory(parent)
+
+        def reload():
+            result = subprocess.run(
+                ['systemctl', '--user', 'daemon-reload'],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+            if result.returncode:
+                raise _deny()
+
+        prepare_service(
+            raw,
+            directory=directory,
+            project=project,
+            source=source,
+            root=ROOT,
+            unit_directory=unit_directory,
+            qualify=lambda: HostService().qualify(),
+            reload=reload,
+            now=datetime.now(UTC),
+        )
+        print('MANAGED_ISSUER_INSTALLER_SERVICE=PREPARED; UI disabled; no service started')
+        return 0
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        print('MANAGED_ISSUER_INSTALLER_SERVICE=REFUSED; preserve target', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

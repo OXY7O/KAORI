@@ -76,6 +76,13 @@ reconcile_managed_possession(transport, root, binding, plan, possession)
 reconcile_managed_possession(transport, root, binding, plan, possession)
 # Create a synthetic secret that neither inspection role may access.
 assert transport._request('/v1/sys/mounts/fixture', method='POST', token=root, payload={'type':'kv','options':{'version':'2'}})[0] in (200,204)
+# Confirm the disposable KV mount is readable before its first fixture write.
+for _ in range(20):
+    if transport._request('/v1/sys/mounts/fixture', token=root)[0] == 200:
+        break
+    time.sleep(0.25)
+else:
+    raise AssertionError('Synthetic mount readback unavailable.')
 assert transport._request('/v1/fixture/data/private', method='POST', token=root, payload={'data':{'sample':'synthetic-only'}})[0] in (200,204)
 assert transport._request('/v1/auth/token/revoke-self', method='POST', token=root, payload={})[0] in (200,204)
 assert transport._request('/v1/auth/token/lookup-self', token=root)[0] == 403
@@ -533,6 +540,35 @@ def main() -> int:
             raw = _run(fixture_command + ['observe', json.dumps(result)])
             return json.loads(raw)
 
+        stage = 'INSTALLER_READONLY_HEALTH'
+        before = pending_readback()
+        assert before == result['bundle']
+        target = before['possession']['target']
+        for role, cid in (('readers', consumer), ('possession', signer)):
+            packet = {
+                'role': role,
+                'issuer_instance_id': target['integration_instance_id'],
+                'deployment_ref': target['deployment_ref'],
+                'cluster_id': result['cluster'],
+                'key_sha256': result['public_sha256'],
+                'source_owner_id': before['possession']['source_owner_id'],
+                'checker_id': before['checker_id'],
+            }
+            # Verify only public metadata from the exact role namespace.
+            payload = json.dumps(packet, sort_keys=True, separators=(',', ':')).encode('ascii')
+            response = json.loads(
+                _run(
+                    ['docker', 'exec', '-i', cid, 'python', '-B', '-m', 'scripts.devcontainer.managed_issuer_health'],
+                    payload,
+                    timeout=30,
+                )
+            )
+            if response != {'schema': 'kaori.issuer.health.v1', 'role': role, 'status': 'qualified'}:
+                raise RuntimeError('Fixture health probe refused.')
+        if pending_readback() != before:
+            raise RuntimeError('Read-only health changed the committed request.')
+        print('MANAGED_INSTALLER_READONLY_HEALTH_ALL_THREE_ROLES=PASS', flush=True)
+        stage = 'EXACT_NATIVE_POSSESSION'
         proof = {
             'native_proof': run_public_possession_process(
                 [
