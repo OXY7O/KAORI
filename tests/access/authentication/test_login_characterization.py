@@ -558,11 +558,14 @@ def test_enrollment_confirmation_owner_stays_in_same_session(app, enrollment_act
     ('a' * 64 + '&confirm_plan=12&plan_ref=' + 'c' * 64, 400),
 ])
 def test_enrollment_confirmation_rejects_invalid_or_mixed_scope(app, enrollment_actor, suffix, status):
-    client = app.test_client()
-    with client.session_transaction() as state:
-        state['_user_id'] = '7:7'
-    response = client.get('/auth/login?confirm_enrollment=' + suffix)
-    assert response.status_code == status
+    from flask import session
+    from werkzeug.exceptions import HTTPException
+
+    with app.test_request_context('/auth/login?confirm_enrollment=' + suffix):
+        session['_user_id'] = '7:7'
+        with pytest.raises(HTTPException) as denial:
+            auth_routes.login()
+        assert denial.value.code == status
 
 
 def test_enrollment_password_confirmation_cannot_switch_account(app, monkeypatch, enrollment_actor):
@@ -624,3 +627,46 @@ def test_enrollment_mfa_preserves_session_and_rejects_changed_generation(app, mo
         assert session['_user_id'] == '7:8'
         assert auth_routes.MFA_PENDING_SESSION_KEY not in session
         finish.assert_not_called()
+
+
+def test_enrollment_mfa_renders_and_returns_to_same_scope(app, monkeypatch, enrollment_actor):
+    from datetime import UTC, datetime
+    from flask import session
+    from app.access.authentication.mfa.policy import MfaGate
+
+    ref = 'a' * 64
+    monkeypatch.setattr(auth_routes, 'load_pending_mfa_user', lambda _: enrollment_actor)
+    monkeypatch.setattr(auth_routes, 'mfa_decision', lambda _: SimpleNamespace(gate=MfaGate.CHALLENGE))
+    finish = Mock(return_value=SimpleNamespace())
+    establish = Mock()
+    monkeypatch.setattr(auth_routes, 'complete_pending_mfa_login', finish)
+    monkeypatch.setattr(auth_routes, '_establish_pending_mfa_session', establish)
+    with app.test_request_context('/auth/mfa', method='POST', data={'verification_code': '123456'}):
+        session['_user_id'] = '7:7'
+        session[auth_routes.MFA_PENDING_SESSION_KEY] = {
+            'user_id': 7, 'version': 7, 'source': 'database', 'attempts': 0,
+            'remember': False, 'expires_at': datetime.now(UTC).timestamp() + 90,
+            'confirm_enrollment': ref, 'next_url': auth_routes._enrollment_return_url(ref),
+        }
+        response = auth_routes.mfa_challenge()
+        assert response.location == auth_routes._enrollment_return_url(ref)
+        finish.assert_called_once()
+        establish.assert_called_once()
+
+
+def test_expired_enrollment_mfa_restarts_same_workflow_without_logout(app, enrollment_actor):
+    from datetime import UTC, datetime
+    from flask import session
+
+    ref = 'a' * 64
+    with app.test_request_context('/auth/mfa'):
+        session['_user_id'] = '7:7'
+        session[auth_routes.MFA_PENDING_SESSION_KEY] = {
+            'user_id': 7, 'version': 7, 'source': 'database', 'attempts': 0,
+            'expires_at': datetime.now(UTC).timestamp() - 1,
+            'confirm_enrollment': ref, 'next_url': auth_routes._enrollment_return_url(ref),
+        }
+        response = auth_routes.mfa_challenge()
+        assert response.location.endswith('/auth/login?confirm_enrollment=' + ref)
+        assert session['_user_id'] == '7:7'
+        assert auth_routes.MFA_PENDING_SESSION_KEY not in session
