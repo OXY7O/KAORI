@@ -187,6 +187,8 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
         f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body><main class="mx-auto max-w-7xl p-4">{html}</main></body></html>'
     )
     page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
+    page.add_script_tag(path=ROOT / 'app/static/vendor/lucide/lucide.min.js')
+    page.evaluate('lucide.createIcons()')
     cards = page.locator('[data-kaori-issuer-role-row]')
     assert cards.count() == 3
     assert cards.locator('[data-kaori-issuer-grant-record]:visible').count() == 3
@@ -200,6 +202,12 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     trigger.click()
     dialog = page.get_by_role('dialog', name='Owner Grant History')
     expect(dialog).to_be_visible()
+    expect(dialog.get_by_text('Current & Previous Grants', exact=True)).to_be_visible()
+    expect(dialog.get_by_text('1 Current', exact=True)).to_be_visible()
+    expect(dialog.get_by_text('22 Previous', exact=True)).to_be_visible()
+    first_row = dialog.locator('[data-kaori-grant-history-record]:visible').first
+    assert first_row.locator('svg[data-lucide="user-round"]').count() == 1
+    assert first_row.locator('svg[data-lucide="calendar-clock"]').count() == 1
     assert dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
     expect(dialog.get_by_text('Showing 1–5 of 23 Records')).to_be_visible()
     expect(dialog.get_by_role('button', name='Go to page 1')).to_have_attribute('aria-current', 'page')
@@ -289,6 +297,8 @@ def test_custody_summary_hides_internal_paths_and_reflects_current_state(page, s
         f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body><main class="mx-auto max-w-7xl p-4">{html}</main></body></html>'
     )
     page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
+    page.add_script_tag(path=ROOT / 'app/static/vendor/lucide/lucide.min.js')
+    page.evaluate('lucide.createIcons()')
     summary = page.locator('[data-kaori-issuer-custody-summary]')
     expect(summary).to_be_visible()
     labels = {
@@ -307,7 +317,13 @@ def test_custody_summary_hides_internal_paths_and_reflects_current_state(page, s
     modal = page.get_by_role('dialog', name='Public Verification Files')
     expect(modal).to_be_visible()
     expect(modal.get_by_text('/run/kaori/issuer-authority', exact=True)).to_be_visible()
+    expect(modal.get_by_text('3 File Types', exact=True)).to_be_visible()
+    assert modal.locator('svg[data-lucide="folder-lock"]').count() == 1
+    assert modal.locator('[data-kaori-issuer-custody-file] svg[data-lucide="file-code-2"]').count() == 3
     assert modal.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
+    assert modal.locator('[data-kaori-issuer-custody-file]').evaluate_all(
+        '(rows) => rows.every(row => row.scrollWidth <= row.clientWidth + 1)'
+    )
     page.keyboard.press('Escape')
     expect(modal).not_to_be_visible()
     expect(trigger).to_be_focused()
