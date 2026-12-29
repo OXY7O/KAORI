@@ -206,6 +206,7 @@ issuer_receipt_source_compatible() {
 # pin refuses any later or arbitrary source.
 issuer_holding_renewal_source_compatible() {
   local reviewed_holding policy from pin extra calculated
+  local -a extra_paths=()
   [[ "$action" = issuer-receipt-prepare && "$source_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
   policy=$(git -C "$root" show "$source_sha:scripts/devcontainer/issuer-renewal-holding-transition.tsv" 2>/dev/null) || return 1
   [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
@@ -214,13 +215,16 @@ issuer_holding_renewal_source_compatible() {
   case "$from" in
     25a17759e88577bc594f47d570575768d9da8322|9ad89067a8a02cca5a21adbd783a32a268000f38)
       reviewed_holding="$from" ;;
+    f8aacf673f3e57ad70b0a98f31c2124542d1a4f1)
+      reviewed_holding="$from"
+      extra_paths=(':(exclude).devcontainer/compose.fresh-native.yml' ':(exclude)tests/unit/test_registration_workload_operator_contract.py') ;;
     *) return 1 ;;
   esac
   git -C "$root" merge-base --is-ancestor "$reviewed_holding" "$source_sha" || return 1
   git -C "$root" diff --quiet "$reviewed_holding" "$source_sha" -- . \
     ':(exclude)scripts/devcontainer/lifecycle.sh' \
     ':(exclude)scripts/devcontainer/issuer-renewal-holding-transition.tsv' \
-    ':(exclude)tests/unit/test_devcontainer_issuer_source_qualification.py' || return 1
+    ':(exclude)tests/unit/test_devcontainer_issuer_source_qualification.py' "${extra_paths[@]}" || return 1
   # Pin the full committed tree listing (including file modes and blob IDs),
   # excluding only the self-referential policy record. Squash integration
   # preserves this identity; all later unrelated source drift is refused.
