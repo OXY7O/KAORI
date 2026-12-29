@@ -372,3 +372,105 @@ def test_pending_cancel_and_expiry_do_not_claim_cleanup():
     assert 'reconcile' in expired.next_action
     assert expired.execution_authorized is False and expired.full_preflight_verified is False
     assert binding.job_public_id not in str(expired.presentation())
+
+
+def test_canonical_plan_projection_holds_after_combined_partial_result(postgres_fixture):
+    from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+    from app.models.integration import IntegrationInstance
+
+    session, kwargs, _active = postgres_fixture
+    with session.begin():
+        service.stage_combined_technical_result(**kwargs)
+    with session.begin():
+        connection = session.get(IntegrationInstance, kwargs['binding'].connection_id)
+        connection.environment = 'development'
+        session.flush()
+        posture = committed_kubespray_preflight(connection)
+        assert posture.state == 'blocked' and posture.facts_job_public_id is None
+        assert 'combined Technical Preflight' in posture.gates[1].reason
+        assert posture.presentation()['governance_verified_gates'] == 0
+
+
+def test_appointed_synthetic_witness_bundle_commits_partial_pass_without_dns_or_clock(postgres_fixture):
+    from hashlib import sha256
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from test_remote_combined_technical_witness_4800 import make_appointment
+    from test_remote_technical_signed_handoff_4800 import _envelope
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+
+    session, kwargs, active = postgres_fixture
+    binding, context = kwargs['binding'], active[0].context
+    with session.begin():
+        job = session.get(JobExecution, kwargs['job_id'])
+        started, expiry = job.started_at, job.expires_at
+    keys = {purpose: Ed25519PrivateKey.generate() for purpose in ('network_path_policy', 'privileged_identity')}
+    refs = {purpose: sha256(purpose.encode()).hexdigest() for purpose in keys}
+    appointment = make_appointment(binding, keys, refs, issued=started, expires=expiry)
+    actual = sha256(kwargs['wire']).hexdigest()
+    observations = {
+        'network_path_policy': [
+            {
+                'kind': x.kind,
+                'source_asset': x.source_asset,
+                'destination_asset': x.destination_asset,
+                'protocol': x.protocol,
+                'port': x.port,
+                'state': 'allowed',
+                'native_evidence_ref': 'a' * 64,
+            }
+            for x in assess_technical_topology(context.inventory(), context.topology()).peer_paths
+        ],
+        'privileged_identity': [
+            {
+                'asset_id': t.asset_id,
+                'effective_uid': 1000,
+                'state': 'eligible',
+                'privilege_scope': 'prospective_kubespray_privilege_policy',
+                'native_evidence_ref': 'b' * 64,
+            }
+            for t in kwargs['targets']
+        ],
+    }
+    issued = datetime.now(UTC)
+    proofs = {
+        p: _envelope(
+            {
+                'schema': 'kaori.automation.combined_technical_independent_witness.v1',
+                'purpose': p,
+                'binding': binding.statement(),
+                'result_fingerprint': actual,
+                'context_fingerprint': context.fingerprint(kwargs['targets']),
+                'authority_ref': refs[p],
+                'issued_at': issued.isoformat(),
+                'expires_at': expiry.isoformat(),
+                'observations': rows,
+            },
+            keys[p],
+        ).hex()
+        for p, rows in observations.items()
+    }
+    bundle = canonical_statement(
+        {
+            'schema': 'kaori.automation.combined_technical_witness_bundle.v1',
+            'binding': binding.statement(),
+            'result_fingerprint': actual,
+            'appointment_fingerprint': appointment.expected_fingerprint,
+            'witnesses': proofs,
+            'clock': None,
+        }
+    )
+    active[0] = replace(active[0], witness_appointment=appointment, witness_bundle_wire=bundle)
+    with session.begin():
+        service.stage_combined_technical_result(**kwargs)
+    with session.begin():
+        job = session.get(JobExecution, kwargs['job_id'])
+        summary = job.result_summary_json
+        assert job.status == 'partially_succeeded'
+        assert summary['network_policy_status'] == summary['privilege_status'] == 'observed_policy'
+        assert summary['dns_status'] == summary['clock_status'] == 'unknown'
+        assert 'dns_resolution' in summary['independent_requirements']
+        assert 'clock_reference' in summary['independent_requirements']
+        assert summary['full_preflight_verified'] is summary['execution_authorized'] is False

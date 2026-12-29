@@ -49,6 +49,8 @@ from app.infrastructure_automation.remote_combined_technical_session import (
 )
 from app.infrastructure_automation.remote_combined_technical_source import CombinedTechnicalSourceReview
 from app.infrastructure_automation.remote_combined_technical_summary import qualify_combined_technical_summary
+from app.infrastructure_automation.remote_combined_technical_witness_authority import CombinedWitnessAppointment
+from app.infrastructure_automation.remote_combined_technical_witness_bundle import decode_combined_witness_bundle
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_result_attempt import _attempt_lifecycle_current
 from app.infrastructure_automation.remote_technical_context import TechnicalReviewContext
@@ -77,6 +79,8 @@ class CombinedTechnicalStageAuthority:
     clock_observer_key: Ed25519PublicKey | None = None
     clock_reference_authority_ref: str | None = None
     witnesses: tuple[tuple[str, TechnicalWitnessInput], ...] = ()
+    witness_appointment: CombinedWitnessAppointment | None = None
+    witness_bundle_wire: bytes | None = None
 
 
 def _deny() -> AutomationPilotDenied:
@@ -177,6 +181,22 @@ def _authority_identity(
                 'material': authority.material_receipt.fingerprint,
                 'local_lifecycle_ref': authority.local_lifecycle_ref,
                 'witnesses': witnesses,
+                **(
+                    {'witness_bundle': sha256(authority.witness_bundle_wire).hexdigest()}
+                    if authority.witness_bundle_wire is not None
+                    else {}
+                ),
+                **(
+                    {
+                        'witness_appointment': {
+                            'wire': sha256(authority.witness_appointment.wire).hexdigest(),
+                            'expected_fingerprint': authority.witness_appointment.expected_fingerprint,
+                            'root_key': authority.witness_appointment.root_public_key.hex(),
+                        }
+                    }
+                    if type(authority.witness_appointment) is CombinedWitnessAppointment
+                    else {}
+                ),
                 'clock_wire': sha256(authority.clock_reference_wire).hexdigest()
                 if authority.clock_reference_wire
                 else None,
@@ -240,6 +260,37 @@ def _summary(
         Ed25519PublicKey.from_public_bytes(worker.reviewer_public_key).verify(
             authority.reviewer_start_signature, statement
         )
+    excluded = (
+        worker.reviewer_public_key,
+        authority.controller_authority.evidence.observer_key,
+        authority.controller_authority.evidence.maker_key,
+        authority.controller_authority.evidence.checker_key,
+    )
+    witnesses = dict(authority.witnesses)
+    clock_wire, clock_key, clock_ref = (
+        authority.clock_reference_wire,
+        authority.clock_observer_key,
+        authority.clock_reference_authority_ref,
+    )
+    if authority.witness_bundle_wire is not None:
+        if witnesses or any(value is not None for value in (clock_wire, clock_key, clock_ref)):
+            raise _deny()
+        bundle = decode_combined_witness_bundle(
+            authority.witness_bundle_wire,
+            appointment=authority.witness_appointment,
+            binding=binding,
+            result_fingerprint=sha256(wire).hexdigest(),
+            not_before=job.started_at,
+            not_after=job.expires_at,
+            now=now,
+            excluded_keys=(root_key.public_bytes_raw(), receipt.result_key, *excluded),
+        )
+        witnesses = bundle.witnesses
+        clock_wire, clock_key, clock_ref = (
+            bundle.clock_reference_wire,
+            bundle.clock_observer_key,
+            bundle.clock_reference_authority_ref,
+        )
     return qualify_combined_technical_summary(
         wire,
         context=authority.context,
@@ -250,10 +301,12 @@ def _summary(
         not_before=job.started_at,
         not_after=job.expires_at,
         now=now,
-        clock_reference_wire=authority.clock_reference_wire,
-        clock_observer_key=authority.clock_observer_key,
-        clock_reference_authority_ref=authority.clock_reference_authority_ref,
-        independent_witnesses=dict(authority.witnesses),
+        clock_reference_wire=clock_wire,
+        clock_observer_key=clock_key,
+        clock_reference_authority_ref=clock_ref,
+        independent_witnesses=witnesses,
+        witness_appointment=authority.witness_appointment,
+        excluded_observer_keys=excluded,
     )
 
 

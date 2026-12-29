@@ -22,6 +22,11 @@ from app.infrastructure_automation.remote_combined_technical_witness import (
     verify_combined_technical_clock_witness,
     verify_combined_technical_independent_witness,
 )
+from app.infrastructure_automation.remote_combined_technical_witness_authority import (
+    CLOCK_PURPOSE,
+    CombinedWitnessAppointment,
+    qualify_combined_witness_appointment,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_technical_context import TechnicalReviewContext
 from app.infrastructure_automation.remote_technical_independent_witness import (
@@ -47,6 +52,8 @@ def qualify_combined_technical_summary(
     clock_observer_key: Ed25519PublicKey | None = None,
     clock_reference_authority_ref: str | None = None,
     independent_witnesses: dict[str, TechnicalWitnessInput] | None = None,
+    witness_appointment: CombinedWitnessAppointment | None = None,
+    excluded_observer_keys: tuple[bytes, ...] = (),
 ) -> dict[str, object]:
     """Build a redacted partial summary, never a full preflight JobExecution."""
     try:
@@ -89,6 +96,30 @@ def qualify_combined_technical_summary(
         )
         clock_status = 'unknown'
         clock_fingerprint = None
+        has_witness = bool(independent_witnesses) or any(
+            value is not None for value in (clock_reference_wire, clock_observer_key, clock_reference_authority_ref)
+        )
+        pins = {}
+        witness_not_before, witness_not_after = not_before, not_after
+        if has_witness or witness_appointment is not None:
+            key_receipt = verify_combined_technical_key_receipt(
+                receipt_wire,
+                binding=binding,
+                root_key=root_key,
+                not_before=not_before,
+                not_after=not_after,
+                now=now,
+            )
+            appointed = qualify_combined_witness_appointment(
+                witness_appointment,
+                binding=binding,
+                not_before=not_before,
+                not_after=not_after,
+                now=now,
+                excluded_keys=(root_key.public_bytes_raw(), key_receipt.result_key, *excluded_observer_keys),
+            )
+            pins = appointed.pins
+            witness_not_before, witness_not_after = appointed.issued_at, appointed.expires_at
         if any(
             value is not None
             for value in (
@@ -112,6 +143,9 @@ def qualify_combined_technical_summary(
                 now=now,
             )
             observer = clock_observer_key.public_bytes_raw()
+            pin = pins.get(CLOCK_PURPOSE)
+            if pin is None or (observer, clock_reference_authority_ref) != (pin.public_key, pin.authority_ref):
+                raise ValueError('clock witness has no matching independent appointment')
             if observer in (root_key.public_bytes_raw(), key_receipt.result_key):
                 raise ValueError('clock observer must be independently bound')
             witness = verify_combined_technical_clock_witness(
@@ -121,8 +155,8 @@ def qualify_combined_technical_summary(
                 result_fingerprint=signed.fingerprint,
                 reference_authority_ref=clock_reference_authority_ref,
                 observer_key=clock_observer_key,
-                not_before=not_before,
-                not_after=not_after,
+                not_before=witness_not_before,
+                not_after=witness_not_after,
                 now=now,
             )
             clock_fingerprint = witness.fingerprint
@@ -152,6 +186,9 @@ def qualify_combined_technical_summary(
                 if type(item) is not TechnicalWitnessInput or not isinstance(item.observer_key, Ed25519PublicKey):
                     raise ValueError('unqualified independent witness')
                 observer = item.observer_key.public_bytes_raw()
+                pin = pins.get(purpose)
+                if pin is None or (observer, item.authority_ref) != (pin.public_key, pin.authority_ref):
+                    raise ValueError('witness has no matching independent appointment')
                 if observer in used_keys:
                     raise ValueError('independent witnesses require distinct purpose keys')
                 used_keys.add(observer)
@@ -163,8 +200,8 @@ def qualify_combined_technical_summary(
                     targets=targets,
                     review=technical,
                     result_fingerprint=signed.fingerprint,
-                    not_before=not_before,
-                    not_after=not_after,
+                    not_before=witness_not_before,
+                    not_after=witness_not_after,
                     now=now,
                 )
                 independent_statuses[purpose] = assessment.status

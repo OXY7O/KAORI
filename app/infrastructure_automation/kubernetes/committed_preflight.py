@@ -26,6 +26,7 @@ from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     SUPPORTED_OPERATING_SYSTEMS,
 )
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.remote_combined_technical_binding import COMBINED_TECHNICAL_RESULT_OPERATION
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
@@ -297,7 +298,17 @@ def build_kubespray_preflight(
     checked_at = now or datetime.now(UTC)
     metadata = connection.metadata_json if isinstance(connection.metadata_json, dict) else {}
     source_checked = committed_source_state(metadata) == 'checked'
-    facts, facts_job_id = _committed_host_evidence(connection, jobs or [], now=checked_at)
+    # Once a Development connection has adopted the combined operation, the
+    # legacy host-preflight contract cannot stand in for that operation's
+    # missing independent evidence. No old success is resurrected even when
+    # the combined attempt was refused, canceled, expired or partial.
+    combined_attempt = connection.environment == 'development' and any(
+        job.integration_instance_id == connection.id and job.operation == COMBINED_TECHNICAL_RESULT_OPERATION
+        for job in jobs or []
+    )
+    facts, facts_job_id = (
+        ({}, None) if combined_attempt else _committed_host_evidence(connection, jobs or [], now=checked_at)
+    )
     verified_facts = facts_job_id is not None
     qualified_hosts = verified_facts and _valid_pilot_hosts(facts)
     qualified_network = verified_facts and _valid_pilot_network(facts)
@@ -311,6 +322,16 @@ def build_kubespray_preflight(
     gates = _build_pilot_readiness_gates(
         connection, source_checked, facts, verified_facts, qualified_hosts, qualified_network, qualified_topology
     )
+    if combined_attempt:
+        gates = tuple(
+            replace(
+                gate,
+                reason='Complete the combined Technical Preflight and its independent evidence before Plan review.',
+            )
+            if gate.key == 'target_classification'
+            else gate
+            for gate in gates
+        )
     ready_count = sum(gate.state == 'ready' for gate in gates)
     # The first eight are non-mutating preflight checks. The final two belong
     # exclusively to KAORI execution/approval authority, never the remote worker.
@@ -359,6 +380,20 @@ def matches_committed_host_inventory(
 
 def committed_kubespray_preflight(connection: IntegrationInstance) -> KubesprayPreflight:
     """Project the latest five bounded, immutable preflight records from KAORI state."""
+    # Query the combined operation independently of the bounded legacy history,
+    # so it cannot be displaced by newer unrelated or legacy attempts.
+    if connection.environment == 'development':
+        combined = (
+            JobExecution.query.filter_by(
+                integration_instance_id=connection.id,
+                operation=COMBINED_TECHNICAL_RESULT_OPERATION,
+            )
+            .populate_existing()
+            .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
+            .first()
+        )
+        if combined is not None:
+            return build_kubespray_preflight(connection, jobs=[combined])
     jobs = (
         JobExecution.query.filter_by(
             integration_instance_id=connection.id,

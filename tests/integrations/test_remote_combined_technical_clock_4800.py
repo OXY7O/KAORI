@@ -8,12 +8,14 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_remote_combined_technical_result_4800 import _binding
 from test_remote_combined_technical_stream_4800 import _combined, _feed
+from test_remote_combined_technical_witness_4800 import make_appointment
 from test_remote_technical_context_summary_4800 import _context
 from test_remote_technical_signed_handoff_4800 import _END, _NOW, _TARGETS, _envelope
 
 from app.infrastructure_automation.remote_combined_technical_result import build_combined_technical_handoff
 from app.infrastructure_automation.remote_combined_technical_summary import qualify_combined_technical_summary
 from app.infrastructure_automation.remote_combined_technical_witness import verify_combined_technical_clock_witness
+from app.infrastructure_automation.remote_combined_technical_witness_authority import CLOCK_PURPOSE
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 
@@ -122,6 +124,7 @@ def test_summary_accepts_clock_only_from_distinct_independent_witness(clock_fixt
         not_before=_NOW,
         not_after=_END,
         now=_NOW + timedelta(seconds=3),
+        witness_appointment=make_appointment(binding, {CLOCK_PURPOSE: observer}, {CLOCK_PURPOSE: 'b' * 64}),
     )
     observed = qualify_combined_technical_summary(
         wire,
