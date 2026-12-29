@@ -1348,6 +1348,46 @@ not part of each preflight. Existing maker/checker and deployment
 governance remain, without repeated independent reviews of routine code
 changes or re-running previously verified steps.
 
+### Development-only partial UAT launcher
+
+The partial UAT route is a distinct private Development operation:
+`worker-combined-partial-preflight`. It accepts an exact positive connection
+and the existing committed combined request fingerprint, which the protected
+owner independently re-reads together with the actual maker/checker
+acknowledgment. It cannot take a caller-provided source, target members,
+credential, signer, generic command or legacy facts-v1 deployment receipt.
+The existing native installation/clean source/portable binding checks and
+network-none temporary operator are retained.
+
+The deployment owner must first confirm the exact source/gate/controller
+artifact fingerprint; its operation-specific canonical public receipt is
+created once in an independently read-back root-owned disposable volume,
+mounted at `/run/kaori/combined-deployment` read-only. The separately
+digest-pinned public verifier directory contains exactly gh and cosign; it
+does not carry the deployment receipt or any GitHub login, token or native
+private credential. Combined provenance collection is anonymous within
+the existing fixed isolated registry role. The public deployment volume
+is removed after terminal cleanup; an uncertain write/cleanup or refused
+result requires reconciliation, never an automatic retry or legacy
+fallback. Only the bounded partial outcome is printed.
+
+**UAT order:** confirm exact source synchronization, official VS Code
+Development Debug HTTPS, worker artifact and issuer/broker/host evidence
+current, then build and qualify exact deployment tooling before the
+time-limited review. The existing Remote Preflight Review modal presents
+the maker Request Review and independent checker Acknowledge Review
+with in-context Confirm Identity if needed. The committed exact request
+fingerprint is retained by protected deployment orchestration, not typed
+or pasted by the customer. Obtain the actual independent review decisions,
+then invoke the separately approved private partial UAT action exactly
+once. Verify one redacted committed partial result, three observed hosts,
+local cleanup and unchanged Full Preflight/Plan HOLD, plus Unknown for
+unavailable independent provider observations. No ordinary product user
+CLI, repetitive signing, new custody key, or automatic review/approval is
+implied. This is not a registered production application dispatch route.
+No official admission, main/release promotion, Plan or Kubespray Apply
+is authorized by the Development partial run.
+
 These are source-only contracts. Until the actual provider and producer
 authorities are separately admitted, the combined result remains Partial
 Evidence Recorded; final source/EE admission, canonical full-result
