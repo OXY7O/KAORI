@@ -38,8 +38,14 @@ def main():
     source = Path(folder)
     assert (
         re.fullmatch(r'kaori-ssh-fixture-[a-f0-9]{10}', name)
-        and source.parent == Path('/tmp')
-        and source.name.startswith('kaori-ssh-native.')
+        and (
+            (source.parent == Path('/tmp') and source.name.startswith('kaori-ssh-native.'))
+            or (
+                targeted
+                and source.parent.name == 'kaori-review-candidates'
+                and source.name.startswith('managed-ssh-metadata.')
+            )
+        )
         and source.resolve() == source
     )
     assert re.fullmatch(r'sha256:[a-f0-9]{64}', image)
@@ -78,7 +84,10 @@ def main():
 
         def invoke(self, args, data=b'', timeout=30):
             if args[0] == 'exec':
-                assert 'fixture-workspace' in args and 'KAORI_MANAGED_SSH_INSTALLER_JOB=1' in args
+                assert 'fixture-workspace' in args
+                metadata_status = 'scripts.devcontainer.managed_ssh_metadata_status' in args
+                assert metadata_status or 'KAORI_MANAGED_SSH_INSTALLER_JOB=1' in args
+                assert 'collect-enrolled-openbao-ssh' not in args
                 command = [
                     'docker',
                     'run',
@@ -115,6 +124,7 @@ def main():
                     'KAORI_SYNTHETIC_MANAGED_SSH_SEPARATE_FIXTURE=1',
                     '-e',
                     'KAORI_MANAGED_SSH_INSTALLER_JOB=1',
+                    *(['-e', 'KAORI_SYNTHETIC_MANAGED_SSH_METADATA_WORKSPACE=status'] if metadata_status else []),
                     '--entrypoint',
                     'python',
                     image,
@@ -215,7 +225,7 @@ def main():
         active_unit = None
 
         def prepare(self):
-            directory = source / 'units'
+            directory = (host_folder if targeted else source) / 'units'
             directory.mkdir(mode=0o700, exist_ok=True)
             name = install_unit_definition(
                 directory, PROJECT, service_unit('/synthetic/Application', '/usr/bin/python3'), kind='ssh-evidence'
@@ -226,6 +236,8 @@ def main():
 
         def start(self, unit):
             assert read_installation(custody, pin, issuer, now=datetime.now(UTC)) is None
+            if targeted:
+                assert (custody / f'managed-ssh-metadata-readback-{issuer.source_sha}.json').is_file()
             self.active_unit = unit
 
         def active(self, unit):
@@ -235,7 +247,59 @@ def main():
         original = read_receipt(receipt)
         old = read_controller_permit(custody, project=PROJECT, source='a' * 40, now=datetime.now(UTC))
         previous = read_installation(custody, pin, old, now=datetime.now(UTC))
-        renewed = installer.install(units=Units())
+        from scripts.devcontainer import managed_ssh_metadata_host as metadata_module
+        from scripts.devcontainer import managed_ssh_metadata_readback as metadata_record_module
+        from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost
+        from scripts.devcontainer.managed_ssh_metadata_plan import verify_metadata_permit
+        from scripts.devcontainer.managed_ssh_metadata_readback import read_bound
+
+        previous_metadata = read_bound(custody, pin, old, original, previous, now=datetime.now(UTC))
+        assert previous_metadata is not None
+
+        def fixture_current(self, prepared):
+            now = datetime.now(UTC)
+            return (
+                self.installer.runtime() == binding
+                and prepared.packet == self.packet()
+                and read_receipt(receipt) == self.receipt
+                and read_controller_permit(custody, project=PROJECT, source=issuer.source_sha, now=now) == issuer
+                and verify_metadata_permit(
+                    prepared.permit.raw, pin, issuer, self.receipt, prepared.permit.identity_pin, now=now
+                )
+                == prepared.permit
+            )
+
+        metadata_module.MetadataHost.current = fixture_current
+
+        # Fixture diagnostics are stage names only, never keys or envelope data.
+        def trace(label, operation):
+            def invoke(*args, **kwargs):
+                try:
+                    result = operation(*args, **kwargs)
+                except Exception:
+                    print('SYNTHETIC_REBIND_STAGE=' + label + '; status=refused', flush=True)
+                    raise
+                print('SYNTHETIC_REBIND_STAGE=' + label + '; status=ok', flush=True)
+                return result
+
+            return invoke
+
+        for label in ('find_native_origin', 'rebound_payload', 'persist'):
+            setattr(metadata_record_module, label, trace(label, getattr(metadata_record_module, label)))
+        metadata_module.MetadataHost.health = trace('metadata-health', metadata_module.MetadataHost.health)
+        metadata_module.MetadataHost.current = trace('metadata-current', metadata_module.MetadataHost.current)
+        renewed = deployment.rebind_existing_after_issuer_upgrade(installer.host, units=Units())
+        current_metadata = read_bound(custody, pin, issuer, original, renewed, now=datetime.now(UTC))
+        assert current_metadata is not None
+        assert (
+            current_metadata.plan == previous_metadata.plan
+            and current_metadata.identity_pin == previous_metadata.identity_pin
+        )
+        metadata_record = json.loads(
+            (custody / f'managed-ssh-metadata-readback-{issuer.source_sha}.json').read_bytes()
+        )['payload']
+        assert metadata_record['kind'] == 'rebind' and metadata_record['native_source'] == old.source_sha
+        assert MetadataHost(installer).health(current_metadata.identity_pin)
         assert renewed.plan_ref == previous.plan_ref and renewed.identity_pins == previous.identity_pins
         assert renewed.install_ref != previous.install_ref and read_receipt(receipt) == original
         record = json.loads((custody / f'managed-ssh-evidence-readback-{issuer.source_sha}.json').read_bytes())[
@@ -243,7 +307,7 @@ def main():
         ]
         assert record['kind'] == 'rebind' and record['native_source'] == old.source_sha
         print(
-            'MANAGED_INSTALLER_SOURCE_UPGRADE=PASS; exact identities reused, historical receipt unchanged, no root/native recovery; synthetic origin fixture',
+            'MANAGED_INSTALLER_SOURCE_UPGRADE=PASS; three exact identities reused, historical receipt unchanged, no root/native recovery or collection; synthetic origin fixture',
             flush=True,
         )
         return

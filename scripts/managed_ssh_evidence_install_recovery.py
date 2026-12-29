@@ -86,15 +86,21 @@ class ManagedSSHInstallRecovery:
         _, install, _ = self.validate()
         return install.plan_fingerprint
 
-    def enroll(self, transport, root):
-        if self.completed:
+    def enroll(self, transport, root, *, boundary_current=lambda: True):
+        if self.completed or boundary_current() is not True:
             raise _deny()
         verified, install, raw = self.validate()
 
         def current(ref):
             try:
                 fresh, exact, original = self.validate()
-                return ref == install.evidence_ref and exact == install and original == raw and fresh == verified
+                return (
+                    boundary_current() is True
+                    and ref == install.evidence_ref
+                    and exact == install
+                    and original == raw
+                    and fresh == verified
+                )
             except Exception:
                 return False
 

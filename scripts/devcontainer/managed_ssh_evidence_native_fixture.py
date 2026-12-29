@@ -102,6 +102,12 @@ def main():
         value = stack.enter_context(committed_fixture(value, signer))
         now = value.issued_at
         binding = value.native.deployment.transit
+    if pg and os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_METADATA_FIXTURE') == '1':
+        from scripts.devcontainer.managed_ssh_metadata_native_fixture import qualify
+
+        qualify(value, signer, transport, root)
+        stack.close()
+        return
     if pg and os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_INSTALLER_FIXTURE') == '1':
         # Seed only the actual existing enrollment and issuer; no native
         # evidence roles or SSH proof. Actual installer creates those roles.
@@ -200,6 +206,27 @@ def main():
         project = Path('/fixture-state') / PROJECT
         project.mkdir(mode=0o700)
         os.chown(project, 1000, 1000)
+        if os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_COMBINED_FIXTURE') == '1':
+            from sqlalchemy import update
+
+            from app.models.secrets_pki import (
+                SecretInventoryCollectionState,
+                SecretProviderRepresentation,
+                SecretVersionObservation,
+            )
+
+            stale = datetime.now(UTC) - timedelta(hours=37)
+            db.session.execute(
+                update(SecretInventoryCollectionState).values(last_observed_at=stale, last_committed_at=stale)
+            )
+            db.session.execute(update(SecretProviderRepresentation).values(last_observed_at=stale))
+            db.session.execute(update(SecretVersionObservation).values(last_observed_at=stale))
+            db.session.commit()
+            ca = project / 'public-ca.crt'
+            ca.write_bytes(Path(os.environ['INTEGRATION_OPENBAO_CA_BUNDLE']).read_bytes())
+            ca.chmod(0o644)
+            os.chown(ca, 1000, 1000)
+            print('MANAGED_COMBINED_STALE_SEED=PASS; existing fixture metadata stale, no roles', flush=True)
         print('MANAGED_INSTALLER_NATIVE_SEED=PASS; zero operational drafts; no proof role installed', flush=True)
         stack.close()
         return
