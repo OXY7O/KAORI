@@ -303,6 +303,7 @@ def test_fresh_installer_prepares_only_public_leaves_without_runtime_activation(
         'bad-signature',
         'wrong-project',
         'wrong-source',
+        'wrong-installed-source',
         'wrong-cluster',
         'wrong-key',
         'expired',
@@ -345,6 +346,7 @@ def test_existing_issuer_upgrade_requires_signed_cohort_and_preserves_existing_k
         'state': 'active',
         'project': project,
         'source_sha': source,
+        'installed_source_sha': 'c' * 40,
         'cluster_id': cluster,
         'scope': asdict(scope),
         'deployment_evidence_ref': authority.evidence_ref,
@@ -357,6 +359,8 @@ def test_existing_issuer_upgrade_requires_signed_cohort_and_preserves_existing_k
         value['project'] = 'kaori-dev-fresh-vscode-abcdef0123456789'
     if fault == 'wrong-source':
         value['source_sha'] = 'b' * 40
+    if fault == 'wrong-installed-source':
+        value['installed_source_sha'] = 'b' * 40
     if fault == 'wrong-cluster':
         value['cluster_id'] = '00000000-0000-4000-8000-000000000001'
     if fault == 'wrong-key':
@@ -370,7 +374,7 @@ def test_existing_issuer_upgrade_requires_signed_cohort_and_preserves_existing_k
         value['certificates']['possession'] = value['certificates']['owner']
     signing = Ed25519PrivateKey.generate() if fault == 'bad-signature' else root
     envelope = {'payload': value, 'signature': signing.sign(canonical_statement(value)).hex()}
-    recovery = upgrade.ManagedIssuerUpgradeRecovery(cluster, project, source, envelope)
+    recovery = upgrade.ManagedIssuerUpgradeRecovery(cluster, project, source, envelope, installed_source='c' * 40)
     writes = []
 
     def check_authority(transport, token, observed):
@@ -491,7 +495,13 @@ def test_upgrade_plan_signs_only_exact_approved_public_payload(monkeypatch, tmp_
     }
     leaves = {p: leaf(p) for p in ('owner', 'checker', 'possession')}
     plan = planner.prepare_plan(
-        project=project, source=source, cluster=cluster, current=current, leaves=leaves, now=now
+        project=project,
+        source=source,
+        installed_source='c' * 40,
+        cluster=cluster,
+        current=current,
+        leaves=leaves,
+        now=now,
     )
     digest = sha256(canonical_statement(plan)).hexdigest()
     calls = []
@@ -515,6 +525,7 @@ def test_upgrade_plan_signs_only_exact_approved_public_payload(monkeypatch, tmp_
     args = dict(
         project=project,
         source=source,
+        installed_source='c' * 40,
         cluster=cluster,
         read_current=current_reader,
         read_leaves=lambda: leaves,
@@ -592,8 +603,12 @@ def test_recovery_completion_receipt_is_exact_and_write_once(tmp_path):
     project = 'kaori-dev-fresh-vscode-0123456789abcdef'
     source = 'a' * 40
     cluster = '12345678-1234-4234-9234-123456789abc'
-    (tmp_path / 'installed-source').write_text(source)
+    (tmp_path / 'installed-source').write_text('c' * 40 + '\n')
+    (tmp_path / 'native-local-recovery-verified').write_text('c' * 40 + ' ' + cluster + '\n')
+    (tmp_path / 'native-local-recovery-verified').chmod(0o600)
     (tmp_path / 'cluster-id').write_text(cluster)
+    for name in ('installed-source', 'cluster-id'):
+        (tmp_path / name).chmod(0o600)
     key = Ed25519PrivateKey.generate()
     now = datetime.now(UTC)
     payload = {
@@ -601,6 +616,7 @@ def test_recovery_completion_receipt_is_exact_and_write_once(tmp_path):
         'state': 'active',
         'project': project,
         'source_sha': source,
+        'installed_source_sha': 'c' * 40,
         'cluster_id': cluster,
         'scope': {'deployment_ref': 'd' * 64},
         'key_sha256': 'e' * 64,
@@ -613,8 +629,22 @@ def test_recovery_completion_receipt_is_exact_and_write_once(tmp_path):
     verified = receipt.verify(tmp_path, project, source, cluster)
     receipt.record(tmp_path, project, source, cluster, raw, pin, now)
     assert receipt.verify(tmp_path, project, source, cluster) == verified
+    assert (tmp_path / 'installed-source').read_text().strip() == 'c' * 40
+    assert (tmp_path / 'native-local-recovery-verified').read_text().strip() == 'c' * 40 + ' ' + cluster
+    (tmp_path / 'native-local-recovery-verified').write_text('b' * 40 + ' ' + cluster + '\n')
+    with pytest.raises(ValueError):
+        receipt.verify(tmp_path, project, source, cluster)
+    (tmp_path / 'native-local-recovery-verified').write_text('c' * 40 + ' ' + cluster + '\n')
     with pytest.raises(ValueError):
         receipt.verify(tmp_path, project, 'b' * 40, cluster)
+    (tmp_path / 'installed-source').write_text('b' * 40 + '\n')
+    (tmp_path / 'native-local-recovery-verified').write_text('b' * 40 + ' ' + cluster + '\n')
+    with pytest.raises(ValueError):
+        receipt.verify(tmp_path, project, source, cluster)
+    with pytest.raises(ValueError):
+        receipt.record(tmp_path, project, source, cluster, raw, pin, now)
+    (tmp_path / 'installed-source').write_text('c' * 40 + '\n')
+    (tmp_path / 'native-local-recovery-verified').write_text('c' * 40 + ' ' + cluster + '\n')
     next_payload = {**payload, 'key_sha256': 'f' * 64}
     other = canonical_statement(
         {'payload': next_payload, 'signature': key.sign(canonical_statement(next_payload)).hex()}
@@ -622,3 +652,19 @@ def test_recovery_completion_receipt_is_exact_and_write_once(tmp_path):
     with pytest.raises(ValueError):
         receipt.record(tmp_path, project, source, cluster, other, pin, now)
     assert receipt.verify(tmp_path, project, source, cluster) == verified
+
+
+def test_managed_recovery_mounts_only_exact_readonly_installation_proof(monkeypatch, tmp_path):
+    from scripts.devcontainer import managed_issuer_deployment as deploy
+
+    recovery = deploy.sys.modules['portable_issuer_recovery']
+    job = deploy.job
+    project = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    target = job.Target(project, 'sha256:' + 'a' * 64, 'c' * 40, '12345678-1234-4234-9234-123456789abc')
+    monkeypatch.setattr(job, '_docker', lambda *args: 'local|' + project)
+    args = recovery.recovery_args(target, tmp_path / 'intake', 'managed-install', tmp_path, source='b' * 40)
+    mounts = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '--mount']
+    for name in ('installed-source', 'native-local-recovery-verified'):
+        assert job._state_mount(project, name, '/run/kaori/managed-issuer-' + name) in mounts
+    assert all('readonly' in mount for mount in mounts)
+    assert 'KAORI_MANAGED_ISSUER_SOURCE_SHA=' + 'b' * 40 in args

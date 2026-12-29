@@ -175,14 +175,16 @@ def main() -> int:
         ):
             raise refuse()
         target = job.resolve_target(project)
-        if target.source != source:
-            raise refuse()
+        # The installed native recovery receipt and reviewed editor source
+        # are distinct authorities. resolve_target verifies their ancestry.
         image = portable['prepare_publisher_tooling_image'](context, source)
         if re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None:
             raise refuse()
         custody = Path.home() / '.kaori-deployment-signers' / identity
 
         def current():
+            if job.resolve_target(project) != target:
+                raise refuse()
             return json.loads(workspace_bundle(target, source, args.connection, 'managed-upgrade'))
 
         def leaves():
@@ -193,13 +195,20 @@ def main() -> int:
 
         issued = datetime.now(UTC)
         plan = prepare_plan(
-            project=project, source=source, cluster=target.cluster, current=current(), leaves=leaves(), now=issued
+            project=project,
+            source=source,
+            installed_source=target.source,
+            cluster=target.cluster,
+            current=current(),
+            leaves=leaves(),
+            now=issued,
         )
         fingerprint = sha256(canonical_statement(plan)).hexdigest()
         signed = sign_approved_plan(
             custody,
             project=project,
             source=source,
+            installed_source=target.source,
             cluster=target.cluster,
             read_current=current,
             read_leaves=leaves,

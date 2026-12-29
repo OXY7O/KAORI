@@ -253,7 +253,24 @@ def read_intake(mode: str, cluster: str, *, project: str = '', source: str = '')
     if mode == 'managed-install':
         from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
 
-        managed = ManagedIssuerUpgradeRecovery(cluster, project, source, value)
+        def public_receipt(name):
+            path = '/run/kaori/managed-issuer-' + name
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as receipt:
+                meta = os.fstat(receipt.fileno())
+                require(
+                    stat.S_ISREG(meta.st_mode)
+                    and meta.st_uid == 1000
+                    and stat.S_IMODE(meta.st_mode) == 0o600
+                    and meta.st_nlink == 1
+                    and 0 < meta.st_size < 128
+                    and bool(os.fstatvfs(receipt.fileno()).f_flag & os.ST_RDONLY)
+                )
+                return receipt.read(128).decode('ascii')
+
+        installed = public_receipt('installed-source').removesuffix('\n')
+        require(public_receipt('native-local-recovery-verified') == f'{installed} {cluster}\n')
+        managed = ManagedIssuerUpgradeRecovery(cluster, project, source, value, installed_source=installed)
         managed.validate()
         return managed
     recovery = IssuerRecovery(mode, cluster, value)

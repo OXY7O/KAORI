@@ -38,26 +38,44 @@ def exact_state(state, project, source, cluster):
     )
     info = state.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022)
-    for name, expected in (('installed-source', source), ('cluster-id', cluster)):
-        p = state / name
-        meta = p.lstat()
-        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid() and 0 < meta.st_size < 128)
-        require(p.read_text().strip() == expected)
+
+    def read(name):
+        fd = os.open(state / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            meta = os.fstat(stream.fileno())
+            require(
+                stat.S_ISREG(meta.st_mode)
+                and meta.st_uid == os.geteuid()
+                and stat.S_IMODE(meta.st_mode) == 0o600
+                and meta.st_nlink == 1
+                and 0 < meta.st_size < 128
+            )
+            return stream.read(128).decode('ascii')
+
+    installed = read('installed-source').strip()
+    require(re.fullmatch(r'[a-f0-9]{40}', installed) is not None)
+    require(read('cluster-id').strip() == cluster)
+    require(read('native-local-recovery-verified') == f'{installed} {cluster}\n')
+    return installed
 
 
 def record(state, project, source, cluster, raw, pin, now):
     from app.secrets_pki.issuer_authority import inspect_signed_authority
 
-    exact_state(state, project, source, cluster)
+    installed = exact_state(state, project, source, cluster)
     verified = inspect_signed_authority(raw, pin, schema='kaori.secrets.managed_issuer_upgrade.v1', now=now)
     require(verified is not None)
     payload = verified[0]
-    require((payload['project'], payload['source_sha'], payload['cluster_id']) == (project, source, cluster))
+    require(
+        (payload['project'], payload['source_sha'], payload['installed_source_sha'], payload['cluster_id'])
+        == (project, source, installed, cluster)
+    )
     receipt = canonical_statement(
         {
             'schema': 'kaori.issuer.upgrade_readback.v1',
             'project': project,
             'source': source,
+            'installed_source': installed,
             'cluster': cluster,
             'plan_ref': sha256(raw).hexdigest(),
             'deployment_ref': payload['scope']['deployment_ref'],
@@ -77,7 +95,7 @@ def record(state, project, source, cluster, raw, pin, now):
 
 
 def verify(state, project, source, cluster):
-    exact_state(state, project, source, cluster)
+    installed = exact_state(state, project, source, cluster)
     fd = os.open(state / NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         stat_info = os.fstat(stream.fileno())
@@ -91,9 +109,11 @@ def verify(state, project, source, cluster):
     value = json.loads(raw)
     require(
         canonical_statement(value) == raw
-        and set(value) == {'schema', 'project', 'source', 'cluster', 'plan_ref', 'deployment_ref', 'key_sha256'}
+        and set(value)
+        == {'schema', 'project', 'source', 'installed_source', 'cluster', 'plan_ref', 'deployment_ref', 'key_sha256'}
         and value['schema'] == 'kaori.issuer.upgrade_readback.v1'
-        and (value['project'], value['source'], value['cluster']) == (project, source, cluster)
+        and (value['project'], value['source'], value['installed_source'], value['cluster'])
+        == (project, source, installed, cluster)
         and all(re.fullmatch(r'[a-f0-9]{64}', value[k]) for k in ('plan_ref', 'deployment_ref', 'key_sha256'))
     )
     return raw

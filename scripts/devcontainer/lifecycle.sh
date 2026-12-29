@@ -2482,7 +2482,14 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
   managed-issuer-runtime)
     [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] ||
       abort 'exact managed issuer source image required'
-    require_same_source
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native && -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'exact native installer source required'
+    git -C "$root" merge-base --is-ancestor "$installed_sha" "$source_sha" ||
+      abort 'reviewed issuer installer must descend from installed source'
+    [[ "$(docker_local image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$1")" = "$1 $source_sha" ]] ||
+      abort 'exact reviewed managed issuer source image required'
     verify_native_ready
     [[ -f "$state/managed-issuer-upgrade-verified.json" && ! -L "$state/managed-issuer-upgrade-verified.json" ]] ||
       abort 'independent managed issuer identity readback is missing'

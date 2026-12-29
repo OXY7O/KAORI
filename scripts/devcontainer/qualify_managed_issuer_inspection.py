@@ -108,7 +108,7 @@ bundle={'possession':json.loads(issuer_possession_statement(expected)),'public_k
 Path('/tmp/fixture-pending.json').write_bytes(canonical_statement(bundle))
 # Synthetic one-time upgrade is signed by the fixture deployment root.
 upgrade_payload={'schema':'kaori.secrets.managed_issuer_upgrade.v1','state':'active',
-    'project':'kaori-dev-fresh-vscode-0123456789abcdef','source_sha':'a'*40,'cluster_id':cluster,
+    'project':'kaori-dev-fresh-vscode-0123456789abcdef','source_sha':'a'*40,'installed_source_sha':'c'*40,'cluster_id':cluster,
     'scope':asdict(scope),'deployment_evidence_ref':sha256(receipt).hexdigest(),'key_sha256':binding.key_sha256,
     'certificates':{'owner':plan[0].certificate,'checker':plan[1].certificate,'possession':possession.certificate},
     'issued_at':now.isoformat(),'expires_at':(now+timedelta(minutes=10)).isoformat()}
@@ -124,12 +124,12 @@ from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
 packet=json.load(sys.stdin)
 root=packet.pop('fixture_root')
 transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
-recovery=ManagedIssuerUpgradeRecovery(packet['cluster'],'kaori-dev-fresh-vscode-0123456789abcdef','a'*40,packet['upgrade'])
+recovery=ManagedIssuerUpgradeRecovery(packet['cluster'],'kaori-dev-fresh-vscode-0123456789abcdef','a'*40,packet['upgrade'],installed_source='c'*40)
 try:
     recovery.enroll(transport,root)
     # A separate new adapter instance must reconcile the same existing roles
     # without key change, demonstrating absent-only idempotence.
-    ManagedIssuerUpgradeRecovery(packet['cluster'],recovery.project,recovery.source,packet['upgrade']).enroll(transport,root)
+    ManagedIssuerUpgradeRecovery(packet['cluster'],recovery.project,recovery.source,packet['upgrade'],installed_source='c'*40).enroll(transport,root)
 finally:
     assert transport._request('/v1/auth/token/revoke-self',method='POST',token=root,payload={})[0] in (200,204)
     assert transport._request('/v1/auth/token/lookup-self',token=root)[0]==403

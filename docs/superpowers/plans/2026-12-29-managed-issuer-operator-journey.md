@@ -52,3 +52,20 @@
 - The protected public heartbeat is informational only. A fresh marker selects managed Development presentation automatically; missing/stale/unavailable health shows one actionable status card, does not submit enrollment, and never exposes token or proof inputs once the managed workflow is present. Checker can still verify and decide a valid already-delivered signed proof.
 - Internal deployment tooling consolidates the leaf/plan/recovery/proxy/service/activation sequence. Standard renewal is browser-only; the existing installation requires one independently controlled native recovery maintenance operation at first activation, not at every renewal. No implementation may collect recovery shares in the application. Stable/server provider adaptation and installed-product release acceptance remain distinct HOLD.
 - Source qualification includes 187 portable adapter tests, 281 installer/controller/portable contract tests and 157 status/authority boundary tests (overlapping suites are not aggregated). Chromium tested 16 standard workflow cases and four unavailable cases. Final exact image and actual installed Development lifecycle still require qualification; no live mutation, merge, deploy or execution was performed.
+
+
+## Existing native installation versus reviewed editor source
+
+The portable Development installation receipt may intentionally predate the
+reviewed editor checkout. Managed issuer installation is a separate scoped
+role installation, not a native schema migration or installation replacement.
+The installer keeps both exact source identities in the signed public plan,
+requires the original recovery receipt and descendant editor source, rechecks
+the live workspace identity and scoped issuer deployment before signing, and
+supplies only the two read-only native identity receipts to the recovery job.
+The post-recovery receipt pins both sources and the provider cluster; runtime
+start requires that receipt, the original recovery proof, a clean descendant
+checkout, and the exact reviewed immutable job image. No installed-source
+receipt is rewritten and no workspace, database, worker or provider replacement
+is required by this role-specific operation. Incomplete or conflicting evidence
+continues to refuse; normal enrollment remains browser-only.

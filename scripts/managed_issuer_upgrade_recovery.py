@@ -44,6 +44,7 @@ class ManagedIssuerUpgradeRecovery:
     project: str
     source: str
     bundle: dict
+    installed_source: str
     mode: str = field(default='managed-install', init=False)
     completed: bool = field(default=False, init=False)
 
@@ -54,6 +55,7 @@ class ManagedIssuerUpgradeRecovery:
             and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1'
             and re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', self.project) is not None
             and re.fullmatch(r'[a-f0-9]{40}', self.source) is not None
+            and re.fullmatch(r'[a-f0-9]{40}', self.installed_source) is not None
         )
         pin = _read_authority_file('root.pub')
         _require(pin is not None)
@@ -69,6 +71,7 @@ class ManagedIssuerUpgradeRecovery:
                 'state',
                 'project',
                 'source_sha',
+                'installed_source_sha',
                 'cluster_id',
                 'scope',
                 'deployment_evidence_ref',
@@ -77,8 +80,8 @@ class ManagedIssuerUpgradeRecovery:
                 'issued_at',
                 'expires_at',
             }
-            and (value['project'], value['source_sha'], value['cluster_id'])
-            == (self.project, self.source, self.cluster)
+            and (value['project'], value['source_sha'], value['installed_source_sha'], value['cluster_id'])
+            == (self.project, self.source, self.installed_source, self.cluster)
             and expires - issued <= timedelta(minutes=15)
         )
         scope = CredentialIssuerScope(**value['scope'])
