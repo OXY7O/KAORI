@@ -1272,7 +1272,10 @@ def main() -> None:
 
             require(bool(local_target) and os.geteuid() == 1000)
             if action == _MANAGED_SSH_INSTALL_ACTION:
-                from scripts.managed_ssh_evidence_install_recovery import read_intake as read_managed_ssh_install
+                if os.getenv('KAORI_LOCAL_MANAGED_SSH_COMBINED_INSTALL') == '1':
+                    from scripts.managed_ssh_combined_install_recovery import read_intake as read_managed_ssh_install
+                else:
+                    from scripts.managed_ssh_evidence_install_recovery import read_intake as read_managed_ssh_install
 
                 issuer_recovery = read_managed_ssh_install(
                     target,
@@ -1331,7 +1334,13 @@ def main() -> None:
                 )
             elif issuer_recovery is not None:
                 issuer_recovery.validate()
-                if issuer_recovery.mode == 'managed-ssh-install':
+                if issuer_recovery.mode == 'managed-ssh-metadata-install':
+                    confirm_recovery_input(
+                        'INSTALL-MANAGED-SSH ' + issuer_recovery.plan_fingerprint(),
+                        'Install the isolated metadata collector and two existing-enrollment public evidence identities; refresh metadata automatically. No material read, signing, grant, trust, or execution. '
+                        + message,
+                    )
+                elif issuer_recovery.mode == 'managed-ssh-install':
                     confirm_recovery_input(
                         'INSTALL-MANAGED-SSH ' + issuer_recovery.plan_fingerprint(),
                         'Install only two exact existing-enrollment public evidence roles; no material read, signing, grant, trust, or execution. '

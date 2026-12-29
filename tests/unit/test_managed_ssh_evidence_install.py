@@ -49,6 +49,9 @@ def test_public_enrollments_are_separate_and_bounded(identities):
     'state',
     [
         'absent',
+        'legacy-absent',
+        'legacy-complete',
+        'legacy-partial',
         'complete',
         'partial',
         'conflict',
@@ -116,7 +119,7 @@ def test_create_only_reconciliation(state, identities, monkeypatch):
 
     mounts = {}
     writes = []
-    if state in ('complete', 'partial', 'conflict', 'extra-role'):
+    if state in ('complete', 'legacy-complete', 'partial', 'legacy-partial', 'conflict', 'extra-role'):
         for role, enrollment in zip(plan.roles, enrolled, strict=True):
             data['/v1/auth/token/roles/' + role.child_policy] = {'name': role.child_policy, **role.child_role}
             data['/v1/sys/policies/acl/' + role.parent_policy] = {'policy': role.parent_acl}
@@ -124,7 +127,7 @@ def test_create_only_reconciliation(state, identities, monkeypatch):
             mounts[enrollment.mount + '/'] = {'type': 'jwt'}
             data['/v1/auth/' + enrollment.mount + '/config'] = enrollment.config
             data['/v1/auth/' + enrollment.mount + '/role/' + enrollment.role] = enrollment.role_config
-        if state == 'partial':
+        if state in ('partial', 'legacy-partial'):
             data.pop('/v1/sys/policies/acl/' + plan.roles[1].child_policy)
         if state == 'conflict':
             data['/v1/auth/token/roles/' + plan.roles[1].child_policy]['orphan'] = True
@@ -177,7 +180,9 @@ def test_create_only_reconciliation(state, identities, monkeypatch):
         authority_current=current,
         clock=lambda: now,
     )
-    if state in ('absent', 'complete'):
+    if state.startswith('legacy-'):
+        kwargs['require_existing'] = True
+    if state in ('absent', 'complete', 'legacy-complete'):
         assert install.install_managed_evidence(value, **kwargs) == 'complete'
         assert len(writes) == (12 if state == 'absent' else 0)
         writes.clear()

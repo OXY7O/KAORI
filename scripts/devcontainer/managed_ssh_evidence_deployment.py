@@ -321,7 +321,35 @@ class InstallerHost:
         except Exception:
             raise ValueError('Managed SSH deployment refused at ' + stage) from None
 
-    def install(self, *, native_installer=None, units):
+    def prepare_combined_proof(self):
+        # Any historical proof custody makes this a reuse-only migration, even
+        # if the current observation produces a different plan. A different
+        # plan or missing/invalid historical origin must never create keys.
+        fd = _directory_fd(self.host.directory)
+        try:
+            names = os.listdir(fd)
+            if len(names) > 4096:
+                raise _deny()
+            historical = any(
+                re.fullmatch(r'managed-ssh-evidence-(?:(?:readback|receipt|active)-)?[a-f0-9]{40}\.json', n)
+                for n in names
+            )
+        finally:
+            os.close(fd)
+        if prepared_exists(self.host.directory, self.issuer):
+            raise _deny()
+        observation, installation, bound, native = self.prepare(allow_create=not historical)
+        if (
+            historical
+            and find_native_origin(
+                self.host.directory, self.pin, self.issuer, installation, self.receipt, now=datetime.now(UTC)
+            )
+            is None
+        ):
+            raise _deny()
+        return observation, installation, bound, native, historical
+
+    def install(self, *, native_installer=None, units, before_activate=None):
         """Single approved installer transaction; no generic root credential."""
         stage = 'prepare'
         try:
@@ -344,6 +372,8 @@ class InstallerHost:
                     )
 
                 stage = 'existing-unit'
+                if before_activate is not None:
+                    before_activate(previous)
                 unit = units.prepare()
                 if not units.active(unit):
                     units.start(unit)
@@ -370,6 +400,22 @@ class InstallerHost:
                     raise _deny()
                 result = native_installer(native, installation)
                 record_payload = native_payload(self.issuer, installation, result, now=datetime.now(UTC))
+            stage = 'finish-prepared'
+            return self.finish_prepared(
+                observation, installation, bound, record_payload, units, before_activate=before_activate
+            )
+        except Exception as exc:
+            if stage in ('prepare', 'finish-prepared') and re.fullmatch(
+                r'Managed SSH deployment refused at (metadata|role-root|role-custody|role-health|independent-permit|receipt-binding|retirement-readback|bound-preparation|unit-definition|metadata-retirement|unit-start|activation)',
+                str(exc),
+            ):
+                raise ValueError(str(exc)) from None
+            raise ValueError('Managed SSH deployment refused at ' + stage) from None
+
+    def finish_prepared(self, observation, installation, bound, record_payload, units, *, before_activate=None):
+        """Activate only the independently retired exact prepared installation."""
+        stage = 'retirement-readback'
+        try:
             if (
                 not self.same(observation)
                 or self.role_health(installation.plan_ref, installation.identity_pins) is not True
@@ -415,6 +461,9 @@ class InstallerHost:
                 != prepared
             ):
                 raise _deny()
+            stage = 'metadata-retirement'
+            if before_activate is not None:
+                before_activate(prepared)
             # With no activation marker a started service cannot perform native proof.
             stage = 'unit-start'
             units.start(unit)
@@ -428,12 +477,7 @@ class InstallerHost:
                 service_active=lambda: units.active(unit),
                 now=datetime.now(UTC),
             )
-        except Exception as exc:
-            if stage == 'prepare' and re.fullmatch(
-                r'Managed SSH deployment refused at (metadata|role-root|role-custody|role-health|independent-permit|receipt-binding)',
-                str(exc),
-            ):
-                raise ValueError(str(exc)) from None
+        except Exception:
             raise ValueError('Managed SSH deployment refused at ' + stage) from None
 
 
@@ -593,14 +637,68 @@ def native_transition(installer, message, installation):
 
 
 def install_after_enrollment(host, *, authorized_native_installer, units=None):
-    """Installer entrypoint, called with existing authorized installer authority.
+    """Single metadata-first protected installer ceremony after enrollment.
 
-    No ordinary web request starts this path, and no root token survives in
-    the returned installation or installed service.
+    The supplied already-authorized native installer receives only the
+    separately signed metadata packet, then obtains the fresh proof packet
+    through the fixed continuation. Never use a generic or runtime root.
     """
-    return InstallerHost(host).install(
-        native_installer=authorized_native_installer, units=units or UserUnits(host.permit.project)
-    )
+    from scripts.devcontainer import managed_ssh_metadata_readback as metadata_record
+    from scripts.devcontainer.managed_ssh_combined_transition import CombinedOutcome
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost
+
+    try:
+        installer = InstallerHost(host)
+        if prepared_exists(host.directory, installer.issuer):
+            # An interrupted activation needs a separately qualified reconcile;
+            # no automatic enrollment or retry.
+            raise _deny()
+        metadata = MetadataHost(installer)
+        prepared = metadata.prepare(allow_create=True)
+        outcome = authorized_native_installer(installer, metadata, prepared)
+        if (
+            type(outcome) is not CombinedOutcome
+            or not metadata.current(prepared)
+            or not installer.same(outcome.observation)
+            or not installer.role_health(outcome.installation.plan_ref, outcome.installation.identity_pins)
+        ):
+            raise _deny()
+        proof_record = native_payload(
+            installer.issuer, outcome.installation, outcome.native_result, now=datetime.now(UTC)
+        )
+        payload = metadata_record.native_payload(
+            installer.issuer,
+            installer.receipt,
+            prepared.permit,
+            outcome.installation,
+            outcome.combined_result,
+            now=datetime.now(UTC),
+        )
+
+        def before_activate(candidate):
+            if candidate.install_ref != outcome.installation.install_ref or not metadata.current(prepared):
+                raise _deny()
+            metadata_record.persist(
+                host.directory,
+                installer.pin,
+                installer.issuer,
+                installer.receipt,
+                prepared.permit,
+                candidate,
+                payload,
+                now=datetime.now(UTC),
+            )
+
+        return installer.finish_prepared(
+            outcome.observation,
+            outcome.installation,
+            outcome.bound,
+            proof_record,
+            units or UserUnits(host.permit.project),
+            before_activate=before_activate,
+        )
+    except Exception:
+        raise _deny() from None
 
 
 def rebind_existing_after_issuer_upgrade(host, *, units=None):
@@ -612,10 +710,91 @@ def rebind_existing_after_issuer_upgrade(host, *, units=None):
             raise _deny()
         records = [name for name in names if re.fullmatch(r'managed-ssh-evidence-readback-[a-f0-9]{40}\.json', name)]
         if not records:
+            if any(
+                re.fullmatch(r'managed-ssh-evidence-(?:(?:readback|receipt|active)-)?[a-f0-9]{40}\.json', name)
+                for name in names
+            ):
+                raise _deny()
             return None
+        metadata_records = [
+            name for name in names if re.fullmatch(r'managed-ssh-metadata-readback-[a-f0-9]{40}\.json', name)
+        ]
     finally:
         os.close(fd)
-    return InstallerHost(host).install(units=units or UserUnits(host.permit.project))
+    if not metadata_records:
+        # The old proof-only service cannot meet the current runtime's
+        # metadata prerequisite. Leave its custody intact; the separately
+        # authorized combined transition will migrate it to a new source.
+        raise _deny()
+    installer = InstallerHost(host)
+
+    from scripts.devcontainer import managed_ssh_metadata_readback as metadata_record
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost, PreparedMetadata
+
+    metadata = MetadataHost(installer)
+    # Exact same-source recovery must reuse its immutable signed metadata
+    # permit, not sign a replacement or require another past native source.
+    if prepared_exists(host.directory, installer.issuer):
+        previous = read_prepared_installation(
+            host.directory, installer.pin, installer.issuer, installer.receipt, now=datetime.now(UTC)
+        )
+        current_permit = metadata_record.read_bound(
+            host.directory, installer.pin, installer.issuer, installer.receipt, previous, now=datetime.now(UTC)
+        )
+        if current_permit is not None:
+            existing = PreparedMetadata(metadata.packet(), {}, current_permit)
+            if not metadata.current(existing) or not metadata.health(current_permit.identity_pin):
+                raise _deny()
+            metadata.maybe_refresh(existing)
+
+            def verify_existing(candidate):
+                if (
+                    candidate != previous
+                    or not metadata.current(existing)
+                    or not metadata.health(current_permit.identity_pin)
+                    or metadata_record.read_bound(
+                        host.directory,
+                        installer.pin,
+                        installer.issuer,
+                        installer.receipt,
+                        candidate,
+                        now=datetime.now(UTC),
+                    )
+                    != current_permit
+                ):
+                    raise _deny()
+
+            return installer.install(units=units or UserUnits(host.permit.project), before_activate=verify_existing)
+        # A current-source proof preparation without its exact metadata
+        # retirement cannot be silently reconciled from historical records.
+        raise _deny()
+    prepared = metadata.prepare(allow_create=False)
+    historical = metadata_record.find_native_origin(
+        host.directory, installer.pin, installer.issuer, installer.receipt, prepared.permit, now=datetime.now(UTC)
+    )
+    if historical is None:
+        raise _deny()
+    metadata.maybe_refresh(prepared)
+    origin_raw, origin = historical
+
+    def before_activate(candidate):
+        if not metadata.current(prepared) or not metadata.health(prepared.permit.identity_pin):
+            raise _deny()
+        payload = metadata_record.rebound_payload(
+            installer.issuer, installer.receipt, prepared.permit, candidate, origin_raw, origin, now=datetime.now(UTC)
+        )
+        metadata_record.persist(
+            host.directory,
+            installer.pin,
+            installer.issuer,
+            installer.receipt,
+            prepared.permit,
+            candidate,
+            payload,
+            now=datetime.now(UTC),
+        )
+
+    return installer.install(units=units or UserUnits(host.permit.project), before_activate=before_activate)
 
 
 def main():
@@ -630,20 +809,32 @@ def main():
 
         installer = InstallerHost(HostService())
         if sys.argv[1:] == ['--rebind']:
-            installer.install(units=UserUnits(installer.issuer.project))
+            if rebind_existing_after_issuer_upgrade(installer.host, units=UserUnits(installer.issuer.project)) is None:
+                raise _deny()
             print(
                 'MANAGED_SSH_INSTALLER_SERVICE=REBOUND; existing role custody; no native recovery or execution.',
                 flush=True,
             )
             return 0
-        observation = installer.observe()
-        confirmation = 'INSTALL MANAGED SSH ' + observation['plan_ref']
-        print('One-time existing Development installer transition; no host access or execution.', flush=True)
+        from scripts.devcontainer.managed_ssh_combined_transition import combined_native_transition
+        from scripts.devcontainer.managed_ssh_metadata_plan import metadata_plan
+
+        plan = metadata_plan(installer.issuer, installer.receipt, now=datetime.now(UTC))
+        confirmation = 'INSTALL MANAGED SSH ' + plan.fingerprint
+        print(
+            'One-time Development installer transition; automatic metadata refresh, no host access or execution.',
+            flush=True,
+        )
         if input('Type ' + confirmation + ' to continue: ') != confirmation:
             raise _deny()
-        installer.install(
-            native_installer=lambda message, installation: native_transition(installer, message, installation),
-            units=UserUnits(installer.issuer.project),
+
+        def approved_combined(current, metadata, prepared):
+            if metadata.plan != plan:
+                raise _deny()
+            return combined_native_transition(current, metadata, prepared)
+
+        install_after_enrollment(
+            installer.host, authorized_native_installer=approved_combined, units=UserUnits(installer.issuer.project)
         )
         print('MANAGED_SSH_INSTALLER_SERVICE=ACTIVE; no proof request, host access, grant or execution.', flush=True)
         return 0

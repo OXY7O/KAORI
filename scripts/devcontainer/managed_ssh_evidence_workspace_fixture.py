@@ -47,6 +47,42 @@ def main():
         local_inventory_deployment_ref, deny, deny
     )
     with app.app_context():
+        mode = os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_METADATA_WORKSPACE')
+        if mode == 'status':
+            from datetime import UTC, datetime
+
+            from scripts.devcontainer.managed_ssh_evidence_protocol import frame
+            from scripts.devcontainer.managed_ssh_metadata_status import status
+
+            write(sys.stdout.buffer, status(frame(sys.stdin.buffer), now=datetime.now(UTC)))
+            return
+        if mode == 'collect':
+            from datetime import datetime
+
+            from app.commands.openbao import _read_deployment_metadata_token
+            from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory import (
+                collect_local_inventory,
+            )
+            from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+                resolve_local_inventory_scope,
+            )
+            from app.integrations.secrets_management.secrets_pki.providers.openbao.ssh_inventory import (
+                EnrolledSSHVersion,
+            )
+
+            assert len(sys.argv) == 5
+            _, instance, cluster, record, created = sys.argv
+            scope = resolve_local_inventory_scope(int(instance), 'kaori-automation')
+            result = collect_local_inventory(
+                scope,
+                token=_read_deployment_metadata_token(),
+                expected_ssh=EnrolledSSHVersion(cluster, record, datetime.fromisoformat(created)),
+            )
+            print(
+                f'Committed metadata: {result.observed_secret_count} records, including the verified enrolled version.'
+            )
+            print('Metadata only; access grants, trust, and execution unchanged.')
+            return
         if os.getenv('KAORI_MANAGED_SSH_PREWARM') == '1':
             write(sys.stdout.buffer, {'schema': 'kaori.local.managed_ssh_job.ready.v1', 'job': 'workspace'})
         workspace_job(sys.stdin.buffer, sys.stdout.buffer)

@@ -515,6 +515,16 @@ def installed_cycle(host):
     installation = read_installation(host.directory, host.pin, host.permit, now=datetime.now(UTC))
     if installation is None:
         return 'not-installed'
+    from scripts.devcontainer.managed_ssh_evidence_deployment import InstallerHost
+    from scripts.devcontainer.managed_ssh_metadata_host import MetadataHost, PreparedMetadata
+    from scripts.devcontainer.managed_ssh_metadata_readback import read_bound
+
+    installer = InstallerHost(host)
+    metadata = MetadataHost(installer)
+    permit = read_bound(host.directory, host.pin, host.permit, installer.receipt, installation, now=datetime.now(UTC))
+    if permit is None:
+        return 'attention'
+    metadata.maybe_refresh(PreparedMetadata(metadata.packet(), {}, permit))
     return ManagedSSHHostService(
         host, installation, _receipt(host.permit, installation, host.pin, host.directory)
     ).cycle()

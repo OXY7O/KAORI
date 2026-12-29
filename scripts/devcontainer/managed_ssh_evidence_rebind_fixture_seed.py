@@ -142,6 +142,46 @@ def seed(current, root):
         )
         == ready
     )
+    # Construct a separate synthetic metadata identity and historical native
+    # retirement record. This is a fixture assertion, not native installation.
+    from scripts.devcontainer.managed_ssh_metadata_custody import prepare_metadata_custody, prepare_metadata_root
+    from scripts.devcontainer.managed_ssh_metadata_plan import metadata_payload, metadata_plan, verify_metadata_permit
+    from scripts.devcontainer.managed_ssh_metadata_readback import native_payload as metadata_native
+    from scripts.devcontainer.managed_ssh_metadata_readback import persist
+
+    meta_plan = metadata_plan(old, receipt, now=now)
+    prepare_metadata_root(directory)
+    meta_public = prepare_metadata_custody(directory, meta_plan)
+    meta_pin = meta_public['public_sha256']
+    meta_raw = sign(metadata_payload(old, receipt, meta_pin, now=now))
+    meta_permit = verify_metadata_permit(meta_raw, pin, old, receipt, meta_pin, now=now)
+    meta_result = dict(
+        schema='kaori.local.managed_ssh_combined_installed.v1',
+        session_ref='c' * 64,
+        metadata_ref=meta_permit.evidence_ref,
+        metadata_plan=meta_plan.fingerprint,
+        proof_ref=installation.install_ref,
+        proof_plan=installation.plan_ref,
+        temporary_authority='retired',
+    )
+    persist(
+        host,
+        pin,
+        old,
+        receipt,
+        meta_permit,
+        installation,
+        metadata_native(old, receipt, meta_permit, installation, meta_result, now=now),
+        now=now,
+    )
+    if os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_METADATA_LOCK_FIXTURE') == '1':
+        from scripts.devcontainer.managed_ssh_metadata_status_fixture import qualify_lock
+
+        qualify_lock(old, old_raw, receipt, meta_permit)
+    meta_root = directory / 'managed-ssh-metadata'
+    meta_dir = meta_root / meta_plan.fingerprint
+    for item in (meta_dir / 'identity.pem', meta_dir, meta_root):
+        os.chown(item, 1000, 1000)
     # Restore ownership of only synthetic explicitly created custody files.
     for item in host.iterdir():
         os.chown(item, 1000, 1000)

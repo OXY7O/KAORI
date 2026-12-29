@@ -127,5 +127,6 @@ def test_issuer_upgrade_hook_never_calls_native_installer(monkeypatch, tmp_path)
             return 'fixture'
 
     monkeypatch.setattr(deployment, 'InstallerHost', Installer)
-    assert deployment.rebind_existing_after_issuer_upgrade(host, units=object()) == 'fixture'
-    assert calls == ['rebind']
+    with pytest.raises(ValueError, match='Managed SSH'):
+        deployment.rebind_existing_after_issuer_upgrade(host, units=object())
+    assert calls == []
