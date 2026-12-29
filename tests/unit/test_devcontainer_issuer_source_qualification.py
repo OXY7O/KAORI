@@ -176,6 +176,8 @@ docker_local() {
     [
         ('exact', True),
         ('current_holding', True),
+        ('registration_holding', True),
+        ('registration_holding_wrong_tree', False),
         ('current_holding_wrong_tree', False),
         ('wrong_tree', False),
         ('wrong_baseline', False),
@@ -204,9 +206,10 @@ git() {
       [[ "$mode" != missing_policy ]] || return 1
       baseline=25a17759e88577bc594f47d570575768d9da8322
       if [[ "$mode" = current_holding* ]]; then baseline=9ad89067a8a02cca5a21adbd783a32a268000f38; fi
+      if [[ "$mode" = registration_holding* ]]; then baseline=f8aacf673f3e57ad70b0a98f31c2124542d1a4f1; fi
       [[ "$mode" != wrong_baseline ]] || baseline=$(printf 'b%.0s' {1..40})
       pin=$expected
-      [[ "$mode" != wrong_tree && "$mode" != current_holding_wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
+      [[ "$mode" != wrong_tree && "$mode" != current_holding_wrong_tree && "$mode" != registration_holding_wrong_tree ]] || pin=$(printf '0%.0s' {1..64})
       printf '%s %s' "$baseline" "$pin"
       [[ "$mode" != extra_field ]] || printf ' extra'
       printf '\n';;
@@ -226,3 +229,19 @@ git() {
         ['bash', '-c', script, 'fixture', mode, digest], capture_output=True, text=True, check=False
     )
     assert (result.returncode == 0) is allowed, (mode, result.stderr)
+
+
+def test_registration_helper_mounts_current_application_and_script_dependencies_readonly():
+    import yaml
+
+    compose = yaml.load((ROOT / '.devcontainer/compose.fresh-native.yml').read_text(), Loader=yaml.BaseLoader)
+    for name in ('native-registration', 'native-issuer-receipt-prepare'):
+        service = compose['services'][name]
+        assert './app:/workspace/kaori/app:ro' in service['volumes']
+        assert './scripts:/workspace/kaori/scripts:ro' in service['volumes']
+        assert service['read_only'] == 'true'
+        assert service['user'] == '1000:1000'
+        assert service['cap_drop'] == ['ALL']
+        assert 'docker.sock' not in str(service['volumes'])
+    assert compose['services']['native-registration']['network_mode'] == 'service:native-registration-proxy'
+    assert compose['services']['native-issuer-receipt-prepare']['network_mode'] == 'service:native-checkpoint-proxy'

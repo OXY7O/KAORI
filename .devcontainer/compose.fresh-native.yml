@@ -438,6 +438,7 @@ services:
       - *postgresql-runtime
       - *redis-clients
       - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
       - ./run.py:/workspace/kaori/run.py:ro
       - kaori_instance_data:/workspace/kaori/instance
       - type: bind
