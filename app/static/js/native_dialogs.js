@@ -350,11 +350,17 @@
             if (dialog.open && link.isConnected && slot.contains(link)) link.click()
         }, 5000)
     }
-    document.addEventListener('close', (event) => {
-        if (event.target?.id === 'automation-managed-ssh-evidence-dialog') stopManagedSSHRefresh()
-    }, true)
+    document.addEventListener(
+        'close',
+        (event) => {
+            if (event.target?.id === 'automation-managed-ssh-evidence-dialog') stopManagedSSHRefresh()
+        },
+        true
+    )
     const renderManagedSSHEvidenceState = (slot, state) => {
-        const template = slot.closest('dialog')?.querySelector('[data-kaori-managed-ssh-evidence-state="' + state + '"]')
+        const template = slot
+            .closest('dialog')
+            ?.querySelector('[data-kaori-managed-ssh-evidence-state="' + state + '"]')
         if (!(template instanceof HTMLTemplateElement)) return
         stopManagedSSHRefresh()
         slot.replaceChildren(template.content.cloneNode(true))
@@ -376,7 +382,8 @@
     document.addEventListener('htmx:afterSwap', (event) => {
         const slot = event.detail?.target
         if (slot?.id === 'automation-managed-ssh-evidence-slot') {
-            if (!slot.querySelector('[data-kaori-managed-ssh-evidence-content]')) renderManagedSSHEvidenceState(slot, 'error')
+            if (!slot.querySelector('[data-kaori-managed-ssh-evidence-content]'))
+                renderManagedSSHEvidenceState(slot, 'error')
             else scheduleManagedSSHRefresh(slot)
         }
     })

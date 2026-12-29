@@ -20,9 +20,13 @@
             {{ integration_status("warning", "Execution Not Admitted", display="text") }}
             {% if details.managed_ssh_evidence_available|default(false) %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}"
-                   class="{{ table_ui.action_classes() }}" data-kaori-dialog-open data-dialog-target="automation-managed-ssh-evidence-dialog"
+                   class="{{ table_ui.action_classes() }}"
+                   data-kaori-dialog-open
+                   data-dialog-target="automation-managed-ssh-evidence-dialog"
                    hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}"
-                   hx-target="#automation-managed-ssh-evidence-slot" hx-select="[data-kaori-managed-ssh-evidence-content]" hx-swap="innerHTML"
+                   hx-target="#automation-managed-ssh-evidence-slot"
+                   hx-select="[data-kaori-managed-ssh-evidence-content]"
+                   hx-swap="innerHTML"
                    hx-sync="#automation-managed-ssh-evidence-slot:replace"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Credential Evidence</a>
             {% endif %}
             {% if details.checker_available is defined and details.checker_available %}
@@ -32,9 +36,12 @@
             {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
                    class="{{ table_ui.action_classes() }}"
-                   data-kaori-dialog-open data-dialog-target="automation-runtime-preparation-dialog"
+                   data-kaori-dialog-open
+                   data-dialog-target="automation-runtime-preparation-dialog"
                    hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
-                   hx-target="#automation-runtime-preparation-slot" hx-select="[data-kaori-runtime-preparation-content]" hx-swap="innerHTML"
+                   hx-target="#automation-runtime-preparation-slot"
+                   hx-select="[data-kaori-runtime-preparation-content]"
+                   hx-swap="innerHTML"
                    hx-sync="#automation-runtime-preparation-slot:replace"><i data-lucide="settings-2" class="h-3.5 w-3.5" aria-hidden="true"></i>Runtime Preparation</a>
             {% endif %}
         </div>
@@ -169,7 +176,9 @@
                                             data-kaori-host-credential-manage
                                             data-dialog-target="automation-host-credential-{{ loop.index }}"
                                             aria-label="{{ 'Manage credentials for' if host.draft_guard is defined else 'View credential details for' }} {{ host.name }}">
-                                        <i data-lucide="{{ 'settings-2' if host.draft_guard is defined else 'eye' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                        <i data-lucide="{{ 'settings-2' if host.draft_guard is defined else 'eye' }}"
+                                           class="h-3.5 w-3.5"
+                                           aria-hidden="true"></i>
                                         {{ 'Manage' if host.draft_guard is defined else 'View Details' }}
                                     </button>
                                 {% elif host.link_host_id is not defined %}
@@ -203,7 +212,6 @@
 {% if visible_hosts|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
-
 {% for host in visible_hosts %}
     {% if host.reference == 'Recorded' %}
         {% set credential_dialog_id = 'automation-host-credential-' ~ loop.index %}
