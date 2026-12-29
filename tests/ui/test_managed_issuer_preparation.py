@@ -103,4 +103,123 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
     assert card.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
     assert action.evaluate('(el) => el.getBoundingClientRect().height >= 36')
-    assert page.locator('[data-kaori-managed-issuer-action] form').count() == (1 if ready or (not pending and not unavailable) else 0)
+    assert page.locator('[data-kaori-managed-issuer-action] form').count() == (
+        1 if ready or (not pending and not unavailable) else 0
+    )
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_grant_history_bounded_and_accessible(page, width, height, theme):
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **kwargs: value
+    grants = [
+        dict(
+            id=str(i),
+            principal_label=f'Fixture Account {i}',
+            permission='Owner',
+            state='active' if i == 0 else 'expired',
+            display_state='active' if i == 0 else 'expired',
+            blocks_request=i == 0,
+            revision=i + 1,
+            expires_label='29 Dec 2026 09:00 UTC',
+            approve=False,
+        )
+        for i in range(23)
+    ]
+    grants += [
+        dict(
+            id=f'checker-{i}',
+            principal_label=f'Checker {i}',
+            permission='Checker',
+            state='draft' if i == 0 else 'expired',
+            display_state='draft' if i == 0 else 'expired',
+            blocks_request=i == 0,
+            revision=i + 1,
+            expires_label='29 Dec 2026 09:00 UTC',
+            approve=i == 0,
+        )
+        for i in range(101)
+    ]
+    grants += [
+        dict(
+            id='revoker-0',
+            principal_label='Revoker 0',
+            permission='Revoker',
+            state='active',
+            display_state='active',
+            blocks_request=True,
+            revision=1,
+            expires_label='29 Dec 2026 09:00 UTC',
+            approve=False,
+        )
+    ]
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection=dict(
+            managed_workflow=True,
+            managed_controller_state='idle',
+            admin=False,
+            owner=True,
+            checker=False,
+            revoker=False,
+            state='active',
+            revision=8,
+            grants=grants,
+            challenge=None,
+        ),
+        deployment_ref='b' * 64,
+        form=SimpleNamespace(csrf_token='fixture'),
+        fresh=True,
+        secure=True,
+    )
+    css = (ROOT / 'app/static/css/output.css').read_text()
+    page.set_viewport_size({'width': width, 'height': height})
+    page.set_content(
+        f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body><main class="mx-auto max-w-7xl p-4">{html}</main></body></html>'
+    )
+    page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
+    cards = page.locator('[data-kaori-issuer-role-row]')
+    assert cards.count() == 3
+    assert cards.locator('[data-kaori-issuer-grant-record]:visible').count() == 3
+    if width > 1000:
+        heights = cards.evaluate_all('(els) => els.map(el => el.getBoundingClientRect().height)')
+        assert max(heights) - min(heights) <= 1
+    card = cards.filter(has=page.get_by_role('heading', name='Owner', exact=True))
+    assert card.locator('[data-kaori-issuer-grant-record]:visible').count() == 1
+    trigger = card.get_by_role('button', name='View Owner Grant History')
+    expect(trigger).to_be_visible()
+    trigger.click()
+    dialog = page.get_by_role('dialog', name='Owner Grant History')
+    expect(dialog).to_be_visible()
+    assert dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
+    for _ in range(4):
+        dialog.get_by_role('button', name='Next Page').click()
+    assert dialog.locator('[data-kaori-grant-history-record]:visible').count() == 3
+    expect(dialog.get_by_text('Fixture Account 22', exact=True)).to_be_visible()
+    expect(dialog.get_by_role('button', name='Next Page')).to_be_disabled()
+    assert dialog.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
+    page.keyboard.press('Escape')
+    expect(dialog).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+    checker = cards.filter(has=page.get_by_role('heading', name='Checker', exact=True))
+    checker.get_by_role('button', name='View Checker Grant History').click()
+    checker_dialog = page.get_by_role('dialog', name='Checker Grant History')
+    expect(checker_dialog.get_by_text('Page 1 of 21')).to_be_visible()
+    assert checker_dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
+    action = checker_dialog.locator('form').filter(has=page.get_by_role('button', name='Approve Scoped Grant'))
+    expect(action.get_by_role('button')).to_be_visible()
+    assert action.locator('input[name=policy_id]').input_value() == 'checker-0'
+    assert action.locator('input[name=operation]').input_value() == 'grant_approve'
+    assert action.locator('input[name=revision]').input_value() == '1'
+    page.keyboard.press('Escape')
+    expect(checker_dialog).not_to_be_visible()

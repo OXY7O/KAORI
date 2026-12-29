@@ -117,42 +117,91 @@
                                             <p class="mt-0.5 text-xs text-content-muted">{{ description }}</p>
                                         </div>
                                     </div>
-                                    {% for grant in ordered_grants %}
-                                        {% set state = grant.display_state|default(grant.state) %}
-                                        <div data-kaori-issuer-grant-record
-                                             class="border-t border-outline-subtle pt-3">
-                                            <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                                                <p class="break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
-                                                {{ integration_status('normal' if state == 'active' else ('warning' if state in ('draft', 'expired', 'scheduled') else 'unknown'), state|title, display='indicator') }}
-                                            </div>
-                                            <p class="mt-1 text-xs text-content-muted">Revision {{ grant.revision }} · Expires {{ grant.expires_label|default(grant.expires) }}</p>
-                                        </div>
-                                    {% endfor %}
-                                    {% if not grants %}
-                                        <p class="border-t border-outline-subtle pt-3 text-xs text-content-muted">No grant recorded</p>
-                                    {% endif %}
                                     {% set pending = ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list %}
-                                    {% if pending %}
-                                        <div data-kaori-issuer-grant-actions class="mt-auto space-y-2 border-t border-outline-subtle pt-3">
-                                            {% for grant in pending %}
-                                                {% if grant.display_state|default(grant.state) == 'draft' %}
-                                                    {% if fresh and (grant.approve or (secure and grant.cancel)) %}
-                                                        <form method="post"
-                                                              action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
-                                                            {{ form.csrf_token }}
-                                                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
-                                                            <input type="hidden" name="operation" value="{{ 'grant_approve' if grant.approve else 'grant_cancel' }}">
-                                                            <input type="hidden" name="policy_id" value="{{ grant.id }}">
-                                                            <input type="hidden" name="revision" value="{{ grant.revision }}">
-                                                            {% if pending|length > 1 %}<p class="mb-1 text-xs text-content-muted">{{ grant.principal_label }} · Revision {{ grant.revision }}</p>{% endif %}
-                                                            <button type="submit" class="{{ action_button.classes('secondary') }} w-full justify-center">{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
-                                                        </form>
-                                                    {% else %}
-                                                        <p class="text-xs text-content-muted">Awaiting independent approval</p>
-                                                    {% endif %}
-                                                {% endif %}
-                                            {% endfor %}
+                                    <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
+                                        {% if current %}
+                                            {% set grant = current[0] %}
+                                            {% set state = grant.display_state|default(grant.state) %}
+                                            <div data-kaori-issuer-grant-record class="min-w-0">
+                                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                                    <p class="min-w-0 break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
+                                                    {{ integration_status('normal' if state == 'active' else ('warning' if state in ('draft', 'expired', 'scheduled') else 'unknown'), state|title, display='indicator') }}
+                                                </div>
+                                                <p class="mt-2 text-xs text-content-muted">Revision {{ grant.revision }} · Expires {{ grant.expires_label|default(grant.expires) }}</p>
+                                            </div>
+                                        {% else %}
+                                            <p class="text-sm font-semibold text-content-primary">No Current Grant</p>
+                                            <p class="mt-2 text-xs text-content-muted">{{ 'Review previous grants below.' if grants else 'No grant recorded.' }}</p>
+                                        {% endif %}
+                                    </div>
+                                    {% if grants %}
+                                        {% set dialog_id = 'issuer-grant-history-' ~ role|lower %}
+                                        <div class="mt-auto flex flex-wrap items-center justify-between gap-2">
+                                            <span class="text-xs text-content-muted">{{ ordered_grants|length }} {{ "Record" if ordered_grants|length == 1 else "Records" }}{% if pending %} · {{ pending|length }} Pending{% endif %}</span>
+                                            <button type="button" data-kaori-dialog-open data-dialog-target="{{ dialog_id }}"
+                                                    aria-haspopup="dialog" aria-controls="{{ dialog_id }}" aria-label="View {{ role }} Grant History"
+                                                    class="{{ action_button.classes('secondary') }}">
+                                                <i data-lucide="history" class="h-4 w-4" aria-hidden="true"></i>{{ 'Review Grants' if pending else 'View History' }}
+                                            </button>
                                         </div>
+                                        <dialog id="{{ dialog_id }}" data-kaori-native-dialog data-kaori-grant-history
+                                                aria-labelledby="{{ dialog_id }}-title"
+                                                class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+                                            <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden" role="document">
+                                                <header class="flex shrink-0 items-start justify-between gap-4 border-b border-outline-subtle bg-surface-card px-5 py-4">
+                                                    <div class="flex min-w-0 items-start gap-3">
+                                                        <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="{{ icon }}" class="h-5 w-5"></i></span>
+                                                        <div class="min-w-0">
+                                                            <h2 id="{{ dialog_id }}-title" class="text-lg font-semibold text-content-primary">{{ role }} Grant History</h2>
+                                                            <p class="mt-1 text-xs leading-5 text-content-muted">Current grants first, followed by previous records.</p>
+                                                        </div>
+                                                    </div>
+                                                    <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}" aria-label="Close {{ role }} Grant History"><i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i></button>
+                                                </header>
+                                                <div class="min-h-0 overflow-y-auto bg-surface-page p-4">
+                                                    {% for batch in ordered_grants|batch(5) %}
+                                                        <div data-kaori-grant-history-page {% if not loop.first %}hidden{% endif %}>
+                                                            <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card divide-y divide-outline-subtle">
+                                                                {% for grant in batch %}
+                                                                    {% set state = grant.display_state|default(grant.state) %}
+                                                                    <div data-kaori-grant-history-record class="p-3 sm:p-4">
+                                                                        <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                                                                            <p class="min-w-0 break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
+                                                                            {{ integration_status('normal' if state == 'active' else ('warning' if state in ('draft', 'expired', 'scheduled') else 'unknown'), state|title, display='indicator') }}
+                                                                        </div>
+                                                                        <p class="mt-1 text-xs text-content-muted">Revision {{ grant.revision }} · Expires {{ grant.expires_label|default(grant.expires) }}</p>
+                                                                        {% if state == 'draft' %}
+                                                                            <div data-kaori-issuer-grant-actions class="mt-3">
+                                                                                {% if fresh and (grant.approve or (secure and grant.cancel)) %}
+                                                                                    <form method="post" action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}">
+                                                                                        {{ form.csrf_token }}
+                                                                                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                                                                        <input type="hidden" name="operation" value="{{ 'grant_approve' if grant.approve else 'grant_cancel' }}">
+                                                                                        <input type="hidden" name="policy_id" value="{{ grant.id }}">
+                                                                                        <input type="hidden" name="revision" value="{{ grant.revision }}">
+                                                                                        <button type="submit" class="{{ action_button.classes('secondary') }}">{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
+                                                                                    </form>
+                                                                                {% else %}
+                                                                                    <p class="text-xs text-content-muted">Awaiting independent approval</p>
+                                                                                {% endif %}
+                                                                            </div>
+                                                                        {% endif %}
+                                                                    </div>
+                                                                {% endfor %}
+                                                            </div>
+                                                        </div>
+                                                    {% endfor %}
+                                                </div>
+                                                <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3">
+                                                    <span class="text-xs text-content-muted" aria-live="polite" data-kaori-grant-history-count>Page 1 of {{ (ordered_grants|length + 4)//5 }}</span>
+                                                    <div class="flex flex-wrap items-center gap-2">
+                                                        <button type="button" data-kaori-grant-history-direction="previous" disabled class="{{ action_button.classes('secondary') }}" aria-label="Previous Page"><i data-lucide="chevron-left" class="h-4 w-4" aria-hidden="true"></i>Previous</button>
+                                                        <button type="button" data-kaori-grant-history-direction="next" {% if ordered_grants|length <= 5 %}disabled{% endif %} class="{{ action_button.classes('secondary') }}" aria-label="Next Page">Next<i data-lucide="chevron-right" class="h-4 w-4" aria-hidden="true"></i></button>
+                                                        <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+                                                    </div>
+                                                </footer>
+                                            </section>
+                                        </dialog>
                                     {% endif %}
                                     {% if projection.admin and fresh and not current %}
                                         <form method="post"
@@ -190,9 +239,10 @@
                                         </div>
                                         {{ integration_status('info' if delivered or (controller_available and not pending) else 'warning', 'Awaiting Review' if delivered else ('Unavailable' if not controller_available else ('Pending' if pending else 'Ready')), display='indicator') }}
                                     </div>
+                                    <div class="flex flex-wrap items-center justify-between gap-3">
                                     {% if pending %}
-                                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-content-secondary"><span>Review Expires</span><time class="font-semibold text-content-primary" datetime="{{ pending.expires.isoformat() }}">{{ pending.expires.strftime('%d %b %Y %H:%M UTC') }}</time></div>
-                                    {% endif %}
+                                        <div class="flex flex-wrap items-center gap-2 text-xs text-content-secondary"><i data-lucide="clock-3" class="h-4 w-4" aria-hidden="true"></i><span>Review Expires</span><time class="font-semibold text-content-primary" datetime="{{ pending.expires.isoformat() }}">{{ pending.expires.strftime('%d %b %Y %H:%M UTC') }}</time></div>
+                                    {% else %}<span></span>{% endif %}
                                     {% if fresh and secure and (can_approve or (can_request and not pending and controller_available)) %}
                                         <form method="post" action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}" class="flex justify-end">
                                             {{ form.csrf_token }}
@@ -205,6 +255,7 @@
                                     {% elif pending or not controller_available %}
                                         <div class="flex justify-end"><a class="{{ action_button.classes('secondary') }} w-full sm:w-auto" href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=deployment_ref) }}"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>Check Status</a></div>
                                     {% endif %}
+                                    </div>
                                 </div>
                             </section>
                         {% endif %}

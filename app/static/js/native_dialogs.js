@@ -46,6 +46,23 @@
         })
     }
 
+    // Bounded, read-only navigation over already-authorized grant records.
+    document.addEventListener('click', (event) => {
+        const button = event.target.closest?.('[data-kaori-grant-history-direction]')
+        const dialog = button?.closest('dialog[data-kaori-grant-history]')
+        if (!dialog || button.disabled) return
+        const pages = [...dialog.querySelectorAll('[data-kaori-grant-history-page]')]
+        const current = pages.findIndex((page) => !page.hidden)
+        const next = current + (button.dataset.kaoriGrantHistoryDirection === 'next' ? 1 : -1)
+        if (next < 0 || next >= pages.length) return
+        pages.forEach((page, index) => {
+            page.hidden = index !== next
+        })
+        dialog.querySelector('[data-kaori-grant-history-count]').textContent = `Page ${next + 1} of ${pages.length}`
+        dialog.querySelector('[data-kaori-grant-history-direction="previous"]').disabled = next === 0
+        dialog.querySelector('[data-kaori-grant-history-direction="next"]').disabled = next === pages.length - 1
+    })
+
     const openDialog = (control) => showDialog(resolveDialog(control))
 
     // Workspace HTMX writes refresh committed evidence and append an OOB toast.
@@ -164,7 +181,11 @@
     document.addEventListener('htmx:afterSwap', (event) => {
         const target = event.detail?.target || event.target
         if (!(target instanceof HTMLElement)) return
-        if (target.id === 'tenant-admin-workspace' || target.id === 'notification-channels-workspace' || target.id === 'infrastructure-automation-results') {
+        if (
+            target.id === 'tenant-admin-workspace' ||
+            target.id === 'notification-channels-workspace' ||
+            target.id === 'infrastructure-automation-results'
+        ) {
             // outerHTML swaps can expose the detached old target in the event.
             // Resolve the committed replacement before opening an authorized dialog.
             openSelectedDialog(document.getElementById(target.id) || target)
@@ -200,13 +221,20 @@
         if (event.key !== 'Tab' || !(event.target instanceof HTMLElement)) return
         const dialog = event.target.closest('dialog[open][data-kaori-dialog-focus-cycle]')
         if (!(dialog instanceof HTMLDialogElement)) return
-        const controls = Array.from(dialog.querySelectorAll(
-            'a[href], button, input, select, textarea, [tabindex]'
-        )).filter((control) => control instanceof HTMLElement && control.tabIndex >= 0 &&
-            !control.matches(':disabled') && control.getClientRects().length > 0 &&
-            getComputedStyle(control).visibility === 'visible' && !control.closest('[inert]'))
+        const controls = Array.from(
+            dialog.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')
+        ).filter(
+            (control) =>
+                control instanceof HTMLElement &&
+                control.tabIndex >= 0 &&
+                !control.matches(':disabled') &&
+                control.getClientRects().length > 0 &&
+                getComputedStyle(control).visibility === 'visible' &&
+                !control.closest('[inert]')
+        )
         if (!controls.length) return
-        const first = controls[0], last = controls[controls.length - 1]
+        const first = controls[0],
+            last = controls[controls.length - 1]
         if (event.shiftKey ? event.target === first : event.target === last) {
             event.preventDefault()
             ;(event.shiftKey ? last : first).focus()
@@ -234,7 +262,10 @@
     }
     document.addEventListener('htmx:afterSwap', (event) => {
         const slot = event.detail?.target
-        if (slot?.id === 'automation-combined-review-slot' && !slot.querySelector('[data-kaori-combined-review-content]')) {
+        if (
+            slot?.id === 'automation-combined-review-slot' &&
+            !slot.querySelector('[data-kaori-combined-review-content]')
+        ) {
             renderCombinedReviewState(slot, 'error')
         }
     })
@@ -248,7 +279,10 @@
     }
     document.addEventListener('htmx:beforeRequest', (event) => {
         const slot = event.detail?.target
-        if (slot?.id === 'automation-runtime-preparation-slot' && event.detail?.elt?.matches('[data-kaori-dialog-open]')) {
+        if (
+            slot?.id === 'automation-runtime-preparation-slot' &&
+            event.detail?.elt?.matches('[data-kaori-dialog-open]')
+        ) {
             renderRuntimePreparationState(slot, 'loading')
         }
     })
@@ -260,8 +294,10 @@
     }
     document.addEventListener('htmx:afterSwap', (event) => {
         const slot = event.detail?.target
-        if (slot?.id === 'automation-runtime-preparation-slot' &&
-            !slot.querySelector('[data-kaori-runtime-preparation-content]')) {
+        if (
+            slot?.id === 'automation-runtime-preparation-slot' &&
+            !slot.querySelector('[data-kaori-runtime-preparation-content]')
+        ) {
             renderRuntimePreparationState(slot, 'error')
         }
     })
