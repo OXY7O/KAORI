@@ -206,6 +206,17 @@ if [[ "$1" = ps || "$1" = logs || "$1" = stop || "$1" = restart || "$1" = start 
   done
 fi
 
+managed_issuer_prepare_overlay=()
+managed_issuer_marker="$state/managed-issuer-prepared-source"
+if [[ -e "$managed_issuer_marker" || -L "$managed_issuer_marker" ]]; then
+  [[ -f "$managed_issuer_marker" && ! -L "$managed_issuer_marker" &&
+     "$(cat "$managed_issuer_marker")" =~ ^[a-f0-9]{40}$ &&
+     "$(cat "$managed_issuer_marker")" = "$(cat "$state/prepared-source")" &&
+     "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+    abort 'managed issuer preparation binding changed; preserve target'
+  managed_issuer_prepare_overlay=(-f "$root/.devcontainer/compose.managed-issuer-prepare.yml")
+fi
+
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -225,4 +236,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
   -f "$root/.devcontainer/compose.fresh-native.yml" \
-  "${recovery_overlay[@]}" "${profile[@]}" "$@"
+  "${recovery_overlay[@]}" "${managed_issuer_prepare_overlay[@]}" "${profile[@]}" "$@"

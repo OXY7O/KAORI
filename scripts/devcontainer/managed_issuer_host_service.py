@@ -1,0 +1,259 @@
+"""Installed Development host service. No HTTP listener, no user CLI workflow.
+
+The installer must prequalify exact role proxies, source-bearing job image and
+signed permit before starting this service or enabling the managed UI. A cycle
+only responds to the independently bound, committed current issuer request.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import runpy
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+# The unit launches Python isolated; the already verified checkout supplies code.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
+    ManagedHostAdapters,
+    read_controller_permit,
+    read_existing_host_pin,
+    run_controller_cycle,
+    sign_with_existing_host_key,
+    verify_runtime_binding,
+)
+from scripts.devcontainer.managed_issuer_protocol import run_public_possession_process  # noqa: E402
+
+_SERVICE_NAMES = (
+    'workspace',
+    'native-issuer-owner-proxy',
+    'native-issuer-checker-proxy',
+    'native-issuer-possession-proxy',
+)
+_CONTAINER_FORMAT = """{"Id":{{json .Id}},"Image":{{json .Image}},"State":{"Running":{{json .State.Running}}},"Config":{"Labels":{{json .Config.Labels}},"User":{{json .Config.User}},"Entrypoint":{{json .Config.Entrypoint}}},"HostConfig":{"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Privileged":{{json .HostConfig.Privileged}},"CapDrop":{{json .HostConfig.CapDrop}},"PortBindings":{{json .HostConfig.PortBindings}},"NetworkMode":{{json .HostConfig.NetworkMode}},"PidMode":{{json .HostConfig.PidMode}}},"Mounts":{{json .Mounts}}}"""
+_IMAGE_FORMAT = '{"Id":{{json .Id}},"Config":{"Labels":{{json .Config.Labels}}}}'
+_VOLUME_FORMAT = (
+    '{"Name":{{json .Name}},"Driver":{{json .Driver}},"Options":{{json .Options}},"Labels":{{json .Labels}}}'
+)
+
+
+def _deny() -> ValueError:
+    return ValueError('Managed issuer host service is not qualified; preserve installation.')
+
+
+def service_unit(root: str, python: str) -> str:
+    """Installer rendering only. The caller owns explicit activation approval."""
+    for path in (root, python):
+        if (
+            not isinstance(path, str)
+            or re.fullmatch(r'/[A-Za-z0-9_./-]+', path) is None
+            or any(part == '..' for part in path.split('/'))
+        ):
+            raise _deny()
+    return f"""[Unit]
+Description=KAORI managed issuer evidence controller
+
+[Service]
+Type=simple
+WorkingDirectory={root}
+ExecStart={python} -I -B {root}/scripts/devcontainer/managed_issuer_host_service.py --loop
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+"""
+
+
+class HostService:
+    def __init__(self) -> None:
+        portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+        self.context, _, identity, self.source = portable['preflight']()
+        self.project = 'kaori-dev-fresh-vscode-' + identity[:16]
+        self.directory = Path.home() / '.kaori-deployment-signers' / identity
+        self.permit = read_controller_permit(
+            self.directory, project=self.project, source=self.source, now=datetime.now(UTC)
+        )
+        self.pin = read_existing_host_pin(self.directory)
+        self.attempts = self.directory / ('managed-issuer-attempts-' + self.source)
+        self.attempts.mkdir(mode=0o700, exist_ok=True)
+
+    def invoke(self, args: list[str], data: bytes = b'', timeout: int = 20) -> bytes:
+        result = subprocess.run(
+            ['docker', '--context', self.context, *args],
+            cwd=ROOT,
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=timeout,
+        )
+        if result.returncode or len(result.stdout) > 262144:
+            raise _deny()
+        return result.stdout
+
+    def runtime(self):
+        head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, check=False, timeout=5)
+        clean = subprocess.run(
+            ['git', 'status', '--porcelain', '--untracked-files=no'],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        if head.returncode or head.stdout.decode('ascii').strip() != self.source or clean.returncode or clean.stdout:
+            raise _deny()
+        permit = read_controller_permit(self.directory, project=self.project, source=self.source, now=datetime.now(UTC))
+        if permit != self.permit or read_existing_host_pin(self.directory) != self.pin:
+            raise _deny()
+        ids = []
+        for service in _SERVICE_NAMES:
+            identifier = (
+                self.invoke(
+                    [
+                        'ps',
+                        '--no-trunc',
+                        '-q',
+                        '--filter',
+                        'label=com.docker.compose.project=' + self.project,
+                        '--filter',
+                        'label=com.docker.compose.service=' + service,
+                    ]
+                )
+                .decode('ascii')
+                .strip()
+            )
+            if re.fullmatch(r'[a-f0-9]{64}', identifier) is None:
+                raise _deny()
+            ids.append(identifier)
+        result = self.invoke(['inspect', '--type', 'container', '--format', _CONTAINER_FORMAT, *ids]).splitlines()
+        if len(result) != 4:
+            raise _deny()
+        workspace, *proxies = (json.loads(line) for line in result)
+        by_purpose = dict(zip(('owner', 'checker', 'possession'), proxies, strict=True))
+        image = json.loads(self.invoke(['image', 'inspect', '--format', _IMAGE_FORMAT, self.permit.job_image]))
+        volume = json.loads(
+            self.invoke(['volume', 'inspect', '--format', _VOLUME_FORMAT, self.permit.authority_volume])
+        )
+        binding = verify_runtime_binding(self.permit, workspace, by_purpose, image, volume)
+        if (
+            self.invoke(
+                [
+                    'exec',
+                    '--user',
+                    '1000:1000',
+                    '--workdir',
+                    '/workspace/kaori',
+                    binding.workspace,
+                    'git',
+                    'rev-parse',
+                    'HEAD',
+                ]
+            )
+            .decode('ascii')
+            .strip()
+            != self.source
+        ):
+            raise _deny()
+        if self.invoke(
+            [
+                'exec',
+                '--user',
+                '1000:1000',
+                '--workdir',
+                '/workspace/kaori',
+                binding.workspace,
+                'git',
+                'status',
+                '--porcelain',
+                '--untracked-files=no',
+            ]
+        ):
+            raise _deny()
+        for purpose, identifier in zip(
+            ('owner', 'checker', 'possession'),
+            (binding.owner_proxy, binding.checker_proxy, binding.possession_proxy),
+            strict=True,
+        ):
+            expected = hashlib.sha256(
+                (ROOT / f'deploy/server/secret-store/issuer-{purpose}-proxy.hcl').read_bytes()
+            ).hexdigest()
+            actual = (
+                self.invoke(
+                    [
+                        'exec',
+                        '--user',
+                        'openbao',
+                        identifier,
+                        'sha256sum',
+                        f'/run/kaori/issuer-{purpose}-proxy/proxy.hcl',
+                    ]
+                )
+                .decode('ascii')
+                .split()
+            )
+            if not actual or actual[0] != expected:
+                raise _deny()
+        return binding
+
+    def cycle(self) -> str:
+        def independent_sign(statement: bytes) -> bytes:
+            # Revalidate permit/source and the runtime before the protected host key is used.
+            self.runtime()
+            return sign_with_existing_host_key(self.directory, statement, self.pin)
+
+        adapters = ManagedHostAdapters(
+            permit=self.permit,
+            root_pin_sha256=hashlib.sha256(self.pin).hexdigest(),
+            docker_context=self.context,
+            runtime=self.runtime,
+            invoke=self.invoke,
+            process_runner=run_public_possession_process,
+            independent_sign=independent_sign,
+        )
+        self.runtime()
+        return run_controller_cycle(
+            permit=self.permit,
+            attempt_directory=self.attempts,
+            read_pending=adapters.read_pending,
+            read_published=adapters.read_published,
+            native_sign=adapters.native_sign,
+            publish=adapters.publish,
+        )
+
+
+def main() -> int:
+    if sys.argv[1:] not in (['--once'], ['--loop']):
+        return 2
+    try:
+        service = HostService()
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        print('MANAGED_ISSUER_CONTROLLER=NOT_QUALIFIED', flush=True)
+        return 1
+    last = None
+    while True:
+        try:
+            outcome = service.cycle().upper()
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            outcome = 'ATTENTION_REQUIRED'
+        if outcome != last:
+            print('MANAGED_ISSUER_CONTROLLER=' + outcome, flush=True)
+            last = outcome
+        if sys.argv[1] == '--once':
+            return int(outcome == 'ATTENTION_REQUIRED')
+        time.sleep(10)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

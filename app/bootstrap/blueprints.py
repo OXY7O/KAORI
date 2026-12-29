@@ -108,6 +108,7 @@ def register_blueprints(app: Flask) -> None:
     from app.platform_operations.jobs.routes import bp as jobs_bp
     from app.platform_operations.notifications.routes import notifications_bp
     from app.reports.routes import reports_bp
+    from app.secrets_pki.issuer_review_inbox import project_managed_issuer_notification
     from app.secrets_pki.pki_presentation import pki_public_readiness
     from app.secrets_pki.pki_stored_presentation import stored_pki_certificate_readiness
     from app.secrets_pki.routes import secrets_pki_bp
@@ -141,6 +142,7 @@ def register_blueprints(app: Flask) -> None:
     app.extensions['kaori_runtime_review_work_inbox'] = get_runtime_review_work_inbox
     app.extensions['kaori_combined_technical_review_work_inbox'] = get_combined_technical_review_work_inbox
     app.extensions['kaori_issuer_setup_notification_status'] = project_setup_review_notification
+    app.extensions['kaori_managed_issuer_notification_status'] = project_managed_issuer_notification
     app.extensions['kaori_inventory_review_notification_status'] = project_inventory_review_notification
     # Project Kubernetes-owned committed Secret Reveal approvals without
     # importing Kubernetes services into Notifications.

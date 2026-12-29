@@ -31,6 +31,9 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory
     current_local_inventory_source,
     local_inventory_deployment_ref,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.native_issuer_inspection import (
+    observe_managed_issuer,
+)
 from app.models.integration import IntegrationInstance
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
 from app.models.vault import VaultInstance
@@ -45,6 +48,7 @@ from app.secrets_pki.credential_issuer_resolution import (
 from app.secrets_pki.issuer_authority import (
     DeploymentAuthority,
     resolve_custody_authority,
+    resolve_delivered_possession,
     resolve_deployment_authority,
 )
 
@@ -215,10 +219,20 @@ def _current_deployment(scope: CredentialIssuerScope, now: datetime) -> Deployme
 
 
 def _observe(
-    scope: CredentialIssuerScope, token: str, *, actor: int, permission: str, local_preparation: bool = False
+    scope: CredentialIssuerScope,
+    token: str,
+    *,
+    actor: int,
+    permission: str,
+    local_preparation: bool = False,
+    use_managed_inspection: bool = False,
 ) -> tuple[DeploymentAuthority, TransitIssuerObservation]:
     # No provider request occurs under the protected writer's SQL locks.
-    if db.session().in_transaction():
+    if (
+        db.session().in_transaction()
+        or type(use_managed_inspection) is not bool
+        or (use_managed_inspection and (not local_preparation or token != '' or permission not in (_REQUEST, _APPROVE)))
+    ):
         raise _deny()
     try:
         begin_issuer_transaction()
@@ -232,7 +246,11 @@ def _observe(
         require_issuer_source(scope, authority)
     finally:
         db.session.rollback()
-    observation = observe_transit_issuer(authority.transit, token=token)
+    observation = (
+        observe_managed_issuer(authority.transit, purpose='owner' if permission == _REQUEST else 'checker')
+        if use_managed_inspection
+        else observe_transit_issuer(authority.transit, token=token)
+    )
     return authority, observation
 
 
@@ -335,6 +353,23 @@ def _audit(row: SecretCredentialIssuerRevision, grant: ScopeAdmission) -> None:
     )
 
 
+def _notify_managed_checker(authority: DeploymentAuthority, issued: IssuedChallenge) -> None:
+    # This notification is staged in the same transaction as the challenge.
+    # It carries no token, signature, or decision authority.
+    stage_operational_activity(
+        user_id=authority.checker_id,
+        event_type='secrets_pki_issuer_renewal_pending',
+        status='info',
+        title='Issuer Renewal Review',
+        message='Review the renewal after KAORI prepares the evidence.',
+        metadata={
+            'actor_user_id': authority.source_owner_id,
+            'issuer_challenge': issued.challenge_sha256,
+            'deployment_ref': authority.scope.deployment_ref,
+        },
+    )
+
+
 def _challenge(scope: CredentialIssuerScope, row: SecretCredentialIssuerChallenge) -> IssuerPossessionChallenge:
     return IssuerPossessionChallenge(
         IssuerResolutionTarget(
@@ -425,11 +460,14 @@ def expired_renewal_challenge(
             SecretCredentialIssuerChallenge.mount == scope.mount,
             SecretCredentialIssuerChallenge.revision_number == draft.revision_number + 1,
         )
-        .order_by(SecretCredentialIssuerChallenge.id).limit(33).with_for_update()
+        .order_by(SecretCredentialIssuerChallenge.id)
+        .limit(33)
+        .with_for_update()
         .execution_options(populate_existing=True)
     ).all()
     if (
-        not rows or len(rows) > 32
+        not rows
+        or len(rows) > 32
         or any(
             row.provider_key != scope.provider_key
             or row.deployment_ref != scope.deployment_ref
@@ -440,8 +478,13 @@ def expired_renewal_challenge(
             or row.possession_evidence_ref is not None
             for row in rows
         )
-        or any(row.lifecycle_status != 'revoked' or row.resolved_by_user_id != authority.source_owner_id
-               or row.resolved_at is None or row.resolved_at < row.expires_at for row in rows[:-1])
+        or any(
+            row.lifecycle_status != 'revoked'
+            or row.resolved_by_user_id != authority.source_owner_id
+            or row.resolved_at is None
+            or row.resolved_at < row.expires_at
+            for row in rows[:-1]
+        )
     ):
         return None
     pending = rows[-1]
@@ -449,19 +492,26 @@ def expired_renewal_challenge(
 
 
 def request_issuer_enrollment(
-    *, actor_id: int, intent: IssuerEnrollmentIntent, inspection_token: str, local_preparation: bool = False
+    *,
+    actor_id: int,
+    intent: IssuerEnrollmentIntent,
+    inspection_token: str,
+    local_preparation: bool = False,
+    use_managed_inspection: bool = False,
 ) -> IssuedChallenge:
     """Append draft and issue its one-time approval challenge in one audit transaction."""
     committed = False
     try:
         if not isinstance(intent, IssuerEnrollmentIntent) or not isinstance(intent.scope, CredentialIssuerScope):
             raise _deny()
-        if local_preparation:
-            authority, observation = _observe(
-                intent.scope, inspection_token, actor=actor_id, permission=_REQUEST, local_preparation=True
-            )
-        else:
-            authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_REQUEST)
+        authority, observation = _observe(
+            intent.scope,
+            inspection_token,
+            actor=actor_id,
+            permission=_REQUEST,
+            local_preparation=local_preparation,
+            use_managed_inspection=use_managed_inspection,
+        )
         begin_issuer_transaction()
         if local_preparation:
             require_local_issuer_preparation(intent.scope)
@@ -521,6 +571,8 @@ def request_issuer_enrollment(
                     'challenge_sha256': issued.challenge_sha256,
                 },
             )
+            if use_managed_inspection:
+                _notify_managed_checker(authority, issued)
             db.session.commit()
             committed = True
             return issued
@@ -550,6 +602,8 @@ def request_issuer_enrollment(
             raise _deny()
         issued = _new_challenge(intent.scope, draft, now)
         _audit(draft, grant)
+        if use_managed_inspection:
+            _notify_managed_checker(authority, issued)
         db.session.commit()
         committed = True
         return issued
@@ -587,11 +641,18 @@ def _approve_challenge(
     authority: DeploymentAuthority,
     observation: TransitIssuerObservation,
     now: datetime,
+    *,
+    use_delivered_possession: bool = False,
 ) -> tuple[SecretCredentialIssuerChallenge, str, str]:
     row = _locked_challenge(intent)
     expected = _challenge(intent.scope, row)
     custody = resolve_custody_authority(expected, checker_id=authority.checker_id, observation=observation, now=now)
-    signature = decode_transit_signature(intent.signature, key_version=authority.transit.key_version)
+    proof = (
+        resolve_delivered_possession(expected, checker_id=authority.checker_id, observation=observation, now=now)
+        if use_delivered_possession
+        else intent.signature
+    )
+    signature = decode_transit_signature(proof, key_version=authority.transit.key_version)
     if (
         custody is None
         or custody.deployment != authority
@@ -613,7 +674,13 @@ def _approve_challenge(
 
 
 def approve_issuer_enrollment(
-    *, actor_id: int, intent: IssuerApprovalIntent, inspection_token: str, local_preparation: bool = False
+    *,
+    actor_id: int,
+    intent: IssuerApprovalIntent,
+    inspection_token: str,
+    local_preparation: bool = False,
+    use_delivered_possession: bool = False,
+    use_managed_inspection: bool = False,
 ) -> int:
     committed = False
     try:
@@ -623,14 +690,20 @@ def approve_issuer_enrollment(
             or not _digest(intent.challenge_sha256)
             or type(intent.expected_revision) is not int
             or intent.expected_revision <= 0
+            or type(use_delivered_possession) is not bool
+            or (use_delivered_possession and intent.signature != '')
         ):
             raise _deny()
-        if local_preparation:
-            authority, observation = _observe(
-                intent.scope, inspection_token, actor=actor_id, permission=_APPROVE, local_preparation=True
-            )
-        else:
-            authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_APPROVE)
+        if use_managed_inspection and not use_delivered_possession:
+            raise _deny()
+        authority, observation = _observe(
+            intent.scope,
+            inspection_token,
+            actor=actor_id,
+            permission=_APPROVE,
+            local_preparation=local_preparation,
+            use_managed_inspection=use_managed_inspection,
+        )
         begin_issuer_transaction()
         if local_preparation:
             require_local_issuer_preparation(intent.scope)
@@ -658,7 +731,9 @@ def approve_issuer_enrollment(
         authority = _revalidate(authority, observation, now)
         if min(grant.expires_at, owner_grant.expires_at) <= now or latest.effective_until <= now:
             raise _deny()
-        challenge, custody_ref, possession_ref = _approve_challenge(intent, authority, observation, now)
+        challenge, custody_ref, possession_ref = _approve_challenge(
+            intent, authority, observation, now, use_delivered_possession=use_delivered_possession
+        )
         if challenge.key_sha256 != latest.key_sha256 or challenge.source_owner_id != latest.requested_by_user_id:
             raise _deny()
         active = _revision(intent.scope, latest=latest, actor=actor_id, state='active', now=now)
@@ -678,6 +753,13 @@ def approve_issuer_enrollment(
             or min(grant.expires_at, owner_grant.expires_at, active.effective_until) <= current
         ):
             raise _deny()
+        if use_delivered_possession:
+            proof = resolve_delivered_possession(
+                _challenge(intent.scope, challenge), checker_id=actor_id, observation=observation, now=current
+            )
+            signature = decode_transit_signature(proof, key_version=authority.transit.key_version)
+            if signature is None or sha256(signature).hexdigest() != possession_ref:
+                raise _deny()
         _audit(active, grant)
         revision = active.revision_number
         db.session.commit()

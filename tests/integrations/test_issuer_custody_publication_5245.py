@@ -106,3 +106,70 @@ def test_custody_refuses_conflicting_publication(evidence):
     with pytest.raises(ValueError):
         install_custody(bundle, signature, payload, signed, directory, now=NOW)
     assert file.read_bytes() == b'previous evidence'
+
+
+def test_custody_publication_delivers_public_proof_without_operator_copy(evidence):
+    directory, bundle, signature, envelope = evidence
+    payload = make_custody_payload(bundle, signature, directory, now=NOW)
+    signed = envelope(payload)
+    digest = sha256(signed).hexdigest()
+    proof = directory / ('possession-' + 'a' * 64 + '.json')
+    expected = canonical_statement(
+        {
+            'schema': 'kaori.secrets.issuer_possession_delivery.v1',
+            'challenge_sha256': 'a' * 64,
+            'custody_evidence_ref': digest,
+            'signature': signature,
+        }
+    )
+    assert install_custody(bundle, signature, payload, signed, directory, now=NOW) == digest
+    assert proof.read_bytes() == expected
+    assert install_custody(bundle, signature, payload, signed, directory, now=NOW) == digest
+    assert proof.read_bytes() == expected
+
+
+def test_conflicting_possession_does_not_install_custody(evidence):
+    directory, bundle, signature, envelope = evidence
+    payload = make_custody_payload(bundle, signature, directory, now=NOW)
+    signed = envelope(payload)
+    proof = directory / ('possession-' + 'a' * 64 + '.json')
+    proof.write_bytes(b'conflict')
+    with pytest.raises(ValueError):
+        install_custody(bundle, signature, payload, signed, directory, now=NOW)
+    assert proof.read_bytes() == b'conflict'
+    assert not (directory / ('custody-' + 'a' * 64 + '.json')).exists()
+
+
+@pytest.mark.parametrize('fault',[None,'extra-field','wrong-mode','wrong-proof','wrong-custody','partial'])
+def test_networkless_managed_publisher_packet_is_exact_and_append_only(evidence,fault):
+    from scripts.devcontainer.managed_issuer_publisher import process_packet
+    directory,bundle,signature,envelope=evidence
+    read={'schema':'kaori.issuer.publisher.v1','operation':'readback','bundle':bundle}
+    if fault=='extra-field':
+        with pytest.raises(ValueError):process_packet(read|{'arbitrary':'refuse'},directory,now=NOW)
+        return
+    if fault=='wrong-mode':
+        with pytest.raises(ValueError):process_packet(read|{'operation':'sign'},directory,now=NOW)
+        return
+    if fault=='partial':
+        (directory/('possession-'+'a'*64+'.json')).write_bytes(b'partial')
+        with pytest.raises(ValueError):process_packet(read,directory,now=NOW)
+        return
+    assert process_packet(read,directory,now=NOW)['digest'] is None
+    qualify=read|{'operation':'qualify','signature':signature if fault!='wrong-proof' else 'vault:v1:bad'}
+    if fault=='wrong-proof':
+        with pytest.raises(ValueError):process_packet(qualify,directory,now=NOW)
+        return
+    prepared=process_packet(qualify,directory,now=NOW)
+    assert prepared['root_pin_sha256']==sha256(bytes.fromhex((directory/'root.pub').read_text())).hexdigest()
+    payload=prepared['payload']
+    signed=envelope(payload)
+    if fault=='wrong-custody':signed=b'{}'
+    install=qualify|{'operation':'install','approved':payload,'signed':__import__('json').loads(signed)}
+    if fault=='wrong-custody':
+        with pytest.raises(ValueError):process_packet(install,directory,now=NOW)
+        return
+    digest=process_packet(install,directory,now=NOW)['digest']
+    assert digest==sha256(signed).hexdigest()
+    assert process_packet(read,directory,now=NOW)['digest']==digest
+    assert process_packet(install,directory,now=NOW)['digest']==digest

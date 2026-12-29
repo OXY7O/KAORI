@@ -4,8 +4,13 @@ set +x
 set +a
 set -Eeuo pipefail
 umask 077
-[[ $# -eq 6 ]] || exit 2
+[[ $# -eq 6 || ( $# -eq 7 && "$7" = --managed-issuer ) ]] || exit 2
 project="$1" ca_dir="$2" pg_dir="$3" pg_dns="$4" bao_dir="$5" proxy_dir="$6"
+proxy_scopes=(registration checkpoint)
+if [[ $# -eq 7 ]]; then
+  [[ "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ && "$pg_dns" = db ]] || exit 2
+  proxy_scopes+=(issuer-owner issuer-checker issuer-possession)
+fi
 [[ ( "$project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ ||
      "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ||
      "$project" = kaori-app-cloud ) && ${#project} -le 48 ]] || exit 2
@@ -41,7 +46,7 @@ issue_server() {
 }
 if [[ "$pg_dir" != - ]]; then issue_server "$pg_dns" "$pg_dir"; fi
 issue_server secret-store "$bao_dir"
-for scope in registration checkpoint; do
+for scope in "${proxy_scopes[@]}"; do
   dir="$proxy_dir/$scope"
   mkdir -m 0700 -- "$dir"
   openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$project-$scope" \

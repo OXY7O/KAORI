@@ -1,0 +1,79 @@
+# Source candidate only. Apply this overlay only through the qualified installer.
+# No workspace feature flag here; proof controller readiness is separate.
+services:
+  native-issuer-owner-proxy: &issuer-proxy
+    profiles: [managed-issuer]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply pinned internal provider image}
+    user: openbao
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/issuer-owner-proxy/proxy.hcl"]
+    network_mode: service:workspace
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-owner
+        target: /run/kaori/issuer-owner-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+  native-issuer-checker-proxy:
+    <<: *issuer-proxy
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/issuer-checker-proxy/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-checker
+        target: /run/kaori/issuer-checker-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+  native-issuer-possession-proxy:
+    profiles: [managed-issuer]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply pinned internal provider image}
+    user: openbao
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/issuer-possession-proxy/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-possession
+        target: /run/kaori/issuer-possession-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+  managed-issuer-possession-job:
+    profiles: [managed-issuer]
+    image: ${KAORI_MANAGED_ISSUER_JOB_IMAGE:?Supply exact built source image}
+    user: "1000:1000"
+    pull_policy: never
+    entrypoint: ["python", "-B", "-m", "scripts.devcontainer.managed_issuer_job"]
+    working_dir: /workspace/kaori
+    network_mode: service:native-issuer-possession-proxy
+    environment:
+      APP_ENV: development
+      FLASK_SKIP_DOTENV: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      KAORI_MANAGED_POSSESSION_JOB: "1"
+    volumes:
+      - type: volume
+        source: managed_issuer_authority
+        target: /run/kaori/issuer-authority
+        read_only: true
+        volume:
+          nocopy: true
+    read_only: true
+    stdin_open: true
+    tty: false
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+volumes:
+  managed_issuer_authority:
+    external: true
+    name: ${KAORI_MANAGED_ISSUER_AUTHORITY_VOLUME:?Supply existing target-bound public authority volume}

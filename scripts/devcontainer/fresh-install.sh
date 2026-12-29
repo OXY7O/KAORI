@@ -5,11 +5,17 @@ set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 source "$root/scripts/devcontainer/preinit-progress.sh"
-[[ $# -eq 3 && ( "$3" = --prepare-native-recovery || "$3" = --native ) ]] ||
-  abort 'usage: fresh-install.sh PROJECT WEB_PORT --native|--prepare-native-recovery'
+[[ $# -eq 3 && ( "$3" = --prepare-native-recovery || "$3" = --native || "$3" = --native-managed-issuer ) ]] ||
+  abort 'usage: fresh-install.sh PROJECT WEB_PORT --native|--native-managed-issuer|--prepare-native-recovery'
 mode=native
 if [[ "$3" = --prepare-native-recovery ]]; then mode=native-recovery; fi
 fresh_context "$1"
+managed_issuer=false
+if [[ "$3" = --native-managed-issuer ]]; then
+  [[ "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+    abort 'managed issuer preparation requires the exact portable fresh installer'
+  managed_issuer=true
+fi
 port="$2"
 check_port "$port"
 [[ "$(id -u)" = 1000 && "$(id -g)" = 1000 ]] ||
@@ -77,9 +83,15 @@ fi
 
 # Shared disposable CA and distinct service identities, outside runtime mounts.
 stage pki
+pki_options=()
+proxy_scopes=(registration checkpoint)
+if [[ "$managed_issuer" = true ]]; then
+  pki_options=(--managed-issuer)
+  proxy_scopes+=(issuer-owner issuer-checker issuer-possession)
+fi
 mkdir -m 0700 "$state/config" "$state/audit"
 bash "$root/scripts/setup/internal-pki.sh" "$project" "$state/ca" \
-  "$state/pg-tls" db "$state/config/tls" "$state/proxy-identities"
+  "$state/pg-tls" db "$state/config/tls" "$state/proxy-identities" "${pki_options[@]}"
 cp "$state/ca/ca.crt" "$state/config/tls/client-ca.crt"
 cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
 cp "$state/ca/ca.crt" "$state/public-ca.crt"
@@ -87,7 +99,7 @@ chmod 0644 "$state/public-ca.crt"
 cp "$root/deploy/server/secret-store/openbao.hcl.example" "$state/config/openbao.hcl"
 # Deliver reviewed non-secret HCL alongside each private client identity.
 # Never bind a host-checkout file directly to the non-root Proxy process.
-for scope in registration checkpoint; do
+for scope in "${proxy_scopes[@]}"; do
   install -m 0600 "$root/deploy/server/secret-store/$scope-proxy.hcl" "$state/proxy-identities/$scope/proxy.hcl"
 done
 password=$(openssl rand -hex 32)
@@ -111,10 +123,10 @@ docker_local run --rm --user 0 --entrypoint sh \
 
 docker_local run --rm --user 0 --entrypoint sh \
   --mount "type=bind,source=$state/proxy-identities,target=/material" "$image" \
-  -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material/registration /material/checkpoint'
+  -ec 'chown -R "$(id -u openbao):$(id -g openbao)" "$@"' -- "${proxy_scopes[@]/#//material/}"
 # Prove the exact provider image's non-root identity can read the entire
 # client configuration before initializing any database or provider.
-for scope in registration checkpoint; do
+for scope in "${proxy_scopes[@]}"; do
   docker_local run --rm --network none --user openbao --entrypoint sh \
     --mount "type=bind,source=$state/proxy-identities/$scope,target=/material,readonly" "$image" \
     -ec 'for asset in proxy.hcl ca.crt client.crt client.key; do
@@ -122,6 +134,11 @@ for scope in registration checkpoint; do
       head -c 1 "/material/$asset" >/dev/null
     done' || abort "native $scope Proxy material unreadable by provider identity"
 done
+if [[ "$managed_issuer" = true ]]; then
+  # Record only after all native proxy files are readable by their exact
+  # workload user. This flag never enables the UI or runtime controller.
+  printf '%s\n' "$source_sha" > "$state/managed-issuer-prepared-source"
+fi
 stage compose-config
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
