@@ -2078,6 +2078,14 @@ print("WEB_LOGIN_BUDGET_READBACK=PASS")
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
     python3 -m scripts.devcontainer.portable_worker_attachment_setup "$project"
     ;;
+  worker-combined-partial-preflight)
+    [[ $# = 2 && "$1" =~ ^[1-9][0-9]{0,8}$ && "$2" =~ ^[a-f0-9]{64}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && ! -t 0 ]] ||
+      abort 'bound combined partial request required'
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'native Development installation required'
+    python3 -m scripts.devcontainer.worker_combined_technical_native_controller "$project" "$1" "$2"
+    ;;
   worker-producer-qualify|worker-measurement-qualify|worker-measurement-deliver|worker-runtime-evidence-deliver|worker-remote-preflight)
     [[ $# = 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && ! -t 0 ]] ||
       abort 'bound worker producer public bundle input required'

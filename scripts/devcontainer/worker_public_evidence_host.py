@@ -4,17 +4,127 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from scripts.devcontainer import worker_authority_observation as obs
 
 _GH_HASH = '2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba'
 _COSIGN_HASH = 'a57926e24b07f02b5baf3be81f9a5988e9e45d8a1ca8ca500cdf56d10e69f887'
+
+
+COMBINED_PLAN_TARGET = '/run/kaori/combined-deployment'
+COMBINED_TOOLS_TARGET = '/run/kaori/evidence-tools'
+
+_PLAN_WRITE = """import os,sys,hashlib,stat
+from pathlib import Path
+root=Path('/plan'); info=root.lstat()
+assert info.st_uid==0 and stat.S_ISDIR(info.st_mode) and not info.st_mode&0o022 and not list(root.iterdir())
+raw=sys.stdin.buffer.read(4097)
+assert 0<len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==sys.argv[1]
+fd=os.open(root/'combined-deployment.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o444)
+with os.fdopen(fd,'wb') as f:
+ os.fchmod(f.fileno(),0o444);f.write(raw);f.flush();os.fsync(f.fileno())
+print('COMBINED_PLAN_WRITTEN')
+"""
+_PLAN_READ = """import os,sys,hashlib,stat
+from pathlib import Path
+root=Path('/plan');path=root/'combined-deployment.json';d=root.lstat();i=path.lstat()
+assert os.statvfs(root).f_flag&os.ST_RDONLY and d.st_uid==0 and not d.st_mode&0o022
+assert {p.name for p in root.iterdir()}=={'combined-deployment.json'}
+assert i.st_uid==0 and stat.S_ISREG(i.st_mode) and stat.S_IMODE(i.st_mode)==0o444 and i.st_nlink==1 and 0<i.st_size<=4096
+with path.open('rb') as f: assert hashlib.sha256(f.read(4097)).hexdigest()==sys.argv[1]
+print('COMBINED_PLAN_READBACK')
+"""
+
+
+@contextmanager
+def combined_plan_mount(dkr, image, plan):
+    """One create-only, root-owned public volume; separate from pinned tool bytes."""
+    from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan
+
+    if type(plan) is not CombinedDeploymentPlan or image != plan.artifact.controller_image:
+        raise ValueError('Exact combined deployment required.')
+    project = plan.artifact.project
+    name = project + '-combined-plan-' + uuid.uuid4().hex[:16]
+    labels = {
+        'org.kaori.temporary': 'combined-deployment-plan',
+        'org.kaori.project': project,
+        'org.kaori.plan': plan.fingerprint,
+    }
+    create = [*dkr, 'volume', 'create']
+    for key, value in labels.items():
+        create += ['--label', key + '=' + value]
+    created = False
+
+    def inspect():
+        row = json.loads(subprocess.check_output([*dkr, 'volume', 'inspect', name], text=True, timeout=20))
+        if (
+            type(row) is not list
+            or len(row) != 1
+            or row[0].get('Name') != name
+            or row[0].get('Driver') != 'local'
+            or row[0].get('Scope') != 'local'
+            or row[0].get('Options') not in (None, {})
+            or row[0].get('Labels') != labels
+        ):
+            raise ValueError('Combined plan volume identity refused.')
+
+    try:
+        if subprocess.check_output([*create, name], text=True, timeout=20).strip() != name:
+            raise ValueError('Combined plan volume creation refused.')
+        created = True
+        inspect()
+        for user, readonly, script, raw, marker in (
+            ('0:0', '', _PLAN_WRITE, plan.encode(), b'COMBINED_PLAN_WRITTEN'),
+            ('1000:1000', ',readonly', _PLAN_READ, None, b'COMBINED_PLAN_READBACK'),
+        ):
+            result = subprocess.run(
+                [
+                    *dkr,
+                    'run',
+                    '--rm',
+                    '--pull=never',
+                    '--network',
+                    'none',
+                    '--read-only',
+                    '--cap-drop',
+                    'ALL',
+                    '--security-opt',
+                    'no-new-privileges:true',
+                    '--user',
+                    user,
+                    *(['-i'] if raw is not None else []),
+                    '--mount',
+                    f'type=volume,source={name},target=/plan,volume-nocopy' + readonly,
+                    '--entrypoint',
+                    'python',
+                    image,
+                    '-B',
+                    '-c',
+                    script,
+                    plan.fingerprint,
+                ],
+                input=raw,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if result.returncode != 0 or result.stdout.strip() != marker:
+                raise ValueError('Combined plan public readback refused.')
+        inspect()
+        yield f'type=volume,source={name},target={COMBINED_PLAN_TARGET},volume-nocopy,readonly'
+    finally:
+        if created:
+            inspect()
+            if subprocess.check_output([*dkr, 'volume', 'rm', name], text=True, timeout=20).strip() != name:
+                raise ValueError('Combined plan volume cleanup unverified; no retry.')
 
 
 def qualify_producers(
@@ -25,7 +135,11 @@ def qualify_producers(
     delivery: bool = False,
     decisions: bool = False,
     live_result: bool = False,
+    combined_request: str | None = None,
 ) -> int:
+    combined = combined_request is not None
+    if combined and (not live_result or re.fullmatch(r'[a-f0-9]{64}', combined_request) is None):
+        raise ValueError('Exact committed combined request required.')
     if live_result and not (
         measurement and delivery and decisions and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))
     ):
@@ -73,8 +187,8 @@ def qualify_producers(
             bundles[predicate] = verified[0]['attestation']['bundle']
         return bundles
 
-    bundles = collect(release)
-    if measurement:
+    bundles = {} if combined else collect(release)
+    if measurement and not combined:
         bundles = {'worker_bundles': bundles, 'ee_bundles': collect(obs.selected_ee_release())}
     cid = None
     with tempfile.TemporaryDirectory(prefix='kaori-public-evidence-tools-') as d:
@@ -126,6 +240,7 @@ def qualify_producers(
         folder.chmod(0o755)
         operator = host['prepare_operator'](context, head)
         deployment = None
+        combined_plan = None
         if live_result:
             from scripts.devcontainer.result_controller_tooling import ControllerToolingPlan, prepare_exact_tooling
             from scripts.devcontainer.result_gate_artifact import GateArtifactPlan, prepare_exact_gate_candidate
@@ -156,7 +271,17 @@ def qualify_producers(
             deployment = LiveResultDeployment(
                 project, int(connection), head, gate.image, gate.package_inventory_sha256, operator
             )
-            print('Development read-only Remote Preflight only; no Kubespray Apply or official admission.', flush=True)
+            if combined:
+                from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan
+
+                combined_plan = CombinedDeploymentPlan(deployment)
+            fingerprint = combined_plan.fingerprint if combined else deployment.fingerprint
+            print(
+                'Development read-only Combined Partial Preflight only; no Full Preflight, Plan, Apply or official admission.'
+                if combined
+                else 'Development read-only Remote Preflight only; no Kubespray Apply or official admission.',
+                flush=True,
+            )
             print(
                 'Exact source:',
                 head,
@@ -165,24 +290,32 @@ def qualify_producers(
                 'Controller:',
                 operator,
                 'Plan:',
-                deployment.fingerprint,
+                fingerprint,
                 flush=True,
             )
             if (
-                input('Type RUN REMOTE PREFLIGHT ' + deployment.fingerprint + ' to continue: ')
-                != 'RUN REMOTE PREFLIGHT ' + deployment.fingerprint
+                input(
+                    'Type '
+                    + ('RUN COMBINED PARTIAL ' if combined else 'RUN REMOTE PREFLIGHT ')
+                    + fingerprint
+                    + ' to continue: '
+                )
+                != ('RUN COMBINED PARTIAL ' if combined else 'RUN REMOTE PREFLIGHT ') + fingerprint
             ):
                 raise ValueError('Exact deployment was not confirmed.')
-            folder.chmod(0o700)
-            (folder / 'deployment.json').write_bytes(deployment.encode())
-            (folder / 'deployment.json').chmod(0o444)
-            folder.chmod(0o755)
+            if not combined:
+                folder.chmod(0o700)
+                (folder / 'deployment.json').write_bytes(deployment.encode())
+                (folder / 'deployment.json').chmod(0o444)
+                folder.chmod(0o755)
 
         args = host['operator_args'](
             socket_source,
             identity,
             operator,
-            'worker-remote-preflight'
+            'worker-combined-partial-preflight'
+            if combined
+            else 'worker-remote-preflight'
             if live_result
             else 'worker-runtime-evidence-deliver'
             if decisions
@@ -192,6 +325,7 @@ def qualify_producers(
             if measurement
             else 'worker-producer-qualify',
             connection,
+            **({'combined_request_fingerprint': combined_request} if combined else {}),
         )
         index = args.index(operator)
         if deployment is not None:
@@ -201,11 +335,21 @@ def qualify_producers(
                 '--entrypoint',
                 '/usr/local/bin/kaori-portable-operator',
                 '-e',
-                'KAORI_RESULT_DEPLOYMENT_CONFIRMATION=' + deployment.fingerprint,
+                (
+                    'KAORI_COMBINED_RESULT_DEPLOYMENT_CONFIRMATION=' + combined_plan.fingerprint
+                    if combined
+                    else 'KAORI_RESULT_DEPLOYMENT_CONFIRMATION=' + deployment.fingerprint
+                ),
             ]
             index = args.index(operator)
-        args[index:index] = ['--mount', f'type=bind,source={folder},target=/run/kaori/evidence-tools,readonly']
-        reply = subprocess.run(
-            [*dkr, *args], input=json.dumps(bundles, sort_keys=True, separators=(',', ':')).encode('ascii'), check=False
-        )
-        return reply.returncode
+        args[index:index] = ['--mount', f'type=bind,source={folder},target={COMBINED_TOOLS_TARGET},readonly']
+        with combined_plan_mount(dkr, operator, combined_plan) if combined else nullcontext() as plan_mount:
+            if combined:
+                index = args.index(operator)
+                args[index:index] = ['--mount', plan_mount]
+            reply = subprocess.run(
+                [*dkr, *args],
+                input=b'' if combined else json.dumps(bundles, sort_keys=True, separators=(',', ':')).encode('ascii'),
+                check=False,
+            )
+            return reply.returncode

@@ -253,13 +253,14 @@ def prepare_publisher_tooling_image(context: str, sha: str) -> str:
 def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
+    combined_request_fingerprint: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-attachment-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'issuer-prepare', 'publisher-stage', 'publisher-setup-stage', 'publisher-recover', 'publisher-requalify-recovery', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
-        (connection is None and action not in {'issuer-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight'}) or (
-            action in {'issuer-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight'} and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
+        (connection is None and action not in {'issuer-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight'}) or (
+            action in {'issuer-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight'} and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
         ), 'invalid portable issuer connection',
     )
     require(
@@ -274,10 +275,13 @@ def operator_args(
             and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in observation_fingerprints)
         )), 'exact pending Authentication request and TLS fingerprints required',
     )
+    require((action=='worker-combined-partial-preflight')==(combined_request_fingerprint is not None)
+            and (combined_request_fingerprint is None or re.fullmatch(r'[a-f0-9]{64}',combined_request_fingerprint) is not None),
+            'exact committed combined request fingerprint required')
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-attachment-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'worker-custody-prepare', 'runtime-authority-prepare', 'runtime-authority-observe', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-ledger-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight', 'worker-attachment-stage', 'publisher-stage', 'publisher-setup-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-failed-launch-reconcile', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition', 'publisher-requalify-recovery'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -286,15 +290,15 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action == 'worker-remote-preflight':
+    if action in {'worker-remote-preflight','worker-combined-partial-preflight'}:
         # Only the controller's public material-plan verifier needs this existing authority.
         args += ['--mount', f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly']
     if action in {'install', 'start', 'worker-custody-prepare', 'runtime-authority-prepare', 'worker-principal-prepare', 'ssh-material-broker-prepare', 'ssh-material-broker-reconcile', 'ssh-material-broker-resume', 'worker-attachment-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-return-editor', 'publisher-web-repair-review', 'publisher-activate', 'publisher-failed-launch-reconcile', 'prepare-transition-checkpoint', 'apply-native-transition', 'publisher-requalify-recovery'}:
         args.extend(['--interactive', '--tty'])
-    elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight'}:
+    elif action in {'publisher-stage', 'publisher-setup-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe', 'worker-producer-qualify', 'worker-measurement-qualify', 'worker-measurement-deliver', 'worker-runtime-evidence-deliver', 'worker-remote-preflight', 'worker-combined-partial-preflight'}:
         args.append('--interactive')
     selector = connection or workspace_image
-    return [*args, image, project, identity, action, *([selector] if selector else []), *(observation_fingerprints or ())]
+    return [*args, image, project, identity, action, *([selector] if selector else []), *(observation_fingerprints or ()), *([combined_request_fingerprint] if combined_request_fingerprint else [])]
 
 
 def private_terminal(command: list[str]) -> None:
@@ -1067,6 +1071,15 @@ if __name__ == '__main__':
             sys.path.insert(0,str(ROOT))
             from scripts.devcontainer.worker_public_evidence_host import qualify_producers
             raise SystemExit(qualify_producers(globals(),sys.argv[2],measurement=True,delivery=True,decisions=True,live_result=True))
+        if len(sys.argv) == 4 and sys.argv[1] == '--run-combined-partial-preflight':
+            require(re.fullmatch(r'[1-9][0-9]{0,8}',sys.argv[2]) is not None
+                    and re.fullmatch(r'[a-f0-9]{64}',sys.argv[3]) is not None
+                    and all(stream.isatty() for stream in (sys.stdin,sys.stdout,sys.stderr)),
+                    'exact private Development partial deployment confirmation required')
+            sys.path.insert(0,str(ROOT))
+            from scripts.devcontainer.worker_public_evidence_host import qualify_producers
+            raise SystemExit(qualify_producers(globals(),sys.argv[2],measurement=True,delivery=True,decisions=True,live_result=True,
+                combined_request=sys.argv[3]))
         if len(sys.argv) == 3 and sys.argv[1] == '--observe-worker-ledger':
             require(re.fullmatch(r'[1-9][0-9]{0,8}', sys.argv[2]) is not None,
                     'exact appointed connection required')

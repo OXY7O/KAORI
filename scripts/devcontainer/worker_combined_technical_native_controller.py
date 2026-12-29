@@ -1,4 +1,4 @@
-"""Private, source-only composition; not a registered CLI, route or worker.
+"""Private Development-only combined partial result launcher.
 
 The deployment owner must supply separately admitted immutable combined
 tooling evidence. A facts-v1 receipt does not authorize this operation.
@@ -6,23 +6,21 @@ tooling evidence. A facts-v1 receipt does not authorize this operation.
 
 from __future__ import annotations
 
-import json
 import os
+import re
 import subprocess
-from dataclasses import dataclass
+import sys
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
 from app.infrastructure_automation.remote_combined_technical_lifecycle import CombinedLaunchReservation
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.security.authority_files import read_authority_file
+from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan, decode_combined_plan
 from scripts.devcontainer.result_controller_binding import _qualify_binding
 from scripts.devcontainer.result_live_launcher import (
-    LiveResultDeployment,
     broker_pin,
-    decode,
     exact_gate_binding,
     qualify_artifacts,
 )
@@ -34,64 +32,11 @@ from scripts.devcontainer.worker_combined_technical_parent import CombinedParent
 from scripts.devcontainer.worker_combined_technical_registry_role import PreparedCombinedRegistry
 from scripts.devcontainer.worker_result_network import ResultNetworkGate
 
-_SCHEMA = 'kaori.automation.live_combined_result_deployment.v1'
-_OPERATION = 'automation_kubespray_combined_technical_preflight'
-_PLAN_DIR = Path('/run/kaori/evidence-tools')
+_PLAN_DIR = Path('/run/kaori/combined-deployment')
 
 
 def _deny():
     return ValueError('Protected combined result controller refused')
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class CombinedDeploymentPlan:
-    artifact: LiveResultDeployment
-
-    def encode(self):
-        if type(self.artifact) is not LiveResultDeployment:
-            raise _deny()
-        return json.dumps(
-            {
-                'schema': _SCHEMA,
-                'operation': _OPERATION,
-                'artifact': json.loads(self.artifact.encode()),
-                'execution_authorized': False,
-                'mutation_authorized': False,
-            },
-            sort_keys=True,
-            separators=(',', ':'),
-            ensure_ascii=True,
-        ).encode('ascii')
-
-    @property
-    def fingerprint(self):
-        return sha256(self.encode()).hexdigest()
-
-
-def decode_combined_plan(raw):
-    try:
-        if type(raw) is not bytes or not 0 < len(raw) < 4096:
-            raise _deny()
-        row = json.loads(raw)
-        if (
-            type(row) is not dict
-            or set(row) != {'schema', 'operation', 'artifact', 'execution_authorized', 'mutation_authorized'}
-            or row['schema'] != _SCHEMA
-            or row['operation'] != _OPERATION
-            or row['execution_authorized'] is not False
-            or row['mutation_authorized'] is not False
-        ):
-            raise _deny()
-        candidate = CombinedDeploymentPlan(
-            decode(
-                json.dumps(row['artifact'], sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
-            )
-        )
-        if candidate.encode() != raw:
-            raise _deny()
-        return candidate
-    except (TypeError, ValueError, KeyError, UnicodeError, AttributeError):
-        raise _deny() from None
 
 
 def read_combined_admitted_plan(project, connection_id):
@@ -222,3 +167,49 @@ def run_combined_controller(project, connection_id, request_fingerprint, *, cloc
             'reconciliation_required', 'controller-cleanup', outcome.local_removed, outcome.result_fingerprint
         )
     return outcome
+
+
+def cli(argv):
+    """Strict Development diagnostic entrypoint, never the legacy facts path."""
+    try:
+        from scripts.devcontainer.result_live_launcher import PROJECT
+
+        if (
+            len(argv) != 3
+            or PROJECT.fullmatch(argv[0]) is None
+            or re.fullmatch(r'[1-9][0-9]{0,8}', argv[1]) is None
+            or not _digest(argv[2])
+        ):
+            raise _deny()
+        outcome = run_combined_controller(argv[0], int(argv[1]), argv[2])
+        if (
+            type(outcome) is not CombinedParentOutcome
+            or outcome.status not in ('partial_recorded', 'refused', 'reconciliation_required', 'incomplete')
+            or outcome.execution_authorized is not False
+            or outcome.full_preflight_verified is not False
+        ):
+            raise _deny()
+        success = (
+            outcome.status == 'partial_recorded'
+            and outcome.local_removed is True
+            and _digest(outcome.result_fingerprint)
+        )
+        print(
+            'COMBINED_PARTIAL_OUTCOME='
+            + (
+                'partial_recorded'
+                if success
+                else 'reconciliation_required'
+                if outcome.status == 'partial_recorded'
+                else outcome.status
+            ),
+            flush=True,
+        )
+        return 0 if success else 1
+    except (Exception, KeyboardInterrupt):
+        print('COMBINED_PARTIAL_OUTCOME=refused', flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(cli(sys.argv[1:]))
