@@ -292,3 +292,104 @@ def test_workspace_membership_and_immutable_image_reads_overlap_then_recheck(bou
     with pytest.raises(ValueError):
         bound.require_current()
     assert calls.count('membership') == 2
+
+
+def test_combined_native_binding_uses_exact_fresh_ports_and_final_membership(bound_env, monkeypatch):
+    from scripts.devcontainer import debug_scope_probe
+    from scripts.devcontainer import worker_authority_ledger_launcher as launcher
+    from scripts.devcontainer import worker_combined_technical_docker_readback as readback
+
+    project, _, image, data, mutable, state = bound_env
+    calls = []
+    final_drift = False
+    expected = mutable['workspace']
+
+    class Native:
+        def __init__(self, docker, p, workspace, exact_image):
+            assert (p, workspace, exact_image) == (project, expected, image)
+            calls.append('qualify')
+
+        def workspace_id(self):
+            calls.append('membership')
+            return 'e' * 64 if final_drift and calls.count('membership') == 2 else mutable['workspace']
+
+        def workspace_image(self):
+            calls.append('image')
+            return image
+
+        def network_current(self):
+            calls.append('network')
+            return True
+
+    class Probe:
+        def read(self):
+            calls.append('scope')
+            return mutable['scope']
+
+        def close(self):
+            return True
+
+    monkeypatch.setattr(readback, 'NativeWorkspaceReadback', Native, raising=False)
+    from scripts.devcontainer import portable_worker_custody_setup as setup
+
+    original_git = setup._git
+
+    def git(*args):
+        if args[:2] == ('status', '--porcelain=v2'):
+            calls.append('source')
+            return '# branch.oid ' + mutable['head'] + '\n# branch.head (detached)'
+        return original_git(*args)
+
+    monkeypatch.setattr(setup, '_git', git)
+    monkeypatch.setattr(debug_scope_probe, 'open_debug_scope_probe', lambda *_: Probe())
+    bound = launcher.prepare_ledger_binding(project, 2, persistent_scope=True, native_identity=True)
+    assert calls == ['qualify', 'scope']
+    calls.clear()
+    bound.require_current()
+    assert sorted(calls) == ['image', 'membership', 'membership', 'network', 'scope', 'source']
+    assert calls[-1] == 'membership'
+    calls.clear()
+    final_drift = True
+    with pytest.raises(ValueError):
+        bound.require_current()
+    assert calls[-1] == 'membership' and calls.count('membership') == 2
+    final_drift = False
+    mutable['scope'] = {}
+    with pytest.raises(ValueError):
+        bound.require_current()
+    assert bound.close()
+    with pytest.raises(ValueError):
+        launcher.prepare_ledger_binding(project, 2, native_identity=True)
+
+
+@pytest.mark.parametrize(
+    'rows,expected',
+    [
+        ('# branch.oid {head}\n# branch.head (detached)', True),
+        (
+            '# branch.oid {head}\n# branch.head kaori/review/staging-uat\n# branch.upstream origin/kaori/review/staging-uat\n# branch.ab +? -?',
+            True,
+        ),
+        ('# branch.oid {head}\n# branch.head holding\n# branch.upstream origin/holding\n# branch.ab +0 -0', True),
+        ('# branch.oid {head}\n# branch.head holding\n? new-file', False),
+        ('# branch.oid {head}\n# branch.head holding\n1 .M N... 100644 100644 100644 old new modified', False),
+        ('# branch.oid {head}\n# branch.head holding\n# branch.oid {head}', False),
+        ('# branch.oid {head}\n# branch.head holding\n# unknown value', False),
+        ('# branch.oid ffffffffffffffffffffffffffffffffffffffff\n# branch.head holding', False),
+        ('# branch.oid (initial)\n# branch.head holding', False),
+        ('# branch.oid {head}', False),
+        ('# branch.oid {head}\n# branch.head holding\n# branch.ab +? -?', False),
+    ],
+)
+def test_native_source_snapshot_requires_exact_clean_head(rows, expected):
+    from scripts.devcontainer.worker_authority_ledger_launcher import _native_source_current
+
+    head = 'a' * 40
+    calls = []
+
+    def git(*args):
+        calls.append(args)
+        return rows.format(head=head)
+
+    assert _native_source_current(git, head) is expected
+    assert calls == [('status', '--porcelain=v2', '--branch', '--untracked-files=all', '--no-ahead-behind')]

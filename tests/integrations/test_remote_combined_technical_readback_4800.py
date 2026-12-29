@@ -160,3 +160,137 @@ def test_snapshot_reads_four_independent_ids_in_parallel():
         return {'Id': identifier, 'Config': {'Labels': {LABEL: NONCE}}}
 
     assert set(service._snapshot(get, NONCE, IDS)) == set(IDS)
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        None,
+        'empty',
+        'duplicate',
+        'foreign',
+        'label',
+        'stopped',
+        'image',
+        'network-id',
+        'network-label',
+        'network-name',
+        'socket-drift',
+        'endpoint',
+    ],
+)
+def test_scoped_workspace_readback_cross_qualifies_and_rechecks(monkeypatch, fault):
+    import os
+    import stat
+    from types import SimpleNamespace
+
+    project = 'kaori-dev-fresh-vscode-' + 'a' * 16
+    workspace, network_id = 'a' * 64, 'b' * 64
+    image = 'sha256:' + 'c' * 64
+    labels = {'com.docker.compose.project': project, 'com.docker.compose.service': 'workspace'}
+    network = {
+        'Id': network_id,
+        'Name': project + '_default',
+        'Labels': {'com.docker.compose.project': project},
+        'Driver': 'bridge',
+        'Scope': 'local',
+    }
+    row = {
+        'Id': workspace,
+        'Image': image,
+        'State': {'Running': True},
+        'Config': {'Labels': labels},
+        'NetworkSettings': {'Networks': {project + '_default': {'NetworkID': network_id}}},
+    }
+    calls = []
+    inode = 10
+    active = False
+    for key in ('DOCKER_HOST', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'DOCKER_CONTEXT'):
+        monkeypatch.delenv(key, raising=False)
+
+    def socket_info(path):
+        assert path == '/var/run/docker.sock'
+        return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_dev=1, st_ino=inode)
+
+    monkeypatch.setattr(service, 'os', SimpleNamespace(stat=socket_info, getenv=os.getenv))
+
+    def docker(*args):
+        if args == ('context', 'show'):
+            return 'default'
+        if args == ('context', 'inspect', 'default'):
+            return json.dumps([{'Name': 'default', 'Endpoints': {'docker': {'Host': 'unix:///var/run/docker.sock'}}}])
+        if args == ('version', '--format', '{{.Server.APIVersion}}'):
+            return '1.47'
+        assert args == ('network', 'inspect', project + '_default')
+        return json.dumps([network])
+
+    def request(path, version, endpoint, *, allowed):
+        assert path == '/var/run/docker.sock' and version == '1.47'
+        assert allowed(endpoint)
+        assert not allowed('/containers/' + 'd' * 64 + '/json')
+        assert not allowed('/networks/' + 'e' * 64)
+        assert not allowed('/containers/json?all=1')
+        calls.append(endpoint)
+        uri = urlsplit(endpoint)
+        if uri.path == '/containers/json':
+            assert parse_qs(uri.query) == {
+                'all': ['0'],
+                'filters': [json.dumps({'label': [k + '=' + v for k, v in labels.items()]}, separators=(',', ':'))],
+            }
+            result = [{'Id': workspace, 'Labels': dict(labels), 'State': 'running'}]
+            if active:
+                if fault == 'empty':
+                    result = []
+                elif fault == 'duplicate':
+                    result = result * 2
+                elif fault == 'foreign':
+                    result[0]['Id'] = 'f' * 64
+                elif fault == 'label':
+                    result[0]['Labels']['com.docker.compose.service'] = 'other'
+                elif fault == 'stopped':
+                    result[0]['State'] = 'exited'
+            return result
+        if endpoint == '/containers/' + workspace + '/json':
+            value = deepcopy(row)
+            if active and fault == 'image':
+                value['Image'] = 'sha256:' + 'f' * 64
+            return value
+        assert endpoint == '/networks/' + network_id
+        value = deepcopy(network)
+        if active and fault == 'network-id':
+            value['Id'] = 'f' * 64
+        elif active and fault == 'network-label':
+            value['Labels'] = {}
+        elif active and fault == 'network-name':
+            value['Name'] = 'foreign'
+        return value
+
+    monkeypatch.setattr(service, '_request_json', request, raising=False)
+    reader = service.NativeWorkspaceReadback(docker, project, workspace, image)
+    assert len(calls) == 3
+    calls.clear()
+    active = True
+    if fault == 'socket-drift':
+        inode = 11
+    if fault == 'endpoint':
+        with pytest.raises(ValueError):
+            reader._read('/containers/' + 'f' * 64 + '/json')
+        assert not calls
+        return
+    if fault in ('empty', 'duplicate', 'foreign', 'label', 'stopped', 'socket-drift'):
+        with pytest.raises(ValueError):
+            reader.workspace_id()
+    elif fault == 'image':
+        with pytest.raises(ValueError):
+            reader.workspace_image()
+    elif fault in ('network-id', 'network-label', 'network-name'):
+        with pytest.raises(ValueError):
+            reader.network_current()
+    else:
+        assert reader.workspace_id() == workspace
+        assert reader.workspace_image() == image
+        assert reader.network_current()
+        assert reader.workspace_id() == workspace
+        assert len(calls) == 4
+    if fault == 'socket-drift':
+        assert not calls

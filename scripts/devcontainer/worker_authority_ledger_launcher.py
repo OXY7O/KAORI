@@ -278,8 +278,36 @@ class BoundLedger:
     close: Callable[[], bool] = lambda: True
 
 
+def _native_source_current(git, head):
+    # Porcelain v2 emits the actual HEAD and complete worktree state in
+    # one fresh Git read. Only known branch metadata and zero status rows
+    # are accepted; a dirty, unborn, malformed or foreign HEAD is refused.
+    if type(head) is not str or re.fullmatch(r'[a-f0-9]{40}', head) is None:
+        return False
+    try:
+        rows = git('status', '--porcelain=v2', '--branch', '--untracked-files=all', '--no-ahead-behind').splitlines()
+        if (
+            not 2 <= len(rows) <= 4
+            or rows[0] != '# branch.oid ' + head
+            or re.fullmatch(r'# branch.head (?:\(detached\)|[^\s]+)', rows[1]) is None
+        ):
+            return False
+        if len(rows) >= 3 and re.fullmatch(r'# branch.upstream [^\s]+', rows[2]) is None:
+            return False
+        if len(rows) == 4 and re.fullmatch(r'# branch.ab \+(?:[0-9]+|\?) -(?:[0-9]+|\?)', rows[3]) is None:
+            return False
+        return True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 def prepare_ledger_binding(
-    project: str, connection_id: int, *, interactive: bool = False, persistent_scope: bool = False
+    project: str,
+    connection_id: int,
+    *,
+    interactive: bool = False,
+    persistent_scope: bool = False,
+    native_identity: bool = False,
 ) -> BoundLedger:
     """Read only the installed deployment binding under both existing lifecycle locks."""
     import hashlib
@@ -299,6 +327,10 @@ def prepare_ledger_binding(
         'Bound portable deployment reader required',
     )
     require(type(connection_id) is int and 0 < connection_id <= 999999999, 'Exact connection required')
+    require(
+        type(native_identity) is bool and (not native_identity or persistent_scope),
+        'Exact native identity requires persistent Debug scope',
+    )
     state = PARENT / project
 
     def locks_current() -> None:
@@ -360,6 +392,19 @@ def prepare_ledger_binding(
         )
 
     require(network_current(), 'Exact native network required')
+    identity = None
+    if native_identity:
+        from scripts.devcontainer.worker_combined_technical_docker_readback import NativeWorkspaceReadback
+
+        identity = NativeWorkspaceReadback(_docker, project, workspace, image)
+
+    current_workspace_id = identity.workspace_id if identity is not None else workspace_id
+    current_workspace_image = (
+        identity.workspace_image
+        if identity is not None
+        else lambda: _docker('inspect', '--type', 'container', '--format', '{{.Image}}', workspace)
+    )
+    current_network = identity.network_current if identity is not None else network_current
 
     def version():
         return json.loads(_read_private(state / 'startup/postgresql-runtime.json', 32768))['version']
@@ -406,6 +451,8 @@ def prepare_ledger_binding(
         locks_current()
 
         def source_current():
+            if native_identity:
+                return _native_source_current(_git, head)
             return _git('rev-parse', 'HEAD') == head and not _git('status', '--porcelain', '--untracked-files=all')
 
         # The container ID was pinned at initial qualification. Read its
@@ -414,9 +461,9 @@ def prepare_ledger_binding(
         # occurs during the fresh Debug observation.
         with ThreadPoolExecutor(max_workers=5) as pool:
             source_check = pool.submit(source_current)
-            workspace_check = pool.submit(workspace_id)
-            image_check = pool.submit(_docker, 'inspect', '--type', 'container', '--format', '{{.Image}}', workspace)
-            network_check = pool.submit(network_current)
+            workspace_check = pool.submit(current_workspace_id)
+            image_check = pool.submit(current_workspace_image)
+            network_check = pool.submit(current_network)
             scope_check = pool.submit(scope)
             records_current = (
                 os.environ.get('KAORI_PORTABLE_SOURCE') == checkout
@@ -440,7 +487,7 @@ def prepare_ledger_binding(
         # independent Debug verification, including a concurrent replacement.
         locks_current()
         require(
-            records_current and all(checks) and workspace_id() == workspace,
+            records_current and all(checks) and current_workspace_id() == workspace,
             'Current source, workspace or appointment changed',
         )
 

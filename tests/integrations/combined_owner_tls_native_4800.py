@@ -1233,6 +1233,7 @@ if __name__ == '__main__':
                 'host-split-fresh-full-stress',
                 'host-split-canonical-full',
                 'host-split-canonical-full-stress',
+                'host-split-canonical-full-stress-35',
                 'host-parent-start',
                 'host-parent-material',
                 'host-parent-full',
@@ -1255,6 +1256,7 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1271,6 +1273,7 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1286,6 +1289,7 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                     'host-parent-start',
                     'host-parent-material',
                     'host-parent-full',
@@ -1299,6 +1303,7 @@ if __name__ == '__main__':
                     'host-parent-start-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                 ),
                 material_stage=sys.argv[1]
                 in (
@@ -1308,6 +1313,7 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                 ),
                 full_collect=sys.argv[1]
                 in (
@@ -1316,14 +1322,18 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                 ),
-                stress_bound_ms=25
+                stress_bound_ms=35
+                if sys.argv[1] == 'host-split-canonical-full-stress-35'
+                else 25
                 if sys.argv[1]
                 in (
                     'host-parent-start-stress',
                     'host-split-fresh-start-stress',
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                 )
                 else 0,
                 split_receipt_only=sys.argv[1] == 'host-split-receipt',
@@ -1335,6 +1345,7 @@ if __name__ == '__main__':
                     'host-split-fresh-full-stress',
                     'host-split-canonical-full',
                     'host-split-canonical-full-stress',
+                    'host-split-canonical-full-stress-35',
                 ),
             )
         elif sys.argv[1] == 'init':
