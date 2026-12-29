@@ -521,3 +521,106 @@ def test_mfa_confirmation_copy_preserves_separate_decision_boundary():
         assert len(phrase) <= 44
     assert 'Use your authenticator app or a recovery code.' in template
     assert 'Restart Identity Confirmation' in template
+
+
+@pytest.fixture
+def enrollment_actor(monkeypatch, local_plan_actor):
+    from app.secrets_pki import issuer_web
+
+    actor = local_plan_actor
+    actor.has_permission = lambda permission: permission in ('integrations.manage', 'secrets_pki.view')
+    _fixture_authenticated_loader(monkeypatch, actor)
+    monkeypatch.setattr(auth_routes, '_issuer_confirmation_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'issuer_enrollment_confirmation_available', lambda reference: reference == 'a' * 64)
+    return actor
+
+
+def test_enrollment_confirmation_owner_stays_in_same_session(app, enrollment_actor):
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    ref = 'a' * 64
+    response = client.get('/auth/login?confirm_enrollment=' + ref + '&next=https://example.invalid')
+    assert response.status_code == 200
+    assert b'Issuer Enrollment' in response.data
+    assert b'Confirm Your Identity' in response.data
+    assert b'Confirm without signing out or approving the request.' in response.data
+    assert b'deployment_ref=' + ref.encode() in response.data
+    assert b'example.invalid' not in response.data and b'Remember Me' not in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '7:7'
+
+
+@pytest.mark.parametrize(('suffix', 'status'), [
+    ('b' * 64, 403),
+    ('a' * 63, 400),
+    ('a' * 64 + '&confirm_issuer=12', 400),
+    ('a' * 64 + '&confirm_plan=12&plan_ref=' + 'c' * 64, 400),
+])
+def test_enrollment_confirmation_rejects_invalid_or_mixed_scope(app, enrollment_actor, suffix, status):
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    response = client.get('/auth/login?confirm_enrollment=' + suffix)
+    assert response.status_code == status
+
+
+def test_enrollment_password_confirmation_cannot_switch_account(app, monkeypatch, enrollment_actor):
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    authenticate = Mock()
+    monkeypatch.setattr(auth_routes, 'authenticate', authenticate)
+    with app.test_request_context('/auth/login?confirm_enrollment=' + 'a' * 64, method='POST',
+                                  data={'username': 'other', 'password': 'fixture'}):
+        session['_user_id'] = '7:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()
+        assert session['_user_id'] == '7:7'
+    authenticate.assert_not_called()
+
+
+def test_enrollment_password_confirmation_returns_only_to_exact_scope(app, monkeypatch, enrollment_actor):
+    from flask import redirect, session
+
+    auth = AuthResult(True, 'authenticated', source='database', user=enrollment_actor,
+                      local_credential_proof=SimpleNamespace(generation=7))
+    monkeypatch.setattr(auth_routes, 'authenticate', Mock(return_value=auth))
+    monkeypatch.setattr(auth_routes, '_record_result', Mock())
+    complete = Mock(side_effect=lambda *_, next_url, **__: redirect(next_url))
+    monkeypatch.setattr(auth_routes, '_complete_successful_login', complete)
+    ref = 'a' * 64
+    with app.test_request_context('/auth/login?confirm_enrollment=' + ref, method='POST',
+                                  data={'username': 'fixture', 'password': 'fixture', 'remember': 'y', 'next': '/other'}):
+        session['_user_id'] = '7:7'
+        response = auth_routes.login()
+        assert response.location == auth_routes._enrollment_return_url(ref)
+        complete.assert_called_once_with(auth, remember_requested=False, next_url=response.location,
+                                         confirm_enrollment=ref)
+
+
+def test_enrollment_mfa_preserves_session_and_rejects_changed_generation(app, monkeypatch, enrollment_actor):
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+    from app.access.authentication.mfa.policy import MfaGate
+
+    ref = 'a' * 64
+    result = AuthResult(True, 'authenticated', source='database', user=enrollment_actor,
+                        local_credential_proof=SimpleNamespace(generation=7))
+    monkeypatch.setattr(auth_routes, 'mfa_decision', lambda _: SimpleNamespace(gate=MfaGate.CHALLENGE))
+    finish = Mock()
+    monkeypatch.setattr(auth_routes, 'complete_pending_mfa_login', finish)
+    with app.test_request_context('/auth/mfa', method='POST'):
+        session['_user_id'] = '7:7'
+        session['auth_session_ref'] = 'fixture-session'
+        response = auth_routes._complete_successful_login(result, next_url=auth_routes._enrollment_return_url(ref),
+                                                          confirm_enrollment=ref)
+        assert response.location.endswith('/auth/mfa')
+        assert session['_user_id'] == '7:7' and session['auth_session_ref'] == 'fixture-session'
+        assert session[auth_routes.MFA_PENDING_SESSION_KEY]['confirm_enrollment'] == ref
+        session['_user_id'] = '7:8'
+        with pytest.raises(Forbidden):
+            auth_routes.mfa_challenge()
+        assert session['_user_id'] == '7:8'
+        assert auth_routes.MFA_PENDING_SESSION_KEY not in session
+        finish.assert_not_called()

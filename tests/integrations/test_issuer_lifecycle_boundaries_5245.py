@@ -53,7 +53,7 @@ def test_invalid_challenge_digest_denied_before_provider(sqlite_app, monkeypatch
     [
         ('enroll', 'disabled', 404),
         ('enroll', 'missing_authority', 404),
-        ('enroll', 'expired_session', 403),
+        ('enroll', 'expired_session', 303),
         ('enroll', 'http', 403),
         ('enroll', 'wrong_actor', 403),
         ('enroll', 'stale', 409),
@@ -62,7 +62,7 @@ def test_invalid_challenge_digest_denied_before_provider(sqlite_app, monkeypatch
         ('grant_approve', 'stale', 409),
         ('grant_cancel', 'stale', 409),
         ('grant_cancel', 'wrong_actor', 403),
-        ('grant_cancel', 'expired_session', 403),
+        ('grant_cancel', 'expired_session', 303),
         ('grant_cancel', 'http', 403),
         ('revoke', 'wrong_actor', 403),
     ],
@@ -106,6 +106,9 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
     monkeypatch.setattr(issuer_web, '_projection', lambda *args: projection)
     monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
     monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: failure != 'expired_session')
+    monkeypatch.setattr(issuer_web, 'issuer_enrollment_confirmation_available', lambda ref: ref == _SCOPE.deployment_ref)
+    monkeypatch.setattr(issuer_web, 'url_for', lambda endpoint, **kw: '/auth/login?confirm_enrollment=' + kw['confirm_enrollment'])
+    monkeypatch.setattr(issuer_web, 'queue_transient_feedback', lambda **values: None)
     for writer in (
         'request_issuer_grant',
         'approve_issuer_grant',
@@ -129,9 +132,15 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
         data=data,
         base_url='http://localhost' if failure == 'http' else 'https://localhost',
     ):
-        with pytest.raises(HTTPException) as denial:
-            issuer_web.issuer_preparation_response()
-        assert denial.value.code == status
+        if status == 303:
+            response = issuer_web.issuer_preparation_response()
+            assert response.status_code == 303
+            assert response.location == '/auth/login?confirm_enrollment=' + _SCOPE.deployment_ref
+            assert 'fixture-only' not in response.location
+        else:
+            with pytest.raises(HTTPException) as denial:
+                issuer_web.issuer_preparation_response()
+            assert denial.value.code == status
 
 
 @pytest.mark.parametrize(('state', 'revision'), [('not_recorded', 0), ('expired', 2), ('draft', 3)])
@@ -653,3 +662,17 @@ def test_issuer_grant_display_distinguishes_effective_and_repeatable(state, star
     assert _grant_display_state(
         state, now + timedelta(minutes=start_delta), now + timedelta(minutes=end_delta), now
     ) == (expected, blocks)
+
+
+def test_reauthentication_uses_only_current_configured_enrollment_scope(sqlite_app, monkeypatch):
+    from app.secrets_pki import issuer_web
+
+    monkeypatch.setattr(issuer_web, '_configured_deployment', lambda: (_SCOPE, 'https://fixture', 'fixture'))
+    calls = []
+    monkeypatch.setattr(issuer_web, 'issuer_enrollment_entry_available', lambda scope: calls.append(scope) or True)
+    assert not issuer_web.issuer_enrollment_confirmation_available('b' * 64)
+    assert not calls
+    assert issuer_web.issuer_enrollment_confirmation_available(_SCOPE.deployment_ref)
+    assert calls == [_SCOPE]
+    monkeypatch.setattr(issuer_web, 'issuer_enrollment_entry_available', lambda scope: False)
+    assert not issuer_web.issuer_enrollment_confirmation_available(_SCOPE.deployment_ref)

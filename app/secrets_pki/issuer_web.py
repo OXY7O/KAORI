@@ -284,6 +284,16 @@ def issuer_enrollment_entry_available(scope: CredentialIssuerScope) -> bool:
     )
 
 
+def issuer_enrollment_confirmation_available(deployment_ref: str) -> bool:
+    """Read-only check of the exact signed deployment and persisted participant role."""
+    configured = _configured_deployment()
+    return (
+        configured is not None
+        and configured[0].deployment_ref == deployment_ref
+        and issuer_enrollment_entry_available(configured[0])
+    )
+
+
 def _can_download_setup() -> bool:
     return all(current_user.has_permission(key) for key in _ADMIN)
 
@@ -429,8 +439,6 @@ def issuer_preparation_response() -> ResponseReturnValue:
     projection = _current_projection(authority, actor_id)
     if request.method == 'GET':
         return _page(deployment_ref=authority.scope.deployment_ref, projection=projection)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
-        abort(403)
     operation = form.operation.data
     if operation in ('enroll', 'approve', 'grant_cancel') and not request.is_secure:
         abort(403)
@@ -443,6 +451,19 @@ def issuer_preparation_response() -> ResponseReturnValue:
         abort(403)
     if operation == 'revoke' and not projection['revoker']:
         abort(403)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        # A valid, authorized decision with stale authentication must not
+        # be replayed or retain any transient token/signature in the session.
+        if not request.is_secure or not issuer_enrollment_confirmation_available(authority.scope.deployment_ref):
+            abort(403)
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Nothing was submitted. Confirm identity, then review and submit again.',
+        )
+        return redirect(
+            url_for('auth.login', confirm_enrollment=authority.scope.deployment_ref), code=303
+        )
     if operation in ('enroll', 'approve') and not form.inspection_token.data:
         abort(400)
     if operation == 'approve' and not form.signature.data:
