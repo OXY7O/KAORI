@@ -437,6 +437,7 @@ class PreparedCombinedSupervisor:
         read_pins,
         read_broker_pin,
         clock=lambda: datetime.now(UTC),
+        witness_coordinator=None,
     ):
         from scripts.devcontainer.worker_combined_technical_registry_role import PreparedCombinedRegistry
 
@@ -454,6 +455,7 @@ class PreparedCombinedSupervisor:
             raise _deny()
         self.bound, self.reservation, self.gate = bound, reservation, gate
         self.registry = registry
+        self.witness_coordinator = witness_coordinator
         self.read_pins, self.read_broker_pin, self.clock = read_pins, read_broker_pin, clock
         self.pinset = read_pins()
         self.broker_pin = read_broker_pin()
@@ -579,6 +581,7 @@ class PreparedCombinedSupervisor:
                 ports,
                 worker_image_digest=self.worker.image_id,
                 clock=self.clock,
+                witness_coordinator=self.witness_coordinator,
             )
         except Exception:
             if dispatched:

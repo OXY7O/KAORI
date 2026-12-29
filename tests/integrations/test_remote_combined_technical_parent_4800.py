@@ -303,3 +303,56 @@ def test_one_parent_transaction_chain_no_retry_and_exact_local_cleanup(
             audit = next(row for row in rows if row.metadata_json.get('job_execution_id') == job.id)
             assert len(audit.metadata_json['local_worker_removal_ref']) == 64
             assert job.result_summary_json['remote_cessation_verified'] is False
+
+
+@pytest.mark.parametrize('fault', [None, 'appointment', 'publication', 'absent'])
+def test_optional_native_witness_lifecycle_is_bounded_and_publication_uncertainty_stops_commit(
+    controller, monkeypatch, fault
+):
+    ports = FixturePorts(controller, monkeypatch, None)
+
+    class Witnesses:
+        def prepare(self, binding, targets, opened, started, current):
+            assert current().replacement_evidence is not None
+            assert binding == ports.binding and targets == ports.targets
+            ports.calls.append('witness-prepare')
+            if fault == 'appointment':
+                raise RuntimeError('fixture refusal')
+            return None if fault == 'absent' else 'fixture-appointment'
+
+        def complete(self, prepared, wire):
+            assert ports.calls[-1] == 'remove'
+            assert prepared == (None if fault == 'absent' else 'fixture-appointment')
+            assert type(wire) is bytes
+            ports.calls.append('witness-publish')
+            if fault == 'publication':
+                raise RuntimeError('fixture uncertain publication')
+            return None
+
+    result = parent.run_combined_preflight(
+        ports.binding,
+        ports.targets,
+        parent.CombinedLaunchReservation(str(uuid4()), 'b' * 64),
+        ports,
+        worker_image_digest=_IMAGE,
+        clock=clock,
+        witness_coordinator=Witnesses(),
+    )
+    assert result.execution_authorized is result.full_preflight_verified is False
+    assert ports.calls.count('witness-prepare') == 1
+    assert ports.calls.count('remove') == 1
+    assert result.local_removed
+    if fault == 'appointment':
+        assert result.stage == 'witness-appointment'
+        assert 'material' not in ports.calls and 'commit' not in ports.calls
+    elif fault == 'publication':
+        assert result.status == 'reconciliation_required' and result.stage == 'witness-publication'
+        assert ports.calls[-1] == 'witness-publish' and 'commit' not in ports.calls
+    else:
+        assert result.status == 'partial_recorded'
+        assert ports.calls[-4:] == ['collect', 'remove', 'witness-publish', 'commit']
+    with ports.db.begin():
+        job = ports.db.execute(
+            select(JobExecution).where(JobExecution.public_id == ports.binding.job_public_id)
+        ).scalar_one()
+        assert (job.status == 'partially_succeeded') == (fault in (None, 'absent'))

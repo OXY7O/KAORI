@@ -1,0 +1,244 @@
+"""Optional private source composition for a single protected witness attempt.
+
+No CLI registration, live provider observation or authority is created here.
+Only a separately admitted owner may supply the fixed signer/publisher ports.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from app.bootstrap.combined_technical_witness_readback import (
+    ProtectedCombinedWitnessReadback,
+    read_protected_combined_witnesses,
+)
+from app.infrastructure_automation.remote_combined_technical_key import verify_combined_technical_key_receipt
+from app.infrastructure_automation.remote_combined_technical_witness_authority import PURPOSES
+from app.infrastructure_automation.source import AutomationPilotDenied
+from scripts.devcontainer.combined_native_provider_readback import (
+    read_native_provider_receipt,
+    require_native_provider_mounts,
+)
+from scripts.devcontainer.combined_native_witness_installer import prepare_native_witness_publication
+from scripts.devcontainer.combined_native_witness_producer import (
+    _current,
+    prepare_native_witness_appointment,
+    produce_native_witness_bundle,
+)
+
+
+def _deny():
+    return AutomationPilotDenied('Native technical witness coordination refused')
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedNativeWitness:
+    installation: object
+    appointment: object
+    authority: object
+    binding: object
+    targets: tuple
+    context: object
+    root_key: Ed25519PublicKey
+    receipt_wire: bytes
+    not_before: object
+    not_after: object
+    excluded: tuple[bytes, ...]
+    current_authority: object
+
+
+class NativeWitnessCoordinator:
+    """Single-use composition of protected owner ports, not a user-facing API."""
+
+    def __init__(
+        self,
+        *,
+        read_installation,
+        read_context,
+        sign_appointment,
+        sign_witness,
+        publish_evidence,
+        publish_authority,
+        clock,
+    ):
+        self.read_installation = read_installation
+        self.read_context = read_context
+        self.sign_appointment = sign_appointment
+        self.sign_witness = sign_witness
+        self.publish_evidence = publish_evidence
+        self.publish_authority = publish_authority
+        self.clock = clock
+        self._begun = False
+        self._finished = False
+        self._prepared = None
+
+    def prepare(self, binding, targets, opened, started, current_authority):
+        try:
+            if self._begun:
+                raise _deny()
+            self._begun = True
+            installation = self.read_installation()
+            if installation is None:
+                return None
+            require_native_provider_mounts(installation.scope.project)
+            authority = current_authority()
+            context = self.read_context(authority, binding, targets)
+            if context.fingerprint(targets) != binding.target_review_fingerprint:
+                raise _deny()
+            if (
+                opened.start.authority.root_public_key != authority.result_root_key
+                or opened.start.started_at != started.started_at
+            ):
+                raise _deny()
+            root_key = Ed25519PublicKey.from_public_bytes(authority.result_root_key)
+            not_before, not_after = started.started_at, started.attempt.consumed.expires_at
+            receipt_wire = opened.start.authority.receipt_wire
+            key_receipt = verify_combined_technical_key_receipt(
+                receipt_wire,
+                binding=binding,
+                root_key=root_key,
+                not_before=not_before,
+                not_after=not_after,
+                now=self.clock(),
+            )
+            excluded = (
+                authority.result_root_key,
+                authority.reviewer_key,
+                authority.evidence.observer_key,
+                authority.evidence.maker_key,
+                authority.evidence.checker_key,
+                key_receipt.result_key,
+            )
+            if any(type(k) is not bytes or len(k) != 32 for k in excluded) or len(set(excluded)) != len(excluded):
+                raise _deny()
+
+            def current_installation():
+                if current_authority() != authority or self.read_context(authority, binding, targets) != context:
+                    raise _deny()
+                return self.read_installation()
+
+            appointment = prepare_native_witness_appointment(
+                installation=installation,
+                binding=binding,
+                not_before=not_before,
+                not_after=not_after,
+                clock=self.clock,
+                read_current=current_installation,
+                sign_appointment=self.sign_appointment,
+                excluded_keys=excluded,
+            )
+            self._prepared = PreparedNativeWitness(
+                installation,
+                appointment,
+                authority,
+                binding,
+                targets,
+                context,
+                root_key,
+                receipt_wire,
+                not_before,
+                not_after,
+                excluded,
+                current_authority,
+            )
+            return self._prepared
+        except Exception:
+            raise _deny() from None
+
+    def complete(self, prepared, result_wire):
+        try:
+            if self._finished or prepared is not self._prepared or not self._begun:
+                raise _deny()
+            self._finished = True
+            if prepared is None:
+                if self.read_installation() is not None:
+                    raise _deny()
+                return None
+            p = prepared
+            if type(result_wire) is not bytes:
+                raise _deny()
+            result_fingerprint = sha256(result_wire).hexdigest()
+
+            def current_installation():
+                if (
+                    p.current_authority() != p.authority
+                    or self.read_context(p.authority, p.binding, p.targets) != p.context
+                ):
+                    raise _deny()
+                return self.read_installation()
+
+            def provider(purpose):
+                return read_native_provider_receipt(
+                    installation=p.installation,
+                    purpose=purpose,
+                    binding=p.binding,
+                    context_fingerprint=p.context.fingerprint(p.targets),
+                    result_fingerprint=result_fingerprint,
+                )
+
+            def readback():
+                return read_protected_combined_witnesses(binding=p.binding, result_fingerprint=result_fingerprint)
+
+            if readback() is not None:
+                raise _deny()
+            initial = {purpose: provider(purpose) for purpose in sorted(PURPOSES)}
+
+            def current_provider(purpose):
+                actual = provider(purpose)
+                if actual != initial[purpose]:
+                    raise _deny()
+                return actual
+
+            args = dict(
+                installation=p.installation,
+                context=p.context,
+                binding=p.binding,
+                targets=p.targets,
+                result_wire=result_wire,
+                root_key=p.root_key,
+                receipt_wire=p.receipt_wire,
+                not_before=p.not_before,
+                not_after=p.not_after,
+                clock=self.clock,
+                read_current=current_installation,
+                excluded_keys=p.excluded,
+            )
+            produced = produce_native_witness_bundle(
+                **args, appointment=p.appointment, read_provider=current_provider, sign_witness=self.sign_witness
+            )
+            if produced is None:
+                if readback() is not None:
+                    raise _deny()
+                return None
+            publication = prepare_native_witness_publication(**args, produced=produced)
+
+            def current_publication():
+                _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
+                for purpose in initial:
+                    current_provider(purpose)
+                return prepare_native_witness_publication(**args, produced=produced)
+
+            if (
+                self.publish_evidence(p.installation.scope.project, publication, read_current=current_publication)
+                != 'published'
+            ):
+                raise _deny()
+            if (
+                self.publish_authority(p.installation.scope.project, publication, read_current=current_publication)
+                != 'published'
+            ):
+                raise _deny()
+            actual = readback()
+            if (
+                type(actual) is not ProtectedCombinedWitnessReadback
+                or actual.appointment != produced.appointment
+                or actual.bundle_wire != produced.bundle_wire
+                or current_publication() != publication
+            ):
+                raise _deny()
+            return actual
+        except Exception:
+            raise _deny() from None

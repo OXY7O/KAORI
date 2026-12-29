@@ -114,6 +114,13 @@ class CombinedCommittedResult:
     full_preflight_verified: bool = False
 
 
+class CombinedWitnessCoordinator(Protocol):
+    """Private, separately admitted coordinator; never transport/request input."""
+
+    def prepare(self, binding, targets, opened, started, current): ...
+    def complete(self, prepared, result_wire): ...
+
+
 class CombinedParentPorts(Protocol):
     """Commit/readback methods must be independent protected owner transports."""
 
@@ -165,6 +172,7 @@ def run_combined_preflight(
     *,
     worker_image_digest: str,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    witness_coordinator: CombinedWitnessCoordinator | None = None,
 ) -> CombinedParentOutcome:
     """Run one bounded private attempt, returning only a sanitized outcome.
 
@@ -328,6 +336,13 @@ def run_combined_preflight(
             raise _deny()
         uncertain = False
         current(replacement)
+        prepared_witness = None
+        if witness_coordinator is not None:
+            stage = 'witness-appointment'
+            prepared_witness = witness_coordinator.prepare(
+                binding, targets, opened, started, lambda: current(replacement)
+            )
+            current(replacement)
         stage = 'material-authorization'
         receipt = take(lambda: ports.material(opened, replacement), CombinedMaterialUseReceipt)
         readback = ports.read_material(opened)
@@ -367,6 +382,12 @@ def run_combined_preflight(
         if not cleanup():
             raise _deny()
         current(replacement)
+        if witness_coordinator is not None:
+            stage = 'witness-publication'
+            uncertain = True
+            witness_coordinator.complete(prepared_witness, wire)
+            current(replacement)
+            uncertain = False
         stage = 'result-commit'
         fingerprint = take(lambda: ports.commit_result(opened, receipt, wire, removal), str)
         if fingerprint != signed.fingerprint or ports.read_result(fingerprint) != CombinedCommittedResult(

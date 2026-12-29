@@ -1224,6 +1224,34 @@ The protected appointment owner and the separate purpose-specific
 producers/transport require their own exact source/EE, custody, attestation,
 currentness, lifecycle, and failure/cleanup qualification.
 
+The optional private native coordinator candidate now binds four provider
+receipt sources at `/run/kaori/combined-native-provider-observation/<purpose>`.
+Each exact project volume subpath is independently mounted read-only, with
+a canonical `attempt-<nonce>.json` and at most two bounded immutable parts.
+A correct installed mount with no exact attempt files is Unknown; an absent
+or mismatched mount after native installation, orphaned receipt, digest or
+purpose mismatch, or drift fails closed. The coordinator checks the current
+installation and appointments before material collection. Only after the
+signed passive result is independently verified and local worker removal
+is verified does it qualify provider signatures, publish exact evidence
+then authority through separate create-only owners, and require exact public
+readback before canonical commit. An uncertain write requires reconciliation,
+not a retry. The passive worker gains no provider, writer, policy or signer
+mounts. This composition is optional and not registered by the candidate;
+no live provider receipt is claimed by synthetic qualification.
+
+**Remaining installation boundary:** actual native provider observation
+adapters must source DNS resolution from the effective provider policy,
+prospective exact network policy from the provider control plane, scoped
+privilege eligibility from authoritative access policy, and independent
+clock intervals from a separately synchronized reference. The deployment
+owner must bind the four provider public pins and six native custody pins
+to one independently authenticated installation receipt, install protected
+role mounts and verify writer/reader continuity. No source adapter may
+substitute the passive collector's facts or an approval for independent
+provider evidence; a missing real source remains Unknown and never
+authorizes Full Preflight, Plan or Run.
+
 Normal installed KAORI operation must not ask customers to sign files,
 copy public roots, provision temporary tokens, switch sessions or execute
 routine CLI steps. The deployment/installer owns the initial protected
