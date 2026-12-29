@@ -171,3 +171,53 @@ def test_rendered_review_fragment_has_exact_current_action_only(operation, fresh
         review_changed=False,
     )
     assert 'Check Current Review' in warning and 'name="operation"' not in warning
+
+
+@pytest.mark.parametrize('combined_available', [True, False])
+@pytest.mark.parametrize('current_review_available', [True, False])
+def test_remote_review_panel_prioritizes_current_action_and_has_one_evidence_status(
+    combined_available,
+    current_review_available,
+):
+    from pathlib import Path
+
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    env = Environment(
+        loader=FileSystemLoader(Path(__file__).resolve().parents[2] / 'app/templates'), autoescape=select_autoescape()
+    )
+    env.globals['url_for'] = lambda view, **kw: '/' + view
+    combined = {
+        'state': 'partial',
+        'label': 'Partial Evidence Recorded',
+        'tone': 'attention',
+        'description': 'Historical observations only.',
+        'next_action': 'Complete independent checks.',
+        'host_count': 3,
+        'os_supported_count': 3,
+        'capacity_sufficient_count': 3,
+        'remaining': ('DNS Resolution',),
+    }
+    rail = {
+        'combined_review_ui': current_review_available,
+        'connection': {'id': 2},
+        'remote_review': {'tone': 'info', 'label': 'Legacy Review Recorded', 'description': 'Legacy evidence.'},
+    }
+    html = env.get_template('infrastructure_automation/_remote_preflight_review_panel.html').render(
+        details=rail,
+        show_combined_technical=combined_available,
+        show_remote_facts=False,
+        combined_technical=combined,
+        technical_review_open=current_review_available,
+        technical_review_ref='a' * 64,
+    )
+    assert ('Legacy Review Recorded' in html) is not combined_available
+    assert ('Partial Evidence Recorded' in html) is combined_available
+    assert ('id="automation-combined-review-slot"' in html) is current_review_available
+    if current_review_available:
+        assert 'hx-trigger="load once"' in html
+        assert html.index('id="automation-combined-review-slot"') < html.index(
+            'data-kaori-combined-technical-evidence' if combined_available else 'Review Status'
+        )
+    assert html.count('data-kaori-evidence-detail-panel') == 1
+    assert 'Access, SSH trust, worker admission and runtime attestation remain separate' in html

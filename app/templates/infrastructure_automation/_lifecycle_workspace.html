@@ -638,57 +638,8 @@
                             </section>
                         {% endcall %}
                         {% if details.can_jobs and details.remote_review %}
-                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard', auto_open=technical_review_open|default(false)) %}
-                                <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
-                                         data-kaori-evidence-detail-panel>
-                                    <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
-                                        <h3 class="text-sm font-semibold text-content-primary">Review Status</h3>
-                                        {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
-                                    </div>
-                                    <p class="border-t border-outline-subtle px-4 py-4 text-sm leading-5 text-content-secondary sm:px-5">{{ details.remote_review.description }}</p>
-                                    {% if show_combined_technical %}
-                                        {% include "infrastructure_automation/_combined_technical_posture.html" %}
-                                    {% elif show_remote_facts %}
-                                        <div class="border-t border-outline-subtle px-4 py-4 sm:px-5"
-                                             data-kaori-remote-facts-evidence>
-                                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                                <h3 class="text-sm font-semibold text-content-primary">Remote Facts</h3>
-                                                {{ integration_status(remote_facts.tone, remote_facts.label, display='indicator') }}
-                                            </div>
-                                            <p class="mt-1 text-sm leading-5 text-content-secondary">{{ remote_facts.description }}</p>
-                                            {% if remote_facts.state == 'recorded' %}
-                                                <dl class="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 sm:grid-cols-3">
-                                                    {% for title, count in [('Hosts Observed', remote_facts.host_count), ('OS Supported', remote_facts.os_supported_count), ('Capacity Sufficient', remote_facts.capacity_sufficient_count)] %}
-                                                        <div>
-                                                            <dt class="text-xs font-medium text-content-secondary">{{ title }}</dt>
-                                                            <dd class="mt-1 text-sm font-semibold tabular-nums text-content-primary">{{ count }}/{{ remote_facts.host_count }}</dd>
-                                                        </div>
-                                                    {% endfor %}
-                                                </dl>
-                                            {% endif %}
-                                        </div>
-                                    {% endif %}
-                                    {% if details.combined_review_ui|default(false) %}
-                                        <div id="automation-combined-review-slot"
-                                             class="border-t border-outline-subtle px-4 py-4 sm:px-5"
-                                             {% if technical_review_open|default(false) %}
-                                             hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=details.connection.id, review_ref=technical_review_ref) }}"
-                                             hx-trigger="load once"
-                                             {% endif %}
-                                             hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop">
-                                            <p role="status" class="text-xs text-content-secondary">Loading technical review…</p>
-                                        </div>
-                                        <template data-kaori-combined-review-state="loading"><p role="status" class="text-xs text-content-secondary">Loading technical review…</p></template>
-                                        <template data-kaori-combined-review-state="error">{{ operational_callout.render('Review Unavailable', 'Close and reopen to check the current review. Nothing is retried automatically.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}</template>
-                                    {% endif %}
-                                    <div class="border-t border-outline-subtle px-4 py-4 sm:px-5">
-                                        <h3 class="text-sm font-semibold text-content-primary">Review Evidence Boundary</h3>
-                                        <ul class="mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-content-secondary">
-                                            <li>Current credential grant, host trust and worker admission must be requalified independently.</li>
-                                            <li>Actual SSH, native runtime attestation and full preflight are separate evidence.</li>
-                                        </ul>
-                                    </div>
-                                </section>
+                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard', auto_open=technical_review_open|default(false), cycle_focus=true) %}
+                                {% include "infrastructure_automation/_remote_preflight_review_panel.html" %}
                             {% endcall %}
                         {% endif %}
                         {% call record_detail_modal.render('automation-evidence-plan', 'automation-evidence-plan', 'Committed Evidence', 'Immutable Plan', 'Review-only Plan currentness.', icon='file-check-2', footer_text='A review-only Plan does not authorize execution.', size='standard') %}

@@ -5,7 +5,7 @@
     </div>
     <p class="mt-1 text-sm leading-5 text-content-secondary" role="status">{{ combined_technical.description }}</p>
     {% if combined_technical.state == 'partial' %}
-        <dl class="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3 sm:grid-cols-3">
+        <dl class="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
             {% for title, count in [('Hosts Observed', combined_technical.host_count), ('OS Supported', combined_technical.os_supported_count), ('Capacity Sufficient', combined_technical.capacity_sufficient_count)] %}
                 <div>
                     <dt class="text-xs font-medium text-content-secondary">{{ title }}</dt>

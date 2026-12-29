@@ -194,6 +194,25 @@
         })
     }
 
+    // Opt-in modal keyboard cycle. Native top-layer inertness stays intact;
+    // avoid the browser-chrome focus hop between the last and first controls.
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Tab' || !(event.target instanceof HTMLElement)) return
+        const dialog = event.target.closest('dialog[open][data-kaori-dialog-focus-cycle]')
+        if (!(dialog instanceof HTMLDialogElement)) return
+        const controls = Array.from(dialog.querySelectorAll(
+            'a[href], button, input, select, textarea, [tabindex]'
+        )).filter((control) => control instanceof HTMLElement && control.tabIndex >= 0 &&
+            !control.matches(':disabled') && control.getClientRects().length > 0 &&
+            getComputedStyle(control).visibility === 'visible' && !control.closest('[inert]'))
+        if (!controls.length) return
+        const first = controls[0], last = controls[controls.length - 1]
+        if (event.shiftKey ? event.target === first : event.target === last) {
+            event.preventDefault()
+            ;(event.shiftKey ? last : first).focus()
+        }
+    })
+
     // Reset a previous technical-review action before loading new evidence.
     const renderCombinedReviewState = (slot, state) => {
         const template = slot.closest('dialog')?.querySelector('[data-kaori-combined-review-state="' + state + '"]')
