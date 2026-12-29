@@ -1,0 +1,54 @@
+{% import "components/action_button.html" as action_button %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set states = {
+    'requestable': ('Ready to Prepare', 'info', 'shield-check', 'KAORI verifies the current credential evidence automatically.', 'Independent Checker approval remains required.'),
+    'preparing': ('Preparing Evidence', 'info', 'loader-circle', 'KAORI is verifying the six credential records.', 'Status refreshes automatically while this window is open.'),
+    'ready': ('Evidence Ready', 'success', 'shield-check', 'All six credential records have verified evidence.', 'Continue with independent access review.'),
+    'access_required': ('Access Records Required', 'warning', 'clipboard-list', 'Complete the local and remote credential drafts first.', 'Return to Host Access & Trust to review the missing records.'),
+    'held': ('Review Required', 'warning', 'shield-alert', 'This request could not be completed safely.', 'An administrator must review the current request before it can continue.'),
+    'unavailable': ('Preparation Unavailable', 'warning', 'circle-help', 'Automatic evidence preparation is not available yet.', 'Check the controller status or contact your administrator.')
+} %}
+{% set state = states.get(view.state, states['unavailable']) %}
+<div data-kaori-managed-ssh-evidence-content class="space-y-4">
+    <section aria-label="Credential Evidence" class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+        <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-4 py-3">
+            <div class="flex min-w-0 items-center gap-2">
+                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i></span>
+                <h3 class="text-sm font-semibold text-content-primary">Credential Evidence</h3>
+            </div>
+            {{ integration_status(state[1], state[0], display='indicator') }}
+        </header>
+        <div role="status" aria-live="polite" class="flex min-w-0 items-start gap-3 px-4 py-4 sm:px-5">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary dark:text-kaori-accent"><i data-lucide="{{ state[2] }}" class="h-5 w-5{% if view.state == 'preparing' %} animate-spin{% endif %}" aria-hidden="true"></i></span>
+            <div class="min-w-0 flex-1">
+                <p class="text-sm font-semibold leading-5 text-content-primary">{{ state[3] }}</p>
+                <p class="mt-1 text-xs leading-5 text-content-secondary">{{ state[4] }}</p>
+            </div>
+        </div>
+        {% if view.state in ('ready', 'preparing') and view.expires_at %}
+            <dl class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle px-4 py-3">
+                {% if view.state == 'ready' %}
+                    <div class="flex items-center gap-2"><dt class="text-xs text-content-muted">Verified Records</dt><dd class="text-sm font-semibold text-content-primary">6/6</dd></div>
+                {% endif %}
+                <div class="flex flex-wrap items-center gap-2">
+                    <dt class="inline-flex items-center gap-1 text-xs text-content-muted"><i data-lucide="clock-3" class="h-3.5 w-3.5" aria-hidden="true"></i>{% if view.state == 'ready' %}Evidence Expires{% else %}Request Expires{% endif %}</dt>
+                    <dd class="text-xs font-medium text-content-primary">{{ view.expires_at|user_datetime }}</dd>
+                </div>
+            </dl>
+        {% endif %}
+        {% if view.state == 'requestable' or view.state in ('preparing', 'held', 'unavailable') %}
+            <div class="flex flex-wrap justify-end gap-2 border-t border-outline-subtle px-4 py-3">
+                {% if view.state == 'requestable' %}
+                    <form method="post" action="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=connection_id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="guard" value="{{ view.guard }}">
+                        <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>Prepare Evidence</button>
+                    </form>
+                {% else %}
+                    <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=connection_id) }}" {% if view.state == 'preparing' %}data-kaori-managed-ssh-refresh{% endif %} class="{{ action_button.classes('secondary') }}"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>Check Status</a>
+                {% endif %}
+            </div>
+        {% endif %}
+    </section>
+    <p class="flex items-start gap-2 text-xs leading-5 text-content-muted"><i data-lucide="info" class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true"></i>Credential evidence does not grant access or authorize execution.</p>
+</div>

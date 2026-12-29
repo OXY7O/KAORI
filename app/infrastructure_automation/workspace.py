@@ -22,6 +22,7 @@ from app.infrastructure_automation.kubernetes.inventory_document import is_sourc
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.managed_ssh_evidence_status import controller_marker
 from app.infrastructure_automation.pilot_access_progress import (
     committed_pilot_access_progress,
     project_pilot_access_registry,
@@ -332,6 +333,12 @@ def build_automation_workspace(
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
             'checker_available': can_check_access and is_source_only_inventory_preparation(selected),
             'runtime_preparation_available': can_prepare_runtime and is_source_only_inventory_preparation(selected),
+            'managed_ssh_evidence_available': bool(
+                pilot_access
+                and can_request_drafts
+                and is_source_only_inventory_preparation(selected)
+                and controller_marker(selected.id) is not None
+            ),
             'pilot_access': pilot_access,
             'pilot_access_registry': project_pilot_access_registry(
                 pilot_access,

@@ -221,23 +221,105 @@ def _prepare_with_openbao_transit(
     under its own authorized evidence operation before invoking this adapter.
     The returned payload still requires independent attestation.
     """
+    return _prepare_exact_openbao_transit(
+        selector,
+        deployment=deployment,
+        token=token,
+        inspection_token=inspection_token,
+        credential_path=credential_path,
+        issued_at=issued_at,
+        expires_at=expires_at,
+        clock=clock,
+    )
+
+
+def _prepare_exact_openbao_transit(
+    selector: ProviderCredentialVersionSelector,
+    *,
+    deployment: issuer_authority.DeploymentAuthority,
+    token: str,
+    inspection_token: str,
+    credential_path: str,
+    issued_at: datetime,
+    expires_at: datetime,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    managed_selection=None,
+    managed_attempt=None,
+    managed_project: str | None = None,
+    managed_connection_id: int | None = None,
+    operation_current: Callable[[], bool] | None = None,
+    isolated_currentness: bool = False,
+) -> bytes:
+    """Shared private adapter. The managed path derives policy names, never accepts them.
+
+    The legacy entry point cannot select this path. Only a protected producer
+    that verifies the independently signed attempt and reserves its nonce may
+    invoke it, with fresh committed selection checks at every boundary.
+    """
     error = SecretProviderError('Credential evidence signing is unavailable or unqualified.')
     try:
         statement = provider_credential_version_statement(selector, issued_at=issued_at, expires_at=expires_at)
         binding, scope, credential = deployment.transit, deployment.scope, selector.credential
 
         issuer_evidence_ref = None
+        sign_policy = _publication_policy(deployment)
+        lease_deadline = expires_at
+        managed_inspection_policy = None
+        if type(isolated_currentness) is not bool or (isolated_currentness and managed_selection is None):
+            raise error
+        if managed_selection is not None:
+            from scripts.devcontainer.credential_evidence_intake import PublicationSelection
+            from scripts.devcontainer.managed_ssh_evidence_attempt import VerifiedManagedAttempt
+            from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan
+
+            if (
+                type(managed_selection) is not PublicationSelection
+                or type(managed_attempt) is not VerifiedManagedAttempt
+                or operation_current is None
+                or managed_selection.native != NativeCredentialSelection(selector, deployment, credential_path)
+                or (managed_selection.issued_at, managed_selection.expires_at) != (issued_at, expires_at)
+                or managed_attempt.cohort_ref != managed_selection.cohort_ref
+                or managed_attempt.issuer_ref != managed_selection.issuer_evidence_ref
+            ):
+                raise error
+            managed_plan = managed_evidence_plan(
+                managed_selection, project=managed_project, connection_id=managed_connection_id, now=clock()
+            )
+            if managed_plan.fingerprint != managed_attempt.plan_ref:
+                raise error
+            sign_policy = managed_plan.roles[0].child_policy
+            managed_inspection_policy = managed_plan.roles[1].child_policy
+            lease_deadline = min(expires_at, managed_attempt.expires_at)
+        elif any(v is not None for v in (managed_attempt, managed_project, managed_connection_id, operation_current)):
+            raise error
 
         def current() -> datetime:
             nonlocal issuer_evidence_ref
+            if operation_current is not None and operation_current() is not True:
+                raise error
             now = clock()
             if (
-                not deployment.issued_at <= issued_at <= now < expires_at <= deployment.expires_at
+                now >= lease_deadline
+                or not deployment.issued_at <= issued_at <= now < expires_at <= deployment.expires_at
                 or issuer_authority.resolve_deployment_authority(scope, now=now) != deployment
             ):
                 raise error
-            ref = _current_publication_issuer(selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now)
-            if ref is None or (issuer_evidence_ref is not None and ref != issuer_evidence_ref):
+            # The isolated job never mounts database credentials. Its supervised
+            # operation_current bridge requalifies the exact committed selection
+            # and active issuer in the canonical workspace for each request.
+            # Legacy and in-process managed callers retain the direct DB check.
+            ref = (
+                managed_selection.issuer_evidence_ref
+                if isolated_currentness
+                else _current_publication_issuer(
+                    selector, deployment, issued_at=issued_at, expires_at=expires_at, now=now
+                )
+            )
+            if (
+                ref is None
+                or (issuer_evidence_ref is not None and ref != issuer_evidence_ref)
+                or (managed_selection is not None and ref != managed_selection.issuer_evidence_ref)
+            ):
                 raise error
             issuer_evidence_ref = ref
             return now
@@ -259,6 +341,8 @@ def _prepare_with_openbao_transit(
             raise error
         metadata_path, data_path, read_policy = _paths(NativeCredentialSelection(selector, deployment, credential_path))
         inspection_policy = 'kaori-ssh-evidence-inspect-' + read_policy.removeprefix('kaori-ssh-read-')
+        if managed_inspection_policy is not None:
+            inspection_policy = managed_inspection_policy
         root, transport = _transport(binding, root=True), _transport(binding)
         _active_cluster(root, binding)
         key_path = f'{binding.transit_mount}/keys/{binding.key_name}'
@@ -268,11 +352,13 @@ def _prepare_with_openbao_transit(
         if (
             status != 200
             or not isinstance(identity, dict)
-            or identity.get('policies') != [_publication_policy(deployment)]
+            or identity.get('policies') != [sign_policy]
             or identity.get('identity_policies') not in (None, [])
             or identity.get('renewable') is not False
             or type(identity.get('ttl')) is not int
-            or not 0 < identity['ttl'] <= min(300, (expires_at - current()).total_seconds())
+            or not 0
+            < identity['ttl']
+            <= min(60 if managed_selection is not None else 300, (lease_deadline - current()).total_seconds())
         ):
             raise error
         status, response = transport._request(
@@ -290,6 +376,8 @@ def _prepare_with_openbao_transit(
             raise error
 
         def read_public_key() -> bytes:
+            if managed_selection is not None:
+                current()
             status, response = transport._request('/v1/' + key_path, token=token)
             key = qualify_transit_public_key(response.get('data'), binding) if status == 200 else None
             if key is None:
@@ -301,12 +389,14 @@ def _prepare_with_openbao_transit(
             transport,
             inspection_token,
             policy=inspection_policy,
-            deadline=expires_at,
+            deadline=lease_deadline,
             metadata_path=metadata_path,
             data_path=data_path,
         )
 
         def read_metadata() -> dict:
+            if managed_selection is not None:
+                current()
             code, body = transport._request('/v1/' + metadata_path, token=inspection_token)
             if code != 200:
                 raise error
@@ -328,6 +418,8 @@ def _prepare_with_openbao_transit(
             now=current(),
         )
         del native_data
+        if managed_selection is not None:
+            current()
         status, response = transport._request(
             '/v1/' + sign_path,
             method='POST',

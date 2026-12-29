@@ -44,12 +44,14 @@ def _owned_directory(path: Path) -> None:
         raise _deny()
 
 
-def install_unit_definition(directory: Path, project: str, content: str) -> str:
+def install_unit_definition(directory: Path, project: str, content: str, *, kind: str = 'issuer') -> str:
     """Create only the exact project unit; refuse replacing different bytes."""
     if re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None:
         raise _deny()
     _owned_directory(directory)
-    name = 'kaori-managed-issuer-' + project[-16:] + '.service'
+    if kind not in ('issuer', 'ssh-evidence'):
+        raise _deny()
+    name = 'kaori-managed-' + kind + '-' + project[-16:] + '.service'
     expected = content.encode('utf-8')
     if not 0 < len(expected) < 16384:
         raise _deny()
@@ -91,7 +93,7 @@ def install_wsl_identity(directory: Path, unit: str, distro: str) -> Path | None
     if not distro:
         return None
     if (
-        re.fullmatch(r'kaori-managed-issuer-[a-f0-9]{16}\.service', unit) is None
+        re.fullmatch(r'kaori-managed-(?:issuer|ssh-evidence)-[a-f0-9]{16}\.service', unit) is None
         or re.fullmatch(r'[A-Za-z0-9_.-]+', distro) is None
     ):
         raise _deny()
@@ -278,6 +280,15 @@ def main() -> int:
                 now=datetime.now(UTC),
             )
             print('MANAGED_ISSUER_INSTALLER_SERVICE=ACTIVE; protected UI status available; no request issued')
+            # Existing exact managed SSH installations rebind under this
+            # authorized installer upgrade, never another native root recovery.
+            try:
+                from scripts.devcontainer.managed_ssh_evidence_deployment import rebind_existing_after_issuer_upgrade
+
+                if rebind_existing_after_issuer_upgrade(service) is not None:
+                    print('MANAGED_SSH_SOURCE_REBIND=PASS; existing identities preserved; no proof request')
+            except Exception:
+                print('MANAGED_SSH_SOURCE_REBIND=ATTENTION; SSH evidence remains held, no native recovery attempted')
             return 0
         prepare_service(
             raw,

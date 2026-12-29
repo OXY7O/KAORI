@@ -1,0 +1,12 @@
+{% extends "layouts/app.html" %}
+{% import "components/action_button.html" as action_button %}
+{% block title %}Credential Evidence · Infrastructure Automation · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <section class="mx-auto max-w-2xl space-y-4">
+        <header class="flex items-center justify-between gap-3">
+            <h1 class="text-xl font-semibold text-content-primary">Credential Evidence</h1>
+            <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', connection_id=connection_id) }}" class="{{ action_button.classes('secondary') }}"><i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>Back to Plans</a>
+        </header>
+        {% include "infrastructure_automation/_managed_ssh_evidence_content.html" %}
+    </section>
+{% endblock dashboard_content %}

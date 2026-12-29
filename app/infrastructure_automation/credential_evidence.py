@@ -104,12 +104,37 @@ def _qualify_credential_evidence_selection(
     policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
 ) -> QualifiedCredentialEvidenceSelection | None:
     """Resolve metadata and active issuer only; never infer access or proof."""
-    source = db.session.get(
-        IntegrationInstance, policy.integration_instance_id, populate_existing=True, with_for_update=True
+    return qualify_credential_metadata_selection(
+        integration_instance_id=policy.integration_instance_id,
+        representation_id=target.secret_representation_id,
+        secret_identity_id=target.secret_identity_id,
+        secret_version=target.secret_version,
+        provider_namespace=policy.provider_namespace,
+        mount=policy.mount,
+        now=now,
     )
+
+
+def qualify_credential_metadata_selection(
+    *,
+    integration_instance_id: int,
+    representation_id: int,
+    secret_identity_id: str,
+    secret_version: int,
+    provider_namespace: str,
+    mount: str,
+    now: datetime,
+) -> QualifiedCredentialEvidenceSelection | None:
+    """Metadata-only issuer/version resolution, never a policy or grant.
+
+    Existing runtime callers still independently qualify the exact policy and
+    target. The protected installer may resolve committed enrolled metadata
+    before any operational draft exists.
+    """
+    source = db.session.get(IntegrationInstance, integration_instance_id, populate_existing=True, with_for_update=True)
     representation = db.session.get(
         SecretProviderRepresentation,
-        target.secret_representation_id,
+        representation_id,
         populate_existing=True,
         with_for_update=True,
         options=[
@@ -128,8 +153,8 @@ def _qualify_credential_evidence_selection(
     version = db.session.execute(
         select(SecretVersionObservation)
         .where(
-            SecretVersionObservation.representation_id == target.secret_representation_id,
-            SecretVersionObservation.version == target.secret_version,
+            SecretVersionObservation.representation_id == representation_id,
+            SecretVersionObservation.version == secret_version,
         )
         .with_for_update(of=SecretVersionObservation)
         .execution_options(populate_existing=True)
@@ -141,10 +166,10 @@ def _qualify_credential_evidence_selection(
         or source.provider_key not in ('vault', 'openbao')
         or representation.provider_key != source.provider_key
         or representation.integration_instance_id != source.id
-        or representation.secret_identity_id != target.secret_identity_id
-        or representation.current_version != target.secret_version
-        or representation.provider_namespace != policy.provider_namespace
-        or representation.mount != policy.mount
+        or representation.secret_identity_id != secret_identity_id
+        or representation.current_version != secret_version
+        or representation.provider_namespace != provider_namespace
+        or representation.mount != mount
         or not isinstance(version.provider_created_time, str)
     ):
         return None
@@ -196,14 +221,14 @@ def _qualify_credential_evidence_selection(
         provider_key,
         latest.deployment_ref,
         latest.revision_number,
-        target.secret_identity_id,
-        target.secret_representation_id,
+        secret_identity_id,
+        representation_id,
         CredentialVersionSelector(
             source.id,
             representation.provider_namespace,
             representation.mount,
             representation.path_sha256,
-            target.secret_version,
+            secret_version,
             version.provider_created_time,
         ),
     )

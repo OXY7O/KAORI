@@ -382,6 +382,9 @@
                     {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
                         {{ section_intro.render('Host Access & Trust', 'Review host references, credential records and SSH trust before preflight.', 'automation-host-access-heading') }}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
+                        {% if details.managed_ssh_evidence_available|default(false) %}
+                            {% include "infrastructure_automation/_managed_ssh_evidence_dialog.html" %}
+                        {% endif %}
                     {% elif details.checker_available|default(false) or details.runtime_preparation_available|default(false) %}
                         {{ section_intro.render('Host Access & Trust', 'Review access checker and runtime preparation.', 'automation-host-access-heading') }}
                         <section class="{{ table_ui.block_classes() }}">

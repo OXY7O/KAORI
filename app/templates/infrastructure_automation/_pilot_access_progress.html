@@ -18,6 +18,13 @@
                 {{ registry_ui.clear_filters_link(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading', registry.pagination.per_page, table_ui.action_classes() , query_params=access_params, page_param='access_page', per_page_param='access_per_page') }}
             {% endif %}
             {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+            {% if details.managed_ssh_evidence_available|default(false) %}
+                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}"
+                   class="{{ table_ui.action_classes() }}" data-kaori-dialog-open data-dialog-target="automation-managed-ssh-evidence-dialog"
+                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}"
+                   hx-target="#automation-managed-ssh-evidence-slot" hx-select="[data-kaori-managed-ssh-evidence-content]" hx-swap="innerHTML"
+                   hx-sync="#automation-managed-ssh-evidence-slot:replace"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Credential Evidence</a>
+            {% endif %}
             {% if details.checker_available is defined and details.checker_available %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) }}"
                    class="{{ table_ui.action_classes() }}"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Access Checker</a>

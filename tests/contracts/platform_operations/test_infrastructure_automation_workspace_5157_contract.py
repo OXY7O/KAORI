@@ -1768,7 +1768,11 @@ def test_readiness_gate_and_evidence_use_single_panel_detail_modals():
     controller = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert 'data-kaori-readiness-result-panel' in source
     assert 'divide-y divide-outline-subtle' in source.split('data-kaori-readiness-result-panel', 1)[0][-180:]
-    assert source.count('data-kaori-evidence-detail-panel') == 3
+    # The Remote Preflight body is a separately included partial.
+    remote_panel = (ROOT / 'app/templates/infrastructure_automation/_remote_preflight_review_panel.html').read_text()
+    assert source.count('data-kaori-evidence-detail-panel') == 2
+    assert '{% include "infrastructure_automation/_remote_preflight_review_panel.html" %}' in source
+    assert remote_panel.count('data-kaori-evidence-detail-panel') == 1
     for modal in ('automation-evidence-source', 'automation-evidence-remote', 'automation-evidence-plan'):
         assert modal in source
     assert 'id="kubespray-plan-review"' in source

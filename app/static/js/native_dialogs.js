@@ -333,6 +333,54 @@
         }
     })
 
+    // Managed SSH preparation remains a bounded modal; failed POSTs are never replayed.
+    // Only the explicitly rendered GET status link may refresh, while open and preparing.
+    let managedSSHRefreshTimer = null
+    const stopManagedSSHRefresh = () => {
+        if (managedSSHRefreshTimer !== null) window.clearTimeout(managedSSHRefreshTimer)
+        managedSSHRefreshTimer = null
+    }
+    const scheduleManagedSSHRefresh = (slot) => {
+        stopManagedSSHRefresh()
+        const dialog = slot.closest('dialog')
+        const link = slot.querySelector('a[data-kaori-managed-ssh-refresh]')
+        if (!dialog?.open || !(link instanceof HTMLAnchorElement)) return
+        managedSSHRefreshTimer = window.setTimeout(() => {
+            managedSSHRefreshTimer = null
+            if (dialog.open && link.isConnected && slot.contains(link)) link.click()
+        }, 5000)
+    }
+    document.addEventListener('close', (event) => {
+        if (event.target?.id === 'automation-managed-ssh-evidence-dialog') stopManagedSSHRefresh()
+    }, true)
+    const renderManagedSSHEvidenceState = (slot, state) => {
+        const template = slot.closest('dialog')?.querySelector('[data-kaori-managed-ssh-evidence-state="' + state + '"]')
+        if (!(template instanceof HTMLTemplateElement)) return
+        stopManagedSSHRefresh()
+        slot.replaceChildren(template.content.cloneNode(true))
+        window.renderKaoriIcons?.()
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-managed-ssh-evidence-slot') {
+            stopManagedSSHRefresh()
+            if (event.detail?.elt?.matches('[data-kaori-dialog-open]')) renderManagedSSHEvidenceState(slot, 'loading')
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id === 'automation-managed-ssh-evidence-slot') renderManagedSSHEvidenceState(slot, 'error')
+        })
+    }
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const slot = event.detail?.target
+        if (slot?.id === 'automation-managed-ssh-evidence-slot') {
+            if (!slot.querySelector('[data-kaori-managed-ssh-evidence-content]')) renderManagedSSHEvidenceState(slot, 'error')
+            else scheduleManagedSSHRefresh(slot)
+        }
+    })
+
     document.addEventListener('click', (event) => {
         const button =
             event.target instanceof Element ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null

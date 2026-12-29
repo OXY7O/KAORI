@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
     from scripts.issuer_native_recovery import IssuerRecovery
     from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
+    from scripts.managed_ssh_evidence_install_recovery import ManagedSSHInstallRecovery
     from scripts.ssh_evidence_delegation import SSHEvidenceDelegation
     from scripts.ssh_material_broker_recovery import BrokerRecovery
     from scripts.ssh_metadata_delegation import MetadataDelegation
@@ -56,7 +57,13 @@ _SSH_EVIDENCE_ACTION = 'delegate-ssh-evidence'
 _ISSUER_INSPECTION_ACTION = 'delegate-issuer-inspection'
 _ISSUER_POSSESSION_ACTION = 'sign-issuer-possession'
 _MANAGED_ISSUER_INSTALL_ACTION = 'install-managed-issuer-identities'
-_ISSUER_ACTIONS = (_ISSUER_INSPECTION_ACTION, _ISSUER_POSSESSION_ACTION, _MANAGED_ISSUER_INSTALL_ACTION)
+_MANAGED_SSH_INSTALL_ACTION = 'install-managed-ssh-evidence-identities'
+_ISSUER_ACTIONS = (
+    _ISSUER_INSPECTION_ACTION,
+    _ISSUER_POSSESSION_ACTION,
+    _MANAGED_ISSUER_INSTALL_ACTION,
+    _MANAGED_SSH_INSTALL_ACTION,
+)
 # One action set controls both pre-authentication share collection and proof dispatch.
 # An action must never reach operator login without the required quorum input.
 _QUORUM_ACTIONS = (
@@ -849,7 +856,9 @@ def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
             raw = b''
         del share
         if not _MIN_RECOVERY_SHARE_BYTES <= len(raw) <= _MAX_RECOVERY_SHARE_BYTES:
-            print('Invalid share format or length. Enter the original recovery share again.', file=sys.stderr, flush=True)
+            print(
+                'Invalid share format or length. Enter the original recovery share again.', file=sys.stderr, flush=True
+            )
             continue
         if raw in shares:
             print('That share was already entered. Use a different original share.', file=sys.stderr, flush=True)
@@ -874,7 +883,7 @@ def prove_quorum(
     inventory_enrollment: InventoryRecoveryAdmission | None = None,
     ssh_enrollment: SSHRecoveryIntake | None = None,
     ssh_metadata: MetadataDelegation | None = None,
-    issuer_recovery: IssuerRecovery | ManagedIssuerUpgradeRecovery | None = None,
+    issuer_recovery: IssuerRecovery | ManagedIssuerUpgradeRecovery | ManagedSSHInstallRecovery | None = None,
     ssh_evidence: SSHEvidenceDelegation | None = None,
     worker_custody: WorkerCustodyRecovery | BrokerRecovery | None = None,
 ) -> SSHEnrollmentReceipt | None:
@@ -884,11 +893,21 @@ def prove_quorum(
     require(not negative_proof or certificate_fingerprints is not None)
     if worker_custody is not None:
         require(
-            verify_identity and worker_custody.cluster == cluster_id
-            and all(value is None for value in (
-                inventory_enrollment, ssh_enrollment, ssh_metadata, issuer_recovery,
-                ssh_evidence, startup_references, certificate_fingerprints, external_source,
-            ))
+            verify_identity
+            and worker_custody.cluster == cluster_id
+            and all(
+                value is None
+                for value in (
+                    inventory_enrollment,
+                    ssh_enrollment,
+                    ssh_metadata,
+                    issuer_recovery,
+                    ssh_evidence,
+                    startup_references,
+                    certificate_fingerprints,
+                    external_source,
+                )
+            )
             and not negative_proof
         )
         worker_custody.validate()
@@ -1105,7 +1124,17 @@ def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = F
                     and local_ssh
                     and os.getenv('KAORI_LOCAL_SSH_EVIDENCE_RECOVERY') == '1'
                 )
-                or (action in _ISSUER_ACTIONS and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1')
+                or (
+                    action in _ISSUER_ACTIONS
+                    and action != _MANAGED_SSH_INSTALL_ACTION
+                    and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1'
+                )
+                or (
+                    action == _MANAGED_SSH_INSTALL_ACTION
+                    and os.getenv('KAORI_LOCAL_ISSUER_RECOVERY') == '1'
+                    and os.getenv('KAORI_LOCAL_MANAGED_SSH_INSTALL_RECOVERY') == '1'
+                    and local_ssh
+                )
             )
         ):
             return local
@@ -1242,9 +1271,20 @@ def main() -> None:
             from scripts.issuer_native_recovery import read_intake
 
             require(bool(local_target) and os.geteuid() == 1000)
-            if action == _MANAGED_ISSUER_INSTALL_ACTION:
+            if action == _MANAGED_SSH_INSTALL_ACTION:
+                from scripts.managed_ssh_evidence_install_recovery import read_intake as read_managed_ssh_install
+
+                issuer_recovery = read_managed_ssh_install(
+                    target,
+                    os.getenv('KAORI_MANAGED_ISSUER_SOURCE_SHA', ''),
+                    os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
+                    cluster_id,
+                )
+            elif action == _MANAGED_ISSUER_INSTALL_ACTION:
                 issuer_recovery = read_intake(
-                    'managed-install', cluster_id, project=target,
+                    'managed-install',
+                    cluster_id,
+                    project=target,
                     source=os.getenv('KAORI_MANAGED_ISSUER_SOURCE_SHA', ''),
                 )
             else:
@@ -1291,10 +1331,17 @@ def main() -> None:
                 )
             elif issuer_recovery is not None:
                 issuer_recovery.validate()
-                if issuer_recovery.mode == 'managed-install':
+                if issuer_recovery.mode == 'managed-ssh-install':
+                    confirm_recovery_input(
+                        'INSTALL-MANAGED-SSH ' + issuer_recovery.plan_fingerprint(),
+                        'Install only two exact existing-enrollment public evidence roles; no material read, signing, grant, trust, or execution. '
+                        + message,
+                    )
+                elif issuer_recovery.mode == 'managed-install':
                     confirm_recovery_input(
                         'INSTALL-MANAGED-ISSUER ' + issuer_recovery.plan_fingerprint(),
-                        'Install only three exact existing-key workload identities; no signing, grant, key rotation or execution. ' + message,
+                        'Install only three exact existing-key workload identities; no signing, grant, key rotation or execution. '
+                        + message,
                     )
                 elif issuer_recovery.mode == 'inspect':
                     confirm_recovery_input(
