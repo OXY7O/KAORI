@@ -201,8 +201,11 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     dialog = page.get_by_role('dialog', name='Owner Grant History')
     expect(dialog).to_be_visible()
     assert dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
-    for _ in range(4):
-        dialog.get_by_role('button', name='Next Page').click()
+    expect(dialog.get_by_text('Showing 1–5 of 23 Records')).to_be_visible()
+    expect(dialog.get_by_role('button', name='Go to page 1')).to_have_attribute('aria-current', 'page')
+    dialog.get_by_role('button', name='Go to page 3').click()
+    expect(dialog.get_by_text('Showing 11–15 of 23 Records')).to_be_visible()
+    dialog.get_by_role('button', name='Go to page 5').click()
     assert dialog.locator('[data-kaori-grant-history-record]:visible').count() == 3
     expect(dialog.get_by_text('Fixture Account 22', exact=True)).to_be_visible()
     expect(dialog.get_by_role('button', name='Next Page')).to_be_disabled()
@@ -214,7 +217,8 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     checker = cards.filter(has=page.get_by_role('heading', name='Checker', exact=True))
     checker.get_by_role('button', name='View Checker Grant History').click()
     checker_dialog = page.get_by_role('dialog', name='Checker Grant History')
-    expect(checker_dialog.get_by_text('Page 1 of 21')).to_be_visible()
+    expect(checker_dialog.get_by_text('Showing 1–5 of 101 Records')).to_be_visible()
+    assert checker_dialog.locator('[data-kaori-grant-history-index]:visible').count() <= 5
     assert checker_dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
     action = checker_dialog.locator('form').filter(has=page.get_by_role('button', name='Approve Scoped Grant'))
     expect(action.get_by_role('button')).to_be_visible()
@@ -223,3 +227,88 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     assert action.locator('input[name=revision]').input_value() == '1'
     page.keyboard.press('Escape')
     expect(checker_dialog).not_to_be_visible()
+
+    revoker = cards.filter(has=page.get_by_role('heading', name='Revoker', exact=True))
+    revoker.get_by_role('button', name='View Revoker Grant History').click()
+    single = page.get_by_role('dialog', name='Revoker Grant History')
+    expect(single.get_by_text('1 Record', exact=True)).to_be_visible()
+    assert single.get_by_role('button', name='Previous Page').count() == 0
+    assert single.get_by_role('button', name='Next Page').count() == 0
+    page.keyboard.press('Escape')
+    expect(single).not_to_be_visible()
+
+
+@pytest.mark.parametrize('stage', ['active', 'pending', 'unavailable', 'unverified'])
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_custody_summary_hides_internal_paths_and_reflects_current_state(page, stage, width, height, theme):
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **kwargs: value
+    projection = (
+        None
+        if stage == 'unverified'
+        else dict(
+            managed_workflow=True,
+            managed_controller_state='unavailable' if stage == 'unavailable' else 'idle',
+            admin=False,
+            owner=False,
+            checker=False,
+            revoker=False,
+            state='active' if stage == 'active' else 'expired' if stage == 'unavailable' else 'draft',
+            revision=8,
+            grants=[],
+            challenge=dict(
+                digest='a' * 64,
+                statement='secret-fixture',
+                expires=datetime(2026, 12, 29, 7, tzinfo=UTC),
+                proof_delivered=True,
+            )
+            if stage == 'pending'
+            else None,
+        )
+    )
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection=projection,
+        deployment_ref='b' * 64,
+        form=SimpleNamespace(csrf_token='fixture'),
+        fresh=True,
+        secure=True,
+    )
+    css = (ROOT / 'app/static/css/output.css').read_text()
+    page.set_viewport_size({'width': width, 'height': height})
+    page.set_content(
+        f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body><main class="mx-auto max-w-7xl p-4">{html}</main></body></html>'
+    )
+    page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
+    summary = page.locator('[data-kaori-issuer-custody-summary]')
+    expect(summary).to_be_visible()
+    labels = {
+        'active': 'Active Revision Recorded',
+        'pending': 'Awaiting Review',
+        'unavailable': 'Renewal Required',
+        'unverified': 'Not Recorded',
+    }
+    expect(summary.get_by_text(labels[stage], exact=True)).to_be_visible()
+    expect(summary.get_by_text('Verified' if stage != 'unverified' else 'Not Verified', exact=True)).to_be_visible()
+    if stage == 'unavailable':
+        expect(summary.get_by_text('Unavailable', exact=True)).to_be_visible()
+    assert not page.get_by_text('/run/kaori/issuer-authority', exact=True).is_visible()
+    trigger = page.get_by_role('button', name='View Evidence Details')
+    trigger.click()
+    modal = page.get_by_role('dialog', name='Public Verification Files')
+    expect(modal).to_be_visible()
+    expect(modal.get_by_text('/run/kaori/issuer-authority', exact=True)).to_be_visible()
+    assert modal.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
+    page.keyboard.press('Escape')
+    expect(modal).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1')

@@ -46,21 +46,52 @@
         })
     }
 
-    // Bounded, read-only navigation over already-authorized grant records.
+    // Local, bounded page window for already-authorized grant metadata.
     document.addEventListener('click', (event) => {
-        const button = event.target.closest?.('[data-kaori-grant-history-direction]')
+        const button = event.target.closest?.('[data-kaori-grant-history-direction], [data-kaori-grant-history-index]')
         const dialog = button?.closest('dialog[data-kaori-grant-history]')
         if (!dialog || button.disabled) return
         const pages = [...dialog.querySelectorAll('[data-kaori-grant-history-page]')]
         const current = pages.findIndex((page) => !page.hidden)
-        const next = current + (button.dataset.kaoriGrantHistoryDirection === 'next' ? 1 : -1)
-        if (next < 0 || next >= pages.length) return
+        const next = button.hasAttribute('data-kaori-grant-history-index')
+            ? Number(button.dataset.kaoriGrantHistoryIndex)
+            : current + (button.dataset.kaoriGrantHistoryDirection === 'next' ? 1 : -1)
+        if (!Number.isInteger(next) || next < 0 || next >= pages.length) return
         pages.forEach((page, index) => {
             page.hidden = index !== next
         })
-        dialog.querySelector('[data-kaori-grant-history-count]').textContent = `Page ${next + 1} of ${pages.length}`
-        dialog.querySelector('[data-kaori-grant-history-direction="previous"]').disabled = next === 0
-        dialog.querySelector('[data-kaori-grant-history-direction="next"]').disabled = next === pages.length - 1
+        const summary = dialog.querySelector('[data-kaori-grant-history-count]')
+        const total = Number(summary.dataset.totalRecords)
+        summary.textContent = `Showing ${next * 5 + 1}–${Math.min((next + 1) * 5, total)} of ${total} Records`
+        const prev = dialog.querySelector('[data-kaori-grant-history-direction="previous"]')
+        const forward = dialog.querySelector('[data-kaori-grant-history-direction="next"]')
+        prev.disabled = next === 0
+        forward.disabled = next === pages.length - 1
+        const navigation = dialog.querySelector('[data-kaori-grant-history-navigation]')
+        const numbers = [...navigation.querySelectorAll('[data-kaori-grant-history-index]')]
+        let visible = numbers
+            .map((_, index) => index)
+            .filter(
+                (index) =>
+                    pages.length <= 5 ||
+                    index === 0 ||
+                    index === pages.length - 1 ||
+                    Math.abs(index - next) <= 1 ||
+                    (next === 0 && index === 2) ||
+                    (next === pages.length - 1 && index === pages.length - 3)
+            )
+        numbers.forEach((number, index) => {
+            number.hidden = !visible.includes(index)
+            number.className = index === next ? navigation.dataset.currentClass : navigation.dataset.defaultClass
+            if (index === next) number.setAttribute('aria-current', 'page')
+            else number.removeAttribute('aria-current')
+        })
+        navigation.querySelectorAll('[data-kaori-grant-history-ellipsis]').forEach((marker) => {
+            const index = Number(marker.dataset.kaoriGrantHistoryEllipsis)
+            const offset = visible.indexOf(index)
+            marker.hidden = offset < 0 || offset === visible.length - 1 || visible[offset + 1] === index + 1
+        })
+        if (button.disabled || button.hidden) numbers[next]?.focus({ preventScroll: true })
     })
 
     const openDialog = (control) => showDialog(resolveDialog(control))
