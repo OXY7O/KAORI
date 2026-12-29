@@ -74,6 +74,9 @@ from app.infrastructure_automation.host_registry import (
     require_ansible_connection,
 )
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.managed_ssh_evidence_request import request_managed_evidence
+from app.infrastructure_automation.managed_ssh_evidence_status import controller_marker
+from app.infrastructure_automation.managed_ssh_evidence_view import managed_ssh_view
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.remote_activation_request import (
     RemoteActivationRequestDenied,
@@ -705,6 +708,59 @@ def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: 
             return redirect(plans, code=303)
     return make_response(
         render_template(template, review=review, approved=approve, toast_fragment=approve and fragment, **context)
+    )
+
+
+@bp.route('/<int:connection_id>/credential-evidence', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('jobs.execute')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
+    """Owner requests public evidence preparation only; no credential or Run is approved."""
+    if not local_security_review_enabled() or controller_marker(connection_id) is None:
+        abort(404)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    now = datetime.now(UTC)
+    view = managed_ssh_view(connection_id=connection_id, actor_id=actor_id, now=now)
+    if request.method == 'POST':
+        if (
+            request.mimetype != 'application/x-www-form-urlencoded'
+            or not 0 < (request.content_length or 0) <= 4096
+            or set(request.form) != {'csrf_token', 'guard'}
+            or any(len(request.form.getlist(k)) != 1 for k in ('csrf_token', 'guard'))
+        ):
+            abort(400)
+        try:
+            validate_csrf(request.form['csrf_token'])
+        except ValidationError:
+            abort(400)
+        if view['state'] == 'requestable' and compare_digest(str(request.form['guard']), view['guard']):
+            try:
+                request_managed_evidence(
+                    actor_id=actor_id,
+                    connection_id=connection_id,
+                    plan_ref=view['plan_ref'],
+                    install_ref=view['install_ref'],
+                    expected_cohort=view['cohort_ref'],
+                )
+            except (ValueError, SQLAlchemyError, AutomationSecurityReviewDenied):
+                db.session.rollback()
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=connection_id
+            ),
+            code=303,
+        )
+    return render_template(
+        'infrastructure_automation/managed_ssh_evidence.html', view=view, connection_id=connection_id
     )
 
 

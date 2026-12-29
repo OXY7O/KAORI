@@ -1,0 +1,113 @@
+"""Host-side public publication protocol and fail-closed exact readback."""
+
+import io
+from datetime import UTC, datetime
+from hashlib import sha256
+
+import pytest
+
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement
+
+
+@pytest.mark.parametrize(
+    'variant', ['valid', 'bad-qualification', 'bad-signature', 'bad-artifact', 'bad-readback', 'stale']
+)
+def test_public_finish_order_and_exact_readback(variant):
+    from scripts.devcontainer import managed_ssh_evidence_host_finish as host
+
+    packet = canonical_statement({'fixture': True})
+    payload = canonical_statement({'fixture_public': True})
+    ref = 'a' * 64
+    pin = b'fixture-root-pin'
+    now = datetime.now(UTC)
+    calls = []
+
+    def qualify(message):
+        calls.append('qualify')
+        return {
+            'schema': host.QUALIFIED,
+            'attempt_ref': ref,
+            'payload_ref': sha256(payload).hexdigest(),
+            'root_pin_ref': sha256(pin).hexdigest() if variant != 'bad-qualification' else '0' * 64,
+        }
+
+    def sign(raw):
+        calls.append('sign')
+        assert raw == payload
+        return b'x' * 64 if variant != 'bad-signature' else b'x'
+
+    artifact = canonical_statement({'payload': {'fixture_public': True}, 'signature': (b'x' * 64).hex()})
+    digest = sha256(artifact).hexdigest()
+
+    def install(message):
+        calls.append('install')
+        return {
+            'schema': host.INSTALLED,
+            'attempt_ref': ref,
+            'artifact_ref': digest if variant != 'bad-artifact' else '0' * 64,
+        }
+
+    def readback(message):
+        calls.append('readback')
+        return {
+            'schema': host.FINISHED,
+            'attempt_ref': ref,
+            'artifact_ref': digest,
+            'readback': 6 if variant != 'bad-readback' else 5,
+        }
+
+    kwargs = dict(
+        packet=packet,
+        payload=payload,
+        attempt_ref=ref,
+        pin=pin,
+        proof_observed_at=now,
+        qualify=qualify,
+        independent_sign=sign,
+        install=install,
+        readback=readback,
+        current=lambda: variant != 'stale',
+        record_proof=lambda digest: calls.append('record'),
+    )
+    if variant == 'valid':
+        assert host.finish_publication(**kwargs) == digest
+        assert calls == ['qualify', 'record', 'sign', 'install', 'readback']
+    else:
+        with pytest.raises(Exception, match='Managed SSH'):
+            host.finish_publication(**kwargs)
+        if variant in ('bad-qualification', 'stale'):
+            assert 'sign' not in calls
+        if variant in ('bad-qualification', 'bad-signature', 'stale'):
+            assert 'install' not in calls
+
+
+@pytest.mark.parametrize('variant', ['valid', 'wrong-nonce', 'bad-result', 'extra', 'repeated'])
+def test_installer_private_callback(variant):
+    from scripts.devcontainer import managed_ssh_evidence_host_finish as host
+
+    ref = 'a' * 64
+    nonce = 'b' * 32
+    digest = 'c' * 64
+    v = {'schema': host.VALIDATE, 'nonce': nonce}
+    done = {'schema': host.INSTALLED, 'attempt_ref': ref, 'artifact_ref': digest}
+    if variant == 'wrong-nonce':
+        v['nonce'] = 'BAD'
+    elif variant == 'extra':
+        v['token'] = 'not allowed'
+    elif variant == 'bad-result':
+        done['artifact_ref'] = 'bad'
+    messages = [v, v, done] if variant == 'repeated' else [v, done]
+    reader = io.BytesIO(b''.join(canonical_statement(m) + b'\n' for m in messages))
+    writer = io.BytesIO()
+    calls = []
+
+    def finalize():
+        calls.append('finalize')
+        return {'name': 'credential-' + 'd' * 64 + '.json', 'artifact': host.encode(b'artifact')}
+
+    if variant == 'valid':
+        assert host.drive_installer(reader, writer, expected_ref=ref, finalize=finalize) == done
+        assert calls == ['finalize']
+    else:
+        with pytest.raises(Exception, match='Managed SSH'):
+            host.drive_installer(reader, writer, expected_ref=ref, finalize=finalize)

@@ -75,6 +75,7 @@ TECHNICAL_WITNESS_CUSTODY_PURPOSES = (
 _WORKER_CUSTODY_PURPOSES = ('review', 'measurement', 'admission', 'transition') + TECHNICAL_WITNESS_CUSTODY_PURPOSES
 _WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:' + '|'.join(_WORKER_CUSTODY_PURPOSES) + r')-custodian')
 _SSH_BROKER_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-ssh-broker-[a-f0-9]{32}')
+_MANAGED_SSH_AUTHORITY = re.compile(r'managed-ssh-(?:sign|inspect)-[a-f0-9]{64}')
 _WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')
 _WORKER_CUSTODY_DIRECTORY = '/run/kaori/worker-authority-custody'
 _TOKEN_TTL = 300
@@ -102,6 +103,7 @@ def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
         and _LDAP_PUBLISHER.fullmatch(authority) is None
         and _WORKER_CUSTODY_AUTHORITY.fullmatch(authority) is None
         and _SSH_BROKER_AUTHORITY.fullmatch(authority) is None
+        and _MANAGED_SSH_AUTHORITY.fullmatch(authority) is None
     ) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
