@@ -31,9 +31,13 @@
             </div>
         </section>
         {{ operational_callout.render('Independent Access Review', 'Review metadata visibility and credential evidence separately. Approval does not authorize SSH access or execution.', icon='shield-check', tone='info', variant='neutral', compact_message=true) }}
-        {% if not fresh %}
+        {% if not fresh and confirmation_needed|default(true) %}
             <div role="status">
-                {{ operational_callout.render('Recent Sign-In Required', 'Sign out and sign in again before submitting decisions.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                {% if confirm_ref %}
+                    {{ operational_callout.render('Confirm Identity Required', 'Confirm your current account without signing out. No decision is recorded automatically.', icon='shield-check', tone='warning', variant='semantic', compact_message=true, action_href=url_for('auth.login', confirm_plan=connection.id, plan_ref=confirm_ref, review_kind='access'), action_label='Confirm Identity', action_icon='shield-check') }}
+                {% else %}
+                    {{ operational_callout.render('Confirm Identity Required', 'The current review is unavailable for identity confirmation. Review the records again before continuing.', icon='shield-check', tone='warning', variant='semantic', compact_message=true) }}
+                {% endif %}
             </div>
         {% endif %}
         {% set checker_endpoint = 'platform_operations.infrastructure_automation_hosts.access_checker' %}
@@ -99,7 +103,7 @@
                                                 <button type="submit" class="{{ table_ui.action_classes() }}"><i data-lucide="check" class="h-3.5 w-3.5" aria-hidden="true"></i>Approve Metadata Visibility</button>
                                             </form>
                                         {% else %}
-                                            <span class="text-xs text-content-muted">Sign-In Required</span>
+                                            <span class="text-xs text-content-muted">Confirm Identity Required</span>
                                         {% endif %}
                                     </td>
                                 </tr>
@@ -200,7 +204,7 @@
                                             </button>
                                             {% include "infrastructure_automation/_expired_console_renewal.html" %}
                                         {% elif row.trust_expired and row.state != 'draft' %}
-                                            {% set action_state = 'Sign-In Required' if not fresh and row.renewal_ready else 'Renewal Review Required' %}
+                                            {% set action_state = 'Confirm Identity Required' if not fresh and row.renewal_ready else 'Renewal Review Required' %}
                                             <span class="inline-flex max-w-full items-center" data-kaori-credential-action-state="{{ action_state|lower|replace(' ', '-') }}">
                                                 {{ integration_status('warning', action_state, display='indicator') }}
                                             </span>
@@ -221,7 +225,7 @@
                                                 </button>
                                             </form>
                                         {% else %}
-                                            {% set action_state = 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Console Evidence Required' if row.state == 'active' and row.trust_available and not row.trust_ready else 'Sign-In Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' %}
+                                            {% set action_state = 'Evidence Not Ready' if row.state == 'draft' and not row.approval_ready else 'Console Evidence Required' if row.state == 'active' and row.trust_available and not row.trust_ready else 'Confirm Identity Required' if not fresh and (row.state == 'draft' or row.trust_available) else 'No Pending Action' %}
                                             <span class="inline-flex max-w-full items-center" data-kaori-credential-action-state="{{ action_state|lower|replace(' ', '-') }}">
                                                 {{ integration_status('neutral' if action_state == 'No Pending Action' else 'warning', action_state, display='indicator') }}
                                             </span>

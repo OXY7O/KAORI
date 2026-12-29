@@ -10,9 +10,13 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
+from app.infrastructure_automation.host_enrollment import get_enrollment_connection
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA
@@ -22,7 +26,11 @@ from app.infrastructure_automation.remote_preflight_target import (
     _SourceOnlyRuntimeScope,
     review_source_only_activation_intent,
 )
-from app.infrastructure_automation.security_review import begin_security_review_transaction, is_local_super_checker
+from app.infrastructure_automation.security_review import (
+    AutomationSecurityReviewDenied,
+    begin_security_review_transaction,
+    is_local_super_checker,
+)
 from app.models.audit import AuditEvent
 from app.models.user import User
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
@@ -750,3 +758,71 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
         'execution_authorized': False,
         'mutation_authorized': False,
     }
+
+
+def runtime_review_digest(connection_id: int, actor_id: int, posture: dict[str, Any]) -> str | None:
+    """Exact current actionable review context, never an approval or worker permit."""
+    if not (
+        _actor(connection_id)
+        and _actor(actor_id)
+        and posture.get('execution_authorized') is False
+        and posture.get('mutation_authorized') is False
+    ):
+        return None
+    current = posture.get('request')
+    selection = posture.get('selection')
+    withdrawal = posture.get('withdrawal')
+    acknowledgment = (
+        current.get('request_fingerprint') if posture.get('may_ack') is True and isinstance(current, dict) else None
+    )
+    if posture.get('may_ack') is True and acknowledgment is None:
+        return None
+    guards = {'request': selection, 'acknowledge': acknowledgment, 'withdraw': withdrawal}
+    if not any(guards.values()) or any(
+        value is not None and (not isinstance(value, str) or _HEX.fullmatch(value) is None) for value in guards.values()
+    ):
+        return None
+    return payload_fingerprint(
+        {
+            'schema': 'kaori.runtime_preparation_confirmation.v1',
+            'actor_id': actor_id,
+            'connection_id': connection_id,
+            'source_sha': SOURCE_CANDIDATE_SHA,
+            'remote_candidate_sha': REMOTE_CANDIDATE_SHA,
+            'status': posture.get('status'),
+            'guards': guards,
+        }
+    )
+
+
+def runtime_confirmation_ref(connection_id: int, actor: User) -> str | None:
+    """Read exact runtime review in its canonical, rollback-only transaction.
+
+    The local password provider commits its independent protection record
+    before returning. Never discard pending authentication writes here.
+    """
+    # Inspect pending state before any lazy actor/role load can autoflush it.
+    session = db.session()
+    if session.new or session.dirty or session.deleted:
+        return None
+    if not (
+        review_enabled()
+        and actor.is_authenticated
+        and actor.is_active
+        and actor.auth_source == 'database'
+        and all(actor.has_permission(key) for key in _PERMISSIONS)
+    ):
+        return None
+    actor_id = int(actor.id)
+    db.session.rollback()
+    try:
+        begin_security_review_transaction()
+        connection = get_enrollment_connection(connection_id)
+        if connection is None or not is_source_only_inventory_preparation(connection):
+            return None
+        posture = review_activation_handoff(connection_id=connection_id, actor_id=actor_id, now=datetime.now(UTC))
+        return runtime_review_digest(connection_id, actor_id, posture)
+    except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError, ValueError, TypeError):
+        return None
+    finally:
+        db.session.rollback()

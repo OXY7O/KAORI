@@ -61,6 +61,8 @@ def review_store(monkeypatch, request):
         monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
         reference = getattr(request, 'param', _REF)
         monkeypatch.setattr(service, 'reference_for_inventory_review', lambda _: reference)
+        # The review-only fixture has no provider/receipt tables.
+        monkeypatch.setattr(service, '_snapshot_already_verified', lambda *_: False)
         monkeypatch.setattr(
             service, '_current_actor',
             lambda actor_id: SimpleNamespace(role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1),

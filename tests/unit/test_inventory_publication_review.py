@@ -86,6 +86,8 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
     intent = LocalInventoryStoreIntent(3, 1, 'cluster-x300', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
     monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: None)
     monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: REF)
+    # This audit-only fixture has no persisted provider/integration tables.
+    monkeypatch.setattr(service, '_snapshot_already_verified', lambda *_: False)
     monkeypatch.setattr(
         service,
         '_read_actor',
@@ -168,13 +170,17 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         for wrong_id in (request_id + 1, 0, True):
             with pytest.raises(InventoryPublicationReviewDenied):
                 service._stage_inventory_review_decision(
-                    intent, actor_id=1, expected_request=pending['request_fingerprint'],
+                    intent,
+                    actor_id=1,
+                    expected_request=pending['request_fingerprint'],
                     expected_request_event_id=wrong_id,
                 )
             assert AuditEvent.query.count() == Notification.query.count() == 1
             db.session.rollback()
         staged = service._stage_inventory_review_decision(
-            intent, actor_id=1, expected_request=pending['request_fingerprint'],
+            intent,
+            actor_id=1,
+            expected_request=pending['request_fingerprint'],
             expected_request_event_id=request_id,
         )
         assert staged['state'] == 'reviewed'
@@ -184,8 +190,11 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert AuditEvent.query.count() == Notification.query.count() == 1
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
         unrelated = AuditEvent(
-            actor_user_id=2, target_type='test_other_target', target_id='3',
-            action='test_unrelated_event', summary='Unrelated audit event',
+            actor_user_id=2,
+            target_type='test_other_target',
+            target_id='3',
+            action='test_unrelated_event',
+            summary='Unrelated audit event',
         )
         db.session.add(unrelated)
         db.session.commit()
@@ -219,17 +228,22 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
             cluster=REF.cluster_id,
         )
         monkeypatch.setattr(
-            inventory_native_publish, 'resolve_operation',
+            inventory_native_publish,
+            'resolve_operation',
             lambda dispatch: (replace(INTENT, dispatch=dispatch, fingerprint=REF.fingerprint), intent),
         )
-        assert inventory_editor_grant.resolve_committed_editor_review(
-            reviewed, protected_scope=dispatch_scope, authenticated_reviewer=1
-        ).review_event == decision_id
+        assert (
+            inventory_editor_grant.resolve_committed_editor_review(
+                reviewed, protected_scope=dispatch_scope, authenticated_reviewer=1
+            ).review_event
+            == decision_id
+        )
         assert reviewed['request_event_id'] < unrelated_id < decision_id
         with pytest.raises(InventoryPublicationReviewDenied):
             inventory_editor_grant.resolve_committed_editor_review(
                 {**reviewed, 'request_event_id': unrelated_id},
-                protected_scope=dispatch_scope, authenticated_reviewer=1,
+                protected_scope=dispatch_scope,
+                authenticated_reviewer=1,
             )
         assert AuditEvent.query.count() == 3 and Notification.query.count() == 2
         expected_inputs = (event_id, intent.pod_cidr, intent.service_cidr)

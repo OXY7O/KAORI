@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from datetime import UTC, datetime, timedelta
+from hmac import compare_digest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from flask import url_for
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.policy import is_local_break_glass
 from app.access.scope_policy import lock_explicit_permissions
@@ -17,12 +20,17 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA, committed_source_state
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import (
+    AutomationSecurityReviewDenied,
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.models.audit import AuditEvent
 from app.models.integration import IntegrationInstance
 from app.models.notification import Notification
 from app.models.openbao import OpenBaoInstance
 from app.models.user import User
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.platform_operations.notifications.actors import actor_snapshot_for_user
 from app.platform_operations.notifications.writer import NotificationPersistenceEvidence, persist_notification
 
@@ -222,23 +230,112 @@ def request_import_review(connection_id: int, *, actor_id: int, public_key: str)
     db.session.commit()
 
 
-def review_import(connection_id: int, review_id: int, *, actor_id: int, approve: bool = False) -> dict:
-    if approve:
-        begin_security_review_transaction()
-    actor = _actor(actor_id, lock=approve)
+def _reviewable_import(connection_id, review_id, *, actor_id, lock):
+    actor = _actor(actor_id, lock=lock)
     if not is_local_break_glass(actor) or actor.username != 'super':
         raise ImportReviewDenied('Only the assigned independent Super Admin can decide this request.')
-    cluster, source = _binding(connection_id, lock=approve)
+    cluster, source = _binding(connection_id, lock=lock)
     event = _latest(connection_id)
     if event is None or event.id != review_id or event.action != _REQUESTED:
         raise ImportReviewDenied('This request was already decided or replaced.')
     data = event.metadata_json or {}
-    if data.get('provider_write') is not False:
+    if (
+        type(data) is not dict
+        or set(data)
+        != {
+            'requester',
+            'reviewer',
+            'cluster',
+            'source',
+            'fingerprint',
+            'maker_role',
+            'reviewer_role',
+            'expires',
+            'provider_write',
+        }
+        or data.get('provider_write') is not False
+        or event.actor_user_id != data.get('requester')
+        or not isinstance(data.get('fingerprint'), str)
+        or re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', data['fingerprint']) is None
+    ):
         raise ImportReviewDenied('Unexpected import authorization.')
+    if any(
+        type(data.get(k)) is not int or data[k] <= 0 for k in ('requester', 'reviewer', 'maker_role', 'reviewer_role')
+    ):
+        raise ImportReviewDenied('Unexpected import authorization.')
+    encoded = data['fingerprint'][7:]
+    try:
+        decoded = base64.b64decode(encoded + '=', validate=True)
+        if len(decoded) != 32 or base64.b64encode(decoded).decode('ascii').rstrip('=') != encoded:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ImportReviewDenied('Invalid public fingerprint.') from None
     require_reviewable(data, actor=actor_id, cluster=cluster, source=source, now=datetime.now(UTC))
-    maker = _actor(data['requester'], lock=approve)
+    maker = _actor(data['requester'], lock=lock)
     if maker.role_id != data.get('maker_role') or actor.role_id != data.get('reviewer_role'):
         raise ImportReviewDenied('Request a new review after a role change.')
+    guard = payload_fingerprint(
+        {
+            'schema': 'kaori.ssh_import_review_confirmation.v1',
+            'connection_id': connection_id,
+            'review_id': review_id,
+            'actor_id': actor_id,
+            'request': data,
+        }
+    )
+    return actor, maker, event, data, guard
+
+
+def read_import_confirmation(connection_id: int, review_id: int, actor: User) -> dict | None:
+    """Read exact pending public review in a rollback-only canonical transaction."""
+    session = db.session()
+    if session.new or session.dirty or session.deleted:
+        return None
+    if not (
+        local_security_review_enabled()
+        and actor.is_authenticated
+        and actor.is_active
+        and is_local_break_glass(actor)
+        and actor.username == 'super'
+        and type(connection_id) is int
+        and 0 < connection_id < 10**9
+        and type(review_id) is int
+        and 0 < review_id < 10**18
+        and all(actor.has_permission(key) for key in _PERMISSIONS)
+    ):
+        return None
+    actor_id = int(actor.id)
+    db.session.rollback()
+    try:
+        begin_security_review_transaction()
+        _, maker, _, data, guard = _reviewable_import(connection_id, review_id, actor_id=actor_id, lock=True)
+        return {
+            'fingerprint': data['fingerprint'],
+            'requester': maker.username,
+            'expires': data['expires'],
+            'guard': guard,
+        }
+    except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError, ValueError, TypeError, KeyError):
+        return None
+    finally:
+        db.session.rollback()
+
+
+def import_confirmation_ref(connection_id: int, review_id: int, actor: User) -> str | None:
+    review = read_import_confirmation(connection_id, review_id, actor)
+    return review['guard'] if review else None
+
+
+def review_import(
+    connection_id: int, review_id: int, *, actor_id: int, approve: bool = False, expected_guard: str | None = None
+) -> dict:
+    if approve:
+        begin_security_review_transaction()
+    actor, maker, event, data, guard = _reviewable_import(connection_id, review_id, actor_id=actor_id, lock=approve)
+    if expected_guard is not None and (
+        not isinstance(expected_guard, str) or not compare_digest(guard, expected_guard)
+    ):
+        raise ImportReviewDenied('The SSH import review changed.')
     if approve:
         decision = AuditEvent(
             target_type=_TARGET,

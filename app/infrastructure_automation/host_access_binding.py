@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
 from app.access.scope_policy import evaluate_exact_openbao_scope, evaluate_exact_vault_scope
+from app.common.kubespray_inventory_contracts import digest
 from app.extensions.db import db
 from app.infrastructure_automation.host_access_reference import (
     HostAccessReferenceEvidence,
@@ -27,8 +28,12 @@ from app.infrastructure_automation.host_access_reference import (
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment, host_revision
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import (
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.models.automation import AutomationHostAccessBinding
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy
@@ -101,6 +106,60 @@ def _require_actor(actor_id: int) -> None:
         or not _REQUIRED_PERMISSIONS.issubset(actor.role_record.permission_keys())
     ):
         raise _deny()
+
+
+def reference_confirmation_ref(connection_id: int, host_id: str, actor: User) -> str | None:
+    """Bind identity confirmation to one unlinked host, without credential lookup."""
+    if (
+        not local_security_review_enabled()
+        or type(connection_id) is not int
+        or not 0 < connection_id < 1_000_000_000
+        or not _canonical_uuid(host_id)
+        or db.session.new
+        or db.session.dirty
+        or db.session.deleted
+    ):
+        return None
+    try:
+        with db.session.no_autoflush:
+            if not actor.is_authenticated or not actor.is_active or actor.auth_source != 'database':
+                return None
+            actor_id = int(actor.id)
+            actor = db.session.get(User, actor_id, populate_existing=True)
+            if actor is None or actor.auth_source != 'database' or not actor.is_active:
+                return None
+            if actor.role_record is None:
+                return None
+            db.session.refresh(actor.role_record)
+            _require_actor(actor_id)
+            connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True)
+            if connection is None or not is_source_only_inventory_preparation(connection):
+                return None
+            assignment = get_scoped_host_assignment(connection_id, host_id)
+            if assignment is None:
+                return None
+            db.session.refresh(assignment)
+            db.session.refresh(assignment.host)
+            if not assignment.enabled or assignment.host.lifecycle_status != 'registered':
+                return None
+            if db.session.get(AutomationHostAccessBinding, assignment.id, populate_existing=True) is not None:
+                return None
+            return digest(
+                {
+                    'schema': 'kaori.host_reference_confirmation.v1',
+                    'actor_id': actor_id,
+                    'connection_id': connection_id,
+                    'environment': connection.environment,
+                    'source': SOURCE_CANDIDATE_SHA,
+                    'profile': PROFILE_KEY,
+                    'connection_metadata': connection.metadata_json,
+                    'host_id': host_id,
+                    'assignment_id': assignment.id,
+                    'host_revision': host_revision(assignment),
+                }
+            )
+    except (HostAccessBindingDenied, SQLAlchemyError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def _require_scope(actor_id: int, scope_ref: str, instant: datetime, *, lock: bool = True) -> ScopeAccessPolicy:

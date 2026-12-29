@@ -38,7 +38,7 @@ def test_mfa_challenge_centered_header_has_concise_accurate_copy() -> None:
     assert 'Multi-Factor Authentication' in html
     assert 'Verify Your Sign In' in html
     assert 'Use your authenticator app or a recovery code.' in html
-    assert 'Access continues after successful verification.' in html
+    assert 'Verification continues your sign-in.' in html
     assert 'This page does not grant application access' not in html
     assert 'w-full max-w-lg' in html
     assert 'mx-auto mt-3 max-w-sm' in html
@@ -67,4 +67,9 @@ def test_mfa_challenge_template_keeps_existing_server_authentication_boundary() 
     assert "pending.get('confirm_plan')" in routes
     assert "pending.get('confirm_issuer')" in routes
     assert 'Verify Your Identity' in source()
-    assert 'the request is not approved automatically.' in source()
+    assert 'Verification does not approve the request.' in source()
+    assert 'Verification does not record a review.' in source()
+    assert 'access_checker_review' in source()
+    assert "'access' if confirm_plan.purpose == 'access_checker_review'" in source()
+    assert "'combined' if confirm_plan.purpose == 'combined_technical_review'" in source()
+    assert "'runtime' if confirm_plan.purpose == 'runtime_preparation_review'" in source()

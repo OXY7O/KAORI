@@ -155,6 +155,9 @@ def _complete_successful_login(
             pending_context['confirm_enrollment'] = confirm_enrollment
         session[MFA_PENDING_SESSION_KEY] = pending_context
         return redirect(url_for('auth.mfa_challenge'))
+    from app.infrastructure_automation.inventory_maker_identity import capture_for_rotation, restore_after_rotation
+
+    draft = capture_for_rotation(confirm_plan, user.id)
     remember_requested = bool(remember_requested and read_session_policy().regular_remember)
     issued_session_version = record_successful_authentication(
         user,
@@ -170,6 +173,8 @@ def _complete_successful_login(
         remember_requested=remember_requested,
         issued_session_version=issued_session_version,
     )
+    if draft is not None:
+        restore_after_rotation(draft, user.id, issued_session_version)
     if getattr(user, 'must_change_password', False) is True:
         return redirect(url_for('settings.initial_password'))
     return redirect(safe_next_url(next_url) or url_for('welcome.index'))
@@ -245,8 +250,28 @@ def _valid_plan_confirmation(value: object) -> bool:
         and (
             set(value) == {'connection_id', 'fingerprint'}
             or (
+                set(value) == {'connection_id', 'fingerprint', 'purpose', 'host_id'}
+                and value['purpose'] == 'host_access_reference_review'
+                and type(value['host_id']) is str
+                and re.fullmatch(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}', value['host_id'])
+                is not None
+            )
+            or (
+                set(value) == {'connection_id', 'fingerprint', 'purpose', 'import_id'}
+                and value['purpose'] == 'ssh_import_review'
+                and type(value['import_id']) is int
+                and 0 < value['import_id'] < 10**18
+            )
+            or (
                 set(value) == {'connection_id', 'fingerprint', 'purpose'}
-                and value['purpose'] == 'combined_technical_review'
+                and value['purpose']
+                in (
+                    'combined_technical_review',
+                    'access_checker_review',
+                    'runtime_preparation_review',
+                    'preflight_prerequisite_review',
+                    'inventory_snapshot_review',
+                )
             )
         )
         and type(value['connection_id']) is int
@@ -259,6 +284,51 @@ def _valid_plan_confirmation(value: object) -> bool:
 def _plan_return_url(value: dict[str, object]) -> str:
     if not _valid_plan_confirmation(value):
         raise ValueError('Invalid Plan confirmation context.')
+    if value.get('purpose') == 'inventory_snapshot_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='inventory',
+            connection_id=value['connection_id'],
+            inventory_confirm_ref=value['fingerprint'],
+        )
+    if value.get('purpose') == 'preflight_prerequisite_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            preflight_ref=value['fingerprint'],
+            _anchor='automation-preflight-prerequisites',
+        )
+    if value.get('purpose') == 'ssh_import_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            ssh_import_event=value['import_id'],
+            ssh_import_ref=value['fingerprint'],
+        )
+    if value.get('purpose') == 'host_access_reference_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            access_reference_host=value['host_id'],
+            access_reference_ref=value['fingerprint'],
+        )
+    if value.get('purpose') == 'runtime_preparation_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            runtime_review='1',
+            runtime_review_ref=value['fingerprint'],
+        )
+    if value.get('purpose') == 'access_checker_review':
+        return url_for(
+            'platform_operations.infrastructure_automation_hosts.access_checker',
+            connection_id=value['connection_id'],
+            review_ref=value['fingerprint'],
+        )
     if value.get('purpose') == 'combined_technical_review':
         return url_for(
             'platform_operations.infrastructure_automation.index',
@@ -312,6 +382,209 @@ def _active_combined_review_participant(value: dict[str, object]) -> bool:
     )
 
 
+def _plan_review_kind(value: dict[str, object]) -> str | None:
+    return {
+        'combined_technical_review': 'combined',
+        'access_checker_review': 'access',
+        'runtime_preparation_review': 'runtime',
+        'host_access_reference_review': 'reference',
+        'ssh_import_review': 'ssh-import',
+        'preflight_prerequisite_review': 'prerequisites',
+        'inventory_snapshot_review': 'inventory-request',
+    }.get(value.get('purpose'))
+
+
+def _active_confirmation_participant(value: dict[str, object]) -> bool:
+    if value.get('purpose') == 'inventory_snapshot_review':
+        if not (
+            current_user.is_authenticated
+            and current_user.is_active
+            and current_user.auth_source == 'database'
+            and all(current_user.has_permission(p) for p in ('integrations.manage', 'inventory.view'))
+        ):
+            return False
+        try:
+            user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        except (TypeError, ValueError):
+            return False
+        return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+    if value.get('purpose') == 'ssh_import_review':
+        from app.access.rbac.policy import is_local_break_glass
+
+        if (
+            not current_user.is_authenticated
+            or not is_local_break_glass(current_user)
+            or current_user.username != 'super'
+        ):
+            return False
+    if value.get('purpose') in ('host_access_reference_review', 'ssh_import_review'):
+        if not (
+            current_user.is_authenticated
+            and current_user.is_active
+            and current_user.auth_source == 'database'
+            and all(
+                current_user.has_permission(key)
+                for key in ('integrations.manage', 'inventory.view', 'secrets_pki.view')
+            )
+        ):
+            return False
+        try:
+            user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        except (TypeError, ValueError):
+            return False
+        return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+    if value.get('purpose') == 'preflight_prerequisite_review':
+        from app.infrastructure_automation.remote_job_review import review_enabled
+
+        return (
+            _active_local_plan_participant()
+            and review_enabled()
+            and all(
+                current_user.has_permission(key)
+                for key in ('secrets_pki.view', 'secrets_pki.use_automation_credential')
+            )
+        )
+    if value.get('purpose') == 'runtime_preparation_review':
+        from app.infrastructure_automation.remote_activation_request import review_enabled
+
+        return (
+            _active_local_plan_participant()
+            and review_enabled()
+            and all(
+                current_user.has_permission(key)
+                for key in ('secrets_pki.view', 'secrets_pki.use_automation_credential')
+            )
+        )
+    if value.get('purpose') != 'access_checker_review':
+        return _active_local_plan_participant() and _active_combined_review_participant(value)
+    from app.infrastructure_automation.security_review import LOCAL_SUPER_CHECKER_PERMISSIONS
+
+    if not (
+        current_user.is_authenticated
+        and current_user.is_active
+        and current_user.auth_source == 'database'
+        and all(current_user.has_permission(key) for key in LOCAL_SUPER_CHECKER_PERMISSIONS)
+    ):
+        return False
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    except (TypeError, ValueError):
+        return False
+    return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+
+
+def _review_confirmation_matches(value: dict[str, object]) -> bool:
+    if value.get('purpose') == 'inventory_snapshot_review':
+        from app.infrastructure_automation.inventory_maker_identity import confirmation_matches
+
+        return confirmation_matches(value['connection_id'], value['fingerprint'], current_user)
+    if value.get('purpose') == 'preflight_prerequisite_review':
+        from app.infrastructure_automation.preflight_identity import prerequisite_confirmation_ref
+
+        return prerequisite_confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'ssh_import_review':
+        from app.infrastructure_automation.ssh_import_review import import_confirmation_ref
+
+        return import_confirmation_ref(value['connection_id'], value['import_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'combined_technical_review':
+        from app.infrastructure_automation.remote_combined_technical_review_ui import combined_confirmation_ref
+
+        return combined_confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'host_access_reference_review':
+        from app.infrastructure_automation.host_access_binding import reference_confirmation_ref
+
+        return (
+            reference_confirmation_ref(value['connection_id'], value['host_id'], current_user) == value['fingerprint']
+        )
+    if value.get('purpose') == 'preflight_prerequisite_review':
+        from app.infrastructure_automation.remote_job_review import review_enabled
+
+        return (
+            _active_local_plan_participant()
+            and review_enabled()
+            and all(
+                current_user.has_permission(key)
+                for key in ('secrets_pki.view', 'secrets_pki.use_automation_credential')
+            )
+        )
+    if value.get('purpose') == 'runtime_preparation_review':
+        from app.infrastructure_automation.remote_activation_request import runtime_confirmation_ref
+
+        return runtime_confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
+    if value.get('purpose') != 'access_checker_review':
+        return True
+    from app.infrastructure_automation.access_review_inbox import access_confirmation_ref
+
+    return access_confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
+
+
+def _review_confirmation_changed(value: dict[str, object]):
+    if value.get('purpose') == 'inventory_snapshot_review':
+        return redirect(_plan_return_url(value), code=303)
+    queue_transient_feedback(
+        status='warning',
+        title='Review Queue Changed',
+        message='Review the current records before confirming your identity. Nothing was changed.',
+    )
+    if value.get('purpose') == 'preflight_prerequisite_review':
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=value['connection_id'],
+                _anchor='automation-preflight-prerequisites',
+            ),
+            code=303,
+        )
+    if value.get('purpose') == 'ssh_import_review':
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=value['connection_id'],
+                ssh_import_event=value['import_id'],
+            ),
+            code=303,
+        )
+    if value.get('purpose') == 'host_access_reference_review':
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=value['connection_id'],
+                access_reference_host=value['host_id'],
+            ),
+            code=303,
+        )
+    if value.get('purpose') == 'runtime_preparation_review':
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=value['connection_id'],
+                runtime_review='1',
+            ),
+            code=303,
+        )
+    if value.get('purpose') == 'combined_technical_review':
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation.index',
+                tab='plans',
+                connection_id=value['connection_id'],
+                technical_review='1',
+            ),
+            code=303,
+        )
+    return redirect(
+        url_for(
+            'platform_operations.infrastructure_automation_hosts.access_checker',
+            connection_id=value['connection_id'],
+        ),
+        code=303,
+    )
+
+
 @auth_bp.route('/login', methods=['GET', 'POST'])
 @limiter.limit(
     lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
@@ -337,7 +610,30 @@ def login():
     enrollment_values = request.args.getlist('confirm_enrollment')
     plan_refs = request.args.getlist('plan_ref')
     review_kinds = request.args.getlist('review_kind')
-    if review_kinds and (review_kinds != ['combined'] or not plan_values or confirm_values or enrollment_values):
+    review_hosts = request.args.getlist('review_host')
+    review_imports = request.args.getlist('review_import')
+    if (
+        review_kinds == ['ssh-import']
+        and (len(review_imports) != 1 or re.fullmatch(r'[1-9][0-9]{0,17}', review_imports[0]) is None)
+    ) or (review_imports and review_kinds != ['ssh-import']):
+        abort(400)
+    if (review_kinds == ['reference'] and len(review_hosts) != 1) or (review_hosts and review_kinds != ['reference']):
+        abort(400)
+    if review_kinds and (
+        review_kinds
+        not in (
+            ['combined'],
+            ['access'],
+            ['runtime'],
+            ['reference'],
+            ['ssh-import'],
+            ['prerequisites'],
+            ['inventory-request'],
+        )
+        or not plan_values
+        or confirm_values
+        or enrollment_values
+    ):
         abort(400)
     confirm_issuer = None
     confirm_plan = None
@@ -355,13 +651,27 @@ def login():
             abort(400)
         confirm_plan = {'connection_id': int(plan_values[0]), 'fingerprint': plan_refs[0]}
         if review_kinds:
-            confirm_plan['purpose'] = 'combined_technical_review'
+            confirm_plan['purpose'] = {
+                'access': 'access_checker_review',
+                'runtime': 'runtime_preparation_review',
+                'combined': 'combined_technical_review',
+                'reference': 'host_access_reference_review',
+                'ssh-import': 'ssh_import_review',
+                'prerequisites': 'preflight_prerequisite_review',
+                'inventory-request': 'inventory_snapshot_review',
+            }[review_kinds[0]]
+        if review_hosts:
+            confirm_plan['host_id'] = review_hosts[0]
+        if review_imports:
+            confirm_plan['import_id'] = int(review_imports[0])
         if not _valid_plan_confirmation(confirm_plan):
             abort(400)
         if not current_user.is_authenticated:
             return redirect(url_for('auth.login', next=_plan_return_url(confirm_plan)))
-        if not _active_local_plan_participant() or not _active_combined_review_participant(confirm_plan):
+        if not _active_confirmation_participant(confirm_plan):
             abort(403)
+        if not _review_confirmation_matches(confirm_plan):
+            return _review_confirmation_changed(confirm_plan)
     elif confirm_values:
         if not _issuer_confirmation_available():
             abort(404)
@@ -429,7 +739,9 @@ def login():
                     'auth.login',
                     confirm_plan=confirm_plan['connection_id'],
                     plan_ref=confirm_plan['fingerprint'],
-                    review_kind='combined' if confirm_plan.get('purpose') == 'combined_technical_review' else None,
+                    review_kind=_plan_review_kind(confirm_plan),
+                    review_host=confirm_plan.get('host_id'),
+                    review_import=confirm_plan.get('import_id'),
                 )
                 if confirm_plan is not None
                 else url_for('auth.login', confirm_enrollment=confirm_enrollment)
@@ -460,6 +772,8 @@ def login():
                 and result.local_credential_proof.generation == current_user.auth_session_version
             ):
                 abort(403)
+            if confirm_plan is not None and not _review_confirmation_matches(confirm_plan):
+                return _review_confirmation_changed(confirm_plan)
             try:
                 context = (
                     {'confirm_plan': confirm_plan}
@@ -841,6 +1155,39 @@ def mfa_challenge():
     pending = raw if isinstance(raw, dict) else {}
     if not _pending_mfa_session_valid(pending):
         session.pop(MFA_PENDING_SESSION_KEY, None)
+        plan = pending.get('confirm_plan')
+        if (
+            _valid_plan_confirmation(plan)
+            and plan.get('purpose')
+            in (
+                'combined_technical_review',
+                'access_checker_review',
+                'runtime_preparation_review',
+                'host_access_reference_review',
+                'ssh_import_review',
+                'preflight_prerequisite_review',
+                'inventory_snapshot_review',
+            )
+            and pending.get('confirm_issuer') is None
+            and pending.get('confirm_enrollment') is None
+            and pending.get('source') == 'database'
+            and _plan_confirmation_available()
+            and session.get('_user_id') == f'{pending.get("user_id")}:{pending.get("version")}'
+            and _active_confirmation_participant(plan)
+            and pending.get('next_url') == _plan_return_url(plan)
+        ):
+            if not _review_confirmation_matches(plan):
+                return _review_confirmation_changed(plan)
+            return redirect(
+                url_for(
+                    'auth.login',
+                    confirm_plan=plan['connection_id'],
+                    plan_ref=plan['fingerprint'],
+                    review_kind=_plan_review_kind(plan),
+                    review_host=plan.get('host_id'),
+                    review_import=plan.get('import_id'),
+                )
+            )
         enrollment = pending.get('confirm_enrollment')
         if (
             _valid_enrollment_confirmation(enrollment)
@@ -862,14 +1209,16 @@ def mfa_challenge():
         or confirm_enrollment is not None
         or not _plan_confirmation_available()
         or not _valid_plan_confirmation(confirm_plan)
-        or not _active_local_plan_participant()
-        or not _active_combined_review_participant(confirm_plan)
+        or not _active_confirmation_participant(confirm_plan)
         or session.get('_user_id') != f'{pending["user_id"]}:{pending["version"]}'
         or pending.get('source') != 'database'
         or pending.get('next_url') != _plan_return_url(confirm_plan)
     ):
         session.pop(MFA_PENDING_SESSION_KEY, None)
         abort(403)
+    if confirm_plan is not None and not _review_confirmation_matches(confirm_plan):
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        return _review_confirmation_changed(confirm_plan)
     if confirm_issuer is not None and (
         confirm_enrollment is not None
         or not _issuer_confirmation_available()
@@ -928,6 +1277,9 @@ def mfa_challenge():
         # well as the shared server-side request limiter.
         pending['attempts'] += 1
         session[MFA_PENDING_SESSION_KEY] = pending
+        from app.infrastructure_automation.inventory_maker_identity import capture_for_rotation, restore_after_rotation
+
+        draft = capture_for_rotation(confirm_plan, user.id)
         try:
             admission = complete_pending_mfa_login(
                 user,
@@ -954,6 +1306,8 @@ def mfa_challenge():
         else:
             try:
                 _establish_pending_mfa_session(user, admission, source=str(pending['source']))
+                if draft is not None:
+                    restore_after_rotation(draft, user.id, admission.generation)
             except (SQLAlchemyError, AuthSessionError):
                 clear_authenticated_session()
                 return redirect(url_for('auth.login'))

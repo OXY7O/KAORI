@@ -14,7 +14,13 @@
     {% endif %}
     <section aria-labelledby="ssh-next-action" class="space-y-3">
         {% if reauth_required %}
-            {{ operational_callout.render('Sign in again to continue', 'Sign out, sign in, then reopen Choose Reference.', icon='triangle-alert', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
+            <div hx-boost="false">
+                {{ operational_callout.render('Confirm Identity Required', 'Confirm your identity to continue without signing out.', icon='shield-check', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true, action_href=url_for('auth.login', confirm_plan=connection_id, plan_ref=confirm_ref, review_kind='reference', review_host=host_id), action_label='Confirm Identity', action_icon='shield-check') }}
+            </div>
+        {% elif review_changed %}
+            <div hx-boost="false">
+                {{ operational_callout.render('Host Reference Changed', 'Check the current host before selecting a reference. Nothing was changed.', icon='refresh-cw', tone='warning', variant='semantic', title_id='ssh-next-action', compact_message=true, action_href=url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id, access_reference_host=host_id), action_label='Review Current Host', action_icon='arrow-right') }}
+            </div>
         {% elif choices %}
             {{ operational_callout.render('Choose an approved SSH reference', 'Select a reference and confirm the reviewed host fingerprint.', icon='key-round', tone='info', variant='semantic', title_id='ssh-next-action', compact_message=true) }}
         {% elif metadata_pending %}

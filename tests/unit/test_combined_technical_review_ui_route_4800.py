@@ -20,6 +20,9 @@ from app.infrastructure_automation import remote_combined_technical_review_ui as
         'bad-csrf',
         'extra-field',
         'stale-identity',
+        'stale-wrong-guard',
+        'stale-wrong-operation',
+        'stale-direct',
         'disabled',
         'foreign-connection',
         'source-missing',
@@ -32,7 +35,7 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
     app = Flask(__name__)
     calls = []
     rendered = []
-    source = object()
+    source = SimpleNamespace(fingerprint='b' * 64, revision='c' * 40)
     guard = 'a' * 64
     posture = ui.CombinedReviewPosture('ready', 'Ready for Review', 'info', 'Review', guard=guard, may_request=True)
 
@@ -54,8 +57,8 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
         lambda cid: SimpleNamespace(id=cid, environment='development', lifecycle_status='active'),
     )
     monkeypatch.setattr(routes, 'is_source_only_inventory_preparation', lambda c: mode != 'foreign-connection')
-    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=12))
-    monkeypatch.setattr(routes, 'login_fresh', lambda: mode != 'stale-identity')
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=12, auth_source='database', is_active=True))
+    monkeypatch.setattr(routes, 'login_fresh', lambda: not mode.startswith('stale-'))
     monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *a, **kw: True)
     monkeypatch.setattr(routes, 'begin_security_review_transaction', lambda: calls.append('begin'))
 
@@ -65,7 +68,7 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
 
     monkeypatch.setattr(routes, 'validate_csrf', csrf)
     monkeypatch.setattr(routes, 'url_for', lambda *a, **kw: '/plans')
-    monkeypatch.setattr(routes, 'is_htmx_request', lambda: True)
+    monkeypatch.setattr(routes, 'is_htmx_request', lambda: mode != 'stale-direct')
     monkeypatch.setattr(routes, 'htmx_target', lambda: 'automation-combined-review-slot')
     monkeypatch.setattr(ui, 'read_combined_review_source', lambda: None if mode == 'source-missing' else source)
     monkeypatch.setattr(ui, 'review_combined_request', lambda **kw: calls.append('posture') or posture)
@@ -87,23 +90,43 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
         return 'fragment'
 
     monkeypatch.setattr(routes, 'render_template', render)
+    monkeypatch.setattr(routes, 'queue_transient_feedback', lambda **kw: calls.append('feedback'))
 
     method = 'GET' if mode == 'get' else 'POST'
     data = {'csrf_token': 'token', 'operation': 'request', 'guard': guard}
     if mode == 'extra-field':
         data['actor_id'] = '13'
+    if mode == 'stale-wrong-guard':
+        data['guard'] = 'c' * 64
+    if mode == 'stale-wrong-operation':
+        data['operation'] = 'withdraw'
     with app.test_request_context('/technical-review', method=method, data=data if method == 'POST' else None):
-        if mode in ('bad-csrf', 'extra-field', 'stale-identity', 'disabled', 'foreign-connection'):
+        if mode in (
+            'bad-csrf',
+            'extra-field',
+            'stale-wrong-guard',
+            'stale-wrong-operation',
+            'disabled',
+            'foreign-connection',
+        ):
             expected = {
                 'bad-csrf': 400,
                 'extra-field': 400,
-                'stale-identity': 403,
+                'stale-wrong-guard': 409,
+                'stale-wrong-operation': 409,
                 'disabled': 404,
                 'foreign-connection': 404,
             }[mode]
             with pytest.raises(HTTPException) as exc:
                 unwrap(routes.combined_technical_review)(2)
             assert exc.value.code == expected
+        elif mode in ('stale-identity', 'stale-direct'):
+            response = unwrap(routes.combined_technical_review)(2)
+            if mode == 'stale-direct':
+                assert response.status_code == 303 and response.location == '/plans'
+            else:
+                assert response[1] == 204 and response[2]['HX-Redirect'] == '/plans'
+            assert 'feedback' in calls and 'stage' not in calls and 'commit' not in calls
         else:
             response = unwrap(routes.combined_technical_review)(2)
             assert response[0] == 'fragment' and response[2]['Cache-Control'] == 'no-store'
@@ -153,13 +176,21 @@ def test_rendered_review_fragment_has_exact_current_action_only(operation, fresh
     )
     fragment = env.get_template('infrastructure_automation/_combined_technical_review_content.html')
     html = fragment.render(
-        connection_id=2, posture=posture.presentation(), fresh=fresh, feedback=None, review_changed=changed
+        connection_id=2,
+        posture=posture.presentation(),
+        fresh=fresh,
+        feedback=None,
+        review_changed=changed,
+        confirm_ref='e' * 64 if operation else None,
     )
     assert html.count('data-kaori-combined-review-content') == 1
     assert 'Review &lt;source&gt;' in html and '29 Dec 2026 09:40 WIB' in html
     for op in ('request', 'acknowledge', 'withdraw'):
         assert (f'name="operation" value="{op}"' in html) is (fresh and operation == op and not changed)
     assert ('Confirm Identity Required' in html) is (not fresh and operation is not None and not changed)
+    if not fresh and operation is not None and not changed:
+        assert 'plan_ref=' + 'e' * 64 in html
+        assert 'hx-boost="false"' in html
     assert ('Check Current Review' in html) is changed
     assert 'name="actor_id"' not in html and 'name="worker_identity"' not in html
     assert 'does not authorize host access or execution' in html
@@ -221,3 +252,19 @@ def test_remote_review_panel_prioritizes_current_action_and_has_one_evidence_sta
         )
     assert html.count('data-kaori-evidence-detail-panel') == 1
     assert 'Access, SSH trust, worker admission and runtime attestation remain separate' in html
+
+
+def test_confirmation_digest_binds_actor_source_operation_and_does_not_accept_ambiguous_posture():
+    from dataclasses import replace
+
+    source = SimpleNamespace(fingerprint='b' * 64, revision='c' * 40)
+    posture = ui.CombinedReviewPosture('ready', 'Ready', 'info', 'Review', guard='a' * 64, may_request=True)
+    digest = ui.combined_review_digest(2, 12, source, posture)
+    assert digest and digest != posture.guard
+    assert digest != ui.combined_review_digest(2, 13, source, posture)
+    assert digest != ui.combined_review_digest(3, 12, source, posture)
+    assert digest != ui.combined_review_digest(2, 12, SimpleNamespace(fingerprint='d' * 64, revision='c' * 40), posture)
+    assert digest != ui.combined_review_digest(2, 12, source, replace(posture, guard='f' * 64))
+    assert ui.combined_review_digest(2, 12, source, replace(posture, may_acknowledge=True)) is None
+    assert ui.combined_review_digest(2, 12, source, replace(posture, state='recorded')) is None
+    assert ui.combined_review_digest(2, 12, source, replace(posture, may_request=False)) is None

@@ -1,8 +1,8 @@
 <div id="automation-inventory-request-{{ connection_id }}"
      class="flex items-start gap-3 rounded-lg border border-outline-subtle bg-surface-card p-3"
-     role="{{ 'status' if recorded else 'alert' }}">
-    <i data-lucide="{{ 'check-circle' if recorded else 'triangle-alert' }}"
-       class="mt-0.5 h-4 w-4 shrink-0 {{ 'text-status-success-text' if recorded else 'text-status-warning-text' }}"
+     role="{{ 'status' if recorded or already_verified|default(false) else 'alert' }}">
+    <i data-lucide="{{ 'check-circle' if recorded or already_verified|default(false) else 'triangle-alert' }}"
+       class="mt-0.5 h-4 w-4 shrink-0 {{ 'text-status-success-text' if recorded or already_verified|default(false) else 'text-status-warning-text' }}"
        aria-hidden="true"></i>
     <div>
         <p class="text-sm font-semibold text-content-primary">{{ title }}</p>

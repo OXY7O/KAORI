@@ -280,6 +280,56 @@ def _current_target(source, *, actor_id, connection_id, now, dns_policy_ref, dns
     )
 
 
+def recorded_partial_review_state(source, target, row, job, *, actor_id, now):
+    """Qualify the latest committed partial and compare exact source/target.
+
+    Mere expiry of the user review does not invalidate its immutable result
+    or justify another attempt. This is history, not current Full Preflight.
+    A changed exact scope can use a new explicit review after the old window.
+    """
+    from app.infrastructure_automation.remote_combined_technical_posture import (
+        _bound_parameters,
+        review_combined_technical_posture,
+    )
+    from app.models.integration import IntegrationInstance
+
+    try:
+        prior = _historical(row, target.context.connection_id)
+        scope = _scope(source, target, actor_id=actor_id)
+        if (
+            prior is None
+            or prior.actor_id != actor_id
+            or job is None
+            or job.public_id != prior.job_public_id
+            or job.status != 'partially_succeeded'
+        ):
+            return 'unqualified'
+        # Never substitute an older result for a newer attempt.
+        latest_id = db.session.execute(
+            select(JobExecution.id)
+            .where(
+                JobExecution.integration_instance_id == prior.connection_id,
+                JobExecution.operation == _OPERATION,
+            )
+            .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        # Caller already holds the prior job and scoped request lock. Avoid
+        # taking an unrelated newer job lock merely to refuse the old result.
+        if latest_id != job.id:
+            return 'unqualified'
+        connection = db.session.get(IntegrationInstance, prior.connection_id)
+        if connection is None or review_combined_technical_posture(connection, job, now=now).state != 'partial':
+            return 'unqualified'
+        params = _bound_parameters(job)
+        historical = row.metadata_json
+        if params.get('attempt_nonce') != prior.attempt_nonce or any(params.get(k) != historical.get(k) for k in scope):
+            return 'unqualified'
+        return 'recorded' if all(historical[k] == v for k, v in scope.items()) else 'changed'
+    except Exception:
+        return 'unqualified'
+
+
 def stage_combined_request(
     *,
     source: CombinedTechnicalSourceReview,
@@ -326,6 +376,12 @@ def stage_combined_request(
                 .with_for_update(of=JobExecution)
             ).scalar_one_or_none()
             if job is not None and job.status in ('queued', 'running', 'cancel_requested', 'retrying'):
+                return None
+            if (
+                job is not None
+                and job.status == 'partially_succeeded'
+                and recorded_partial_review_state(source, target, row, job, actor_id=actor_id, now=now) != 'changed'
+            ):
                 return None
         with db.session.begin_nested():
             record = _request_record(
