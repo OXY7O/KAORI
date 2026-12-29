@@ -47,6 +47,16 @@ def provider_reader_mounts(project: str) -> tuple[str, ...]:
     )
 
 
+def provider_writer_path(purpose: str) -> Path:
+    if purpose not in PROVIDER_PATHS:
+        raise _deny()
+    return Path('/run/kaori/combined-native-provider-writer') / purpose
+
+
+def provider_writer_mount(project: str, purpose: str) -> str:
+    return f'type=volume,source={VOLUME},volume-subpath={provider_subpath(project, purpose)},volume-nocopy,target={provider_writer_path(purpose)}'
+
+
 def _require_mount(project, purpose):
     directory = PROVIDER_PATHS[purpose]
     source = provider_subpath(project, purpose)

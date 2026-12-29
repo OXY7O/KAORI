@@ -33,7 +33,7 @@ from app.infrastructure_automation.remote_combined_technical_witness_bundle impo
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.security.authority_files import list_authority_files, read_authority_file
-from scripts.devcontainer.combined_native_provider_readback import provider_reader_mounts
+from scripts.devcontainer.combined_native_provider_readback import provider_reader_mounts, provider_writer_mount
 from scripts.devcontainer.combined_native_witness_producer import (
     NativeWitnessInstallation,
     ProducedNativeWitnessBundle,
@@ -81,6 +81,8 @@ def native_witness_mounts(project: str, role: str, *, policy_generation: str | N
         raise _deny()
     if role == 'provider-reader':
         return provider_reader_mounts(project)
+    if type(role) is str and role.startswith('provider-writer:'):
+        return (provider_writer_mount(project, role.split(':', 1)[1]),)
     declared = {
         'authority-writer': (('authority', False), ('evidence', True)),
         'evidence-writer': (('evidence', False),),

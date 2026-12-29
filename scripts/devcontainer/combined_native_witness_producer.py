@@ -43,6 +43,7 @@ from scripts.devcontainer.portable_docker import PROJECT
 
 INSTALL_SCHEMA = 'kaori.automation.combined_native_witness_installation.v1'
 PROVIDER_SCHEMA = 'kaori.automation.combined_native_provider_observation.v1'
+PROVIDER_START_SCHEMA = 'kaori.automation.combined_native_provider_observation_start.v1'
 _ROLES = {'appointment', 'dns-policy'} | {
     f'{kind}:{purpose}' for kind in ('witness', 'provider') for purpose in PURPOSES
 }
@@ -312,7 +313,50 @@ def prepare_native_witness_appointment(
         raise _deny() from None
 
 
-def _provider_observations(wire, purpose, pin, *, binding, context, targets, review, result, appointment, now):
+def qualify_native_provider_start(
+    wire, purpose, pin, *, binding, context, targets, appointment, appointment_fingerprint, now
+):
+    payload, signature = _envelope(wire, 8192)
+    if (
+        set(payload)
+        != {
+            'schema',
+            'purpose',
+            'binding',
+            'context_fingerprint',
+            'appointment_fingerprint',
+            'provider_authority_ref',
+            'native_capture_ref',
+            'source_fingerprint',
+            'issued_at',
+            'expires_at',
+            'execution_authorized',
+            'mutation_authorized',
+        }
+        or payload['schema'] != PROVIDER_START_SCHEMA
+        or payload['purpose'] != purpose
+        or canonical_statement({'binding': payload['binding']}) != canonical_statement({'binding': binding.statement()})
+        or payload['context_fingerprint'] != context.fingerprint(targets)
+        or payload['appointment_fingerprint'] != appointment_fingerprint
+        or payload['provider_authority_ref'] != pin.authority_ref
+        or not _digest(payload['native_capture_ref'])
+        or not _digest(payload['source_fingerprint'])
+        or payload['execution_authorized'] is not False
+        or payload['mutation_authorized'] is not False
+        or not appointment.issued_at
+        <= _timestamp(payload['issued_at'])
+        <= now
+        < _timestamp(payload['expires_at'])
+        <= appointment.expires_at
+        or not _valid_signature(payload, signature, pin.public_key, now)
+    ):
+        raise _deny()
+    return payload
+
+
+def _provider_observations(
+    wire, purpose, pin, *, binding, context, targets, review, result, appointment, appointment_fingerprint, now
+):
     payload, signature = _envelope(wire, 32768)
     if (
         set(payload)
@@ -322,6 +366,8 @@ def _provider_observations(wire, purpose, pin, *, binding, context, targets, rev
             'binding',
             'context_fingerprint',
             'result_fingerprint',
+            'appointment_fingerprint',
+            'start_receipt',
             'provider_authority_ref',
             'issued_at',
             'expires_at',
@@ -332,6 +378,7 @@ def _provider_observations(wire, purpose, pin, *, binding, context, targets, rev
         or canonical_statement({'binding': payload['binding']}) != canonical_statement({'binding': binding.statement()})
         or payload['context_fingerprint'] != context.fingerprint(targets)
         or payload['result_fingerprint'] != result
+        or payload['appointment_fingerprint'] != appointment_fingerprint
         or payload['provider_authority_ref'] != pin.authority_ref
         or not appointment.issued_at
         <= _timestamp(payload['issued_at'])
@@ -339,6 +386,27 @@ def _provider_observations(wire, purpose, pin, *, binding, context, targets, rev
         < _timestamp(payload['expires_at'])
         <= appointment.expires_at
         or not _valid_signature(payload, signature, pin.public_key, now)
+    ):
+        raise _deny()
+    start_hex = payload['start_receipt']
+    if type(start_hex) is not str or not 0 < len(start_hex) <= 16384 or re.fullmatch(r'[a-f0-9]+', start_hex) is None:
+        raise _deny()
+    start = qualify_native_provider_start(
+        bytes.fromhex(start_hex),
+        purpose,
+        pin,
+        binding=binding,
+        context=context,
+        targets=targets,
+        appointment=appointment,
+        appointment_fingerprint=appointment_fingerprint,
+        now=now,
+    )
+    if (
+        not _timestamp(start['issued_at'])
+        <= _timestamp(payload['issued_at'])
+        < _timestamp(payload['expires_at'])
+        <= _timestamp(start['expires_at'])
     ):
         raise _deny()
     rows = payload['observations']
@@ -431,6 +499,7 @@ def produce_native_witness_bundle(
                 review=review,
                 result=result.fingerprint,
                 appointment=appointed,
+                appointment_fingerprint=appointment.expected_fingerprint,
                 now=now,
             )
             for p, w in raw.items()

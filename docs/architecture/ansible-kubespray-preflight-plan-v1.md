@@ -1252,6 +1252,51 @@ substitute the passive collector's facts or an approval for independent
 provider evidence; a missing real source remains Unknown and never
 authorizes Full Preflight, Plan or Run.
 
+#### Native provider session and immutable receipt protocol
+
+The independent provider group is private installer composition. For each
+configured purpose the deployment owner supplies an exact current
+registration (installation fingerprint, provider pin, purpose, and native
+source implementation fingerprint). Before passive collection, that provider
+must return its own signed start receipt for the exact appointment, target
+context, source identity, opaque native capture reference and bounded
+window. A registered provider has no silent fallback. On signed-result
+delivery the final source receipt embeds the exact signed start and
+appointment fingerprint. The owner requalifies both signatures, source,
+result, target context and all typed observations before publishing public
+parts followed by the manifest on the single-purpose writer mount.
+No capture may publish until every attempted native capture has independently
+confirmed signed closure. A lost start/finalization/close/publication
+response requires exact readback and, where uncertain, reconciliation; no
+repeat close, overwrite, or automatic retry. A purpose without an admitted
+adapter remains Unknown, and an unexpected receipt for it is refused.
+The parent aborts native captures on every post-appointment failure,
+including failed passive collection or uncertain local removal. This adds
+no host credential, worker mount, execution admission or new sign authority.
+
+Actual implementation applicability in the current candidate:
+
+| Purpose | Required independently authenticated source adapter | Not sufficient |
+| --- | --- | --- |
+| DNS resolution | Effective provider DNS policy and bounded resolution from each required host, exact names and answers bound to the policy generation | Local resolver configuration or an unverified lookup from the controller |
+| Prospective network policy | Native provider control-plane policy for exact API, kubelet and Calico role/protocol paths, with authoritative source revision and effective policy readback | Topology intent, socket state, a broad port scan or opening temporary listeners |
+| Privilege eligibility | Authoritative native access-policy metadata for the exact future Kubespray identity/scope, without exercising privilege | Passive UID, OpenBao credential metadata or executing sudo |
+| Independent clock | Separately synchronized reference authority and per-host before/after observations covering the actual passive attempt | The worker's own clock timestamp or an assumed fixed offset |
+
+The current Application integrations supply Ansible, GitHub and OpenBao
+contracts, not a separately authenticated DNS, prospective network-policy,
+native privilege-policy or reference-time provider. The existing passive
+Ansible technical facts and OpenBao custody are not substitutes. The
+transport and writer source are therefore qualified with synthetic
+provider identities and disposable mounts only, not registered for X300.
+The next installation decision must name the real available source
+authority for each desired purpose (or explicitly retain Unknown), its
+read-only workload identity, expected source implementation fingerprint,
+public registration receipt and exact project-private mount composition.
+An installer may automate that admitted setup; it must not infer provider
+authority from a user's app login, an existing SSH material grant, or this
+source test fixture.
+
 Normal installed KAORI operation must not ask customers to sign files,
 copy public roots, provision temporary tokens, switch sessions or execute
 routine CLI steps. The deployment/installer owns the initial protected

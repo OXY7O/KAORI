@@ -74,6 +74,22 @@ def lifecycle(prepared, monkeypatch):
     monkeypatch.setattr(coordinator, 'require_native_provider_mounts', lambda project: None)
     monkeypatch.setattr(coordinator, 'read_native_provider_receipt', receipt)
     monkeypatch.setattr(coordinator, 'read_protected_combined_witnesses', readback)
+
+    class ProviderGroup:
+        def begin(self, request):
+            calls.append('provider-begin')
+            assert request.binding == f['binding']
+            return tuple(sorted(wires))
+
+        def finalize(self, request, wire):
+            calls.append('provider-finalize')
+            assert request.binding == f['binding'] and wire == f['result']
+            return tuple(sorted(wires))
+
+        def abort(self):
+            calls.append('provider-abort')
+            return True
+
     c = coordinator.NativeWitnessCoordinator(
         read_installation=lambda: state['installed'],
         read_context=lambda a, b, t: f['context'],
@@ -81,6 +97,7 @@ def lifecycle(prepared, monkeypatch):
         sign_witness=lambda purpose, statement: f['keys']['witness:' + purpose].sign(statement),
         publish_evidence=write_evidence,
         publish_authority=write_authority,
+        provider_group=ProviderGroup(),
         clock=lambda: state['now'],
     )
     return f, c, opened, started, authority, state, wires, calls
@@ -94,11 +111,19 @@ def prepare(lifecycle):
 def test_appointment_before_collection_and_independent_readback_after_publication(lifecycle):
     f, c, opened, started, authority, state, wires, calls = lifecycle
     appointment = prepare(lifecycle)
-    assert calls == ['appointment']
+    assert calls == ['appointment', 'provider-begin']
     state['now'] = _NOW + timedelta(seconds=3)
     assert c.complete(appointment, f['result']) is not None
     assert calls.count('appointment') == 1
-    assert [x for x in calls if x != 'provider'] == ['appointment', 'readback', 'evidence', 'authority', 'readback']
+    assert [x for x in calls if x != 'provider'] == [
+        'appointment',
+        'provider-begin',
+        'readback',
+        'provider-finalize',
+        'evidence',
+        'authority',
+        'readback',
+    ]
 
 
 @pytest.mark.parametrize('fault', ['publication', 'readback', 'changed-installation'])
@@ -117,11 +142,17 @@ def test_uncertain_publication_not_retried(lifecycle, fault):
 
 def test_absent_provider_receipts_never_generate_publication(lifecycle):
     f, c, opened, started, authority, state, wires, calls = lifecycle
-    p = prepare(lifecycle)
     wires.clear()
+    p = prepare(lifecycle)
     state['now'] = _NOW + timedelta(seconds=3)
     assert c.complete(p, f['result']) is None
-    assert [x for x in calls if x != 'provider'] == ['appointment', 'readback', 'readback']
+    assert [x for x in calls if x != 'provider'] == [
+        'appointment',
+        'provider-begin',
+        'readback',
+        'provider-finalize',
+        'readback',
+    ]
 
 
 def test_malformed_provider_mount_refuses_before_appointment(lifecycle, monkeypatch):
@@ -134,3 +165,22 @@ def test_malformed_provider_mount_refuses_before_appointment(lifecycle, monkeypa
     with pytest.raises(AutomationPilotDenied):
         prepare(lifecycle)
     assert 'appointment' not in calls
+
+
+def test_abort_after_pre_collection_appointment_closes_registered_sources(lifecycle):
+    f, c, opened, started, authority, state, wires, calls = lifecycle
+    prepare(lifecycle)
+    assert c.abort()
+    assert calls == ['appointment', 'provider-begin', 'provider-abort']
+    assert c.abort()
+    assert calls.count('provider-abort') == 1
+
+
+def test_registered_provider_disappearing_after_start_is_not_unknown(lifecycle):
+    f, c, opened, started, authority, state, wires, calls = lifecycle
+    p = prepare(lifecycle)
+    wires.pop('dns_resolution')
+    state['now'] = _NOW + timedelta(seconds=3)
+    with pytest.raises(AutomationPilotDenied):
+        c.complete(p, f['result'])
+    assert 'evidence' not in calls

@@ -120,13 +120,30 @@ def appointment(f, *, read_current=None, signer=None):
 
 def provider_wires(f, change=None):
     out = {}
+    appointed = appointment(f)
     for purpose, rows in f['rows'].items():
+        start = {
+            'schema': producer.PROVIDER_START_SCHEMA,
+            'purpose': purpose,
+            'binding': f['binding'].statement(),
+            'context_fingerprint': f['context'].fingerprint(_TARGETS),
+            'appointment_fingerprint': appointed.expected_fingerprint,
+            'provider_authority_ref': f['refs']['provider:' + purpose],
+            'native_capture_ref': sha256(purpose.encode()).hexdigest(),
+            'source_fingerprint': sha256(('source:' + purpose).encode()).hexdigest(),
+            'issued_at': (_NOW + timedelta(seconds=1)).isoformat(),
+            'expires_at': _END.isoformat(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
         payload = {
             'schema': producer.PROVIDER_SCHEMA,
             'purpose': purpose,
             'binding': f['binding'].statement(),
             'context_fingerprint': f['context'].fingerprint(_TARGETS),
             'result_fingerprint': sha256(f['result']).hexdigest(),
+            'appointment_fingerprint': appointed.expected_fingerprint,
+            'start_receipt': _envelope(start, f['keys']['provider:' + purpose]).hex(),
             'provider_authority_ref': f['refs']['provider:' + purpose],
             'issued_at': (_NOW + timedelta(seconds=2)).isoformat(),
             'expires_at': _END.isoformat(),

@@ -119,6 +119,7 @@ class CombinedWitnessCoordinator(Protocol):
 
     def prepare(self, binding, targets, opened, started, current): ...
     def complete(self, prepared, result_wire): ...
+    def abort(self) -> bool: ...
 
 
 class CombinedParentPorts(Protocol):
@@ -188,6 +189,7 @@ def run_combined_preflight(
     removal = None
     opening_attempted = False
     cleanup_attempted = False
+    witness_attempted = False
 
     def take(call, kind):
         nonlocal uncertain
@@ -339,6 +341,7 @@ def run_combined_preflight(
         prepared_witness = None
         if witness_coordinator is not None:
             stage = 'witness-appointment'
+            witness_attempted = True
             prepared_witness = witness_coordinator.prepare(
                 binding, targets, opened, started, lambda: current(replacement)
             )
@@ -399,6 +402,12 @@ def run_combined_preflight(
     except Exception:
         if opening_attempted and not cleanup_attempted:
             cleanup()
+        if witness_attempted:
+            try:
+                if witness_coordinator.abort() is not True:
+                    uncertain = True
+            except Exception:
+                uncertain = True
         if uncertain or (opening_attempted and removal is None):
             return CombinedParentOutcome('reconciliation_required', stage, removal is not None)
         return CombinedParentOutcome('refused' if attempt is None else 'incomplete', stage, removal is not None)

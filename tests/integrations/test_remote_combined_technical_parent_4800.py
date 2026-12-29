@@ -305,7 +305,7 @@ def test_one_parent_transaction_chain_no_retry_and_exact_local_cleanup(
             assert job.result_summary_json['remote_cessation_verified'] is False
 
 
-@pytest.mark.parametrize('fault', [None, 'appointment', 'publication', 'absent'])
+@pytest.mark.parametrize('fault', [None, 'appointment', 'publication', 'absent', 'provider-cleanup'])
 def test_optional_native_witness_lifecycle_is_bounded_and_publication_uncertainty_stops_commit(
     controller, monkeypatch, fault
 ):
@@ -316,7 +316,7 @@ def test_optional_native_witness_lifecycle_is_bounded_and_publication_uncertaint
             assert current().replacement_evidence is not None
             assert binding == ports.binding and targets == ports.targets
             ports.calls.append('witness-prepare')
-            if fault == 'appointment':
+            if fault in ('appointment', 'provider-cleanup'):
                 raise RuntimeError('fixture refusal')
             return None if fault == 'absent' else 'fixture-appointment'
 
@@ -328,6 +328,10 @@ def test_optional_native_witness_lifecycle_is_bounded_and_publication_uncertaint
             if fault == 'publication':
                 raise RuntimeError('fixture uncertain publication')
             return None
+
+        def abort(self):
+            ports.calls.append('witness-abort')
+            return fault != 'provider-cleanup'
 
     result = parent.run_combined_preflight(
         ports.binding,
@@ -342,12 +346,14 @@ def test_optional_native_witness_lifecycle_is_bounded_and_publication_uncertaint
     assert ports.calls.count('witness-prepare') == 1
     assert ports.calls.count('remove') == 1
     assert result.local_removed
-    if fault == 'appointment':
+    if fault in ('appointment', 'provider-cleanup'):
+        assert ports.calls.count('witness-abort') == 1
+        assert result.status == ('reconciliation_required' if fault == 'provider-cleanup' else 'incomplete')
         assert result.stage == 'witness-appointment'
         assert 'material' not in ports.calls and 'commit' not in ports.calls
     elif fault == 'publication':
         assert result.status == 'reconciliation_required' and result.stage == 'witness-publication'
-        assert ports.calls[-1] == 'witness-publish' and 'commit' not in ports.calls
+        assert 'witness-abort' in ports.calls and 'commit' not in ports.calls
     else:
         assert result.status == 'partial_recorded'
         assert ports.calls[-4:] == ['collect', 'remove', 'witness-publish', 'commit']

@@ -22,6 +22,7 @@ from scripts.devcontainer.combined_native_provider_readback import (
     read_native_provider_receipt,
     require_native_provider_mounts,
 )
+from scripts.devcontainer.combined_native_provider_session import NativeProviderRequest
 from scripts.devcontainer.combined_native_witness_installer import prepare_native_witness_publication
 from scripts.devcontainer.combined_native_witness_producer import (
     _current,
@@ -48,6 +49,8 @@ class PreparedNativeWitness:
     not_after: object
     excluded: tuple[bytes, ...]
     current_authority: object
+    provider_request: NativeProviderRequest
+    provider_started: tuple[str, ...]
 
 
 class NativeWitnessCoordinator:
@@ -63,6 +66,7 @@ class NativeWitnessCoordinator:
         publish_evidence,
         publish_authority,
         clock,
+        provider_group=None,
     ):
         self.read_installation = read_installation
         self.read_context = read_context
@@ -71,6 +75,9 @@ class NativeWitnessCoordinator:
         self.publish_evidence = publish_evidence
         self.publish_authority = publish_authority
         self.clock = clock
+        self.provider_group = provider_group
+        self._provider_attempted = False
+        self._provider_cleanup = None
         self._begun = False
         self._finished = False
         self._prepared = None
@@ -83,6 +90,8 @@ class NativeWitnessCoordinator:
             installation = self.read_installation()
             if installation is None:
                 return None
+            if self.provider_group is None:
+                raise _deny()
             require_native_provider_mounts(installation.scope.project)
             authority = current_authority()
             context = self.read_context(authority, binding, targets)
@@ -130,6 +139,27 @@ class NativeWitnessCoordinator:
                 sign_appointment=self.sign_appointment,
                 excluded_keys=excluded,
             )
+            provider_request = NativeProviderRequest(
+                installation,
+                appointment,
+                binding,
+                context,
+                targets,
+                root_key,
+                receipt_wire,
+                not_before,
+                not_after,
+                excluded,
+            )
+            self._provider_attempted = True
+            provider_started = self.provider_group.begin(provider_request)
+            if (
+                type(provider_started) is not tuple
+                or provider_started != tuple(sorted(set(provider_started)))
+                or not set(provider_started) <= PURPOSES
+            ):
+                raise _deny()
+            _current(installation, binding, self.clock(), current_installation, excluded)
             self._prepared = PreparedNativeWitness(
                 installation,
                 appointment,
@@ -143,10 +173,24 @@ class NativeWitnessCoordinator:
                 not_after,
                 excluded,
                 current_authority,
+                provider_request,
+                provider_started,
             )
             return self._prepared
         except Exception:
+            self.abort()
             raise _deny() from None
+
+    def abort(self):
+        if not self._provider_attempted:
+            return True
+        if self._provider_cleanup is None:
+            self._provider_cleanup = False
+            try:
+                self._provider_cleanup = self.provider_group.abort() is True
+            except Exception:
+                pass
+        return self._provider_cleanup
 
     def complete(self, prepared, result_wire):
         try:
@@ -184,7 +228,16 @@ class NativeWitnessCoordinator:
 
             if readback() is not None:
                 raise _deny()
+            _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
+            finalized = self.provider_group.finalize(p.provider_request, result_wire)
+            if finalized != p.provider_started:
+                raise _deny()
+            # A successful group finalization confirms every capture closed.
+            self._provider_cleanup = True
+            _current(p.installation, p.binding, self.clock(), current_installation, p.excluded)
             initial = {purpose: provider(purpose) for purpose in sorted(PURPOSES)}
+            if tuple(purpose for purpose, raw in initial.items() if raw is not None) != p.provider_started:
+                raise _deny()
 
             def current_provider(purpose):
                 actual = provider(purpose)
@@ -241,4 +294,5 @@ class NativeWitnessCoordinator:
                 raise _deny()
             return actual
         except Exception:
+            self.abort()
             raise _deny() from None
