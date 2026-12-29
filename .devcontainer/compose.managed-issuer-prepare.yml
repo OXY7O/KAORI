@@ -1,0 +1,24 @@
+# Installer-owned initial identity preparation only. No managed workflow activation.
+services:
+  native-startup-provision:
+    environment:
+      KAORI_MANAGED_ISSUER_PREPARE: "1"
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-owner/client.crt
+        target: /run/kaori/issuer-owner-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-checker/client.crt
+        target: /run/kaori/issuer-checker-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply installer state}/../proxy-identities/issuer-possession/client.crt
+        target: /run/kaori/issuer-possession-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false

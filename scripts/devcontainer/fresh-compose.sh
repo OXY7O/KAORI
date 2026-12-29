@@ -148,6 +148,21 @@ if [[ "$1" = local-recovery-bootstrap ]]; then
      ! -L "$state/native-schema-ready" ]] || abort 'fresh local bootstrap required for recovery enrollment'
   set -- run --rm --no-deps --pull never "${tty_args[@]}" native-local-recovery-operator "$2" "$3"
 fi
+managed_issuer_runtime=false
+if [[ "$1" = managed-issuer-runtime ]]; then
+  [[ $# = 3 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$2" =~ ^sha256:[a-f0-9]{64}$ && ( "$3" = config || "$3" = start ) ]] ||
+    abort 'exact managed issuer installer image and operation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for managed issuer runtime'
+  export KAORI_MANAGED_ISSUER_JOB_IMAGE="$2"
+  export KAORI_MANAGED_ISSUER_AUTHORITY_VOLUME="$project-issuer-authority"
+  managed_issuer_runtime=true
+  if [[ "$3" = config ]]; then set -- config --quiet
+  else set -- up -d --no-deps native-issuer-owner-proxy native-issuer-checker-proxy native-issuer-possession-proxy
+  fi
+fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
@@ -206,6 +221,22 @@ if [[ "$1" = ps || "$1" = logs || "$1" = stop || "$1" = restart || "$1" = start 
   done
 fi
 
+managed_issuer_runtime_overlay=()
+if [[ "$managed_issuer_runtime" = true ]]; then
+  managed_issuer_runtime_overlay=(-f "$root/.devcontainer/compose.managed-issuer.yml")
+  profile=(--profile managed-issuer)
+fi
+managed_issuer_prepare_overlay=()
+managed_issuer_marker="$state/managed-issuer-prepared-source"
+if [[ "$managed_issuer_runtime" != true && ( -e "$managed_issuer_marker" || -L "$managed_issuer_marker" ) ]]; then
+  [[ -f "$managed_issuer_marker" && ! -L "$managed_issuer_marker" &&
+     "$(cat "$managed_issuer_marker")" =~ ^[a-f0-9]{40}$ &&
+     "$(cat "$managed_issuer_marker")" = "$(cat "$state/prepared-source")" &&
+     "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+    abort 'managed issuer preparation binding changed; preserve target'
+  managed_issuer_prepare_overlay=(-f "$root/.devcontainer/compose.managed-issuer-prepare.yml")
+fi
+
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -225,4 +256,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
   -f "$root/.devcontainer/compose.fresh-native.yml" \
-  "${recovery_overlay[@]}" "${profile[@]}" "$@"
+  "${recovery_overlay[@]}" "${managed_issuer_prepare_overlay[@]}" "${managed_issuer_runtime_overlay[@]}" "${profile[@]}" "$@"

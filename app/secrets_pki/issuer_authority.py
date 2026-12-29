@@ -29,9 +29,10 @@ from app.common.credential_version_proof import (
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
     TransitIssuerBinding,
     TransitIssuerObservation,
+    decode_transit_signature,
     valid_transit_binding,
 )
-from app.secrets_pki.credential_issuer_resolution import IssuerPossessionChallenge
+from app.secrets_pki.credential_issuer_resolution import IssuerPossessionChallenge, verify_issuer_possession
 from app.security.authority_files import list_authority_files, read_authority_file
 
 _AUTHORITY_DIR = Path('/run/kaori/issuer-authority')
@@ -79,7 +80,9 @@ def _read_authority_file(name: str) -> bytes | None:
     """Fixed issuer artifact names only; shared hardened read-only file reader."""
     if (
         name != 'root.pub'
-        and re.fullmatch(r'(?:(?:deployment|custody)-[a-f0-9]{64}|credential-[a-f0-9]{64}(?:-[0-9]{4})?)\.json', name)
+        and re.fullmatch(
+            r'(?:(?:deployment|custody|possession)-[a-f0-9]{64}|credential-[a-f0-9]{64}(?:-[0-9]{4})?)\.json', name
+        )
         is None
     ):
         return None
@@ -334,6 +337,57 @@ def resolve_custody_authority(
     return CustodyAuthority(
         deployment, target.revision_number, expected.challenge_sha256, issued, expires, evidence_ref
     )
+
+
+def possession_delivery_present(challenge_sha256: str) -> bool:
+    """Presentation hint only; never claims the public proof is valid or authorizes approval."""
+    return _digest(challenge_sha256) and all(
+        _read_authority_file(f'{kind}-{challenge_sha256}.json') is not None for kind in ('custody', 'possession')
+    )
+
+
+def resolve_delivered_possession(
+    expected: IssuerPossessionChallenge, *, checker_id: int, observation: TransitIssuerObservation, now: datetime
+) -> str | None:
+    """Read the public proof only alongside its independently signed current custody receipt.
+
+    No signing, token transport, approval or challenge consumption takes place here.
+    The caller still enforces the locked lifecycle writer and exact actor admission.
+    """
+    custody = resolve_custody_authority(expected, checker_id=checker_id, observation=observation, now=now)
+    if custody is None:
+        return None
+    name = f'possession-{expected.challenge_sha256}.json'
+    raw = _read_authority_file(name)
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+        if (
+            not isinstance(value, dict)
+            or set(value) != {'schema', 'challenge_sha256', 'custody_evidence_ref', 'signature'}
+            or canonical_statement(value) != raw
+            or value['schema'] != 'kaori.secrets.issuer_possession_delivery.v1'
+            or value['challenge_sha256'] != expected.challenge_sha256
+            or value['custody_evidence_ref'] != custody.evidence_ref
+        ):
+            return None
+        signature = decode_transit_signature(value['signature'], key_version=custody.deployment.transit.key_version)
+        if signature is None or not verify_issuer_possession(
+            expected,
+            signature=signature,
+            verification_key=Ed25519PublicKey.from_public_bytes(bytes.fromhex(observation.public_key_hex)),
+            now=now,
+        ):
+            return None
+        if (
+            _read_authority_file(name) != raw
+            or resolve_custody_authority(expected, checker_id=checker_id, observation=observation, now=now) != custody
+        ):
+            return None
+        return value['signature']
+    except (UnicodeError, ValueError, TypeError, RecursionError):
+        return None
 
 
 @dataclass(frozen=True, slots=True, repr=False)

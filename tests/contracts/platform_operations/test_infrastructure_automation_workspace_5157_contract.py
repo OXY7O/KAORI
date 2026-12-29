@@ -2207,3 +2207,77 @@ def test_expired_draft_owner_can_request_new_challenge_without_revoking_issuer()
         assert ('Request New Challenge' in html) is eligible
         assert ('name="operation" value="enroll"' in html) is eligible
         assert 'Revoke Issuer Revision' not in html
+
+
+@pytest.mark.parametrize('stage', ['owner-renewal', 'owner-waiting', 'checker-waiting', 'checker-ready'])
+def test_managed_issuer_ui_has_one_action_and_no_tokens_or_copied_proof(stage):
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(ROOT / 'app/templates'),
+            ]
+        ),
+        autoescape=True,
+    )
+    env.globals['url_for'] = lambda endpoint, **kwargs: '/' + endpoint
+    env.filters['environment_name'] = lambda value, **_kwargs: value
+    owner = stage.startswith('owner')
+    ready = stage == 'checker-ready'
+    pending = stage != 'owner-renewal'
+    role = 'Owner' if owner else 'Checker'
+    challenge = (
+        {
+            'digest': 'a' * 64,
+            'statement': 'never-render-this-statement',
+            'expires': datetime(2026, 12, 27, 22, 28, tzinfo=UTC),
+            'proof_delivered': ready,
+        }
+        if pending
+        else None
+    )
+    html = env.get_template('secrets_pki/issuer_preparation.html').render(
+        projection={
+            'managed_workflow': True,
+            'managed_controller_state': 'idle',
+            'admin': False,
+            'owner': owner,
+            'checker': not owner,
+            'revoker': False,
+            'state': 'draft' if pending else 'expired',
+            'revision': 3,
+            'grants': [
+                {
+                    'id': role,
+                    'principal': 1 if owner else 2,
+                    'principal_label': 'fixture',
+                    'permission': role,
+                    'state': 'active',
+                    'display_state': 'active',
+                    'blocks_request': True,
+                    'revision': 3,
+                    'expires_label': '27 Dec 2026 21:23 UTC',
+                    'approve': False,
+                }
+            ],
+            'challenge': challenge,
+        },
+        deployment_ref='b' * 64,
+        form=SimpleNamespace(csrf_token='csrf-fixture'),
+        fresh=True,
+        secure=True,
+    )
+    assert 'name="inspection_token"' not in html
+    assert 'name="signature"' not in html
+    assert 'never-render-this-statement' not in html
+    assert 'Copy Statement' not in html
+    if stage == 'owner-renewal':
+        assert 'Request Renewal' in html and 'name="operation" value="enroll"' in html
+    elif ready:
+        assert 'Evidence Available' in html and 'name="operation" value="approve"' in html
+        assert 'Approve Issuer' in html
+    else:
+        assert 'Preparing Evidence' in html and 'Check Status' in html
+        assert 'name="operation" value="approve"' not in html

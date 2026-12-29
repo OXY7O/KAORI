@@ -170,7 +170,45 @@
                         {% endfor %}
                     </div>
                     {% set active_grants = projection.grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'active')|selectattr('blocks_request')|map(attribute='permission')|list %}
-                    {% if projection.challenge %}
+                    {% if projection.managed_workflow %}
+                        {% set pending = projection.challenge %}
+                        {% set delivered = pending and pending.proof_delivered %}
+                        {% set controller_available = projection.managed_controller_state in ('idle', 'ready') %}
+                        {% set can_request = projection.owner and 'Owner' in active_grants and (projection.state in ('not_recorded', 'revoked', 'expired') or projection.can_reissue) %}
+                        {% set can_approve = projection.checker and 'Checker' in active_grants and delivered %}
+                        {% if pending or can_request %}
+                            <section data-kaori-managed-issuer-action class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+                                {{ info_flow.card_header('Issuer Renewal' if projection.revision else 'Issuer Enrollment', 'KAORI prepares and verifies the evidence; approval remains independent.', icon='shield-check') }}
+                                <div class="space-y-3 border-t border-outline-subtle p-4">
+                                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
+                                        <div class="flex min-w-0 flex-1 items-start gap-3">
+                                            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="{{ 'file-check-2' if delivered else 'shield-check' }}" class="h-4 w-4"></i></span>
+                                            <div class="min-w-0">
+                                                <p class="text-sm font-semibold text-content-primary">{{ 'Evidence Available' if delivered else ('Evidence Preparation Unavailable' if not controller_available else ('Preparing Evidence' if pending else 'Ready to Request')) }}</p>
+                                                <p class="mt-1 text-xs leading-5 text-content-secondary">{{ 'Evidence is verified again when the Checker approves.' if delivered else ('Automatic preparation is unavailable. Check status or contact your deployment administrator.' if not controller_available else ('KAORI is preparing the current request. Check status before the request expires.' if pending else 'Request renewal for the existing issuer and keep your current access.')) }}</p>
+                                            </div>
+                                        </div>
+                                        {{ integration_status('info' if delivered or (controller_available and not pending) else 'warning', 'Awaiting Review' if delivered else ('Unavailable' if not controller_available else ('Pending' if pending else 'Ready')), display='indicator') }}
+                                    </div>
+                                    {% if pending %}
+                                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-content-secondary"><span>Review Expires</span><time class="font-semibold text-content-primary" datetime="{{ pending.expires.isoformat() }}">{{ pending.expires.strftime('%d %b %Y %H:%M UTC') }}</time></div>
+                                    {% endif %}
+                                    {% if fresh and secure and (can_approve or (can_request and not pending and controller_available)) %}
+                                        <form method="post" action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}" class="flex justify-end">
+                                            {{ form.csrf_token }}
+                                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                            <input type="hidden" name="revision" value="{{ projection.revision }}">
+                                            <input type="hidden" name="operation" value="{{ 'approve' if can_approve else 'enroll' }}">
+                                            {% if can_approve %}<input type="hidden" name="challenge" value="{{ pending.digest }}">{% endif %}
+                                            <button type="submit" class="{{ action_button.classes('primary') }} w-full sm:w-auto"><i data-lucide="{{ 'shield-check' if can_approve else 'key-round' }}" class="h-4 w-4" aria-hidden="true"></i>{{ 'Approve Issuer' if can_approve else ('Request Renewal' if projection.revision else 'Request Enrollment') }}</button>
+                                        </form>
+                                    {% elif pending or not controller_available %}
+                                        <div class="flex justify-end"><a class="{{ action_button.classes('secondary') }} w-full sm:w-auto" href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=deployment_ref) }}"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>Check Status</a></div>
+                                    {% endif %}
+                                </div>
+                            </section>
+                        {% endif %}
+                    {% elif projection.challenge %}
                         <div data-kaori-issuer-possession-card
                              data-kaori-copy-root
                              class="min-w-0 overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
@@ -227,9 +265,9 @@
                         </form>
                     {% endif %}
                     {% if not secure and (projection.owner or projection.checker) %}
-                        <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>
+                        <p role="status" class="text-sm text-content-secondary">{{ 'A secure HTTPS connection is required to continue.' if projection.managed_workflow else 'HTTPS is required for the transient inspection token.' }}</p>
                     {% endif %}
-                    {% if fresh and secure and ((projection.owner and 'Owner' in active_grants and (projection.state in ('not_recorded', 'revoked', 'expired') or projection.can_reissue)) or (projection.checker and 'Checker' in active_grants and projection.challenge)) %}
+                    {% if not projection.managed_workflow and fresh and secure and ((projection.owner and 'Owner' in active_grants and (projection.state in ('not_recorded', 'revoked', 'expired') or projection.can_reissue)) or (projection.checker and 'Checker' in active_grants and projection.challenge)) %}
                         <form method="post"
                               action="{{ url_for('platform_operations.infrastructure_automation.issuer_setup') }}"
                               autocomplete="off"

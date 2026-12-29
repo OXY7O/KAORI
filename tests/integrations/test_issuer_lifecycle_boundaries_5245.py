@@ -106,8 +106,12 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
     monkeypatch.setattr(issuer_web, '_projection', lambda *args: projection)
     monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
     monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: failure != 'expired_session')
-    monkeypatch.setattr(issuer_web, 'issuer_enrollment_confirmation_available', lambda ref: ref == _SCOPE.deployment_ref)
-    monkeypatch.setattr(issuer_web, 'url_for', lambda endpoint, **kw: '/auth/login?confirm_enrollment=' + kw['confirm_enrollment'])
+    monkeypatch.setattr(
+        issuer_web, 'issuer_enrollment_confirmation_available', lambda ref: ref == _SCOPE.deployment_ref
+    )
+    monkeypatch.setattr(
+        issuer_web, 'url_for', lambda endpoint, **kw: '/auth/login?confirm_enrollment=' + kw['confirm_enrollment']
+    )
     monkeypatch.setattr(issuer_web, 'queue_transient_feedback', lambda **values: None)
     for writer in (
         'request_issuer_grant',
@@ -583,7 +587,9 @@ def test_issuer_receipt_check_reloads_only_the_configured_deployment(sqlite_app,
         assert ('Waiting for signed deployment receipt' in text) is not entry['receipt_verified']
 
 
-@pytest.mark.parametrize('operation', ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel'))
+@pytest.mark.parametrize(
+    'operation', ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel')
+)
 @pytest.mark.parametrize('denied', (False, True))
 def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkeypatch, operation, denied):
     from types import SimpleNamespace
@@ -606,7 +612,14 @@ def test_issuer_grant_feedback_only_reports_committed_outcome(sqlite_app, monkey
         'owner': True,
         'checker': False,
         'revoker': False,
-        'grants': [{'id': policy_id, 'revision': 1, 'approve': operation != 'grant_cancel', 'cancel': operation == 'grant_cancel'}],
+        'grants': [
+            {
+                'id': policy_id,
+                'revision': 1,
+                'approve': operation != 'grant_cancel',
+                'cancel': operation == 'grant_cancel',
+            }
+        ],
         'state': 'not_recorded',
         'revision': 0,
         'challenge': None,
@@ -676,3 +689,80 @@ def test_reauthentication_uses_only_current_configured_enrollment_scope(sqlite_a
     assert calls == [_SCOPE]
     monkeypatch.setattr(issuer_web, 'issuer_enrollment_entry_available', lambda scope: False)
     assert not issuer_web.issuer_enrollment_confirmation_available(_SCOPE.deployment_ref)
+
+
+@pytest.mark.parametrize(
+    'operation,fault',
+    [
+        ('enroll', None),
+        ('approve', None),
+        ('enroll', 'supplied-token'),
+        ('approve', 'supplied-signature'),
+        ('approve', 'waiting'),
+        ('enroll', 'controller-unavailable'),
+    ],
+)
+def test_managed_issuer_post_accepts_only_user_decision_not_credentials(sqlite_app, monkeypatch, operation, fault):
+    from types import SimpleNamespace
+
+    from flask import current_app
+    from werkzeug.exceptions import HTTPException
+
+    from app.secrets_pki import issuer_web
+
+    app = current_app
+    app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=False)
+    authority = SimpleNamespace(
+        scope=_SCOPE, source_owner_id=1, checker_id=2, expires_at=datetime.now(UTC) + timedelta(minutes=10)
+    )
+    is_approval = operation == 'approve'
+    projection = {
+        'managed_workflow': True,
+        'managed_controller_state': 'unavailable' if fault == 'controller-unavailable' else 'idle',
+        'admin': False,
+        'owner': not is_approval,
+        'checker': is_approval,
+        'revoker': False,
+        'grants': [],
+        'state': 'draft' if is_approval else 'expired',
+        'revision': 1,
+        'challenge': {'digest': 'b' * 64, 'proof_delivered': fault != 'waiting'} if is_approval else None,
+    }
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(id=2 if is_approval else 1))
+    monkeypatch.setattr(issuer_web, 'resolve_deployment_reference', lambda *a, **k: authority)
+    monkeypatch.setattr(issuer_web, '_current_projection', lambda *a: projection)
+    monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
+    monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *a, **k: True)
+    monkeypatch.setattr(issuer_web, 'url_for', lambda *a, **k: '/review')
+    monkeypatch.setattr(issuer_web, '_page', lambda **kwargs: kwargs['message'])
+    calls = []
+    monkeypatch.setattr(issuer_web, 'request_issuer_enrollment', lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(issuer_web, 'approve_issuer_enrollment', lambda **kwargs: calls.append(kwargs))
+    data = {'deployment_ref': _SCOPE.deployment_ref, 'operation': operation, 'revision': '1'}
+    if is_approval:
+        data['challenge'] = 'b' * 64
+    if fault == 'supplied-token':
+        data['inspection_token'] = 'fixture-only'
+    if fault == 'supplied-signature':
+        data['signature'] = 'fixture-only'
+    with app.test_request_context('/issuer-preparation', method='POST', data=data, base_url='https://localhost'):
+        if fault == 'waiting':
+            response, status = issuer_web.issuer_preparation_response()
+            assert status == 409 and 'Evidence is not ready' in response
+            assert not calls
+        elif fault == 'controller-unavailable':
+            response, status = issuer_web.issuer_preparation_response()
+            assert status == 409 and 'Automatic evidence preparation is unavailable' in response
+            assert not calls
+        elif fault:
+            with pytest.raises(HTTPException) as error:
+                issuer_web.issuer_preparation_response()
+            assert error.value.code == 400
+            assert not calls
+        else:
+            assert issuer_web.issuer_preparation_response().status_code == 302
+            assert calls[0]['inspection_token'] == '' and calls[0]['use_managed_inspection'] is True
+            assert calls[0]['actor_id'] == (2 if is_approval else 1)
+            if is_approval:
+                assert calls[0]['use_delivered_possession'] is True and calls[0]['intent'].signature == ''

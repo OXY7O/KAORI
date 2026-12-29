@@ -52,6 +52,10 @@ FRAGMENTS = (
     '.devcontainer/compose.fresh-native.yml',
 )
 RECOVERY_BOOTSTRAP_FRAGMENT = 'scripts/devcontainer/recovery-operator.compose.yml'
+MANAGED_ISSUER_PREPARE_FRAGMENT = '.devcontainer/compose.managed-issuer-prepare.yml'
+MANAGED_ISSUER_RUNTIME_FRAGMENT = '.devcontainer/compose.managed-issuer.yml'
+MANAGED_ISSUER_RUNTIME_PROFILE = ['--profile', 'managed-issuer']
+MANAGED_ISSUER_SERVICES = [f'native-issuer-{p}-proxy' for p in ('owner', 'checker', 'possession')]
 RECOVERY_BOOTSTRAP_PROFILE = ['--profile', 'local-recovery-bootstrap']
 NATIVE_CLUSTER = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 LONG_BIND = re.compile(
@@ -3748,6 +3752,19 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
             'unreviewed local recovery bootstrap operation',
         )
         return RECOVERY_BOOTSTRAP_PROFILE.copy(), operation
+    if suffix[:2] == ['-f', str(ROOT / MANAGED_ISSUER_PREPARE_FRAGMENT)]:
+        # Fresh managed identity preparation may use only the ordinary
+        # reviewed lifecycle prefix, never another arbitrary overlay.
+        suffix = suffix[2:]
+    if suffix[:2] == ['-f', str(ROOT / MANAGED_ISSUER_RUNTIME_FRAGMENT)]:
+        suffix = suffix[2:]
+        require(suffix[:2] == MANAGED_ISSUER_RUNTIME_PROFILE, 'managed issuer runtime profile required')
+        operation = suffix[2:]
+        require(
+            operation in (['config', '--quiet'], ['up', '-d', '--no-deps', *MANAGED_ISSUER_SERVICES]),
+            'unreviewed managed issuer runtime operation',
+        )
+        return MANAGED_ISSUER_RUNTIME_PROFILE.copy(), operation
     profile = []
     if suffix[:2] in (['--profile', 'operator-bootstrap'], ['--profile', 'local-automation']):
         profile, suffix = suffix[:2], suffix[2:]
@@ -3874,6 +3891,29 @@ def compose(args: list[str], project: str, source: str) -> int:
         if operation is None:
             return 0
     fragments = FRAGMENTS
+    suffix = args[len(compose_prefix(project)):]
+    if suffix[:2] == ['-f', str(ROOT / MANAGED_ISSUER_PREPARE_FRAGMENT)]:
+        base = PARENT / project
+        marker = base / 'managed-issuer-prepared-source'
+        previous = base / 'prepared-source'
+        require(
+            marker.is_file() and not marker.is_symlink() and previous.is_file() and not previous.is_symlink()
+            and marker.read_text().strip() == previous.read_text().strip()
+            and re.fullmatch(r'[a-f0-9]{40}', marker.read_text().strip()) is not None,
+            'managed issuer preparation marker unavailable',
+        )
+        fragments = (*FRAGMENTS, MANAGED_ISSUER_PREPARE_FRAGMENT)
+    if profile == MANAGED_ISSUER_RUNTIME_PROFILE:
+        # Runtime startup is restricted to the three purpose proxies. The
+        # protected installer must already have bound exact job image/source.
+        image = os.environ.get('KAORI_MANAGED_ISSUER_JOB_IMAGE', '')
+        volume = os.environ.get('KAORI_MANAGED_ISSUER_AUTHORITY_VOLUME', '')
+        current = subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'], text=True, timeout=10).strip()
+        require(re.fullmatch(r'sha256:[a-f0-9]{64}',image) is not None and volume == project + '-issuer-authority'
+                and re.fullmatch(r'[a-f0-9]{40}',current) is not None, 'managed issuer artifact binding missing')
+        info = subprocess.check_output(['docker','image','inspect','--format','{{index .Config.Labels "org.opencontainers.image.revision"}}',image],text=True,timeout=20).strip()
+        require(info == current and issuer_authority_available(project), 'managed issuer artifact or authority differs')
+        fragments = (*FRAGMENTS, MANAGED_ISSUER_RUNTIME_FRAGMENT)
     if profile == RECOVERY_BOOTSTRAP_PROFILE:
         fragments = (*FRAGMENTS, RECOVERY_BOOTSTRAP_FRAGMENT)
     files = [str(ROOT / item) for item in fragments]

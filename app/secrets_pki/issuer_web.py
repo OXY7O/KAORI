@@ -28,6 +28,7 @@ from app.platform_operations.notifications.service import queue_transient_feedba
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
 from app.secrets_pki.issuer_authority import (
     DeploymentAuthority,
+    possession_delivery_present,
     resolve_deployment_authority,
     resolve_deployment_reference,
 )
@@ -52,6 +53,7 @@ from app.secrets_pki.issuer_lifecycle import (
 )
 from app.secrets_pki.issuer_setup_scope import native_setup_deployment
 from app.secrets_pki.issuer_setup_scope import read_configured_deployment as _read_configured_deployment
+from app.secrets_pki.managed_issuer_status import managed_controller_projection
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
@@ -64,7 +66,18 @@ class IssuerPreparationForm(FlaskForm):
     operation = HiddenField(
         validators=[
             InputRequired(),
-            AnyOf(('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel', 'enroll', 'approve', 'revoke')),
+            AnyOf(
+                (
+                    'grant_owner',
+                    'grant_checker',
+                    'grant_revoker',
+                    'grant_approve',
+                    'grant_cancel',
+                    'enroll',
+                    'approve',
+                    'revoke',
+                )
+            ),
         ]
     )
     policy_id = HiddenField(validators=[Optional(), Regexp(r'[a-f0-9-]{36}\Z')])
@@ -94,6 +107,20 @@ def _grant_display_state(state, starts, expires, now) -> tuple[str, bool]:
 def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]:
     """Bounded canonical metadata; independent receipt and local source already checked."""
     scope = authority.scope
+    # Installer-owned opt-in only after the separate native purpose identities,
+    # protected publisher and same-journey UAT have been qualified. The writer
+    # independently revalidates identity, exact scope, native metadata and proof.
+    managed_development = (
+        os.getenv('APP_ENV') == 'development'
+        and os.getenv('KAORI_DEV_VSCODE_NATIVE') == '1'
+        and scope.provider_key == 'openbao'
+    )
+    installed, controller_state = (
+        managed_controller_projection(authority, now=datetime.now(UTC))
+        if managed_development
+        else (False, 'unavailable')
+    )
+    managed_workflow = managed_development and (installed or os.getenv('KAORI_MANAGED_ISSUER_WORKFLOW') == '1')
     admin = lock_explicit_permissions(actor_id, _ADMIN)
     owner = actor_id == authority.source_owner_id and lock_explicit_permissions(
         actor_id, {_REQUEST, 'secrets_pki.view'}
@@ -196,6 +223,7 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                     'digest': pending[0].challenge_sha256,
                     'statement': statement.decode('ascii'),
                     'expires': pending[0].expires_at,
+                    'proof_delivered': managed_workflow and possession_delivery_present(pending[0].challenge_sha256),
                 }
     can_reissue = False
     if latest is not None and latest.lifecycle_status == 'draft' and owner and challenge is None:
@@ -206,6 +234,8 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
             pass
     return {
         'can_reissue': can_reissue,
+        'managed_workflow': managed_workflow,
+        'managed_controller_state': controller_state if managed_workflow else None,
         'admin': admin,
         'owner': owner,
         'checker': checker,
@@ -443,7 +473,10 @@ def issuer_preparation_response() -> ResponseReturnValue:
     if operation in ('enroll', 'approve', 'grant_cancel') and not request.is_secure:
         abort(403)
     # Current user and signed authority, never submitted subject IDs.
-    if operation in ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel') and not projection['admin']:
+    if (
+        operation in ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'grant_cancel')
+        and not projection['admin']
+    ):
         abort(403)
     if operation == 'enroll' and not projection['owner']:
         abort(403)
@@ -461,13 +494,17 @@ def issuer_preparation_response() -> ResponseReturnValue:
             title='Confirm Identity Required',
             message='Nothing was submitted. Confirm identity, then review and submit again.',
         )
-        return redirect(
-            url_for('auth.login', confirm_enrollment=authority.scope.deployment_ref), code=303
-        )
-    if operation in ('enroll', 'approve') and not form.inspection_token.data:
-        abort(400)
-    if operation == 'approve' and not form.signature.data:
-        abort(400)
+        return redirect(url_for('auth.login', confirm_enrollment=authority.scope.deployment_ref), code=303)
+    managed_workflow = projection.get('managed_workflow') is True
+    if managed_workflow:
+        # Browser input is never an alternate source of internal credentials.
+        if 'inspection_token' in request.form or 'signature' in request.form:
+            abort(400)
+    else:
+        if operation in ('enroll', 'approve') and not form.inspection_token.data:
+            abort(400)
+        if operation == 'approve' and not form.signature.data:
+            abort(400)
     if operation in ('grant_approve', 'grant_cancel'):
         action = 'approve' if operation == 'grant_approve' else 'cancel'
         if not any(
@@ -479,13 +516,33 @@ def issuer_preparation_response() -> ResponseReturnValue:
         form.revision.data is None or form.revision.data != projection['revision']
     ):
         abort(409)
-    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked', 'expired') and not projection.get('can_reissue'):
+    if (
+        operation == 'enroll'
+        and projection['state'] not in ('not_recorded', 'revoked', 'expired')
+        and not projection.get('can_reissue')
+    ):
         abort(409)
     if operation == 'revoke' and projection['state'] not in ('draft', 'active', 'expired'):
         abort(409)
     challenge = projection['challenge']
     if operation == 'approve' and (challenge is None or form.challenge.data != challenge['digest']):
         abort(409)
+    if (
+        managed_workflow
+        and operation == 'enroll'
+        and projection.get('managed_controller_state') not in ('idle', 'ready')
+    ):
+        return _page(
+            deployment_ref=authority.scope.deployment_ref,
+            projection=projection,
+            message='Automatic evidence preparation is unavailable. Check status or contact your deployment administrator.',
+        ), 409
+    if managed_workflow and operation == 'approve' and not challenge.get('proof_delivered'):
+        return _page(
+            deployment_ref=authority.scope.deployment_ref,
+            projection=projection,
+            message='Evidence is not ready yet. Check status before the review expires.',
+        ), 409
     # Login/metadata reads may have opened a transaction; canonical writers own their transactions.
     db.session.rollback()
     try:
@@ -529,6 +586,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 intent=IssuerEnrollmentIntent(authority.scope, int(form.revision.data), authority.expires_at),
                 inspection_token=str(form.inspection_token.data or ''),
                 local_preparation=True,
+                **({'use_managed_inspection': True} if managed_workflow else {}),
             )
         elif operation == 'approve':
             if form.revision.data is None:
@@ -540,6 +598,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 ),
                 inspection_token=str(form.inspection_token.data or ''),
                 local_preparation=True,
+                **({'use_managed_inspection': True, 'use_delivered_possession': True} if managed_workflow else {}),
             )
         elif operation == 'revoke':
             if form.revision.data is None:
@@ -566,7 +625,11 @@ def issuer_preparation_response() -> ResponseReturnValue:
         return _page(
             deployment_ref=current_authority.scope.deployment_ref,
             projection=_current_projection(current_authority, actor_id),
-            message='Issuer action denied. Review independent authority, exact scoped grants and current challenge.',
+            message=(
+                'Unable to verify the current request. No decision was recorded. Check status or contact your administrator.'
+                if managed_workflow
+                else 'Issuer action denied. Review independent authority, exact scoped grants and current challenge.'
+            ),
         ), 409
     # The canonical writer has committed before we queue non-persistent feedback.
     title, message = {
@@ -574,7 +637,10 @@ def issuer_preparation_response() -> ResponseReturnValue:
         'grant_checker': ('Checker grant requested', 'Draft recorded. Independent approval is required.'),
         'grant_revoker': ('Revoker grant requested', 'Draft recorded. Independent approval is required.'),
         'grant_approve': ('Scoped grant approved', 'The selected issuer grant is now active.'),
-        'grant_cancel': ('Scoped grant draft cancelled', 'The draft was withdrawn. Existing active grants are unchanged.'),
+        'grant_cancel': (
+            'Scoped grant draft cancelled',
+            'The draft was withdrawn. Existing active grants are unchanged.',
+        ),
         'enroll': (
             'Enrollment challenge requested',
             'Challenge recorded. Independent custody verification is required.',

@@ -137,6 +137,50 @@ def make_custody_payload(bundle: dict, signature: str, directory: Path, *, now: 
         os.close(fd)
 
 
+def published_possession_digest(bundle: dict, directory: Path, *, now: datetime) -> str | None:
+    """A current complete pair is idempotent; partial or conflicting evidence is a hold.
+
+    This is a protected publisher-side readback, not approval or native access.
+    """
+    expected = _expected(bundle)
+    fd = _authority_directory(directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        values = []
+        for kind in ('custody', 'possession'):
+            try:
+                values.append(_read_public_install_file(fd, f'{kind}-{expected.challenge_sha256}.json', _LIMIT))
+            except FileNotFoundError:
+                values.append(None)
+        signed, proof = values
+        if signed is None and proof is None:
+            return None
+        if signed is None or proof is None:
+            raise ValueError('Partial issuer evidence exists; preserve and reconcile.')
+        digest = sha256(signed).hexdigest()
+        data = json.loads(proof)
+        if (
+            not isinstance(data, dict)
+            or set(data) != {'schema', 'challenge_sha256', 'custody_evidence_ref', 'signature'}
+            or canonical_statement(data) != proof
+            or data['schema'] != 'kaori.secrets.issuer_possession_delivery.v1'
+            or data['challenge_sha256'] != expected.challenge_sha256
+            or data['custody_evidence_ref'] != digest
+        ):
+            raise ValueError('Existing public proof conflicts; preserve evidence.')
+        current, pin, _, _ = _qualify(fd, bundle, data['signature'], now)
+        verified = inspect_signed_authority(signed, pin, schema=_CUSTODY_SCHEMA, now=now)
+        if verified is None or {k: v for k, v in verified[0].items() if k != 'issued_at'} != {
+            k: v for k, v in current.items() if k != 'issued_at'
+        }:
+            raise ValueError('Existing signed custody is unqualified.')
+        if _qualify(fd, bundle, data['signature'], verified[1])[0] != verified[0]:
+            raise ValueError('Existing custody issuance context is unqualified.')
+        return digest
+    finally:
+        os.close(fd)
+
+
 def install_custody(
     bundle: dict, signature: str, approved: dict, signed: bytes, directory: Path, *, now: datetime
 ) -> str:
@@ -163,15 +207,39 @@ def install_custody(
             ):
                 raise ValueError('Deployment authority changed.')
 
+        digest = sha256(signed).hexdigest()
+        proof_name = f'possession-{approved["challenge_sha256"]}.json'
+        proof = canonical_statement(
+            {
+                'schema': 'kaori.secrets.issuer_possession_delivery.v1',
+                'challenge_sha256': approved['challenge_sha256'],
+                'custody_evidence_ref': digest,
+                'signature': signature,
+            }
+        )
+        # Preflight both immutable names under the existing directory lock.
+        # Deliver the proof first: it is unusable without the independently
+        # signed matching custody receipt, which remains the commit marker.
+        for filename, expected in ((name, signed), (proof_name, proof)):
+            try:
+                previous = _read_public_install_file(fd, filename, _LIMIT)
+            except FileNotFoundError:
+                continue
+            if previous != expected:
+                raise ValueError('Conflicting public issuer evidence exists; preserve it.')
+        if _write_once_public_receipt(fd, proof_name, proof, verify_context) != proof:
+            raise ValueError('Conflicting possession evidence exists; preserve it.')
         if _write_once_public_receipt(fd, name, signed, verify_context) != signed:
             raise ValueError('Conflicting custody evidence exists; preserve it.')
         verify_context()
-        return sha256(signed).hexdigest()
+        if _read_public_install_file(fd, proof_name, _LIMIT) != proof:
+            raise ValueError('Possession evidence changed during installation.')
+        return digest
     finally:
         os.close(fd)
 
 
-def prepare_pending_bundle(connection_id: int) -> dict:
+def prepare_pending_bundle(connection_id: int, *, allow_empty: bool = False) -> dict | None:
     """Read exactly one committed current pending challenge; never create it."""
     from sqlalchemy import select
 
@@ -216,15 +284,18 @@ def prepare_pending_bundle(connection_id: int) -> dict:
             .order_by(SecretCredentialIssuerRevision.revision_number.desc())
             .limit(1)
         )
-        if (
-            draft is None
-            or draft.lifecycle_status != 'draft'
-            or draft.deployment_ref != scope.deployment_ref
-            or draft.provider_key != scope.provider_key
-            or draft.requested_by_user_id != authority.source_owner_id
-            or draft.key_sha256 != authority.transit.key_sha256
-        ):
+        if draft is None:
+            if allow_empty:
+                return None
             raise ValueError('No exact current issuer draft.')
+        if draft.deployment_ref != scope.deployment_ref or draft.provider_key != scope.provider_key or draft.key_sha256 != authority.transit.key_sha256:
+            raise ValueError('Issuer draft differs from the current deployment.')
+        if draft.lifecycle_status != 'draft':
+            if allow_empty and draft.lifecycle_status in ('active', 'revoked', 'expired'):
+                return None
+            raise ValueError('No exact current issuer draft.')
+        if draft.requested_by_user_id != authority.source_owner_id:
+            raise ValueError('Issuer draft requester differs from the current deployment.')
         model = SecretCredentialIssuerChallenge
         pending = db.session.scalars(
             select(model)
@@ -240,6 +311,8 @@ def prepare_pending_bundle(connection_id: int) -> dict:
             )
             .limit(2)
         ).all()
+        if not pending and allow_empty:
+            return None
         if (
             len(pending) != 1
             or pending[0].source_owner_id != authority.source_owner_id
@@ -263,7 +336,7 @@ def prepare_pending_bundle(connection_id: int) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('prepare', 'qualify', 'install'))
+    parser.add_argument('action', choices=('prepare', 'observe', 'readback', 'qualify', 'install'))
     parser.add_argument('--connection', type=int)
     parser.add_argument('--bundle', type=Path)
     parser.add_argument('--signature', type=Path)
@@ -271,7 +344,7 @@ def main() -> int:
     parser.add_argument('--signed', type=Path)
     options = parser.parse_args()
     try:
-        if options.action == 'prepare':
+        if options.action in ('prepare', 'observe'):
             import runpy
             from contextlib import redirect_stdout
 
@@ -286,15 +359,23 @@ def main() -> int:
                 from run import app
 
                 with app.app_context():
-                    result = prepare_pending_bundle(options.connection)
+                    result = prepare_pending_bundle(options.connection, allow_empty=options.action == 'observe')
+            if options.action == 'observe':
+                result = {'schema': 'kaori.issuer.controller_pending.v1', 'bundle': result}
             sys.stdout.buffer.write(canonical_statement(result))
             return 0
-        if os.geteuid() != 0 or not options.bundle or not options.signature or options.connection is not None:
+        if os.geteuid() != 0 or not options.bundle or options.connection is not None:
             raise ValueError('Isolated authority publisher required.')
         directory = Path('/run/kaori/issuer-authority')
         bundle = json.loads(_bounded(options.bundle, _LIMIT))
-        signature = _bounded(options.signature, 128).decode('ascii')
         now = datetime.now(UTC)
+        if options.action == 'readback' and not any((options.signature, options.approved, options.signed)):
+            digest = published_possession_digest(bundle, directory, now=now)
+            sys.stdout.buffer.write(canonical_statement({'schema':'kaori.issuer.controller_readback.v1','digest':digest}))
+            return 0
+        if not options.signature:
+            raise ValueError('Native possession proof required.')
+        signature = _bounded(options.signature, 128).decode('ascii')
         if options.action == 'qualify' and options.approved is None and options.signed is None:
             sys.stdout.buffer.write(canonical_statement(make_custody_payload(bundle, signature, directory, now=now)))
             return 0

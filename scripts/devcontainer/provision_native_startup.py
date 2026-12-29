@@ -873,6 +873,15 @@ def provision(
 ) -> None:
     _require(not (native_workload and native_proxy))
     _require(external_authority is None or (server and native_proxy and not native_workload))
+    managed_issuer = os.getenv('KAORI_MANAGED_ISSUER_PREPARE', '')
+    _require(managed_issuer in ('', '1'))
+    managed_plans = None
+    if managed_issuer == '1':
+        _require(not server and native_proxy and not native_workload and os.getenv('APP_ENV') == 'development')
+        from scripts.devcontainer.managed_issuer_installation import read_startup_managed_leaves
+
+        managed_plans = read_startup_managed_leaves()
+
     if native_proxy:
         from app.integrations.secrets_management.secrets_pki.providers.openbao import (
             native_checkpoint,
@@ -998,6 +1007,11 @@ def provision(
     if native_proxy:
         _enroll_checkpoint_proxy(transport, root, cluster_id, server=server)
         print('NATIVE_CHECKPOINT_CERT_ENROLLED=PASS; independent operator-only identity')
+        if managed_plans is not None:
+            from scripts.devcontainer.managed_issuer_installation import reconcile_startup_managed_issuer
+
+            reconcile_startup_managed_issuer(transport, root, cluster_id, managed_plans)
+            print('MANAGED_ISSUER_IDENTITIES_ENROLLED=PASS; public pins only; no approval or execution')
     _require_current_cluster(transport, cluster_id=cluster_id)
     for scope, material in recovered.items():
         fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

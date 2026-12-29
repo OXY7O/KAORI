@@ -913,3 +913,57 @@ def test_renewal_workspace_requires_expired_predecessor_and_readback_all_six(typ
     assert len(observed) == 6
     with pytest.raises(ValueError):
         workspace.operation('readback', 2, packet | {'digest': sha256(files[name]).hexdigest()})
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        None,
+        'missing',
+        'wrong-signature',
+        'wrong-version',
+        'wrong-custody',
+        'wrong-challenge',
+        'extra-field',
+        'noncanonical',
+        'no-receipt',
+        'wrong-checker',
+        'expired',
+    ],
+)
+def test_delivered_possession_requires_current_exact_native_and_custody_proof(authority_files, fault):
+    from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
+
+    files, _, _, _, custody_file, _, expected, observation = authority_files
+    custody_ref = sha256(files[custody_file]).hexdigest()
+    signature = 'vault:v1:' + base64.b64encode(_ISSUER.sign(issuer_possession_statement(expected))).decode()
+    value = {
+        'schema': 'kaori.secrets.issuer_possession_delivery.v1',
+        'challenge_sha256': expected.challenge_sha256,
+        'custody_evidence_ref': custody_ref,
+        'signature': signature,
+    }
+    name = f'possession-{expected.challenge_sha256}.json'
+    if fault == 'wrong-signature':
+        value['signature'] = 'vault:v1:' + base64.b64encode(_ISSUER.sign(b'other challenge')).decode()
+    elif fault == 'wrong-version':
+        value['signature'] = signature.replace('vault:v1:', 'vault:v2:')
+    elif fault == 'wrong-custody':
+        value['custody_evidence_ref'] = 'b' * 64
+    elif fault == 'wrong-challenge':
+        value['challenge_sha256'] = 'd' * 64
+    elif fault == 'extra-field':
+        value['extra'] = 'unqualified'
+    if fault != 'missing':
+        files[name] = canonical_statement(value)
+    if fault == 'noncanonical':
+        files[name] = b' ' + files[name]
+    if fault == 'no-receipt':
+        del files[custody_file]
+    result = issuer_authority.resolve_delivered_possession(
+        expected,
+        checker_id=1 if fault == 'wrong-checker' else 2,
+        observation=observation,
+        now=_NOW + timedelta(minutes=9) if fault == 'expired' else _NOW,
+    )
+    assert result == (signature if fault is None else None)

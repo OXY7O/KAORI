@@ -342,6 +342,8 @@ def _serialize_notification(
     project_key = None
     if notification.event_type.startswith('automation_issuer_setup_'):
         project_key = 'kaori_issuer_setup_notification_status'
+    elif notification.event_type == 'secrets_pki_issuer_renewal_pending':
+        project_key = 'kaori_managed_issuer_notification_status'
     elif notification.event_type.startswith('automation_inventory_review_'):
         project_key = 'kaori_inventory_review_notification_status'
     if project_key is not None and has_app_context():
