@@ -498,6 +498,7 @@ class PreparedCombinedSupervisor:
         self.preparation_attempted = False
         self.used = False
         self.closed = False
+        self.cleanup_verified = None
 
     def current(self):
         try:
@@ -536,6 +537,7 @@ class PreparedCombinedSupervisor:
             return CombinedParentOutcome('refused', 'preparation')
         self.used = True
         outcome = CombinedParentOutcome('refused', 'fresh-measurement')
+        dispatched = False
         try:
             if not self.current() or not all(g.binding_current() for g in self.groups):
                 raise _deny()
@@ -569,6 +571,7 @@ class PreparedCombinedSupervisor:
                 current=self.current,
                 clock=self.clock,
             )
+            dispatched = True
             outcome = run_combined_preflight(
                 intent.binding,
                 self.projection.target.targets,
@@ -578,7 +581,8 @@ class PreparedCombinedSupervisor:
                 clock=self.clock,
             )
         except Exception:
-            pass
+            if dispatched:
+                outcome = CombinedParentOutcome('reconciliation_required', 'attempt-result')
         clean = self.close()
         if not clean:
             return CombinedParentOutcome(
@@ -604,4 +608,5 @@ class PreparedCombinedSupervisor:
             elif group.attempted:
                 role_clean = group.close(self.clock() + timedelta(seconds=45)) and role_clean
         registry_clean = not self.registry.closed and self.registry.close(self.clock() + timedelta(seconds=45))
-        return worker_clean and role_clean and registry_clean
+        self.cleanup_verified = worker_clean and role_clean and registry_clean
+        return self.cleanup_verified
