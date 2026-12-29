@@ -22,10 +22,13 @@ def _deny() -> ValueError:
     return ValueError('Managed issuer installer plan is not qualified; preserve target.')
 
 
-def prepare_plan(*, project: str, source: str, cluster: str, current: dict, leaves: dict, now: datetime) -> dict:
+def prepare_plan(
+    *, project: str, source: str, installed_source: str, cluster: str, current: dict, leaves: dict, now: datetime
+) -> dict:
     if (
         re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None
         or re.fullmatch(r'[a-f0-9]{40}', source) is None
+        or re.fullmatch(r'[a-f0-9]{40}', installed_source) is None
         or str(UUID(cluster)) != cluster
         or now.utcoffset() != timedelta(0)
         or set(current)
@@ -73,6 +76,7 @@ def prepare_plan(*, project: str, source: str, cluster: str, current: dict, leav
         'state': 'active',
         'project': project,
         'source_sha': source,
+        'installed_source_sha': installed_source,
         'cluster_id': cluster,
         'scope': scope,
         'deployment_evidence_ref': current['deployment_evidence_ref'],
@@ -88,6 +92,7 @@ def sign_approved_plan(
     *,
     project: str,
     source: str,
+    installed_source: str,
     cluster: str,
     read_current,
     read_leaves,
@@ -99,7 +104,13 @@ def sign_approved_plan(
     if not issued_at <= now < issued_at + timedelta(minutes=15):
         raise _deny()
     plan = prepare_plan(
-        project=project, source=source, cluster=cluster, current=read_current(), leaves=read_leaves(), now=issued_at
+        project=project,
+        source=source,
+        installed_source=installed_source,
+        cluster=cluster,
+        current=read_current(),
+        leaves=read_leaves(),
+        now=issued_at,
     )
     statement = canonical_statement(plan)
     if sha256(statement).hexdigest() != approved_sha256 or datetime.fromisoformat(plan['expires_at']) <= now:
@@ -110,7 +121,13 @@ def sign_approved_plan(
         raise _deny()
     if (
         prepare_plan(
-            project=project, source=source, cluster=cluster, current=read_current(), leaves=read_leaves(), now=issued_at
+            project=project,
+            source=source,
+            installed_source=installed_source,
+            cluster=cluster,
+            current=read_current(),
+            leaves=read_leaves(),
+            now=issued_at,
         )
         != plan
     ):

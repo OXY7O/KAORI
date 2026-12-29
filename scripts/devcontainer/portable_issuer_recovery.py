@@ -106,6 +106,8 @@ def recovery_args(target: job.Target, intake: Path, mode: str, source_dir: Path,
     if mode == 'managed-install':
         job.require(re.fullmatch(r'[a-f0-9]{40}', source) is not None, 'Exact installer source required.')
         args.extend(['-e', 'KAORI_MANAGED_ISSUER_SOURCE_SHA=' + source])
+        for receipt in ('installed-source', 'native-local-recovery-verified'):
+            args.extend(['--mount', job._state_mount(target.project, receipt, '/run/kaori/managed-issuer-' + receipt)])
     action = actions[mode]
     return [*args, target.image, '-B', '-m', 'scripts.openbao_native_recovery', action, target.cluster]
 
@@ -135,6 +137,8 @@ def managed_intake(target: job.Target, source: str, connection: int, path: Path)
     job.require(
         (value.get('project'), value.get('source_sha'), value.get('cluster_id'))
         == (target.project, source, target.cluster)
+        and value.get('installed_source_sha') == target.source
+        and job.resolve_target(target.project) == target
         and value.get('schema') == 'kaori.secrets.managed_issuer_upgrade.v1',
         'Installer scope differs.',
     )
@@ -153,16 +157,39 @@ def managed_intake(target: job.Target, source: str, connection: int, path: Path)
 def record_managed_upgrade(target: job.Target, source: str, source_dir: Path, raw: bytes) -> None:
     # Only called after the private independent recovery process returns success.
     # The isolated public writer receives the signed plan, never recovery credentials.
-    args=[
-        *job._job('none'), '--interactive','--workdir','/workspace/kaori',
-        '--mount',f'type=volume,source={job.STATE},volume-nocopy,volume-subpath={target.project},target=/stage',
-        '--mount',f'type=volume,source={target.project}-issuer-authority,volume-nocopy,volume-subpath=root.pub,target=/run/kaori/issuer-authority/root.pub,readonly',
+    args = [
+        *job._job('none'),
+        '--interactive',
+        '--workdir',
+        '/workspace/kaori',
+        '--mount',
+        f'type=volume,source={job.STATE},volume-nocopy,volume-subpath={target.project},target=/stage',
+        '--mount',
+        f'type=volume,source={target.project}-issuer-authority,volume-nocopy,volume-subpath=root.pub,target=/run/kaori/issuer-authority/root.pub,readonly',
     ]
-    for directory in ('app','scripts'):
-        args.extend(['--mount',f'type=bind,source={source_dir/directory},target=/workspace/kaori/{directory},readonly'])
-    subprocess.run(['docker',*args,target.image,'-B','-m','scripts.devcontainer.managed_issuer_upgrade_receipt',
-                    'record','/stage',target.project,source,target.cluster],
-                   input=raw,cwd=job.ROOT,check=True,timeout=30)
+    for directory in ('app', 'scripts'):
+        args.extend(
+            ['--mount', f'type=bind,source={source_dir / directory},target=/workspace/kaori/{directory},readonly']
+        )
+    subprocess.run(
+        [
+            'docker',
+            *args,
+            target.image,
+            '-B',
+            '-m',
+            'scripts.devcontainer.managed_issuer_upgrade_receipt',
+            'record',
+            '/stage',
+            target.project,
+            source,
+            target.cluster,
+        ],
+        input=raw,
+        cwd=job.ROOT,
+        check=True,
+        timeout=30,
+    )
 
 
 def main() -> int:
@@ -244,7 +271,7 @@ def main() -> int:
                 job.require(current_bundle() == bundle, 'Issuer installation scope changed before recovery.')
                 subprocess.run(['docker', *command], cwd=job.ROOT, check=True)
                 if args.mode == 'managed-install':
-                    record_managed_upgrade(target,source,source_dir,bundle)
+                    record_managed_upgrade(target, source, source_dir, bundle)
                 else:
                     input('Copy the permitted result privately, then press Enter to close. ')
         return 0
