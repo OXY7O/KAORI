@@ -1,7 +1,9 @@
 """Private exact wire input; no caller-selected pin, endpoint, key path or policy."""
 
 import base64
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -21,9 +23,33 @@ def test_strict_packet_handoff(failure, monkeypatch):
     from scripts.devcontainer import managed_ssh_evidence_job_packet as job
 
     value, now = selection()
-    plan = managed_evidence_plan(value, project=PROJECT, connection_id=2, now=now)
     signer = Ed25519PrivateKey.generate()
     root_pin = signer.public_key().public_bytes_raw().hex().encode()
+    from scripts.devcontainer import managed_ssh_receipt_lineage as lineage
+
+    deployment = value.native.deployment
+    receipt_payload = dict(
+        schema='kaori.secrets.issuer_deployment.v1',
+        state='active',
+        scope=asdict(deployment.scope),
+        transit=asdict(deployment.transit),
+        key_sha256=deployment.transit.key_sha256,
+        source_owner_id=deployment.source_owner_id,
+        checker_id=deployment.checker_id,
+        issued_at=deployment.issued_at.isoformat(),
+        expires_at=deployment.expires_at.isoformat(),
+    )
+    receipt_raw = canonical_statement(
+        dict(payload=receipt_payload, signature=signer.sign(canonical_statement(receipt_payload)).hex())
+    )
+    deployment = replace(deployment, evidence_ref=sha256(receipt_raw).hexdigest())
+    value = replace(value, native=replace(value.native, deployment=deployment))
+    # Only replace the protected I/O boundary; use actual signed receipt verification.
+    files = {'root.pub': root_pin, f'deployment-{deployment.scope.deployment_ref}.json': receipt_raw}
+    monkeypatch.setattr(lineage.issuer_authority, '_read_authority_file', lambda name: files.get(name))
+    monkeypatch.setattr(lineage, 'read_expired_deployment_receipts', lambda *args: ())
+    value = lineage.bind_managed_receipt_lineage(value, now=now)
+    plan = managed_evidence_plan(value, project=PROJECT, connection_id=2, now=now)
     pins = ('c' * 64, 'd' * 64)
     install = dict(
         schema='kaori.local.managed_ssh_evidence_install.v1',

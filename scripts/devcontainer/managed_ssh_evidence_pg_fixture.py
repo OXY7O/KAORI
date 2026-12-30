@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -116,7 +117,30 @@ def committed_fixture(value, signer):
         expires_at=(now + timedelta(hours=3)).isoformat(),
     )
     raw = canonical_statement(dict(payload=evidence, signature=signer.sign(canonical_statement(evidence)).hex()))
-    for filename, data in [('root.pub', pin), ('deployment-' + scope.deployment_ref + '.json', raw)]:
+    files = [('root.pub', pin), ('deployment-' + scope.deployment_ref + '.json', raw)]
+    previous_ref = None
+    if os.getenv('KAORI_SYNTHETIC_MANAGED_SSH_ROLLOVER') == '1':
+        # Synthetic history only: signed receipt with unchanged authority and expired interval.
+        archived_payload = {
+            **evidence,
+            'issued_at': (now - timedelta(hours=4)).isoformat(),
+            'expires_at': (now - timedelta(hours=3)).isoformat(),
+        }
+        archived = canonical_statement(
+            dict(payload=archived_payload, signature=signer.sign(canonical_statement(archived_payload)).hex())
+        )
+        previous_ref = sha256(archived).hexdigest()
+        files.append((f'.expired-deployment-{scope.deployment_ref}.json-{previous_ref}', archived))
+        earliest_payload = {
+            **archived_payload,
+            'issued_at': (now - timedelta(hours=7)).isoformat(),
+            'expires_at': (now - timedelta(hours=6)).isoformat(),
+        }
+        earliest = canonical_statement(
+            dict(payload=earliest_payload, signature=signer.sign(canonical_statement(earliest_payload)).hex())
+        )
+        files.append((f'.expired-deployment-{scope.deployment_ref}.json-{sha256(earliest).hexdigest()}', earliest))
+    for filename, data in files:
         path = authority / filename
         with path.open('xb') as stream:
             stream.write(data)
@@ -351,7 +375,34 @@ def committed_fixture(value, signer):
                                 change_reason='operational_access',
                             )
                         )
-            original = qualify_current_publication_selection(connection_id=2, now=datetime.now(UTC))
+            original = qualify_current_publication_selection(connection_id=2, now=datetime.now(UTC), managed=True)
+            if previous_ref is not None:
+                from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, select_role_plan
+                from tests.unit.test_managed_ssh_evidence_plan import PROJECT
+
+                # This is a name-only historical counterfactual; no expired receipt is admitted.
+                old = replace(
+                    original,
+                    native=replace(
+                        original.native, deployment=replace(original.native.deployment, evidence_ref=previous_ref)
+                    ),
+                    managed_receipt_lineage=None,
+                )
+                old_plan = managed_evidence_plan(old, project=PROJECT, connection_id=2, now=datetime.now(UTC))
+                assert (
+                    managed_evidence_plan(original, project=PROJECT, connection_id=2, now=datetime.now(UTC)) != old_plan
+                )
+                original = select_role_plan(
+                    original, project=PROJECT, connection_id=2, expected=old_plan.fingerprint, now=datetime.now(UTC)
+                )
+                assert (
+                    managed_evidence_plan(original, project=PROJECT, connection_id=2, now=datetime.now(UTC)) == old_plan
+                )
+                assert len(original.managed_receipt_lineage.history) == 2
+                assert original.managed_receipt_lineage.history[0] != previous_ref
+                assert original.managed_receipt_lineage.anchor_ref == previous_ref
+                assert original.native.deployment.evidence_ref != previous_ref
+                print('MANAGED_NATIVE_EXACT_RENEWAL_ROLE_LINEAGE=PASS; old names, current signed receipt', flush=True)
             db.session.rollback()
             assert original.native.selector == selected.selector
             assert original.native.path == selected.path

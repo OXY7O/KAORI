@@ -50,6 +50,7 @@ def test_service_unit_is_separate_and_has_no_http_listener():
         ('reservation', 'reserve-preparation'),
         ('spec', 'warm-specifications'),
         ('ready', 'warm-ready-sign-login'),
+        ('public-ready', 'warm-ready-public-install'),
         ('reobserve', 'cohort-reobserve'),
     ],
 )
@@ -78,7 +79,8 @@ def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, t
         raise ValueError('SECRET-EXCEPTION-TEXT')
 
     service.observe = observe
-    service.warm_specs = refuse if failure == 'spec' else lambda: {}
+    service.warm_specs = refuse if failure == 'spec' else lambda: {'native': None}
+    service.warm_public_specs = lambda: {'public': None}
     monkeypatch.setattr(host, 'scope_claimed', lambda *a, **kw: False)
     monkeypatch.setattr(
         host, 'reserve_preparation', lambda *a, **kw: refuse() if failure == 'reservation' else 'reserved'
@@ -87,9 +89,9 @@ def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, t
 
     @contextmanager
     def warm(_specs, *, timeout, report=None):
-        if failure == 'ready':
+        if failure == 'ready' and 'native' in _specs or failure == 'public-ready' and 'public' in _specs:
             if report is not None:
-                report('warm-ready-sign-login')
+                report('warm-ready-public-install' if failure == 'public-ready' else 'warm-ready-sign-login')
             refuse()
         yield {}
 
@@ -115,6 +117,7 @@ def test_diagnostic_output_failure_cannot_skip_attempt_failure_retirement(monkey
     service.installation = SimpleNamespace(raw=b'fixture', identity_pins=())
     service.receipt = SimpleNamespace(name='fixture')
     service.warm_specs = lambda: {}
+    service.warm_public_specs = lambda: {}
     service.sign = lambda _: pytest.fail('No real signer allowed')
     request = {'cohort_ref': 'a' * 64, 'issuer_ref': 'b' * 64, 'nonce': 'd' * 64}
     observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)

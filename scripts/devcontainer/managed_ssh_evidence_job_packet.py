@@ -22,6 +22,7 @@ from app.secrets_pki.issuer_authority import _read_authority_file
 from scripts.devcontainer.credential_evidence_intake import PublicationSelection
 from scripts.devcontainer.managed_ssh_evidence_attempt import VerifiedManagedAttempt, verify_managed_attempt
 from scripts.devcontainer.managed_ssh_evidence_failure_context import mark_stage
+from scripts.devcontainer.managed_ssh_evidence_plan import select_role_plan_from_install
 from scripts.ssh_evidence_delegation import validate_intake
 
 _RECEIPT_DIRECTORY = Path('/run/kaori/ssh-evidence')
@@ -107,7 +108,7 @@ def _verify_packet(raw: bytes, *, now: datetime, receipt_reader) -> JobPacket:
             raise _deny()
         mark_stage('packet-intake')
         bundle = _decode(value['bundle'])
-        selection = validate_intake(bundle, receipt=receipt, cluster=value['cluster'], now=now)
+        selection = validate_intake(bundle, receipt=receipt, cluster=value['cluster'], now=now, managed=True)
         if type(value['connection_id']) is not int or json.loads(bundle)['connection_id'] != value['connection_id']:
             raise _deny()
         pins = value['identity_pins']
@@ -119,6 +120,9 @@ def _verify_packet(raw: bytes, *, now: datetime, receipt_reader) -> JobPacket:
             raise _deny()
         mark_stage('packet-permit')
         raw_install, raw_attempt = _decode(value['install']), _decode(value['attempt'])
+        selection = select_role_plan_from_install(
+            selection, raw_install, pin, project=value['project'], connection_id=value['connection_id'], now=now
+        )
         attempt = verify_managed_attempt(
             raw_attempt,
             raw_install,

@@ -55,6 +55,14 @@ def test_role_mounts_are_exclusive_and_daemon_logs_disabled(tmp_path):
     assert cleanup[-2:] == ['retire', 'sign']
     for operation, uid in (('qualify', '1000:1000'), ('install', '0:0')):
         args = commands.public(operation)
+        warm = commands.public(operation, warm=True)
+        assert [item for item in warm if item != 'KAORI_MANAGED_SSH_PREWARM=1'].count('--env') == args.count(
+            '--env'
+        ) + 1
+        assert warm[warm.index('--network') + 1] == 'none'
+        assert [warm[i + 1] for i, v in enumerate(warm) if v == '--mount'] == [
+            args[i + 1] for i, v in enumerate(args) if v == '--mount'
+        ]
         assert args[args.index('--user') + 1] == uid
         assert args[args.index('--network') + 1] == 'none'
         assert args[args.index('--log-driver') + 1] == 'none'
@@ -68,6 +76,8 @@ def test_role_mounts_are_exclusive_and_daemon_logs_disabled(tmp_path):
             assert len([mount for mount in mounts if 'readonly' not in mount]) == 1
             assert any('target=/issuer-install' in mount for mount in mounts)
         assert args[-1] == operation
+    with pytest.raises(ValueError, match='Managed SSH'):
+        commands.public('status', warm=True)
     root = commands.installer('root')
     prepared = commands.installer('prepare')
     for args in (root, prepared, commands.installer('health', 'sign'), commands.installer('health', 'inspect')):

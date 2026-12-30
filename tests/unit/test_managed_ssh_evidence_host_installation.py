@@ -166,3 +166,96 @@ def test_activation_marker_is_create_only_and_requires_installer_readback(public
             )
             == saved
         )
+
+
+@pytest.mark.parametrize('variant', ['valid', 'inactive', 'tampered', 'wrong-scope', 'absent'])
+def test_historical_role_origin_requires_exact_activated_signed_native_receipt(public_fixture, tmp_path, variant):  # noqa: F811
+    from dataclasses import replace
+    from datetime import datetime, timedelta
+
+    from scripts.devcontainer import managed_ssh_evidence_host_installation as host
+    from scripts.devcontainer.managed_issuer_host_controller import verify_install_permit
+    from scripts.devcontainer.managed_ssh_evidence_install_readback import native_payload
+    from scripts.devcontainer.managed_ssh_evidence_receipt_binding import binding_payload, read_receipt
+    from scripts.ssh_evidence_delegation import serialize_intake
+
+    value, now, root, pin, raw, _, _, install, _ = public_fixture
+    pin = bytes.fromhex(pin.decode())
+    native = value.native.deployment
+    old_payload = dict(
+        schema='kaori.issuer.managed_controller.v1',
+        purpose='publish-issuer-evidence',
+        project=install['project'],
+        source_sha=install['source_sha'],
+        workspace_image='sha256:' + 'a' * 64,
+        job_image=install['job_image'],
+        provider_image='sha256:' + 'c' * 64,
+        cluster_id=native.transit.cluster_id,
+        connection_id=install['connection_id'],
+        issuer_instance_id=native.scope.instance_id,
+        key_version=native.transit.key_version,
+        deployment_ref=native.scope.deployment_ref,
+        key_sha256=native.transit.key_sha256,
+        source_owner_id=native.source_owner_id,
+        checker_id=native.checker_id,
+        authority_volume=install['project'] + '-issuer-authority',
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+    def sign(payload):
+        return canonical_statement(dict(payload=payload, signature=root.sign(canonical_statement(payload)).hex()))
+
+    issuer_raw = sign(old_payload)
+    issuer = verify_install_permit(issuer_raw, pin, project=install['project'], source=install['source_sha'], now=now)
+    target = replace(issuer, source_sha='b' * 40)
+    tmp_path.chmod(0o700)
+    issuer_file = tmp_path / f'managed-issuer-{issuer.source_sha}.json'
+    issuer_file.write_bytes(issuer_raw)
+    issuer_file.chmod(0o600)
+    record = value.native.path.removeprefix('ssh-enrollment/')
+    digest = sha256(b'original enrollment').hexdigest()
+    path = tmp_path / f'local-ssh-enrollment-{record}-{digest}.verified'
+    stamp = datetime.fromisoformat(value.native.selector.credential.provider_created_time).strftime(
+        '%Y-%m-%dT%H:%M:%S.%fZ'
+    )
+    path.write_text(
+        f'{"f" * 40} sha256:{"e" * 64} {issuer.cluster_id} {record} {digest} create version=1 created_at={stamp}\n'
+    )
+    path.chmod(0o600)
+    receipt = read_receipt(path)
+    if variant == 'absent':
+        assert host.existing_native_role_origin(tmp_path, pin, target, receipt, now=now) is None
+        return
+    verified = host.verify_installation(raw, pin, issuer, now=now)
+    bound = sign(binding_payload(issuer, verified, receipt, serialize_intake(2, value), now=now))
+    readback = sign(
+        native_payload(
+            issuer,
+            verified,
+            {
+                'schema': 'kaori.local.managed_ssh_native_installed.v1',
+                'install_ref': verified.install_ref,
+                'plan_ref': verified.plan_ref,
+                'temporary_authority': 'retired',
+            },
+            now=now,
+        )
+    )
+    host.prepare_bound_installation(
+        tmp_path, pin, issuer, raw, bound, readback, receipt, readback=lambda _: True, now=now
+    )
+    if variant != 'inactive':
+        host.activate_bound_installation(
+            tmp_path, pin, issuer, receipt, health=lambda _: True, service_active=lambda: True, now=now
+        )
+    if variant == 'tampered':
+        (tmp_path / f'managed-ssh-evidence-readback-{issuer.source_sha}.json').write_bytes(b'bad')
+    if variant == 'wrong-scope':
+        target = replace(target, checker_id=999)
+    if variant == 'valid':
+        # Historical permit can be expired now, but only its stable role names are returned.
+        assert host.existing_native_role_origin(tmp_path, pin, target, receipt, now=now + timedelta(hours=2)) == raw
+    else:
+        with pytest.raises(ValueError, match='Managed SSH'):
+            host.existing_native_role_origin(tmp_path, pin, target, receipt, now=now)

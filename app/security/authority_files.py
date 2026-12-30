@@ -82,3 +82,51 @@ def list_authority_files(directory: Path, prefix: str, *, max_matches: int) -> t
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def read_expired_deployment_receipts(directory: Path, deployment_ref: str) -> tuple[tuple[str, bytes], ...] | None:
+    """Read the exact public renewal archive family, never general dotfiles.
+
+    The ordinary authority reader deliberately excludes historical receipts.
+    This narrower reader returns historical bytes only; callers must verify
+    signatures, identity, chronology and the corresponding live receipt.
+    """
+    if not isinstance(deployment_ref, str) or re.fullmatch(r'[a-f0-9]{64}', deployment_ref) is None:
+        return None
+    prefix = f'.expired-deployment-{deployment_ref}.json-'
+    fd = None
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if not _safe_file(os.fstat(fd), directory=True) or not os.fstatvfs(fd).f_flag & os.ST_RDONLY:
+            return None
+        names = []
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 8192:
+                    return None
+                if not entry.name.startswith(prefix):
+                    continue
+                if re.fullmatch(r'[a-f0-9]{64}', entry.name[len(prefix) :]) is None or len(names) >= 128:
+                    return None
+                names.append(entry.name)
+        result = []
+        for name in sorted(names):
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(handle, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (
+                    not _safe_file(info)
+                    or not 0 < info.st_size <= 16384
+                    or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY
+                ):
+                    return None
+                content = stream.read(16385)
+                if not 0 < len(content) <= 16384:
+                    return None
+                result.append((name[len(prefix) :], content))
+        return tuple(result)
+    except (OSError, AttributeError, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)

@@ -34,6 +34,7 @@ from scripts.devcontainer.managed_ssh_evidence_plan import (
     verify_managed_install_permit,
 )
 from scripts.devcontainer.managed_ssh_evidence_producer import _prepare_managed_proof
+from scripts.devcontainer.managed_ssh_receipt_lineage import same_receipt_lineage
 
 
 def _deny() -> SecretProviderError:
@@ -150,6 +151,7 @@ def run_managed_publication(
                 or fresh.native != original.native
                 or fresh.cohort_ref != original.cohort_ref
                 or fresh.issuer_evidence_ref != original.issuer_evidence_ref
+                or not same_receipt_lineage(fresh, original)
                 or fresh.verification_key_hex != original.verification_key_hex
                 or fresh.expires_at < original.expires_at
             ):

@@ -41,6 +41,7 @@ from scripts.devcontainer.managed_ssh_evidence_host_finish import (  # noqa: E40
     drive_installer,
     encode,
     finish_publication,
+    public_deadline,
     public_workspace_session,
 )  # noqa: E402
 from scripts.devcontainer.managed_ssh_evidence_host_installation import read_installation, verify_bound_receipt  # noqa: E402
@@ -244,6 +245,7 @@ class ManagedSSHHostService:
             'sign-retire',
             'inspect-retire',
             'public-install',
+            'public-qualify',
         ):
             raise _deny()
         name = self.issuer.project + '-managed-ssh-' + ref[:16] + '-' + purpose
@@ -302,6 +304,27 @@ class ManagedSSHHostService:
             {'schema': READY, 'job': 'producer'},
             lambda: self._stop_owned(container, warm_ref),
         )
+        return specs
+
+    def warm_public_specs(self):
+        """Three idle public-only processes, initially no proof or signer input."""
+        self.runtime()
+        warm_ref = secrets.token_hex(32)
+        specs = {
+            'public-workspace': (
+                self._docker(self.workspace_args(warm=True)),
+                {'schema': READY, 'job': 'workspace'},
+                lambda: None,
+            )
+        }
+        for operation in ('qualify', 'install'):
+            name = 'public-' + operation
+            args, container = self._owned(self.commands.public(operation, warm=True), warm_ref, name)
+            specs[name] = (
+                self._docker(args),
+                {'schema': READY, 'job': name},
+                lambda container=container: self._stop_owned(container, warm_ref),
+            )
         return specs
 
     def produce_warm(self, pool, packet, ticket, lease):
@@ -409,51 +432,36 @@ class ManagedSSHHostService:
         pool['workspace'].finish(deadline=close_deadline)
         return result, observed_at
 
-    def publish(self, message, ref, public_request):
+    def publish(self, message, ref, public_request, prepared_job):
         self.runtime()
         public_request.prewarm()
-        args, name = self._owned(self.commands.public('install'), ref, 'public-install')
-        deadline = time.monotonic() + 45
-        try:
-            with subprocess.Popen(
-                self._docker(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0
-            ) as proc:
-                try:
-                    writer = _DeadlineWriter(proc.stdin.fileno(), deadline)
-                    reader = _DeadlineReader(proc.stdout.fileno(), deadline)
-                    write(writer, message)
+        deadline = public_deadline(datetime.fromisoformat(message['proof_observed_at']))
+        reader, writer = prepared_job.streams(deadline=deadline)
+        write(writer, message)
 
-                    def finalize():
-                        response = public_request(
-                            dict(
-                                schema='kaori.local.managed_ssh_workspace.public_finish.v1',
-                                operation='finalize',
-                                packet=message['packet'],
-                                attempt_ref=ref,
-                                proof_observed_at=message['proof_observed_at'],
-                                payload=message['payload'],
-                                signature=message['signature'],
-                            ),
-                        )
-                        if (
-                            set(response) != {'schema', 'attempt_ref', 'name', 'artifact'}
-                            or response['schema'] != 'kaori.local.managed_ssh_workspace.public_finished.v1'
-                            or response['attempt_ref'] != ref
-                        ):
-                            raise _deny()
-                        return {k: response[k] for k in ('name', 'artifact')}
+        def finalize():
+            response = public_request(
+                dict(
+                    schema='kaori.local.managed_ssh_workspace.public_finish.v1',
+                    operation='finalize',
+                    packet=message['packet'],
+                    attempt_ref=ref,
+                    proof_observed_at=message['proof_observed_at'],
+                    payload=message['payload'],
+                    signature=message['signature'],
+                ),
+            )
+            if (
+                set(response) != {'schema', 'attempt_ref', 'name', 'artifact'}
+                or response['schema'] != 'kaori.local.managed_ssh_workspace.public_finished.v1'
+                or response['attempt_ref'] != ref
+            ):
+                raise _deny()
+            return {k: response[k] for k in ('name', 'artifact')}
 
-                    result = drive_installer(reader, writer, expected_ref=ref, finalize=finalize)
-                    if proc.wait(timeout=10) != 0:
-                        raise _deny()
-                    return result
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-        except Exception:
-            self._stop_owned(name, ref)
-            raise _deny() from None
+        result = drive_installer(reader, writer, expected_ref=ref, finalize=finalize)
+        prepared_job.finish(deadline=deadline)
+        return result
 
     def cycle(self):
         self.runtime()
@@ -477,7 +485,7 @@ class ManagedSSHHostService:
             nonlocal stage
             # Only fixed role/stage names may enter the operational journal.
             if re.fullmatch(
-                r'warm-(?:start|ready)-(?:workspace|sign-login|sign-retire|inspect-login|inspect-retire|producer)',
+                r'warm-(?:start|ready)-(?:workspace|sign-login|sign-retire|inspect-login|inspect-retire|producer|public-workspace|public-qualify|public-install)',
                 value,
             ):
                 stage = value
@@ -490,69 +498,76 @@ class ManagedSSHHostService:
                 issuer=request['issuer_ref'],
                 nonce=request['nonce'],
             )
-            stage = 'warm-specifications'
-            specs = self.warm_specs()
-            stage = 'warm-pool'
-            with warm_jobs(specs, timeout=90, report=report_warm) as pool:
-                stage = 'cohort-reobserve'
-                refreshed = self.observe()
-                if refreshed['request'] != observation['request'] or refreshed['publication_ready'] is not True:
-                    raise _deny()
-                observation = refreshed
-                stage = 'preparing-status'
-                self.status(observation, 'preparing')
-                stage = 'attempt-construction'
-                packet, ticket = prepare_attempt(
-                    observation=observation,
-                    raw_install=self.installation.raw,
-                    project=self.issuer.project,
-                    connection_id=self.issuer.connection_id,
-                    source=self.issuer.source_sha,
-                    image=self.issuer.job_image,
-                    identity_pins=self.installation.identity_pins,
-                    receipt_name=self.receipt.name,
-                    cluster=self.issuer.cluster_id,
-                    now=datetime.now(UTC),
-                    sign=self.sign,
-                )
-                stage = 'attempt-claim'
-                lease = claim(self.attempts, ticket, now=datetime.now(UTC), preparation=reservation)
-                stage = 'produce-warm'
-                with FailureStage('host') as diagnostic:
-                    try:
-                        payload, observed = self.produce_warm(pool, packet, ticket, lease)
-                    except Exception:
-                        stage = diagnostic.label
-                        raise
-                stage = 'warm-cleanup'
-            stage = 'runtime-recheck'
-            self.runtime()
-            stage = 'public-session'
-            with public_workspace_session(
-                self._docker(self.workspace_args()),
-                packet=packet,
-                attempt_ref=ticket.evidence_ref,
-                proof_observed_at=observed,
-            ) as public_request:
-                stage = 'public-qualification-publication'
-                digest = finish_publication(
+            stage = 'warm-public-pool'
+            with warm_jobs(self.warm_public_specs(), timeout=90, report=report_warm) as public_pool:
+                stage = 'warm-specifications'
+                specs = self.warm_specs()
+                stage = 'warm-pool'
+                with warm_jobs(specs, timeout=90, report=report_warm) as pool:
+                    stage = 'cohort-reobserve'
+                    refreshed = self.observe()
+                    if refreshed['request'] != observation['request'] or refreshed['publication_ready'] is not True:
+                        raise _deny()
+                    observation = refreshed
+                    stage = 'preparing-status'
+                    self.status(observation, 'preparing')
+                    stage = 'attempt-construction'
+                    packet, ticket = prepare_attempt(
+                        observation=observation,
+                        raw_install=self.installation.raw,
+                        project=self.issuer.project,
+                        connection_id=self.issuer.connection_id,
+                        source=self.issuer.source_sha,
+                        image=self.issuer.job_image,
+                        identity_pins=self.installation.identity_pins,
+                        receipt_name=self.receipt.name,
+                        cluster=self.issuer.cluster_id,
+                        now=datetime.now(UTC),
+                        sign=self.sign,
+                    )
+                    stage = 'attempt-claim'
+                    lease = claim(self.attempts, ticket, now=datetime.now(UTC), preparation=reservation)
+                    stage = 'produce-warm'
+                    with FailureStage('host') as diagnostic:
+                        try:
+                            payload, observed = self.produce_warm(pool, packet, ticket, lease)
+                        except Exception:
+                            stage = diagnostic.label
+                            raise
+                    stage = 'warm-cleanup'
+                stage = 'runtime-recheck'
+                self.runtime()
+                stage = 'public-session'
+                with public_workspace_session(
+                    None,
                     packet=packet,
-                    payload=payload,
+                    prepared_job=public_pool['public-workspace'],
                     attempt_ref=ticket.evidence_ref,
-                    pin=self.host.pin,
                     proof_observed_at=observed,
-                    qualify=lambda msg: self.invoke_json(self.commands.public('qualify'), msg),
-                    independent_sign=self.sign,
-                    install=lambda msg: self.publish(msg, ticket.evidence_ref, public_request),
-                    readback=public_request,
-                    current=lambda: (
-                        self.current_installation()
-                        and lease.public_current(
-                            sha256(payload).hexdigest(), observed_at=observed, now=datetime.now(UTC)
-                        )
-                    ),
-                    record_proof=lambda digest: lease.qualify_observed(digest, now=datetime.now(UTC)),
-                )
+                ) as public_request:
+                    stage = 'public-qualification-publication'
+                    digest = finish_publication(
+                        packet=packet,
+                        payload=payload,
+                        attempt_ref=ticket.evidence_ref,
+                        pin=self.host.pin,
+                        proof_observed_at=observed,
+                        qualify=lambda msg: public_pool['public-qualify'].execute(
+                            msg, deadline=public_deadline(observed)
+                        ),
+                        independent_sign=self.sign,
+                        install=lambda msg: self.publish(
+                            msg, ticket.evidence_ref, public_request, public_pool['public-install']
+                        ),
+                        readback=public_request,
+                        current=lambda: (
+                            self.current_installation()
+                            and lease.public_current(
+                                sha256(payload).hexdigest(), observed_at=observed, now=datetime.now(UTC)
+                            )
+                        ),
+                        record_proof=lambda digest: lease.qualify_observed(digest, now=datetime.now(UTC)),
+                    )
             stage = 'attempt-completion'
             lease.complete(digest, readback=6)
             try:

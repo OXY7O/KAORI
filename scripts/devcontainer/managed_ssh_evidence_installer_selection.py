@@ -187,7 +187,9 @@ def qualify_installer_selection(*, raw_issuer_install, project, source, receipt,
                 }
             )
         ).hexdigest()
-        return PublicationSelection(
+        from scripts.devcontainer.managed_ssh_receipt_lineage import bind_managed_receipt_lineage
+
+        selection = PublicationSelection(
             native,
             now,
             expires,
@@ -195,6 +197,7 @@ def qualify_installer_selection(*, raw_issuer_install, project, source, receipt,
             qualified.issuer_evidence_ref,
             qualified.verification_key.public_bytes_raw().hex(),
         )
+        return bind_managed_receipt_lineage(selection, now=now)
     except Exception:
         raise _deny() from None
     finally:
