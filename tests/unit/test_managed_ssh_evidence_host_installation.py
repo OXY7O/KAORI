@@ -168,7 +168,7 @@ def test_activation_marker_is_create_only_and_requires_installer_readback(public
         )
 
 
-@pytest.mark.parametrize('variant', ['valid', 'inactive', 'tampered', 'wrong-scope', 'absent'])
+@pytest.mark.parametrize('variant', ['valid', 'inactive', 'tampered', 'wrong-scope', 'absent', 'prior-partial-rebind'])
 def test_historical_role_origin_requires_exact_activated_signed_native_receipt(public_fixture, tmp_path, variant):  # noqa: F811
     from dataclasses import replace
     from datetime import datetime, timedelta
@@ -253,6 +253,37 @@ def test_historical_role_origin_requires_exact_activated_signed_native_receipt(p
         (tmp_path / f'managed-ssh-evidence-readback-{issuer.source_sha}.json').write_bytes(b'bad')
     if variant == 'wrong-scope':
         target = replace(target, checker_id=999)
+    if variant == 'prior-partial-rebind':
+        # An earlier source upgrade wrote an authentic, inactive proof preparation
+        # before metadata retirement. The new source must use the actual native
+        # origin, not activate, overwrite or discard the interrupt's evidence.
+        from scripts.devcontainer.managed_ssh_evidence_install_readback import rebound_payload, verify_record
+
+        intermediate = target
+        interrupted_raw = sign({**install, 'source_sha': intermediate.source_sha})
+        interrupted = host.verify_installation(interrupted_raw, pin, intermediate, now=now)
+        intermediate_binding = sign(
+            binding_payload(intermediate, interrupted, receipt, serialize_intake(2, value), now=now)
+        )
+        origin = verify_record(readback, pin, issuer, verified, now=now)
+        interrupted_record = sign(rebound_payload(intermediate, interrupted, readback, origin, now=now))
+        saved = host.prepare_bound_installation(
+            tmp_path,
+            pin,
+            intermediate,
+            interrupted_raw,
+            intermediate_binding,
+            interrupted_record,
+            receipt,
+            readback=lambda _: True,
+            now=now,
+        )
+        successor = replace(intermediate, source_sha='c' * 40)
+        assert host.read_installation(tmp_path, pin, intermediate, now=now) is None
+        assert host.existing_native_role_origin(tmp_path, pin, successor, receipt, now=now) == raw
+        assert host.read_prepared_installation(tmp_path, pin, intermediate, receipt, now=now) == saved
+        assert host.read_installation(tmp_path, pin, successor, now=now) is None
+        return
     if variant == 'valid':
         # Historical permit can be expired now, but only its stable role names are returned.
         assert host.existing_native_role_origin(tmp_path, pin, target, receipt, now=now + timedelta(hours=2)) == raw

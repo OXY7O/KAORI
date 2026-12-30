@@ -235,19 +235,10 @@ def main() -> int:
             if service.permit != target:
                 raise refuse()
 
+            from scripts.devcontainer.managed_issuer_transition_phases import activate_issuer_only, rebind_existing_ssh
+
             def activate():
-                subprocess.run(
-                    [
-                        sys.executable,
-                        '-I',
-                        '-B',
-                        str(ROOT / 'scripts/devcontainer/managed_issuer_installer.py'),
-                        '--activate',
-                    ],
-                    cwd=ROOT,
-                    check=True,
-                    timeout=180,
-                )
+                activate_issuer_only(ROOT)
 
             activate_rebind(
                 directory=directory,
@@ -265,7 +256,16 @@ def main() -> int:
                 or service.qualify() != 'QUALIFIED'
             ):
                 raise refuse()
-            print('MANAGED_ISSUER_SOURCE_REBIND=PASS; existing authority and expiry preserved.')
+            print('MANAGED_ISSUER_SOURCE_REBIND=PASS; existing authority and expiry preserved.', flush=True)
+            try:
+                rebind_existing_ssh(ROOT)
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+                print(
+                    'MANAGED_SSH_SOURCE_REBIND=REFUSED; issuer active; preserve prepared custody; no automatic retry.',
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 1
         return 0
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError):
         print('MANAGED_ISSUER_SOURCE_REBIND=REFUSED; preserve target; no automatic retry.', file=sys.stderr)

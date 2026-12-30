@@ -281,13 +281,19 @@ def main() -> int:
             check=True,
             timeout=180,
         )
-        subprocess.run(
-            [sys.executable, '-I', '-B', str(ROOT / 'scripts/devcontainer/managed_issuer_installer.py'), '--activate'],
-            cwd=ROOT,
-            check=True,
-            timeout=180,
-        )
+        from scripts.devcontainer.managed_issuer_transition_phases import activate_issuer_only, rebind_existing_ssh
+
+        activate_issuer_only(ROOT)
         print('MANAGED_ISSUER_DEV_INSTALLATION=PASS; no renewal request, host access or execution', flush=True)
+        try:
+            rebind_existing_ssh(ROOT)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            print(
+                'MANAGED_SSH_SOURCE_REBIND=REFUSED; issuer active; preserve prepared custody; no automatic retry.',
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
         return 0
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError):
         print('MANAGED_ISSUER_DEV_INSTALLATION=REFUSED; preserve target; no automatic retry', file=sys.stderr)

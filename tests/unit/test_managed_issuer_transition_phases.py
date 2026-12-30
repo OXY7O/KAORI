@@ -1,0 +1,178 @@
+"""Source transition subprocess phases are independently bounded and fail closed."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_issuer_activation_and_ssh_rebind_are_distinct_commands():
+    from scripts.devcontainer.managed_issuer_transition_phases import activate_issuer_only, rebind_existing_ssh
+
+    root = Path('/fixture/Application')
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+
+    activate_issuer_only(root, run=run)
+    rebind_existing_ssh(root, run=run)
+    assert calls == [
+        (
+            [
+                sys.executable,
+                '-I',
+                '-B',
+                str(root / 'scripts/devcontainer/managed_issuer_installer.py'),
+                '--activate-issuer-only',
+            ],
+            dict(cwd=root, check=True, timeout=180),
+        ),
+        (
+            [
+                sys.executable,
+                '-I',
+                '-B',
+                str(root / 'scripts/devcontainer/managed_ssh_evidence_deployment.py'),
+                '--rebind-if-present',
+            ],
+            dict(cwd=root, check=True, timeout=600),
+        ),
+    ]
+
+
+@pytest.mark.parametrize('phase', ['issuer', 'ssh'])
+def test_each_phase_propagates_timeout_without_automatic_retry(phase):
+    from scripts.devcontainer.managed_issuer_transition_phases import activate_issuer_only, rebind_existing_ssh
+
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+
+    selected = activate_issuer_only if phase == 'issuer' else rebind_existing_ssh
+    with pytest.raises(subprocess.TimeoutExpired):
+        selected(Path('/fixture/Application'), run=run)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('state, expected', [('absent', 0), ('verified', 0), ('refused', 1)])
+def test_optional_ssh_phase_never_constructs_native_installer_on_absent_history(monkeypatch, capsys, state, expected):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_host_service
+    from scripts.devcontainer import managed_ssh_evidence_deployment as module
+
+    host = SimpleNamespace(permit=SimpleNamespace(project='kaori-dev-fresh-vscode-' + 'a' * 16))
+    calls = []
+    monkeypatch.setattr(sys, 'argv', ['managed_ssh_evidence_deployment.py', '--rebind-if-present'])
+    monkeypatch.setattr(managed_issuer_host_service, 'HostService', lambda: host)
+    monkeypatch.setattr(
+        module,
+        'InstallerHost',
+        lambda *args: pytest.fail('Direct installer construction is not allowed before history lookup'),
+    )
+
+    def rebind(value, *, units):
+        assert value is host
+        calls.append('rebind-once')
+        if state == 'refused':
+            raise ValueError('fixture')
+        return None if state == 'absent' else object()
+
+    monkeypatch.setattr(module, 'rebind_existing_after_issuer_upgrade', rebind)
+    assert module.main() == expected
+    assert calls == ['rebind-once']
+    result = capsys.readouterr()
+    if state == 'absent':
+        assert 'MANAGED_SSH_SOURCE_REBIND=NOT_INSTALLED' in result.out
+    elif state == 'verified':
+        assert 'MANAGED_SSH_SOURCE_REBIND=PASS' in result.out
+    else:
+        assert 'REFUSED' in result.err and 'PASS' not in result.out
+
+
+@pytest.mark.parametrize('failure', [None, 'issuer-timeout', 'issuer-unqualified', 'ssh-timeout'])
+def test_rebind_main_reports_issuer_and_ssh_phase_truthfully(monkeypatch, capsys, failure):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_rebind as module
+    from scripts.devcontainer import managed_issuer_transition_phases as phases
+
+    before = 'a' * 40
+    after = 'b' * 40
+    identity = 'c' * 64
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    target = object()
+    previous = object()
+    calls = []
+    activated = False
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        [
+            'managed_issuer_rebind.py',
+            'activate',
+            '--approved-previous',
+            before,
+            '--approved-source',
+            after,
+            '--approved-project',
+            project,
+        ],
+    )
+    monkeypatch.setattr(module.os, 'getuid', lambda: 1000)
+    monkeypatch.setattr(module.runpy, 'run_path', lambda _: {'preflight': lambda: ('fixture', None, identity, after)})
+    monkeypatch.setattr(
+        module,
+        'git',
+        lambda *args: {'status': '', 'symbolic-ref': 'kaori/review/staging-uat', 'rev-parse': after}[args[0]],
+    )
+    monkeypatch.setattr(module.subprocess, 'run', lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        module, 'read_controller_permit', lambda *args, source, **kw: target if source == after else previous
+    )
+    monkeypatch.setattr(module, 'read_existing_host_pin', lambda _: b'fixture')
+    monkeypatch.setattr(
+        module,
+        'HostService',
+        lambda: SimpleNamespace(
+            permit=target,
+            qualify=lambda: 'REFUSED' if failure == 'issuer-unqualified' else 'QUALIFIED',
+            prepared_idle=lambda: True,
+        ),
+    )
+    monkeypatch.setattr(module, 'controller_activation_ready', lambda *_: activated)
+    monkeypatch.setattr(module, 'status', lambda _: 'active' if activated else 'inactive')
+
+    def activate(_):
+        nonlocal activated
+        calls.append('issuer')
+        if failure == 'issuer-timeout':
+            raise subprocess.TimeoutExpired('issuer', 180)
+        activated = True
+
+    def rebind(_):
+        assert activated
+        calls.append('ssh')
+        if failure == 'ssh-timeout':
+            raise subprocess.TimeoutExpired('ssh', 600)
+
+    monkeypatch.setattr(phases, 'activate_issuer_only', activate)
+    monkeypatch.setattr(phases, 'rebind_existing_ssh', rebind)
+    monkeypatch.setattr(module, 'activate_rebind', lambda **kwargs: kwargs['activate']())
+    result = module.main()
+    output = capsys.readouterr()
+    assert result == (0 if failure is None else 1)
+    if failure in ('issuer-timeout', 'issuer-unqualified'):
+        assert calls == ['issuer']
+        assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' in output.err
+        assert 'MANAGED_ISSUER_SOURCE_REBIND=PASS' not in output.out
+    else:
+        assert calls == ['issuer', 'ssh']
+        assert 'MANAGED_ISSUER_SOURCE_REBIND=PASS' in output.out
+        if failure == 'ssh-timeout':
+            assert 'MANAGED_SSH_SOURCE_REBIND=REFUSED' in output.err
+            assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' not in output.err
