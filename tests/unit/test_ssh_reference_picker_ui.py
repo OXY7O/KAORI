@@ -169,10 +169,12 @@ def test_access_checker_uses_standard_hero_tables_and_preserves_review_guards(fr
     assert 'data-kaori-hero-header-accessory="status"' in html
     assert 'Access Review' in html and 'Execution Not Admitted' in html
     assert 'Independent Access Review' in html and 'Metadata Visibility' in html
-    assert 'data-kaori-metadata-review-table' in html
-    assert html.count('data-kaori-canonical-registry-footer=') == 2
+    assert 'data-kaori-metadata-review-table' not in html
+    assert 'data-kaori-metadata-compact-list' in html
+    assert html.count('data-kaori-canonical-registry-footer=') == 1
     assert 'checker-metadata-guide' in html and 'checker-credential-guide' in html
-    assert 'name="metadata_expiry"' in html and 'name="credential_state"' in html
+    assert 'name="credential_state"' in html
+    assert 'id="metadata-review-expiry"' not in html
     assert 'SEARCH' in html.upper()
     assert 'Review current requests and independently verified host evidence.' not in html
     assert '25 Dec 2026 22:25 WIB' in html and 'raw-timestamp' not in html
@@ -360,3 +362,44 @@ def test_expired_console_trust_action_requires_fresh_session_and_native_confirma
             assert 'History retained; fresh console proof required.' in html
             assert 'Retires trust only; no grant, SSH connection, or execution.' in html
             assert 'Fresh console review required.' in html
+
+
+@pytest.mark.parametrize('count,query,compact', [(0, '', True), (3, '', True), (7, '', False), (3, 'unknown', False)])
+def test_metadata_queue_adapts_to_volume_without_hiding_filtered_results(count, query, compact):
+    from datetime import UTC, datetime, timedelta
+    from app.infrastructure_automation.host_routes import _checker_registry
+
+    env = Environment(
+        loader=ChoiceLoader(
+            [
+                DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}),
+                FileSystemLoader(Path(__file__).resolve().parents[2] / 'app/templates'),
+            ]
+        ),
+        autoescape=select_autoescape(),
+    )
+    env.globals.update(url_for=lambda view, **kw: '/' + view, csrf_token=lambda: 'fixture')
+    env.filters.update(user_datetime=lambda _: 'fixture-time', environment_name=lambda value, **kw: value)
+    rows = [
+        dict(
+            id=f'p{i}',
+            username=f'maker-{i}',
+            revision_number=1,
+            effective_until=datetime.now(UTC) + timedelta(minutes=10),
+        )
+        for i in range(count)
+    ]
+    html = env.get_template('infrastructure_automation/access_checker.html').render(
+        connection={'id': 2, 'name': 'Fixture'},
+        metadata_rows=rows,
+        rows=[],
+        fresh=True,
+        metadata_registry=_checker_registry(rows, 'metadata', ('username',), args={'metadata_q': query}),
+        credential_registry=_checker_registry([], 'credential', ('host', 'principal', 'state'), args={}),
+    )
+    assert ('data-kaori-metadata-compact-list' in html) is (compact and count > 0)
+    assert ('data-kaori-metadata-empty' in html) is (compact and count == 0)
+    assert ('data-kaori-metadata-review-table' in html) is not compact
+    assert ('id="metadata-review-expiry"' in html) is not compact
+    assert html.count('Approve Metadata Visibility</button>') == (min(count, 5) if not query else 0)
+    assert 'data-kaori-independent-review-guide' in html

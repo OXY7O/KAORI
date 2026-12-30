@@ -105,6 +105,12 @@ def test_runtime_preparation_confirmation_modal(page, width, height, theme, stat
         )
         assert link.evaluate('(el)=>el.closest("[hx-boost]").getAttribute("hx-boost")==="false"')
         assert link.evaluate('(el)=>el.getBoundingClientRect().height>=36')
+        copy = modal.get_by_text('Confirm without signing out or recording a decision.', exact=True)
+        expect(copy).to_be_visible()
+        if width > 640:
+            assert copy.evaluate(
+                'el => {const r=document.createRange();r.selectNodeContents(el);return r.getClientRects().length === 1}'
+            )
         link.focus()
         expect(link).to_be_focused()
         assert modal.locator('form').count() == 0
