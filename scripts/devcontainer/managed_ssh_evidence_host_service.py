@@ -184,7 +184,7 @@ class ManagedSSHHostService:
             raise _deny()
         return result
 
-    def observe(self):
+    def observe(self, *, prepared_job=None):
         message = dict(
             schema='kaori.local.managed_ssh_observe.v1',
             project=self.issuer.project,
@@ -194,12 +194,21 @@ class ManagedSSHHostService:
             identity_pins=list(self.installation.identity_pins),
             install=encode(self.installation.raw),
         )
-        result = self.invoke_json(
-            self.workspace_args(),
-            {'schema': 'kaori.local.managed_ssh_workspace.observe.v1', 'packet': encode(canonical_statement(message))},
-        )
+        request = {
+            'schema': 'kaori.local.managed_ssh_workspace.observe.v1',
+            'packet': encode(canonical_statement(message)),
+        }
+        if prepared_job is None:
+            result = self.invoke_json(self.workspace_args(), request)
+        else:
+            # One dedicated, already READY, read-only workspace process.
+            # App startup is outside this observation's existing 20s budget.
+            mark_stage('reobserve-transport')
+            result = prepared_job.execute(request, deadline=time.monotonic() + 20)
+            mark_stage('reobserve-response')
         if (
-            set(result) != {'schema', 'plan_ref', 'install_ref', 'bundle', 'publication_ready', 'request'}
+            type(result) is not dict
+            or set(result) != {'schema', 'plan_ref', 'install_ref', 'bundle', 'publication_ready', 'request'}
             or result['schema'] != 'kaori.local.managed_ssh_observation.v1'
             or result['plan_ref'] != self.installation.plan_ref
             or result['install_ref'] != self.installation.install_ref
@@ -307,15 +316,20 @@ class ManagedSSHHostService:
         return specs
 
     def warm_public_specs(self):
-        """Three idle public-only processes, initially no proof or signer input."""
+        """Four idle public-only processes, initially no proof or signer input."""
         self.runtime()
         warm_ref = secrets.token_hex(32)
         specs = {
+            'public-observe': (
+                self._docker(self.workspace_args(warm=True)),
+                {'schema': READY, 'job': 'workspace'},
+                lambda: None,
+            ),
             'public-workspace': (
                 self._docker(self.workspace_args(warm=True)),
                 {'schema': READY, 'job': 'workspace'},
                 lambda: None,
-            )
+            ),
         }
         for operation in ('qualify', 'install'):
             name = 'public-' + operation
@@ -485,7 +499,7 @@ class ManagedSSHHostService:
             nonlocal stage
             # Only fixed role/stage names may enter the operational journal.
             if re.fullmatch(
-                r'warm-(?:start|ready)-(?:workspace|sign-login|sign-retire|inspect-login|inspect-retire|producer|public-workspace|public-qualify|public-install)',
+                r'warm-(?:start|ready)-(?:workspace|sign-login|sign-retire|inspect-login|inspect-retire|producer|public-observe|public-workspace|public-qualify|public-install)',
                 value,
             ):
                 stage = value
@@ -505,8 +519,18 @@ class ManagedSSHHostService:
                 stage = 'warm-pool'
                 with warm_jobs(specs, timeout=90, report=report_warm) as pool:
                     stage = 'cohort-reobserve'
-                    refreshed = self.observe()
-                    if refreshed['request'] != observation['request'] or refreshed['publication_ready'] is not True:
+                    with FailureStage('host') as diagnostic:
+                        try:
+                            mark_stage('reobserve-transport')
+                            refreshed = self.observe(prepared_job=public_pool['public-observe'])
+                        except Exception:
+                            stage = diagnostic.label
+                            raise
+                    stage = 'cohort-publication-closed'
+                    if refreshed['publication_ready'] is not True:
+                        raise _deny()
+                    stage = 'cohort-request-changed'
+                    if refreshed['request'] != observation['request']:
                         raise _deny()
                     observation = refreshed
                     stage = 'preparing-status'
