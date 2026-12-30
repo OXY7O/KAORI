@@ -72,6 +72,9 @@ def _pair(project, cluster, source, image, state, relative, *, runtime=False, te
 
 
 def prior_custody(project, cluster, source, image, state):
+    from scripts.devcontainer.fresh_native_custody_records import require_completed_fresh_custody
+
+    require_completed_fresh_custody(state, project, cluster, source, image)
     old, _, _ = _pair(project, cluster, source, image, state, RELATIVE)
     runtime, _, _ = _pair(project, cluster, source, image, state, RUNTIME_RELATIVE, runtime=True)
     workloads = old.workloads + runtime.workloads
