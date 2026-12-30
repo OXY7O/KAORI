@@ -1372,6 +1372,54 @@ substitute the passive collector's facts or an approval for independent
 provider evidence; a missing real source remains Unknown and never
 authorizes Full Preflight, Plan or Run.
 
+**Installer source-identity prequalification candidate:** an independently
+authenticated deployment-owner expectation and separately read native provider
+pin are prerequisites, not values selected in the application. A registered
+source adapter supplies a narrow signed public identity receipt binding its
+purpose, exact installation scope and implementation fingerprint to that
+already admitted provider pin. The installer-only read port verifies the
+receipt and current owner/pin readbacks on an exact generation-scoped
+read-only mount before passing it to the existing installation intent.
+Confirmed absence requires explicit owner enumeration, no native pin and an
+empty qualified mount; missing or unqualified metadata refuses. This uses the
+existing provider key, not an additional operator signing ceremony. The
+source-only reader and disposable mount fixture do not install a provider,
+issue a key, grant access, start collection or authorize any execution.
+
+The protected installer preparation supervisor binds the already verified
+portable checkout and exact private project custody state to this read
+port. It reads the existing six-purpose custody before contacting the
+deployment-owner/source metadata ports. Missing custody returns an explicit
+setup requirement without reading provider pins or policy; partial,
+unreadable or changed custody refuses. Qualified custody and current owner
+exclusions feed the canonical read-only intent. Neither a generic UI
+callback nor a caller-selected path may replace the custody or provider
+readers. Preparation is not approval, enrollment, publication or execution
+authorization. A separately admitted installation owner must still supply
+the authentic scope, checkout, source expectations and native pin ports.
+
+The installer review projection distinguishes missing custody, missing
+independent sources, an exact intent awaiting owner approval, and
+unqualified setup. A qualified-source count is not a registered-source
+count. Its presentation exposes only status, counts and purpose labels;
+the exact intent fingerprint remains in the protected independent owner's
+handoff. The owner approval reader must match that exact fingerprint
+before and after fresh preparation; it never signs the package or
+publishes status. The application's existing installed-status reader is
+unchanged, and a partial approved installation never verifies Full
+Preflight, Plan or Run.
+
+The protected owner can compose the exact approved review using only
+the same privately bound canonical custody, source and owner readbacks.
+The existing two package signing ports requalify those readbacks before,
+between and after signatures. An uncertain signature is not retried.
+Independent readback derives the review again and checks the separately
+retained expected public package fingerprint and both signatures, without
+a sign port. This returns an immutable package candidate only; the
+existing create-only delivery and actual installed status operations
+remain separate admission steps. The source-only fixture uses synthetic
+signatures and never establishes live native authority.
+
 #### Native provider session and immutable receipt protocol
 
 The independent provider group is private installer composition. For each

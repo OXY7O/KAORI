@@ -14,8 +14,9 @@ import re
 import stat
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
-from scripts.devcontainer.portable_docker import ROOT
+from scripts.devcontainer.portable_docker import PARENT, ROOT
 from scripts.devcontainer.portable_worker_custody_setup import (
     RELATIVE,
     RUNTIME_RELATIVE,
@@ -179,3 +180,92 @@ def verify_completed_technical(project, cluster, source, image, checkout, state)
         'TECHNICAL_WITNESS_CUSTODY_READBACK=PASS; six exact purpose roles; no observer, provider registration or execution.',
         flush=True,
     )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TechnicalCustodyPreflight:
+    """Installer-only readiness, never enrollment, registration or execution authority."""
+
+    state: str
+    prior: PriorCustody
+    completed: CompletedTechnicalCustody | None
+    execution_authorized: bool = False
+    enrollment_authorized: bool = False
+    provider_registration_authorized: bool = False
+
+
+def read_technical_custody_preflight(project, cluster, source, image, checkout, state):
+    """Classify absence separately from a partial or changed custody record.
+
+    A protected installer can show a setup requirement without entering the
+    recovery path. Existing records are always independently qualified; an
+    unreadable or partial record refuses rather than authorizing a fresh setup.
+    """
+    _binding(project, cluster, source, image)
+    require(
+        type(state) is type(Path()) and state == PARENT / project,
+        'Exact protected custody state required',
+    )
+
+    def current():
+        info = state.lstat()
+        require(
+            state.resolve(strict=True) == state
+            and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == 1000
+            and stat.S_IMODE(info.st_mode) == 0o700
+            and _git('rev-parse', 'HEAD') == source
+            and not _git('status', '--porcelain', '--untracked-files=all'),
+            'Exact current custody state required',
+        )
+
+    current()
+    prior = prior_custody(project, cluster, source, image, state)
+    folder = state / TECHNICAL_RELATIVE
+
+    def existing():
+        try:
+            return folder.lstat()
+        except FileNotFoundError:
+            return None
+
+    def identity(info):
+        # Native readback may legitimately update atime; content, ownership
+        # and directory identity must remain exact across protected reads.
+        if info is None:
+            return None
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_mode,
+            info.st_uid,
+            info.st_gid,
+            info.st_nlink,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+
+    initial = existing()
+    if initial is None:
+        disposition = TechnicalCustodyPreflight('custody_required', prior, None)
+        require(existing() is None, 'Technical custody changed; preserve target')
+    else:
+        require(
+            folder.resolve(strict=True) == folder and stat.S_ISDIR(initial.st_mode),
+            'Technical custody record incomplete; preserve target',
+        )
+        completed = read_completed_technical(project, cluster, source, image, checkout, state)
+        require(
+            type(completed) is CompletedTechnicalCustody
+            and completed.prior == prior
+            and len(completed.pins) == len(TECHNICAL_PURPOSES),
+            'Technical custody record unqualified; preserve target',
+        )
+        disposition = TechnicalCustodyPreflight('qualified', prior, completed)
+    current()
+    require(
+        prior_custody(project, cluster, source, image, state) == prior and identity(existing()) == identity(initial),
+        'Technical custody or source changed; preserve target',
+    )
+    return disposition

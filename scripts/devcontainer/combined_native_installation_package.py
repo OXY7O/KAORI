@@ -42,7 +42,11 @@ from scripts.devcontainer.combined_native_witness_producer import (
     _sign,
     qualify_native_witness_installation,
 )
-from scripts.devcontainer.portable_technical_witness_install import CompletedTechnicalCustody, PriorCustody
+from scripts.devcontainer.portable_technical_witness_install import (
+    CompletedTechnicalCustody,
+    PriorCustody,
+    TechnicalCustodyPreflight,
+)
 from scripts.devcontainer.technical_witness_authority_install import derive_native_pin, qualify_technical_handoff
 
 INTENT_SCHEMA = 'kaori.automation.combined_native_installation_intent.v1'
@@ -82,6 +86,17 @@ class NativeInstallationPackage:
     installation: NativeWitnessInstallation
     registry: NativeProviderRegistry
     topology: NativeWitnessTopology
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeSetupPreparation:
+    """Read-only installer posture; even a complete intent is not approval."""
+
+    state: str
+    intent: NativeInstallationIntent | None
+    unavailable: tuple[str, ...]
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
 
 
 def _deny():
@@ -349,6 +364,148 @@ def prepare_installation_intent(
         )
     except Exception:
         raise _deny() from None
+
+
+def _qualify_setup_preflight(result):
+    """Verify typed, non-authorizing native custody readback before use."""
+    if (
+        type(result) is not TechnicalCustodyPreflight
+        or type(result.prior) is not PriorCustody
+        or result.execution_authorized is not False
+        or result.enrollment_authorized is not False
+        or result.provider_registration_authorized is not False
+        or type(result.prior.workloads) is not tuple
+        or type(result.prior.roots) is not tuple
+        or len(result.prior.workloads) != 4
+        or len(result.prior.roots) != 4
+        or len(set(result.prior.workloads)) != 4
+        or len(set(result.prior.roots)) != 4
+        or any(not _digest(value) for value in result.prior.workloads + result.prior.roots)
+    ):
+        raise _deny()
+    if result.state == 'custody_required':
+        if result.completed is not None:
+            raise _deny()
+    elif result.state == 'qualified':
+        if type(result.completed) is not CompletedTechnicalCustody or result.completed.prior != result.prior:
+            raise _deny()
+    else:
+        raise _deny()
+    return result
+
+
+def _prepare_protected_setup(
+    *,
+    scope,
+    issued_at,
+    expires_at,
+    deployment_root,
+    excluded_keys,
+    read_preflight,
+    read_scope,
+    qualify_custody_origin,
+    read_owner_authorities,
+    read_native_pin,
+    read_provider_source,
+    read_policy_generation,
+    clock,
+):
+    """Compose existing host readback and exact intent, never enroll or sign.
+
+    The protected supervisor supplies read_preflight by calling the canonical
+    read_technical_custody_preflight for this exact scope. This is not a UI
+    parameter or a generic provider-registration API.
+    """
+    try:
+
+        def bind():
+            if not _scope_valid(scope) or read_scope() != scope or not _window(issued_at, expires_at, clock()):
+                raise _deny()
+
+        def read():
+            bind()
+            result = read_preflight()
+            _qualify_setup_preflight(result)
+            bind()
+            return result
+
+        baseline = read()
+
+        def current():
+            result = read()
+            if result != baseline:
+                raise _deny()
+            return result
+
+        if baseline.completed is None:
+            current()
+            return NativeSetupPreparation('custody_required', None, tuple(sorted(PURPOSES))), None
+
+        # The private continuation must use these exact canonical readbacks,
+        # never a caller-supplied replacement of custody or provider ports.
+        read_ports = dict(
+            read_scope=read_scope,
+            read_custody=lambda: current().completed,
+            read_custody_origin=lambda: current().completed.origin,
+            qualify_custody_origin=qualify_custody_origin,
+            read_owner_authorities=read_owner_authorities,
+            read_native_pin=read_native_pin,
+            read_provider_source=read_provider_source,
+            read_policy_generation=read_policy_generation,
+            clock=clock,
+        )
+        intent = prepare_installation_intent(
+            scope=scope,
+            issued_at=issued_at,
+            expires_at=expires_at,
+            deployment_root=deployment_root,
+            excluded_keys=excluded_keys,
+            **read_ports,
+        )
+        current()
+        if len({source.source_fingerprint for source in intent.sources}) != len(intent.sources):
+            raise _deny()
+        unavailable = tuple(sorted(PURPOSES - {s.purpose for s in intent.sources}))
+        return NativeSetupPreparation(
+            'sources_required' if unavailable else 'approval_required', intent, unavailable
+        ), read_ports
+    except Exception:
+        raise _deny() from None
+
+
+def prepare_protected_setup(
+    *,
+    scope,
+    issued_at,
+    expires_at,
+    deployment_root,
+    excluded_keys,
+    read_preflight,
+    read_scope,
+    qualify_custody_origin,
+    read_owner_authorities,
+    read_native_pin,
+    read_provider_source,
+    read_policy_generation,
+    clock,
+):
+    """Read-only preparation; the bound continuation is installer-private."""
+    preparation, _ = _prepare_protected_setup(
+        scope=scope,
+        issued_at=issued_at,
+        expires_at=expires_at,
+        deployment_root=deployment_root,
+        excluded_keys=excluded_keys,
+        read_preflight=read_preflight,
+        read_scope=read_scope,
+        qualify_custody_origin=qualify_custody_origin,
+        read_owner_authorities=read_owner_authorities,
+        read_native_pin=read_native_pin,
+        read_provider_source=read_provider_source,
+        read_policy_generation=read_policy_generation,
+        clock=clock,
+    )
+    return preparation
 
 
 def _check_intent(intent, read_approval, ports):

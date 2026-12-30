@@ -1209,3 +1209,101 @@ def test_completed_archive_role_fixed_mounts_and_independent_docker_readback(ful
             finally:
                 os.seteuid(0)
                 os.setegid(0)
+
+
+def prepare_setup(f, read_preflight):
+    from scripts.devcontainer import combined_native_installation_package as package
+
+    args = {
+        k: v
+        for k, v in f['ports'].items()
+        if k.startswith('read_')
+        and k not in ('read_approval', 'read_custody', 'read_custody_origin')
+        or k in ('clock', 'qualify_custody_origin')
+    }
+    return package.prepare_protected_setup(
+        scope=f['scope'],
+        issued_at=_NOW,
+        expires_at=_END,
+        deployment_root=f['deployment'].public_key().public_bytes_raw(),
+        excluded_keys=f['excluded'],
+        read_preflight=read_preflight,
+        **args,
+    )
+
+
+def test_setup_without_technical_custody_never_reads_sources_or_signs(package_fixture):
+    from scripts.devcontainer.portable_technical_witness_install import TechnicalCustodyPreflight
+
+    f = package_fixture
+    prior = f['ports']['read_custody']().prior
+    f['ports']['read_provider_source'] = lambda _: pytest.fail('absent custody must not read providers')
+    f['ports']['read_native_pin'] = lambda _: pytest.fail('absent custody must not read native pins')
+    result = prepare_setup(f, lambda: TechnicalCustodyPreflight('custody_required', prior, None))
+    assert result.state == 'custody_required'
+    assert result.intent is None
+    assert set(result.unavailable) == PURPOSES
+    assert result.execution_authorized is False
+    assert result.mutation_authorized is False
+    assert f['signed'] == []
+
+
+@pytest.mark.parametrize('count', [0, 1, 4])
+def test_setup_preparation_qualifies_exact_sources_without_signing(package_fixture, count):
+    from scripts.devcontainer.portable_technical_witness_install import TechnicalCustodyPreflight
+
+    f = package_fixture
+    purposes = sorted(PURPOSES)[:count]
+    for purpose in purposes:
+        register(f, purpose)
+    if P in purposes:
+        f['dns'] = 'd' * 64
+
+    def read_preflight():
+        snapshot = f['ports']['read_custody']()
+        return TechnicalCustodyPreflight('qualified', snapshot.prior, snapshot)
+
+    result = prepare_setup(f, read_preflight)
+    assert result.state == ('approval_required' if count == 4 else 'sources_required')
+    assert result.intent == draft(f)
+    assert set(result.unavailable) == PURPOSES - set(purposes)
+    assert result.execution_authorized is False
+    assert result.mutation_authorized is False
+    assert f['signed'] == []
+
+
+@pytest.mark.parametrize('fault', ['partial', 'drift', 'flags', 'wrong-prior'])
+def test_setup_refuses_inconsistent_preflight_without_signing(package_fixture, fault):
+    from scripts.devcontainer.portable_technical_witness_install import TechnicalCustodyPreflight
+
+    f = package_fixture
+    snapshot = f['ports']['read_custody']()
+    valid = TechnicalCustodyPreflight('qualified', snapshot.prior, snapshot)
+    states = {
+        'partial': replace(valid, completed=None),
+        'flags': replace(valid, enrollment_authorized=True),
+        'wrong-prior': replace(valid, prior=PriorCustody((), ())),
+        'drift': replace(valid, state='custody_required', completed=None),
+    }
+    reads = iter([valid, states[fault]]) if fault == 'drift' else None
+
+    with pytest.raises(AutomationPilotDenied):
+        prepare_setup(f, lambda: next(reads) if reads else states[fault])
+    assert f['signed'] == []
+
+
+def test_setup_rejects_duplicate_provider_source_identity(package_fixture):
+    from scripts.devcontainer.portable_technical_witness_install import TechnicalCustodyPreflight
+
+    f = package_fixture
+    for purpose in PURPOSES:
+        register(f, purpose)
+    f['dns'] = 'd' * 64
+    first, second = sorted(PURPOSES)[:2]
+    f['provider_sources'][second] = replace(
+        f['provider_sources'][second], source_fingerprint=f['provider_sources'][first].source_fingerprint
+    )
+    snapshot = f['ports']['read_custody']()
+    with pytest.raises(AutomationPilotDenied):
+        prepare_setup(f, lambda: TechnicalCustodyPreflight('qualified', snapshot.prior, snapshot))
+    assert f['signed'] == []
