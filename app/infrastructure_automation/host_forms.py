@@ -47,6 +47,13 @@ class AutomationCredentialDraftForm(FlaskForm):
     )
 
 
+class AutomationCombinedCredentialBatchForm(FlaskForm):
+    guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])
+    validity_minutes = SelectField(
+        'Draft Validity', coerce=int, choices=[(15, '15 Minutes'), (30, '30 Minutes'), (60, '60 Minutes')], default=60
+    )
+
+
 class AutomationCredentialCheckerForm(FlaskForm):
     operation = HiddenField(validators=[DataRequired(), AnyOf(('approve', 'trust'))])
     policy_id = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9-]{36}\Z')])

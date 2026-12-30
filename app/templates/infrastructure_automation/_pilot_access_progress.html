@@ -18,6 +18,12 @@
                 {{ registry_ui.clear_filters_link(access_endpoint, 'infrastructure-automation-results', 'pilot-access-loading', registry.pagination.per_page, table_ui.action_classes() , query_params=access_params, page_param='access_page', per_page_param='access_per_page') }}
             {% endif %}
             {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+            {% if pilot_access.combined_batch_available|default(false) %}
+                <button type="button" class="{{ table_ui.action_classes() }}" data-kaori-dialog-open
+                        data-dialog-target="automation-combined-credential-batch-dialog">
+                    <i data-lucide="layers" class="h-3.5 w-3.5" aria-hidden="true"></i>Prepare Access Batch
+                </button>
+            {% endif %}
             {% if details.managed_ssh_evidence_available|default(false) %}
                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}"
                    class="{{ table_ui.action_classes() }}"
@@ -49,6 +55,7 @@
     {% set host_count = pilot_access.rows|length %}
     {% set local_count = pilot_access.rows|selectattr('local_grant', 'equalto', 'Active Record')|list|length %}
     {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'equalto', 'Draft Recorded')|list|length %}
+    {% set combined_count = pilot_access.rows|selectattr('combined_grant', 'defined')|selectattr('combined_grant', 'equalto', 'Draft Recorded')|list|length %}
     {% set trust_count = pilot_access.rows|selectattr('trust', 'equalto', 'Active Record')|list|length %}
     {% if not host_count %}
         {% set next_title = "Register pilot hosts" %}
@@ -56,7 +63,7 @@
     {% elif pilot_access.reference_count < host_count %}
         {% set next_title = "Link an approved SSH credential" %}
         {% set next_description = "Each host needs a reference reviewed by its provider owner. Issuer verification does not link a credential." %}
-    {% elif local_count < host_count or remote_count < host_count %}
+    {% elif local_count < host_count or (remote_count < host_count and combined_count < host_count) %}
         {% set next_title = "Request credential review" %}
         {% set next_description = "Request missing records or resolve conflicts. Drafts do not grant access." %}
     {% elif trust_count < host_count %}
@@ -69,7 +76,8 @@
     {% set summary %}
         <span data-kaori-pilot-access-summary>
             {{ pilot_access.reference_count }}/{{ host_count }} host references recorded ·
-            Local: {{ local_count }}/{{ host_count }} · Remote drafts: {{ remote_count }}/{{ host_count }} ·
+            Local: {{ local_count }}/{{ host_count }} ·
+            {% if combined_count %}Full Preflight drafts: {{ combined_count }}/{{ host_count }} ·{% else %}Remote drafts: {{ remote_count }}/{{ host_count }} ·{% endif %}
             SSH trust: {{ trust_count }}/{{ host_count }}
         </span>
     {% endset %}
@@ -150,7 +158,11 @@
                             {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.remote_grant == 'Draft Recorded' else ('warning' if host.remote_grant in ['Review Required', 'Active Record'] else 'unknown') , host.remote_grant, display='indicator') }}
+                            {% if host.combined_grant|default('') == 'Draft Recorded' %}
+                                {{ integration_status('info', 'Full Preflight Draft', display='indicator') }}
+                            {% else %}
+                                {{ integration_status('info' if host.remote_grant == 'Draft Recorded' else ('warning' if host.remote_grant in ['Review Required', 'Active Record'] else 'unknown') , host.remote_grant, display='indicator') }}
+                            {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
@@ -218,3 +230,7 @@
         {% include "infrastructure_automation/_host_credential_dialog.html" %}
     {% endif %}
 {% endfor %}
+
+{% if pilot_access.combined_batch_available|default(false) %}
+    {% include "infrastructure_automation/_combined_credential_batch_dialog.html" %}
+{% endif %}

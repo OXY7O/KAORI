@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.infrastructure_automation.credential_scope_target import READ_ONLY_FACTS_OPERATION
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
 from scripts.devcontainer.credential_evidence_intake import qualify_draft_cohort
 
@@ -207,7 +208,9 @@ def test_native_proof_delegation_is_exact_and_nonrenewable():
         build_proof_delegation_policies(selection, now=NOW + timedelta(hours=1))
 
 
-@pytest.mark.parametrize('change', ['none', 'principal', 'binding', 'operation', 'host', 'source', 'extended', 'overlap', 'wrong-hash'])
+@pytest.mark.parametrize(
+    'change', ['none', 'principal', 'binding', 'operation', 'host', 'source', 'extended', 'overlap', 'wrong-hash']
+)
 def test_rebind_only_identical_expired_cohort_to_fresh_shorter_drafts(change):
     from copy import deepcopy
     from types import SimpleNamespace
@@ -250,7 +253,25 @@ def test_rebind_only_identical_expired_cohort_to_fresh_shorter_drafts(change):
         old_ref = '0' * 64
     original = SimpleNamespace(cohort_ref=old_ref, issued_at=NOW, expires_at=proof_expiry)
     if change == 'none':
-        assert qualify_equivalent_replacement(original, old, fresh, connection_id=2, now=now) == cohort_reference(fresh, connection_id=2)
+        assert qualify_equivalent_replacement(original, old, fresh, connection_id=2, now=now) == cohort_reference(
+            fresh, connection_id=2
+        )
     else:
         with pytest.raises(ValueError):
             qualify_equivalent_replacement(original, old, fresh, connection_id=2, now=now)
+
+
+def test_exact_technical_cohort_is_distinct_from_facts():
+    rows = cohort()
+    for _, target, _ in rows:
+        if target.operation_key == REMOTE_PLAYBOOK:
+            target.operation_key = TECHNICAL_PLAYBOOK
+    result = qualify_draft_cohort(rows, connection_id=2, now=NOW)
+    assert result.host_count == 3
+
+
+def test_mixed_facts_and_technical_cohort_is_refused():
+    rows = cohort()
+    rows[-1][1].operation_key = TECHNICAL_PLAYBOOK
+    with pytest.raises(ValueError, match='Exact credential evidence cohort'):
+        qualify_draft_cohort(rows, connection_id=2, now=NOW)

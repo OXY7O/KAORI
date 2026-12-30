@@ -11,12 +11,21 @@ from tests.unit.test_managed_ssh_evidence_plan import selection
 @pytest.mark.parametrize(
     'failure', ['none', 'cohort', 'issuer', 'short', 'wrong-digest', 'wrong-expiry', 'missing', 'native']
 )
-def test_readback_requires_all_six_and_rolls_back(failure, monkeypatch):
+@pytest.mark.parametrize('technical', [False, True])
+def test_readback_requires_all_six_and_rolls_back(failure, monkeypatch, technical):
+    from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
     from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
     from scripts.devcontainer import managed_ssh_evidence_readback as readback
 
     original, now = selection()
-    rows = [(i, SimpleNamespace(operation_key=REMOTE_PLAYBOOK if i % 2 else 'local'), object()) for i in range(6)]
+    rows = [
+        (
+            i,
+            SimpleNamespace(operation_key=(TECHNICAL_PLAYBOOK if technical else REMOTE_PLAYBOOK) if i % 2 else 'local'),
+            object(),
+        )
+        for i in range(6)
+    ]
     fresh = original
     if failure == 'cohort':
         fresh = replace(fresh, cohort_ref='0' * 64)
@@ -34,7 +43,10 @@ def test_readback_requires_all_six_and_rolls_back(failure, monkeypatch):
 
     def resolve(policy, target, **kw):
         calls.append(policy)
-        assert kw['remote_candidate'] == (policy % 2 == 1)
+        if technical and policy % 2:
+            assert target.operation_key == TECHNICAL_PLAYBOOK and 'remote_candidate' not in kw
+        else:
+            assert kw['remote_candidate'] == (policy % 2 == 1)
         if policy == 5 and failure == 'missing':
             return None
         return SimpleNamespace(
@@ -43,6 +55,7 @@ def test_readback_requires_all_six_and_rolls_back(failure, monkeypatch):
         )
 
     monkeypatch.setattr(readback, 'resolve_source_only_credential_evidence', resolve)
+    monkeypatch.setattr(readback, 'resolve_combined_remote_draft_credential_evidence', resolve)
     monkeypatch.setattr(
         readback, 'db', SimpleNamespace(session=SimpleNamespace(rollback=lambda: rollbacks.append(True)))
     )

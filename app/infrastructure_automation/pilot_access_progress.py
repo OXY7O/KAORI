@@ -15,6 +15,7 @@ from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_CANDIDATE_SHA, TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.automation import (
@@ -115,7 +116,7 @@ def committed_pilot_access_progress(
     for assignment in assignments:
         binding = db.session.get(AutomationHostAccessBinding, assignment.id)
         matching = binding is not None and binding.host_revision == host_revision(assignment)
-        local = remote = 'Reference Required'
+        local = remote = combined = 'Reference Required'
         trust = 'Reference Required'
         if binding is not None and matching:
             trust = 'No Record'
@@ -137,6 +138,16 @@ def committed_pilot_access_progress(
                 operation=REMOTE_PLAYBOOK,
                 now=now,
             )
+            if allow_drafts:
+                combined = _grant_record(
+                    binding,
+                    actor_id=actor_id,
+                    connection_id=connection.id,
+                    host_id=assignment.host_id,
+                    source=TECHNICAL_CANDIDATE_SHA,
+                    operation=TECHNICAL_PLAYBOOK,
+                    now=now,
+                )
             latest = db.session.execute(
                 select(
                     AutomationHostTrustRevision.lifecycle_status,
@@ -168,19 +179,24 @@ def committed_pilot_access_progress(
             'remote_grant': remote,
             'trust': trust,
         }
+        if allow_drafts:
+            row['combined_grant'] = combined
         if allow_drafts and binding is None:
             row['link_host_id'] = assignment.host_id
-        if allow_drafts and binding is not None and matching and 'No Current Record' in (local, remote):
+        if allow_drafts and binding is not None and matching and 'No Current Record' in (local, remote, combined):
             row['host_id'] = assignment.host_id
             row['draft_guard'] = draft_selection_guard(
                 binding, actor_id=actor_id, connection_id=connection.id, host_id=assignment.host_id
             )
         rows.append(row)
-    return {
+    result = {
         'rows': rows,
         'reference_count': sum(row['reference'] == 'Recorded' for row in rows),
         'execution_authorized': False,
+        'combined_batch_available': allow_drafts,
     }
+    result['combined_batch_guard'] = combined_batch_guard(result) if allow_drafts else None
+    return result
 
 
 def project_pilot_access_registry(
@@ -223,3 +239,18 @@ def project_pilot_access_registry(
         'reference_count': progress['reference_count'],
         'execution_authorized': False,
     }
+
+
+def combined_batch_guard(progress: dict[str, Any] | None) -> str | None:
+    """Only a complete, fresh three-host selection may start a new technical cohort."""
+    if not progress or len(progress['rows']) != 3:
+        return None
+    rows = progress['rows']
+    if any(
+        row.get('reference') != 'Recorded'
+        or not row.get('draft_guard')
+        or any(row.get(key) != 'No Current Record' for key in ('local_grant', 'remote_grant', 'combined_grant'))
+        for row in rows
+    ):
+        return None
+    return payload_fingerprint({'operation': TECHNICAL_PLAYBOOK, 'guards': sorted(row['draft_guard'] for row in rows)})

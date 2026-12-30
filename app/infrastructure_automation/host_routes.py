@@ -42,6 +42,7 @@ from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
     approve_source_only_credential_grant,
     request_automation_credential_grant,
+    request_combined_credential_batch,
     request_remote_credential_grant_draft,
     source_only_credential_approval_ready,
 )
@@ -61,6 +62,7 @@ from app.infrastructure_automation.host_enrollment import (
     update_host_for_connection,
 )
 from app.infrastructure_automation.host_forms import (
+    AutomationCombinedCredentialBatchForm,
     AutomationCredentialCheckerForm,
     AutomationCredentialDraftForm,
     AutomationExpiredConsoleRenewalForm,
@@ -1109,6 +1111,58 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
                 'platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id
             ),
             action_label='Open Plans',
+            committed_audit=True,
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    )
+
+
+@bp.post('/<int:connection_id>/combined-credential-batch')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('jobs.execute')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def combined_credential_batch(connection_id: int) -> ResponseReturnValue:
+    """One exact local and technical draft per registered host; no grant activation."""
+    if not local_security_review_enabled():
+        abort(404)
+    form = AutomationCombinedCredentialBatchForm()
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(request.form) - {'csrf_token', 'guard', 'validity_minutes'}
+        or any(len(request.form.getlist(key)) != 1 for key in request.form)
+        or not form.validate_on_submit()
+    ):
+        abort(400)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    now = datetime.now(UTC)
+    try:
+        request_combined_credential_batch(
+            actor_user_id=actor_id,
+            connection_id=connection_id,
+            expected_guard=form.guard.data,
+            validity=ScopeGrantValidity(now, now + timedelta(minutes=form.validity_minutes.data)),
+        )
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Credential batch not recorded',
+            message='Review current access records before requesting a new technical batch.',
+            detail='No credential draft was recorded.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Credential batch recorded',
+            message='Six drafts are ready for credential evidence and independent access review.',
+            detail='No SSH access or execution was authorized.',
             committed_audit=True,
         )
     return redirect(
