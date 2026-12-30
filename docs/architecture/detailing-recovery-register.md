@@ -660,9 +660,9 @@ Provenance: Access Final Lock v1, #2253, #5254, #5264, AC-D02/D04/D06/D08/D09, I
 
 Limitations: historical source not current deployment; original numbered IDP register unrecovered; historical issue references retained, not independently reread this turn. Automated source reconciliation, SCIM, external disablement propagation and end-to-end session/entitlement revocation not qualified. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D08 Group Membership & Attribute Mapping.
 
-### IDP-D08 — Group Membership & Attribute Mapping (proposal, pending acceptance)
+### IDP-D08 — Group Membership & Attribute Mapping (accepted)
 
-Option A Automatic External Group-to-Role Mapping; recommended Option B Authority-Bound Group Membership & Governed Attribute Mapping.
+Option B Authority-Bound Group Membership & Governed Attribute Mapping explicitly accepted by maintainer on 2026-12-31; Option A Automatic External Group-to-Role Mapping not selected.
 
 Provenance: #724 accepted D2 (#2713), #641, #723, AC04/05/08, AC-D02/D04/D05/D08/D09, IDP-D02/D04–D07; historical source 14bde1253544db0f1979ee6c93bd3e3161797080: docs/rbac/SCOPED_AUTHORIZATION_V1_DECISION_RECORD.md, app/models/identity.py, app/definitions/catalogs/access/authentication/identity_provider/providers.yaml, app/access/identity_providers/provisioning.py. Existing user-first scoped authorization and single assigned role, provider default JIT role, exact external identity links and delegated directory projection preserved. D2 approves staged external-group family, immutable provider-bound group ID, authoritative membership and role prerequisites; freshness, cache lifetime, issuer details and activation remain undecided. No current generalized group enforcement claim.
 
