@@ -826,6 +826,15 @@ def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
+    fragment = is_htmx_request() and htmx_target() == 'automation-managed-ssh-evidence-slot'
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        credential_evidence='1',
+    )
+    if request.method == 'GET' and not fragment:
+        return redirect(modal_url, code=302)
     actor_id = int(current_user.id)
     db.session.rollback()
     now = datetime.now(UTC)
@@ -864,14 +873,22 @@ def managed_ssh_evidence(connection_id: int) -> ResponseReturnValue:
                 )
             except (ValueError, SQLAlchemyError, AutomationSecurityReviewDenied):
                 db.session.rollback()
-        return redirect(
-            url_for(
-                'platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=connection_id
-            ),
-            code=303,
+        if not fragment:
+            return redirect(modal_url, code=303)
+        # Read the committed current state; a fragment submission must never
+        # navigate or replay the POST, even when status cannot be confirmed.
+        db.session.rollback()
+        view = (
+            managed_ssh_view(connection_id=connection_id, actor_id=actor_id, now=datetime.now(UTC))
+            if controller_marker(connection_id) is not None
+            else {'state': 'unavailable'}
         )
-    return render_template(
-        'infrastructure_automation/managed_ssh_evidence.html', view=view, connection_id=connection_id
+    return (
+        render_template(
+            'infrastructure_automation/_managed_ssh_evidence_content.html', view=view, connection_id=connection_id
+        ),
+        200,
+        {'Cache-Control': 'no-store'},
     )
 
 

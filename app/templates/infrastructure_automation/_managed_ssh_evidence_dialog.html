@@ -1,6 +1,7 @@
 {% import "components/action_button.html" as action_button %}
 <dialog id="automation-managed-ssh-evidence-dialog"
         data-kaori-native-dialog
+        {% if credential_evidence_open|default(false) %}data-kaori-dialog-auto-open{% endif %}
         aria-labelledby="automation-managed-ssh-evidence-title"
         aria-describedby="automation-managed-ssh-evidence-description"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 text-left shadow-2xl sm:w-[calc(100vw-3rem)]">
@@ -24,6 +25,7 @@
             </button>
         </header>
         <div id="automation-managed-ssh-evidence-slot"
+             {% if credential_evidence_open|default(false) %} hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.managed_ssh_evidence', connection_id=details.connection.id) }}" hx-trigger="load once" {% endif %}
              hx-boost="true"
              hx-target="#automation-managed-ssh-evidence-slot"
              hx-select="[data-kaori-managed-ssh-evidence-content]"

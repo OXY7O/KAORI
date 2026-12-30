@@ -90,7 +90,12 @@ def test_runtime_preparation_canonical_layout_and_guarded_actions(state, label, 
         assert 'name="csrf_token"' in html
     if request:
         assert '26 Dec 2026 09:40 WIB' in html and 'raw-timestamp' not in html
-    assert ('Current runtime preparation handoff' in html) is bool(posture['handoff'])
+    assert ('Download Evidence' in html) is bool(posture['handoff'])
+    assert ('data-kaori-copy-source' in html) is bool(posture['handoff'])
+    assert '<textarea' not in html
+    if posture['handoff']:
+        assert 'data-kaori-download-button' in html and 'hidden' in html
+        assert 'runtime-review-evidence.json' in html
     assert 'name="worker_identity"' not in html
     if fresh and operation == 'withdraw':
         assert ('Withdraw Previous Acknowledgement' in html) is (state != 'authority_handoff_ready')

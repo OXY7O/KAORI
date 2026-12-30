@@ -1,5 +1,6 @@
 """Chromium checks for the exact scoped Runtime Preparation modal, synthetic only."""
 
+import json
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -49,7 +50,12 @@ def test_runtime_preparation_confirmation_modal(page, width, height, theme, stat
         'selection': 'a' * 64 if stage == 'request_ready' else None,
         'may_ack': state == 'acknowledge',
         'withdrawal': 'c' * 64 if state == 'withdraw' else None,
-        'handoff': None,
+        'handoff': {
+            'request': {'connection_id': 2, 'execution_authorized': False},
+            'acknowledgement': {'status': 'acknowledged_pending_external_admission', 'execution_authorized': False},
+        }
+        if state == 'withdraw'
+        else None,
     }
     dialog = env.get_template('infrastructure_automation/_runtime_preparation_dialog.html').render(
         details={'connection': {'id': 2, 'name': 'Kubespray Fixture'}},
@@ -111,6 +117,16 @@ def test_runtime_preparation_confirmation_modal(page, width, height, theme, stat
             expect(modal.get_by_text('Confirm Identity Required', exact=True)).to_have_count(0)
         if state == 'changed':
             expect(modal.get_by_text('Review Changed', exact=True)).to_be_visible()
+    if state == 'withdraw':
+        assert modal.locator('textarea').count() == 0
+        source = modal.locator('[data-kaori-copy-source]')
+        expect(source).to_be_hidden()
+        page.add_script_tag(path=ROOT / 'app/static/js/clipboard.js')
+        with page.expect_download() as downloaded:
+            modal.get_by_role('button', name='Download Evidence').click()
+        assert json.loads(Path(downloaded.value.path()).read_text()) == posture['handoff']
+    else:
+        expect(modal.get_by_role('button', name='Download Evidence')).to_have_count(0)
     assert modal.get_by_text('Sign in again', exact=False).count() == 0
     assert modal.locator('input[name="worker_identity"],input[name="token"],input[name="signature"]').count() == 0
     page.keyboard.press('Escape')

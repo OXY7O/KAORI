@@ -43,6 +43,10 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
         action = slot.get_by_role('button', name='Prepare Evidence')
         expect(action).to_be_visible()
         assert action.evaluate('(el)=>el.getBoundingClientRect().height>=36')
+        if width > 640:
+            assert action.evaluate(
+                "el => Math.abs(el.getBoundingClientRect().y + el.getBoundingClientRect().height/2 - (el.closest('section').querySelector('[role=status]').getBoundingClientRect().y + el.closest('section').querySelector('[role=status]').getBoundingClientRect().height/2)) < 3"
+            )
     elif state in ('preparing', 'held', 'unavailable'):
         expect(slot.get_by_role('link', name='Check Status')).to_be_visible()
     elif state == 'access_required':
@@ -51,6 +55,16 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
         expect(action).to_have_attribute('hx-boost', 'false')
     elif state == 'ready':
         expect(slot.get_by_text('6/6', exact=True)).to_be_visible()
+        expect(slot.get_by_text('Next Step: Independent Access Review')).to_be_visible()
+        metrics = slot.locator('[data-kaori-evidence-ready-summary] > div')
+        assert metrics.count() == 2
+        boxes = [item.bounding_box() for item in metrics.all()]
+        if width > 640:
+            assert abs(boxes[0]['y'] - boxes[1]['y']) < 2
+            assert abs(boxes[0]['width'] - boxes[1]['width']) < 2
+        else:
+            assert boxes[1]['y'] >= boxes[0]['y'] + boxes[0]['height']
+        assert slot.get_by_role('button', name='Prepare Evidence').count() == 0
     page.locator('#automation-managed-ssh-evidence-slot').evaluate(
         "el=>document.dispatchEvent(new CustomEvent('htmx:responseError',{detail:{target:el}}))"
     )
@@ -100,3 +114,55 @@ def test_modal_polls_only_get_while_preparing(page, terminal_state):
         slot.evaluate("el=>document.dispatchEvent(new CustomEvent('htmx:afterSwap',{detail:{target:el}}))")
     page.clock.fast_forward(15000)
     assert page.evaluate('window.refreshCount') == 1
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+def test_deep_link_and_submission_stay_in_native_modal_with_real_htmx(page, width, height):
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    env.globals.update(url_for=lambda *a, **kw: '/credential-evidence', csrf_token=lambda: 'fixture')
+    env.filters['user_datetime'] = str
+    details = {'connection': {'id': 2, 'name': 'Kubespray Fixture'}}
+    dialog = env.get_template('infrastructure_automation/_managed_ssh_evidence_dialog.html').render(
+        details=details, credential_evidence_open=True
+    )
+    content = env.get_template('infrastructure_automation/_managed_ssh_evidence_content.html')
+    css = (ROOT / 'app/static/css/output.css').read_text()
+    htmx = (ROOT / 'app/static/vendor/htmx/htmx.min.js').read_text()
+    js = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    page.set_viewport_size({'width': width, 'height': height})
+    calls = []
+
+    def serve(route):
+        req = route.request
+        if req.url.endswith('/plans?credential_evidence=1'):
+            route.fulfill(
+                content_type='text/html',
+                body=f'<!doctype html><html><head><style>{css}</style></head><body>{dialog}<script>{htmx}</script><script>{js}</script></body></html>',
+            )
+        elif req.url.endswith('/credential-evidence'):
+            calls.append((req.method, req.headers.get('hx-target')))
+            state = 'ready' if any(method == 'POST' for method, _ in calls) else 'requestable'
+            route.fulfill(
+                content_type='text/html',
+                body=content.render(
+                    connection_id=2, view={'state': state, 'guard': 'a' * 64, 'expires_at': 'fixture-time'}
+                ),
+            )
+        else:
+            route.abort()
+
+    page.route('https://fixture.invalid/**', serve)
+    page.goto('https://fixture.invalid/plans?credential_evidence=1')
+    modal = page.get_by_role('dialog', name='Prepare Credential Evidence')
+    expect(modal).to_be_visible()
+    expect(modal.get_by_role('button', name='Prepare Evidence')).to_be_visible()
+    modal.get_by_role('button', name='Prepare Evidence').click()
+    expect(modal.get_by_text('6/6', exact=True)).to_be_visible()
+    assert calls == [
+        ('GET', 'automation-managed-ssh-evidence-slot'),
+        ('POST', 'automation-managed-ssh-evidence-slot'),
+    ]
+    assert page.url.endswith('/plans?credential_evidence=1')
+    assert modal.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    page.keyboard.press('Escape')
+    expect(modal).not_to_be_visible()
