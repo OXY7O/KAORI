@@ -524,9 +524,9 @@ Accepted Option B — Federated Cross-Domain Authorization & Native Authority, e
 
 Authority: #638, #724 D1–D5 and AC01–AC15, #641, #114, #556, #900, RBAC Architecture, Scoped Authorization v1 Decision Record, AC-D01–D08. Generalized scope families, mapping, machine delegation and freshness remain future contracts. No implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D10 — Consolidated Domain Design Freeze.
 
-### AC-D10 — Consolidated Domain Design Freeze (proposal, pending acceptance)
+### AC-D10 — Consolidated Domain Design Freeze (accepted)
 
-Proposed Option B — Preserve and Consolidate Existing Authority. Option A — replace original decisions with a new standalone freeze — not recommended. This synthesis is not a new accepted decision until explicit maintainer approval.
+Accepted Option B — Preserve and Consolidate Existing Authority, explicitly approved by maintainer on 2026-12-31. Option A — replace original decisions with a new standalone freeze — not selected. Access product detailing is Design Frozen (25/25 decisions accepted), not runtime qualification.
 
 Historical provenance: [AC01–AC15 accepted 2026-12-30](https://github.com/OXY7O/KAORI/issues/724#issuecomment-8200424536), verbatim consolidated record in [detailing-recovered-decisions.md](detailing-recovered-decisions.md). Supplemental provenance: AC-D01–AC-D09 accepted in current detailing conversation, recorded above and pinned at commit f531c300f9626766b0dd738c5634c8151b83159b. Preserve [D1–D5](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6352000999), [#641 reconciliation](https://github.com/OXY7O/KAORI/issues/641#issuecomment-8200430504), #638, Access Final Lock v1, RBAC Architecture and Scoped Authorization v1 Decision Record. Conflicts require explicit authority reconciliation.
 
@@ -556,4 +556,4 @@ Product invariants: permission is WHAT, scope is WHICH; no implicit hierarchy, o
 
 Preserve existing global single-role RBAC and bounded user-first scoped v1 until separately authorized parity/cutover. Future generalized roles, group/service account assignments, scope families, JIT, approval patterns, certification and cross-domain coverage are design direction, not qualified runtime. Open product contracts: exact scope registry per domain, membership freshness, delegation and validity policy, reviewer eligibility/quorum, certification intervals and overdue disposition, provider evidence coverage, exact UI placement, engine qualification. No new technical contracts selected.
 
-Acceptance of this proposal freezes the consolidated product direction only. It does not rewrite canonical locks, authorize implementation, create workstreams, admit execution, merge PR #6724, or change #5172. Original missing chat alternatives remain unresolved where not recovered. Next domain selection remains separate; later master detailing order is not verified.
+Acceptance of this proposal freezes the consolidated product direction only. It does not rewrite canonical locks, authorize implementation, create workstreams, admit execution, merge PR #6724, or change #5172. Original missing chat alternatives remain unresolved where not recovered. Next domain: Identity Providers, explicitly selected by maintainer; recover existing decisions first. Later historical master detailing order remains unverified.
