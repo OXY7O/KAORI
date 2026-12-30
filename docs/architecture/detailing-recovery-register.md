@@ -1,0 +1,399 @@
+# KAORI detailing recovery register
+
+Status: **RECOVERY CHECKPOINT — documentation review pending; not a new design freeze.**  
+Documentation owner: [#6720](https://github.com/OXY7O/KAORI/issues/6720), within [#6089](https://github.com/OXY7O/KAORI/issues/6089) documentation governance.  
+Recovery date: 2026-12-31 WIB.  
+Audited review ref: `kaori/review/staging-uat` at [`14bde1253544db0f1979ee6c93bd3e3161797080`](https://github.com/OXY7O/KAORI/commit/14bde1253544db0f1979ee6c93bd3e3161797080).  
+Documentation branch base: `kaori/staging` at [`e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7`](https://github.com/OXY7O/KAORI/commit/e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7).
+
+Companion: [Recovered numbered decisions](detailing-recovered-decisions.md) and [ACT16 original source capture](detailing-act16-source.md). This register indexes historical accepted records; the underlying issue comments and version-controlled contracts remain authoritative. It is not an implementation backlog, release promise, or permission to operate infrastructure.
+
+## Recovery method and record semantics
+
+- **Authoritative record:** an explicit maintainer-accepted issue comment or locked documentation. Preserve its original wording/ID and direct link; a closed issue does not imply all delivery is complete.
+- **Direct chat approval:** user approval visible in the current conversation, but original proposal may be missing. Do not infer original option wording from approval alone.
+- **Contextual evidence:** an original pasted review or accessible history summary attests to acceptance or label; distinguish that evidence from the original approving message.
+- **Unresolved:** no original proposal/approval record retrieved. Never fill gaps with source-code guesses, new architecture, or option-label assumptions.
+- **Source/merged evidence:** code and PR establish source history only, never runtime UAT, admission, or historic decision identity.
+- Searches covered accessible personal-context conversation matches, current conversation, project source list (empty at this checkpoint), Library search and the supplied original ACT16 text, and repository issue/comment, merged PR and pinned documentation lookups. Search access is ranked/partial, not a full ChatGPT archive or proof that a missing record never existed. Other production logs and unrelated Library documents are not original design records.
+
+## Master roadmap: distinct recovered authorities
+
+1. Historical cross-domain architecture discussion queue: [Architecture queue reconciliation — discussion queue complete, horizontal implementation gates remain](https://github.com/OXY7O/KAORI/issues/561#issuecomment-5902785260). This is the original recorded September queue and its explicit horizontal next gates, not proof of the later detailed review master-list order.
+2. Cross-domain direction: [Accepted cross-domain standard — Domain Evidence → Intelligence → Governed Execution](https://github.com/OXY7O/KAORI/issues/561#issuecomment-5974307520); Domain Evidence → Intelligence → Governed Execution.
+3. Strategic product roadmap: [Maintainer product roadmap direction — 2026-11-30 WIB](https://github.com/OXY7O/KAORI/issues/561#issuecomment-7274526502). Operational Foundation v0.3.0 (working theme) → DevOps → DevSecOps → FinOps → enterprise scalability/SaaS. Existing security/reliability gates remain baseline; no future version/date or provider commitment. Original roadmap source follows.
+
+> Source snapshot: #561 comment 7274526502. The content below is historical direction, not authorization from this branch.
+
+### Maintainer product roadmap direction — 2026-11-30 WIB
+
+Maintainer stated the target for stable v0.3.0 is an operational KAORI with current partial capabilities completed, while systematically addressing defects, legacy/shims, dirty implementation and maintainability. Only after that, expand in this order: DevOps (Developer and Operations portal/platform), DevSecOps, FinOps, then enterprise scalability and SaaS. Record this as strategic sequencing, not implementation authorization or a promise that every historical roadmap item ships in v0.3.0.
+
+### Release scope to review first
+- v0.3.0 Operational Foundation (working theme): finish current setup-first authority #5636/#5632/#5624/#5640/#5631, then inventory all actual existing/partially delivered capabilities and trace their approved issue/PR/source and acceptance evidence. Reuse #577 existing capability revalidation, #5172 integrated Kubernetes lifecycle gate, #619 deployment/release governance and existing engineering quality standards. Review exact inclusion of currently partial capabilities, including bounded initial Kubespray pilot; do not silently expand to all future HA/Day-2/GitOps workstreams or mark them accepted. Explicitly scope/defer only with maintainer approval and truthful availability; no hidden unfinished advertised functions.
+- Assess functional completeness, defects, architecture debt, dead code/legacy shims, duplicated logic, unsafe fallback, tests, dependency/security findings, DB migrations/compatibility, UI/UX parity, runtime failure/recovery, evidence consistency, docs and reproducible setup/upgrade/backup/restore. Prefer bounded issue-owned changes and existing validators; do not delete migration/compatibility/recovery artifacts merely because old. Require exact release candidate admission, real UAT, independent review and Human Acceptance before promotion. No security or necessary operational reliability work deferred merely because future DevSecOps phase exists.
+- Subsequent strategic phases: (1) DevOps / Developer & Operations Platform: service/asset/team identity #711/#712/#723, #4028 developer workspace, governed self-service, delivery lineage #440/#537, GitOps and infrastructure lifecycle; (2) DevSecOps: #720 policy-as-code, #721 security posture, network/runtime/supply-chain and risk/exception correlation; (3) FinOps #560 cost allocation, capacity/efficiency, forecasting; (4) enterprise scalability and SaaS #4184/#4185 including customer isolation and dedicated-instance before any shared tenancy. Existing security, performance, resource bounds and recovery are baseline gates in every phase, not deferred. No future version numbers, dates, mandatory provider selections or new milestones set.
+- Next discussion: define v0.3.0 release capability matrix, status/evidence and explicit acceptance/defer boundary; derive prioritized bounded issues from current accepted standards and actual repository behavior. Canonical roadmap document and public roadmap follow separate review, not this comment.
+
+No branch, implementation, CI activation, deployment, promotion, metadata changes or infrastructure mutation authorized. Existing setup-first HOLD and #5172 gate remain unchanged.
+
+## Cross-domain discussion queue and record index
+
+The first 18 entries below are the order recorded by #561 comment 5902785260. At that checkpoint they were complete **at architecture discussion level**. Entries 19–21 are subsequent horizontal gates stated in the same record, not added to the historic initial 18. The later master sequencing and domain-by-domain original chat alternatives remain unverified. Each entry lists the recovered exact GitHub comment headings, including lifecycle and related context. Repeated headings are retained as separate provenance, not counted as separate approved decisions. The linked comments preserve the actual detailed accepted directions, context and conditions.
+
+| Queue | Domain | Foundation |
+| --- | --- | --- |
+| 1 | Service Catalog & Ownership | [#711](https://github.com/OXY7O/KAORI/issues/711) |
+| 2 | Asset Identity & Correlation | [#712](https://github.com/OXY7O/KAORI/issues/712) |
+| 3 | Reliability / SLO / Incident | [#713](https://github.com/OXY7O/KAORI/issues/713) |
+| 4 | Security | [#638](https://github.com/OXY7O/KAORI/issues/638) |
+| 5 | Secrets & PKI | [#714](https://github.com/OXY7O/KAORI/issues/714) |
+| 6 | Infrastructure Automation | [#556](https://github.com/OXY7O/KAORI/issues/556) |
+| 7 | Registry / Harbor | [#558](https://github.com/OXY7O/KAORI/issues/558) |
+| 8 | Source Control / GitHub | [#559](https://github.com/OXY7O/KAORI/issues/559) |
+| 9 | CDEvents Delivery Intelligence | [#440](https://github.com/OXY7O/KAORI/issues/440) |
+| 10 | FinOps | [#560](https://github.com/OXY7O/KAORI/issues/560) |
+| 11 | Backup & Recovery | [#715](https://github.com/OXY7O/KAORI/issues/715) |
+| 12 | Network Operations / IPAM / DNS | [#716](https://github.com/OXY7O/KAORI/issues/716) |
+| 13 | Logs, Traces & OpenTelemetry | [#717](https://github.com/OXY7O/KAORI/issues/717) |
+| 14 | Compute / Virtualization | [#718](https://github.com/OXY7O/KAORI/issues/718) |
+| 15 | ITSM / Change Management | [#719](https://github.com/OXY7O/KAORI/issues/719) |
+| 16 | Policy-as-Code | [#720](https://github.com/OXY7O/KAORI/issues/720) |
+| 17 | Security Posture | [#721](https://github.com/OXY7O/KAORI/issues/721) |
+| 18 | Risk Analytics & Cross-domain Correlation | [#722](https://github.com/OXY7O/KAORI/issues/722) |
+| 19 | Team & Ownership | [#723](https://github.com/OXY7O/KAORI/issues/723) |
+| 20 | Scoped Authorization | [#724](https://github.com/OXY7O/KAORI/issues/724) |
+| 21 | Principal and privilege boundary | [#641](https://github.com/OXY7O/KAORI/issues/641) |
+
+### Service Catalog & Ownership — #711
+
+- [Accepted architecture decisions — Service foundation](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5851850277)
+- [Related cross-domain risk authority](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5851853848)
+- [Accepted clarification — Git-backed Service Catalog](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5851877443)
+- [Accepted Ownership Model](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5851969186)
+- [Accepted direction — Service Criticality](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852038116)
+- [Accepted clarification — Service lifecycle vs Integration lifecycle](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852090460)
+- [Accepted direction — Service Lifecycle & Reconciliation](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852118449)
+- [Accepted direction — Service Catalog data & relationship model](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852140045)
+- [Accepted direction — Service Catalog UI/UX contract](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852220846)
+- [Accepted direction — Reporting, Intelligence, and MVP boundary](https://github.com/OXY7O/KAORI/issues/711#issuecomment-5852289616)
+
+### Asset Identity & Correlation — #712
+
+- [Accepted direction — Canonical Asset Identity](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852326854)
+- [Accepted direction — Asset identifier precedence and correlation matching](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852446022)
+- [Accepted direction — Asset lifecycle, split, replacement, and decommission semantics](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852657811)
+- [Accepted direction — Asset relationships and topology](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852749415)
+- [Accepted direction — Asset relationships and topology](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852809404)
+- [Accepted direction — Asset relationships and topology](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852809514)
+- [Accepted direction — Asset ownership, environment, criticality, and Service/Tenant context](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852821827)
+- [Accepted direction — Asset UI/UX, discovery, and correlation review](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852850061)
+- [Accepted direction — Reporting, Intelligence, and MVP boundary](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5852875560)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/712#issuecomment-5967879762)
+
+Repeated heading retained; do not infer a new decision or silently collapse overlapping sources.
+
+### Reliability / SLO / Incident — #713
+
+- [Accepted direction — SRE control/visualization and delivery-governance coupling](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5852980132)
+- [Accepted direction — SLI/SLO/Error Budget/Burn Rate model](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5853009418)
+- [Accepted direction — Canonical Incident model and lifecycle](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5853036974)
+- [Accepted direction — Escalation, communication, postmortem policy, and delivery governance](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5853051220)
+- [Accepted direction — Reliability UI/UX, Incident Room, and scoped role views](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5855210340)
+- [Accepted direction — Reporting, Intelligence, Delivery/DORA linkage, MVP boundary, and implementation decomposition](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5855674619)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/713#issuecomment-5967880269)
+
+### Security — #638
+
+- [Cross-domain security architecture alignment](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5851741502)
+- [New security/access child authority](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5851969395)
+- [Accepted direction — Canonical Security control and trust boundary](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855756903)
+- [Accepted direction — Data Classification and Protection Model](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855782328)
+- [Accepted direction — Logging, Audit, and Security Evidence Architecture](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855801215)
+- [Accepted direction — Privileged Access, Human vs Service Account, Break Glass, Step-Up, and Approval Security](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855821166)
+- [Accepted direction — Software Supply Chain and Runtime Assurance](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855844491)
+- [Accepted direction — Security Failure, Recovery, and Resilience Controls](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855865110)
+- [Accepted direction — Security UI/UX, Assurance, Reporting, MVP, and implementation boundaries](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5855885775)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/638#issuecomment-5967879293)
+
+### Secrets & PKI — #714
+
+- [Accepted direction — Canonical vocabulary and material authority](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5855907881)
+- [Accepted direction — Exact identity, provider representation, and consumer correlation model](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5855929228)
+- [Accepted direction — Secret lifecycle, Lease, rotation, and revocation model](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5855964057)
+- [Accepted direction — PKI, Certificate Purpose, Issuer, and Trust Model](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5856060248)
+- [Accepted direction — Secret/PKI governance, privileged operations, and provider mutation model](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5856094326)
+- [Accepted direction — Secrets & PKI UI/UX, Intelligence, Reporting, MVP, and implementation decomposition](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5856165325)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5967880717)
+- [Accepted provider direction — HashiCorp Vault first-provider implementation](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5973789772)
+- [Implementation review principle — Vault work proceeds from tested product behavior](https://github.com/OXY7O/KAORI/issues/714#issuecomment-5974071348)
+- [Vault implementation workstream index — design planning (2026-10-21)](https://github.com/OXY7O/KAORI/issues/714#issuecomment-6319317978)
+- [Vault workstream acceptance status reference: #2593 and merged review PR #2677 now carry an exact-SHA HV-01–HV-15 UAT evidence matrix. This is source documentation only, not Full Admission/UAT PASS; architecture authority #714 remains closed.](https://github.com/OXY7O/KAORI/issues/714#issuecomment-6343318168)
+
+### Infrastructure Automation — #556
+
+- [Pre-implementation architecture discussion checklist](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5851740263)
+- [Accepted direction — Domain ownership, source of truth, and execution boundary](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856202544)
+- [Accepted direction — Host, Inventory, Group, Asset identity, and discovery model](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856247431)
+- [Accepted direction — Repository, Profile, Component, Baseline, and Variable model](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856295193)
+- [Accepted direction — Plan, Approval, Run, and Execution lifecycle](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856445738)
+- [Accepted direction — Verification, Compliance, Drift, and desired-vs-observed model](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856582849)
+- [Accepted direction — Patch Management, Scheduling, Maintenance Windows, and Reboot model](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5856743111)
+- [Accepted direction — Security, credential boundary, evidence/audit, UI/UX, Reporting/Intelligence, MVP, and implementation decomposition](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5857053128)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/556#issuecomment-5967876822)
+- [Infrastructure Automation — product design review checkpoint (2026-12-30)](https://github.com/OXY7O/KAORI/issues/556#issuecomment-8217139862)
+- [Maintainer-approved Infrastructure Automation — consolidated product design freeze (2026-12-30 WIB)](https://github.com/OXY7O/KAORI/issues/556#issuecomment-8217220761)
+
+### Registry / Harbor — #558
+
+- [Pre-implementation architecture discussion checklist](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5851740471)
+- [Accepted direction — Registry domain ownership, identity, and authority](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5857088067)
+- [Accepted direction — Project, Repository, Artifact, Tag persistence and reconciliation model](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5857147675)
+- [Accepted direction — Vulnerability, Scan, SBOM, Signature, and supply-chain evidence model](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5857279600)
+- [Accepted direction — Kubernetes runtime artifact correlation and blast-radius model](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5860193017)
+- [Accepted direction — Registry policy, retention, immutability, replication, and resilience model](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5860282742)
+- [Accepted direction — UI/UX, Security/RBAC, Intelligence, Reporting, MVP, implementation decomposition, and UAT](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5860451450)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5967877522)
+- [Accepted direction — Registry provider-agnostic extension gate](https://github.com/OXY7O/KAORI/issues/558#issuecomment-5974232754)
+
+### Source Control / GitHub — #559
+
+- [Pre-implementation architecture discussion checklist](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5851740719)
+- [Accepted direction — Source Control domain, provider, and identity authority](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5860622187)
+- [Accepted direction — Repository, Branch, Commit persistence and reconciliation model](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5860670580)
+- [Accepted direction — Pull Request, Review, Check, and merge-readiness model](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5860795605)
+- [Accepted direction — GitHub Actions / CI-CD evidence model](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5861277318)
+- [Accepted direction — Releases, Deployments, Environment Approvals, and Source -> Artifact -> Runtime lineage](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5861313499)
+- [Accepted direction — Repository Governance, Rulesets, Branch Protection, CODEOWNERS, and Policy Evidence](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5861727587)
+- [Accepted direction — Engineering Contribution and Flow Analytics model](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5861804025)
+- [Accepted direction — Audit, Provider Events, Cross-Domain Correlation, and Intelligence model](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5862192325)
+- [Accepted direction — Source Control UI/UX, RBAC/Security, Reporting/Notifications, MVP, decomposition, validation, and UAT](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5863174291)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/559#issuecomment-5967878129)
+
+### CDEvents Delivery Intelligence — #440
+
+- [Cross-domain architecture alignment](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5851741237)
+- [Accepted direction — Canonical identity and cross-domain authority reconciliation](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5863292994)
+- [Accepted direction — Emitter, Producer Boundary, Event Ordering, and Publication Failure Model](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5863333924)
+- [Accepted direction — Receiver, Persistence, Idempotency, Retention, and Event Resolution Model](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5865463233)
+- [Accepted direction — Delivery Query, Lineage Projection, and Metrics Semantics](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5866186369)
+- [Accepted direction — Delivery Intelligence UI/UX, RBAC, Reporting, Notifications, and Intelligence Integration](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5866844157)
+- [Accepted direction — Final implementation sequencing, validation, staging/UAT, documentation, and exit criteria](https://github.com/OXY7O/KAORI/issues/440#issuecomment-5868299071)
+
+### FinOps — #560
+
+- [Pre-implementation architecture discussion checklist](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5851740951)
+- [Accepted direction — Cost Evidence, Monetary Semantics, and Authority Model](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5868407993)
+- [Accepted direction — Rate Card and On-Premises Cost Model](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5868766455)
+- [Accepted direction — Allocation and Showback Model](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5869098578)
+- [Accepted direction — Kubernetes, Infrastructure, and Object Storage Cost Evidence Model](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5872310186)
+- [Accepted direction — Budget, Forecast, Variance, and Cost Anomaly Model](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5874045665)
+- [Accepted direction — Efficiency, Optimization, and Savings Evidence](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5874351587)
+- [Accepted direction — FinOps Product UI/UX, RBAC, Intelligence, Reporting, and Operating Workflow](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5881841793)
+- [Accepted direction — Final FinOps domain model, MVP decomposition, validation, UAT, documentation, and architecture exit criteria](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5881892091)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/560#issuecomment-5967878775)
+
+### Backup & Recovery — #715
+
+- [Accepted direction — Protection Scope, Recovery-Copy Vocabulary, and Authority Model](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5881932329)
+- [Accepted direction — RPO/RTO Authority, Restore Verification, and Recovery Readiness](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5881978807)
+- [Accepted direction — Provider Model, Protection Copies, Retention, Immutability, Encryption, and Destination Health](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5882045190)
+- [Accepted direction — Controlled Restore and Production Recovery Workflow](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5882129699)
+- [Accepted direction — Recovery Drills, Compliance, Protection Drift, and Assurance Analytics](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5882163318)
+- [Accepted direction — Backup & Recovery Product UI/UX, RBAC, Intelligence, Reporting, and Operating Workflow](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5882223459)
+- [Accepted direction — Final Backup & Recovery domain model, MVP decomposition, validation, UAT, documentation, and architecture exit criteria](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5882304120)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/715#issuecomment-5967882220)
+
+### Network Operations / IPAM / DNS — #716
+
+- [Accepted direction — Canonical Network Vocabulary, Identity, and Authority Boundaries](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882429348)
+- [Accepted direction — IPAM/DCIM Authority, Address Lifecycle, Prefix/VRF/VLAN Governance, and Provider Model](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882483038)
+- [Accepted direction — DNS Authority, Domain/Hostname Correlation, Service Exposure, and Resolution Evidence](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882543287)
+- [Accepted direction — Flows, Connectivity, and Dependency Evidence](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882579765)
+- [Accepted direction — Network Policy, Firewall, Exposure Governance, and Connectivity Drift](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882691639)
+- [Accepted direction — Network Topology, Path Correlation, Health, and Operational Analytics](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882764359)
+- [Accepted direction — Network Operations Product UI/UX, RBAC, Intelligence, Reporting, and Operating Workflow](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5882856446)
+- [Accepted direction — Final Network Operations domain model, MVP decomposition, ingestion/retention, validation, UAT, documentation, and architecture exit criteria](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5883135821)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/716#issuecomment-5967882758)
+
+### Logs, Traces & OpenTelemetry — #717
+
+- [Accepted direction — Telemetry Signals, OpenTelemetry Role, and Evidence Authority Model](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883237609)
+- [Accepted direction — Logs Evidence and Query Architecture](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883296285)
+- [Accepted direction — Trace and Span Evidence Architecture](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883343823)
+- [Accepted direction — Cross-Signal Correlation and Investigation](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883423283)
+- [Accepted direction — Security, RBAC, Sensitive Telemetry, Retention, and Lifecycle](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883459111)
+- [Accepted direction — Observability Product UI/UX and Operating Workflow](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883633596)
+- [Accepted direction — Final Logs, Traces & OpenTelemetry domain model, MVP decomposition, validation, UAT, documentation, and architecture exit criteria](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5883809945)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/717#issuecomment-5967883259)
+
+### Compute / Virtualization — #718
+
+- [Accepted direction — Compute/VM asset discovery](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5852658054)
+- [Accepted direction — Compute vs Virtualization Domain, Canonical Vocabulary, and Authority Model](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5883857876)
+- [Accepted direction — Provider Identity, Asset Correlation, Discovery, and Multi-Provider/Migration Semantics](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5884383163)
+- [Accepted direction — Compute Inventory, Capacity, Placement, and Lifecycle Snapshot Model](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5884486104)
+- [Accepted direction — Compute Lifecycle Operations and Mutation Governance](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5884648806)
+- [Accepted direction — Compute Reliability, Availability, Placement Assurance, and Cross-Domain Correlation](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5884962543)
+- [Accepted direction — Compute Product UI/UX, RBAC, Intelligence, Reporting, and Operating Workflow](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5885123171)
+- [Accepted direction — Final Compute / Virtualization Architecture, Delivery Decomposition, Validation, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5885473752)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/718#issuecomment-5967883787)
+
+### ITSM / Change Management — #719
+
+- [Accepted direction — Product Boundary, Capability Taxonomy, and Authority Model](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5891576373)
+- [Accepted direction — Canonical External Work Record, Change Identity, Lifecycle, and Synchronization Model](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5892153581)
+- [Accepted direction — Change Context, Approval Admission, and Execution Correlation](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5892269302)
+- [Accepted direction — Incident, Problem, Request, Delivery, and Change-Impact Correlation](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5892800373)
+- [Accepted direction — Security, RBAC, Sensitive Ticket Data, Audit, Retention, and Provider Mutation Boundary](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5893034831)
+- [Accepted direction — Product UI/UX, Change Calendar, Operating Workflow, Intelligence, and Reporting](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5893203229)
+- [Accepted direction — Product UI/UX, Change Calendar, Operating Workflow, Intelligence, and Reporting](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5893333772)
+- [Accepted direction — Final ITSM / Change Management Architecture, Delivery Decomposition, Validation, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5899133859)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/719#issuecomment-5967884285)
+
+Repeated heading retained; do not infer a new decision or silently collapse overlapping sources.
+
+### Policy-as-Code — #720
+
+- [Accepted direction — Policy-as-Code Product Boundary, Vocabulary, Rule Catalog Relationship, and Authority Model](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5899236311)
+- [Accepted direction — Policy Source, Git Authority, Provider Revision, and Drift Model](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5899424629)
+- [Accepted direction — Policy Evaluation, Violation, Enforcement, and Coverage Evidence Model](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5899574223)
+- [Accepted direction — Policy Exception / Waiver Governance, Approval, Expiry, and Re-evaluation](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5900273785)
+- [Accepted direction — Cross-Domain Policy Targeting, Admission/Runtime Governance, and Security/RBAC Boundary](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5900394017)
+- [Accepted direction — Policy Governance Product UI/UX, Intelligence, Reporting, and Operating Workflow](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5900585358)
+- [Accepted direction — Final Policy Governance Architecture, Provider Strategy, Delivery Decomposition, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5900741177)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/720#issuecomment-5967884864)
+
+### Security Posture — #721
+
+- [Accepted direction — Security Posture Product Boundary, Finding Vocabulary, and Authority Model](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5900804746)
+- [Accepted direction — Security Finding Identity, Deduplication, Correlation, and Provenance Model](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5900874726)
+- [Accepted direction — Exposure, Reachability, Runtime Blast Radius, and Operational Priority Model](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5900925906)
+- [Accepted direction — Security Finding Treatment, Remediation, Accepted Risk, and Exception Model](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5901013540)
+- [Accepted direction — Security Posture Coverage, Control Mapping, Security Domain Aggregation, and RBAC/Data-Protection Boundary](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5901162952)
+- [Accepted direction — Security Posture Product UI/UX, Management vs Operator Views, Intelligence, and Reporting](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5901293827)
+- [Accepted direction — Final Security Posture Architecture, Evidence-Source Strategy, Delivery Decomposition, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5901362314)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/721#issuecomment-5967885350)
+
+### Risk Analytics & Cross-domain Correlation — #722
+
+- [Accepted direction — Risk Analytics Product Boundary, Scenario Vocabulary, and Authority Model](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5901820119)
+- [Accepted direction — Quantitative Likelihood/Frequency, Impact Distribution, and Uncertainty Model](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5901953212)
+- [Accepted direction — Cross-Domain Correlation, Dependency Propagation, and Impact-Path Model](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5902028149)
+- [Accepted direction — Risk Tolerance, Treatment, Acceptance, and Decision Governance Model](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5902285845)
+- [Accepted direction — Risk Assessment Lifecycle, Ownership, Approval, Reassessment Triggers, and RBAC/Data-Protection Boundary](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5902413708)
+- [Accepted direction — Risk Analytics Product UI/UX, Portfolio Views, Quantitative Visualizations, Intelligence, and Reporting](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5902517311)
+- [Accepted direction — Final Risk Analytics Architecture, Quantitative Engine, Delivery Decomposition, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5902753487)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/722#issuecomment-5967885797)
+
+### Team & Ownership — #723
+
+- [Accepted direction — Team Identity, Lifecycle, and Authority Boundary](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5902833062)
+- [Accepted direction — Ownership Relationship Model, Roles, Cardinality, Effective Dating, and Provenance](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5902979938)
+- [Accepted direction — External Group Binding, Team Contacts, Reconciliation, and Ownership Transfer Workflow](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5903167094)
+- [Accepted direction — Team/Ownership Product UI, Git-backed Authoring, Scope Integration, and Reporting](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5903543520)
+- [Superseded duplicate comment. Canonical accepted Point 4 authority remains comment **5903543520**.](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5903841563)
+- [Accepted direction — Final Team & Ownership Architecture, Persistence, Delivery Decomposition, UAT, Documentation, and Exit Criteria](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5921052429)
+- [Lifecycle reconciliation — architecture authority complete](https://github.com/OXY7O/KAORI/issues/723#issuecomment-5967888096)
+
+Supersession: comment 5903841563 explicitly duplicates and is superseded by 5903543520.
+
+### Scoped Authorization — #724
+
+- [Accepted direction — Scoped Authorization v1](https://github.com/OXY7O/KAORI/issues/724#issuecomment-5851980589)
+- [Explicit use case — domain/capability segregation plus resource scope](https://github.com/OXY7O/KAORI/issues/724#issuecomment-5852850236)
+- [Scoped Secrets & PKI implementation dependency](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6343988439)
+- [Scoped Authorization v1 — approved direction decomposed, decisions not yet accepted (2026-10-23)](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6351786313)
+- [Architecture acceptance — Scoped Authorization v1 D1–D5 (2026-10-23)](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6352000999)
+- [Accepted design published and implementation decomposed](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6352170908)
+- [Scoped Authorization implementation evidence: first bounded storage slice #2723 / PR #2738 merged to review at f0355a500cf5f77800a156b83d33aaffce9b7632. Zero grants seeded; schema is source-only, not migrated or admitted. #2724 governed maker-checker + mandatory audit remains required before #2725 evaluator and #2726 parity/cutover. Vault Integration shared UX #2732/PR #2737 merged review at c9b893513b1081c164011bcee5e5b4c501a90e9f. No scoped Secret Registry route enabled; no staging/main promotion.](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6353126352)
+- [#2724 — scoped grant lifecycle service integrated to review (2026-10-23)](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6353372491)
+- [Architecture implementation review update: #2747 migration correction PR #2752, #2725 internal exact scope evaluator PR #2755, and #2726 non-enforcing parity PR #2757 are merged **review-only**. Review HEAD verified `97071e183e4b3aa9231092824a212d57e337b716`, `kaori/staging` untouched. No public per-Secret routes, broad grant, RBAC cutover, CI or human UAT acceptance. DevContainer operator reports DB revision `20261013_limit_exposure` until guarded upgrade is run. Current review graph head also contains `20261023_channel_retire` downstream of `20261023_scope_policy_storage`.](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6353775776)
+- [Consolidated #5245 authority proposal for review: https://github.com/OXY7O/KAORI/issues/5245#issuecomment-7204977366. Exact issuer administration permission/scope, independently pinned deployment/custody receipt, native provider-owned Transit signing and audited atomic transaction. Pending independent Access/deployment review; no permission registration, trust anchor, bootstrap apply or operational writer. Existing draft #5240 retains PostgreSQL qualification; batch functional delivery rather than new micro PRs.](https://github.com/OXY7O/KAORI/issues/724#issuecomment-7204977880)
+- [Maintainer decision ACCEPTED in conversation: three distinct issuer-administration permissions and exact credential_issuer scope, native provider Transit Ed25519 signing, independent deployment/custody authority as proposed in #5245 comment 7204977366, including bounded challenge/transaction design. This is architecture approval to implement, not independent code review, actual operator-held trust pin/custody ceremony, live bootstrap, provider mutation, production grant or RC acceptance. Consolidate implementation on existing draft #5240; preserve all admission gates.](https://github.com/OXY7O/KAORI/issues/724#issuecomment-7205030920)
+- [Maintainer-approved KAORI Access Control & Authorization Design Freeze v1.0 — AC01–AC15](https://github.com/OXY7O/KAORI/issues/724#issuecomment-8200424536)
+
+### Principal and privilege boundary — #641
+
+- [Scoped authorization relationship](https://github.com/OXY7O/KAORI/issues/641#issuecomment-5851969579)
+- [Maintainer-approved Access design reconciliation](https://github.com/OXY7O/KAORI/issues/641#issuecomment-8200430504)
+
+
+## Later numbered detailing series
+
+| Series | Record state | Authority |
+| --- | --- | --- |
+| IA01–IA20 | 20/20 Option B explicit accepted freeze; original option A/proposal transcripts not recovered | [#556 freeze](https://github.com/OXY7O/KAORI/issues/556#issuecomment-8217220761) |
+| AC01–AC15 (Access, **not ACT**) | 15/15 Option B explicit accepted freeze | [#724 freeze](https://github.com/OXY7O/KAORI/issues/724#issuecomment-8200424536) |
+| SP01–SP12 | 12/12 B explicit issue records | [#2591 freeze](https://github.com/OXY7O/KAORI/issues/2591#issuecomment-7940186303) |
+| KT01–KT13 | 13/13 B explicit issue records | [#61 freeze](https://github.com/OXY7O/KAORI/issues/61#issuecomment-8022697167) |
+| Kubespray P01–P06 / P07.01–P07.15 incl. P07.09A | Consolidated design index found; retain child authorities and scope | [#4796 checkpoint](https://github.com/OXY7O/KAORI/issues/4796#issuecomment-7917702793) |
+| ACT01–ACT14 | Original records unresolved; aggregate acceptance reported only | ACT16 original source, lines 1043–1087 |
+| ACT15 | B label and preceding acceptance in ACT16 source; full ACT15 proposal missing | ACT16 source line 3 |
+| ACT16 | Original review and alternatives present; acceptance contextual (joined text; pre-acceptance footer retained) | ACT16 source lines 1–1087 |
+| ACT17–ACT20 | Current visible direct user B approvals, historical-summary labels; full original review texts missing | Current conversation approvals; companion register |
+| Other later detailed domains | Original master list, item numbers, original alternatives and final chat checkpoint not exhaustively retrieved | Export needed; do not infer from older queue |
+
+## Existing version-controlled authority
+
+Pinned to review SHA above. These records are existing design/architecture authorities, not evidence of the later original chat order or of feature completeness. File headings/blob identities were checked; this is not exhaustive semantic revalidation of every lock.
+
+| Canonical path | Blob SHA | Source heading |
+| --- | --- | --- |
+| [docs/design/KAORI_ACCESS_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_ACCESS_LOCK_V1.md) | `2f26c5261461cd1e4cc923e578bd42fea5313022` | KAORI Access Final Lock v1 |
+| [docs/design/KAORI_AUTHENTICATION_SURFACE_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_AUTHENTICATION_SURFACE_LOCK_V1.md) | `02b073f51ba152bfb3b8c6e73e128da075fca0d8` | KAORI Authentication Surface Lock v1 |
+| [docs/design/KAORI_CORE_KUBERNETES_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_CORE_KUBERNETES_LOCK_V1.md) | `cb45b0494bcf7fb6cdedb2e0e0741401678cd2af` | KAORI Core Kubernetes Lock v1 |
+| [docs/design/KAORI_CORE_WORKSPACE_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_CORE_WORKSPACE_LOCK_V1.md) | `a664c99e43bc9333d3672f71ad173fe852f88a79` | KAORI Core Workspace Lock v1 |
+| [docs/design/KAORI_INTEGRATIONS_LOCK_V1_1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_INTEGRATIONS_LOCK_V1_1.md) | `21d7c0c65300c5aa11c3b5ca3075fda2584528fd` | KAORI Integrations Lock v1.1 |
+| [docs/design/KAORI_INTELLIGENCE_BASELINE_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_INTELLIGENCE_BASELINE_LOCK_V1.md) | `3edae7aa2128babbe87853108934c22bc87039e4` | KAORI Intelligence Baseline Lock v1 |
+| [docs/design/KAORI_NOTIFICATION_CENTER_LOCK_V1_2.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_NOTIFICATION_CENTER_LOCK_V1_2.md) | `37a4ea8f5f8dbf668b86406f5a3e9780e23ba14d` | KAORI Notification Center Final Lock v1.2 |
+| [docs/design/KAORI_PLATFORM_OPERATIONS_DATA_LIFECYCLE_LOCK_V1_3.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_PLATFORM_OPERATIONS_DATA_LIFECYCLE_LOCK_V1_3.md) | `47afea98829f2b362f7e1fa3a622c2ce0b2c9598` | KAORI Platform Operations — Data Lifecycle Final Lock v1.3 |
+| [docs/design/KAORI_PLATFORM_OPERATIONS_LOCK_V2_2.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_PLATFORM_OPERATIONS_LOCK_V2_2.md) | `71d92d34871ff52fc1eb768aecf42b163b3455fb` | KAORI Platform Operations Final Lock v2.2 |
+| [docs/design/KAORI_PLATFORM_OPERATIONS_OVERVIEW_LOCK_V1_1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_PLATFORM_OPERATIONS_OVERVIEW_LOCK_V1_1.md) | `fe1691de4fb5297826e9e7d804570753e1b4dcb7` | KAORI Platform Operations Overview Final Lock v1.1 |
+| [docs/design/KAORI_SETTINGS_LOCK_V1.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/design/KAORI_SETTINGS_LOCK_V1.md) | `4a76d2d83e53d6fa26ad959a81a0869113f4f7bc` | KAORI Settings Lock v1 |
+| [docs/architecture/domain-10-resolver-engine-safe-remediation.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/architecture/domain-10-resolver-engine-safe-remediation.md) | `6fc6dada038593892eaf9e7110054aaec75a9dd1` | Domain 10 — Resolver Engine and Safe Remediation Boundary |
+| [docs/rbac/SCOPED_AUTHORIZATION_V1_DECISION_RECORD.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/rbac/SCOPED_AUTHORIZATION_V1_DECISION_RECORD.md) | `2374fb914bd3cac66a7e0fdbcd4b82bbba0bdd55` | Scoped Authorization v1 — decision and migration review record |
+| [docs/rbac/RBAC_ARCHITECTURE.md](https://github.com/OXY7O/KAORI/blob/14bde1253544db0f1979ee6c93bd3e3161797080/docs/rbac/RBAC_ARCHITECTURE.md) | `81fffe093278421ffbf15a261c36c47a0700c76d` | RBAC Architecture |
+
+Architecture location: [docs/architecture/README.md](https://github.com/OXY7O/KAORI/blob/e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7/docs/architecture/README.md). Product direction: [docs/product/README.md](https://github.com/OXY7O/KAORI/blob/e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7/docs/product/README.md). This recovery record intentionally does not modify any final lock. Reconcile explicit authority conflicts under separate reviewed documentation decisions, not by replacing a lock.
+
+## Merged PR corroboration (not design approval)
+
+| PR | Corroboration | Boundary |
+| --- | --- | --- |
+| [#2727](https://github.com/OXY7O/KAORI/pull/2727) | Scoped authorization accepted decision record | D1–D5, not broadened AC authority |
+| [#2441](https://github.com/OXY7O/KAORI/pull/2441) | Automation tables/evidence surfaces | Source presence not original ACT identity |
+| [#5349](https://github.com/OXY7O/KAORI/pull/5349) | Recovery boundary | No runtime clearance inferred |
+| [#5504](https://github.com/OXY7O/KAORI/pull/5504) | Cessation boundary | Signed assertion is not proof of actual cessation |
+| [#6476](https://github.com/OXY7O/KAORI/pull/6476) | Readiness/source evidence | No production admission inferred |
+| [#6557](https://github.com/OXY7O/KAORI/pull/6557) | Evidence dialog/source | Not operational acceptance |
+
+These PRs were inspected as merged records during recovery. No PR, workflow, or test was started to verify runtime. The original ACT16 review also records an unsuccessful lookup of #5483 as PR; no merged status claim for it.
+
+## Reconciliation and unresolved conflicts
+
+- #556 checkpoint 8217139862 (IA20 pending) is superseded by maintainer freeze 8217220761 (IA01–IA20 accepted); retain both.
+- #724 D1–D5 acceptance and PR #2727 remain bounded; AC15 broader future design is not authority to expand the existing implementation.
+- #561 architecture discussion complete is not equivalent to later domain detailing or product feature complete.
+- ACT16 original footer is pre-approval, while joined text indicates continuation; do not overwrite either. Obtain original user message to resolve.
+- ACT01–ACT14 aggregate acceptance in the original ACT16 footer cannot supply exact option, title, criteria, or architecture. These remain unresolved at record level.
+- Source-driven ACT candidates, including CP01–CP04 audit areas, cannot be used to invent ACT IDs or replace missing decisions. No implementation workstreams are produced here.
+- SP08 monitor-only internal Kubernetes certificate boundary and later P07.10 limited native renewal-policy amendment have different scope/authority; preserve original records and reconcile exact scope with #4445 before future changes, not as an expansion of #5172.
+
+## Missing record request and resume checkpoint
+
+Required export: relevant original chat messages (assistant proposal and user approval including edits/clarifications) and any master detailing roadmap message/document. A selective export is sufficient; no unrelated conversations, secret material, or full account history is needed. Exact missing categories:
+
+- original full master detailing roadmap after the older 18-domain queue, all headings, order, domain review IDs, progression, deferred items and final next-domain selection;
+- original ACT01, ACT02, ACT03, ACT04, ACT05, ACT06, ACT07, ACT08, ACT09, ACT10, ACT11, ACT12, ACT13 and ACT14: titles, all alternatives, selected option, rationale, constraints, source references and direct approvals;
+- ACT15 full review and original approval; ACT16 original separate approval/transition; ACT17, ACT18, ACT19 and ACT20 full original assistant proposals, alternatives and rationale (direct B approvals already visible);
+- IA01–IA20 full original option sets/alternatives and rationale, despite exact approved B freeze recovered; other AC/SP/KT and broad-domain original alternate options and user approval transcripts where not preserved in authoritative comments;
+- any additional review series not identifiable in accessible search results.
+
+Resume here: original IA/AC/SP/KT approved decisions and original 18-domain queue recovered; ACT16 review archived; ACT17–ACT20 direct B approvals recorded; ACT01–ACT14 remain unresolved. Recover missing source record before any new design decision is treated as prior approval. No need to reopen already recovered IA/AC/SP/KT decision directions.
+
+## Scope lock and delivery checkpoint
+
+[#5172](https://github.com/OXY7O/KAORI/issues/5172) and [#4796](https://github.com/OXY7O/KAORI/issues/4796) existing scope unchanged; explicitly preserve #5172 comments [7917709138](https://github.com/OXY7O/KAORI/issues/5172#issuecomment-7917709138), [8174690840](https://github.com/OXY7O/KAORI/issues/5172#issuecomment-8174690840) and [8217223835](https://github.com/OXY7O/KAORI/issues/5172#issuecomment-8217223835). No new Day 2, HA, generic automation framework or enterprise prerequisite; no signer, receipt, grant, deployment, runtime execution, or release approval. One independently authorized disposable Development cluster pilot only under existing owners, not authorized here. No operational acceptance inferred.
+
+This documentation-only checkpoint is owned by #6720. Human review and any merge are separate; no direct main/staging change, no implementation task, no execution activation. Verify new files from the exact branch commit and compare against the recorded base before reporting completion.
