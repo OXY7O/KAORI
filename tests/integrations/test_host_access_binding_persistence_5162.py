@@ -3961,3 +3961,88 @@ def test_managed_ssh_request_read_uses_maker_view_lock_order(activation_store, m
             db.session.rollback()
         assert future.result(timeout=12) == record
         assert ui_event == event_id
+
+
+def test_completed_expired_console_observation_can_start_one_fresh_generation(activation_store, monkeypatch):
+    import json
+
+    from app.infrastructure_automation.operator_console_review import (
+        ACTION,
+        current_operator_attestation,
+        operator_console_projection,
+        stage_operator_attestation,
+    )
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+        == 2
+    )
+    now = datetime.now(UTC)
+    projection = operator_console_projection(connection_id, checker, now=now)
+    previous = AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id, revision_number=1).one()
+    public_key = previous.public_key
+    observed = {
+        str(assignment_id): 'SHA256:'
+        + base64.b64encode(bytes.fromhex(previous.host_key_digest[7:])).decode().rstrip('=')
+    }
+    db.session.rollback()
+    first_ref = stage_operator_attestation(
+        connection_id, checker, batch_ref=projection['batch_ref'], observed=observed, now=now
+    )
+    db.session.commit()
+    first = current_operator_attestation(connection_id, checker, first_ref, now=now)
+    target = ssh_trust_authority.ConsoleTarget(**json.loads(first)['targets']['targets'][0]['target'])
+    root = Ed25519PrivateKey.generate()
+    expires = now + timedelta(hours=1)
+    payload = {
+        'schema': 'kaori.automation.ssh_console_evidence.v1',
+        'state': 'active',
+        'target': asdict(target),
+        'source_kind': 'independent_console',
+        'console_asset_ref': 'c' * 64,
+        'public_key': public_key,
+        'verified_at': now.isoformat(),
+        'expires_at': expires.isoformat(),
+    }
+    artifact = canonical_statement({'payload': payload, 'signature': root.sign(canonical_statement(payload)).hex()})
+    files = {
+        'root.pub': root.public_key().public_bytes_raw().hex().encode(),
+        ssh_trust_authority.console_evidence_name(target): artifact,
+    }
+    monkeypatch.setattr(ssh_trust_authority, '_read_console_file', files.get)
+    assert operator_console_projection(connection_id, checker, now=now)['state'] == 'evidence_available'
+    renewed = operator_console_projection(connection_id, checker, now=expires)
+    assert renewed['state'] == 'renewable'
+    assert renewed['batch_ref'] != projection['batch_ref']
+    with pytest.raises(ValueError):
+        stage_operator_attestation(
+            connection_id, checker, batch_ref=projection['batch_ref'], observed=observed, now=expires
+        )
+    db.session.rollback()
+    ref = stage_operator_attestation(
+        connection_id, checker, batch_ref=renewed['batch_ref'], observed=observed, now=expires
+    )
+    db.session.commit()
+    assert ref != first_ref
+    assert current_operator_attestation(connection_id, checker, first_ref, now=expires, initial=True) is None
+    current = json.loads(current_operator_attestation(connection_id, checker, ref, now=expires, initial=True))
+    assert current['attestation']['previous_refs'] == {str(assignment_id): 'sha256:' + sha256(artifact).hexdigest()}
+    assert operator_console_projection(connection_id, checker, now=expires)['state'] == 'awaiting_custody'
+    assert (
+        operator_console_projection(connection_id, checker, now=expires + timedelta(minutes=10))['state']
+        == 'review_required'
+    )
+    with pytest.raises(ValueError):
+        stage_operator_attestation(
+            connection_id, checker, batch_ref=renewed['batch_ref'], observed=observed, now=expires
+        )
+    db.session.rollback()
+    assert AuditEvent.query.filter_by(action=ACTION).count() == 2
+    assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 2

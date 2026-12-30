@@ -5,6 +5,7 @@ qualify the exact observed host key and target before attesting it. This
 installer accepts only detached public evidence; the application's normal
 checker transition separately requalifies the current scope and credentials.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -14,12 +15,16 @@ import re
 import stat
 import sys
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.ssh_trust_authority import (
     ConsoleTarget,
+    console_evidence_history,
     console_evidence_name,
+    console_history_can_renew,
+    console_renewal_name,
     qualify_console_artifact,
 )
 from app.security.authority_files import read_authority_file
@@ -52,9 +57,11 @@ def install_console_root(directory: Path, pin: bytes, *, issuer_pin: bytes) -> N
         raise ValueError('Console root must differ from the Secrets issuer root.')
     fd = _directory_fd(directory)
     try:
+
         def verify() -> None:
             if _pin(pin) != public or public == _pin(issuer_pin):
                 raise ValueError('Console root changed.')
+
         result = _write_once_public_receipt(fd, 'root.pub', public, verify)
         if result != public:
             raise ValueError('Existing console root differs; preserve custody.')
@@ -66,17 +73,54 @@ def install_console_envelope(directory: Path, target: ConsoleTarget, signed: byt
     fd = _directory_fd(directory)
     try:
         public = _pin(_read_public_install_file(fd, 'root.pub', 65))
-        evidence = qualify_console_artifact(target, public, signed, now=now)
+        payload = json.loads(signed)['payload']
+        previous_ref = (
+            payload.get('previous_ref') if payload.get('schema') == 'kaori.automation.ssh_console_evidence.v2' else None
+        )
+        evidence = qualify_console_artifact(target, public, signed, now=now, previous_ref=previous_ref)
         if evidence is None:
             raise ValueError('Qualified independent console evidence required.')
 
+        name = console_evidence_name(target)
+        predecessor_name = None
+
+        def read(filename):
+            try:
+                return _read_public_install_file(fd, filename, 16384)
+            except FileNotFoundError:
+                return None
+
+        if previous_ref is not None:
+            name = console_renewal_name(target, previous_ref)
+            if read(name) is not None:
+                raise ValueError('Console successor already exists; preserve custody.')
+            history = console_evidence_history(target, now=now, read=read)
+            if (
+                not console_history_can_renew(history)
+                or history[-1].evidence_ref != previous_ref
+                or history[-1].expires_at > evidence.verified_at
+            ):
+                raise ValueError('Exact expired predecessor required; preserve custody.')
+            predecessor_name = (
+                console_evidence_name(target)
+                if len(history) == 1
+                else console_renewal_name(target, history[-2].evidence_ref)
+            )
+
         def verify() -> None:
             current = _pin(_read_public_install_file(fd, 'root.pub', 65))
-            if current != public or qualify_console_artifact(target, current, signed, now=now) != evidence:
+            if (
+                current != public
+                or qualify_console_artifact(target, current, signed, now=now, previous_ref=previous_ref) != evidence
+            ):
                 raise ValueError('Console authority changed; preserve custody.')
+            if predecessor_name is not None:
+                predecessor = read(predecessor_name)
+                if predecessor is None or 'sha256:' + sha256(predecessor.strip()).hexdigest() != previous_ref:
+                    raise ValueError('Console predecessor changed; preserve custody.')
 
         verify()
-        actual = _write_once_public_receipt(fd, console_evidence_name(target), signed, verify)
+        actual = _write_once_public_receipt(fd, name, signed, verify)
         verify()
         if actual != signed:
             raise ValueError('Existing console evidence differs; preserve custody.')

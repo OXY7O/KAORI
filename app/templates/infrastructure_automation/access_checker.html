@@ -195,8 +195,8 @@
                     page_param='credential_page', per_page_param='credential_per_page') }}
             {% endif %}
             {% if console_review %}
-            {% if console_review.state == 'ready' and fresh %}
-                <button type="button" data-kaori-dialog-open data-dialog-target="operator-console-observation" class="{{ table_ui.action_classes() }}"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>Review Console Evidence</button>
+            {% if console_review.state in ('ready', 'renewable') and fresh %}
+                <button type="button" data-kaori-dialog-open data-dialog-target="operator-console-observation" class="{{ table_ui.action_classes() }}"><i data-lucide="shield-check" class="h-3.5 w-3.5" aria-hidden="true"></i>{{ 'Renew Console Evidence' if console_review.state == 'renewable' else 'Review Console Evidence' }}</button>
             {% elif console_review.state == 'awaiting_custody' %}
                 {{ integration_status('info', 'Awaiting Custody Review', display='indicator') }}
             {% elif console_review.state == 'review_required' %}
@@ -329,7 +329,7 @@
         </section>
         </div>
     </div>
-    {% if console_review and console_review.state == 'ready' and fresh %}
+    {% if console_review and console_review.state in ('ready', 'renewable') and fresh %}
         {% include "infrastructure_automation/_operator_console_observation.html" %}
     {% endif %}
 {% endblock dashboard_content %}

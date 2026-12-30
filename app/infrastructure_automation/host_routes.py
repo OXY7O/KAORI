@@ -1271,7 +1271,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         confirmation_needed = bool(
             metadata_rows
             or any(row['approval_ready'] or row['trust_ready'] or row['renewal_ready'] for row in rows)
-            or (console_review is not None and console_review['state'] == 'ready')
+            or (console_review is not None and console_review['state'] in ('ready', 'renewable'))
         )
         confirm_ref = (
             access_confirmation_ref(connection_id, cast(User, current_user))

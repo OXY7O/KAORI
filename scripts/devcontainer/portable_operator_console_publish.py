@@ -45,6 +45,9 @@ def qualify_packet(packet_raw, targets_raw, *, connection, checker, ref, now):
         'trust_authorized',
         'execution_authorized',
     }
+    previous_refs = body.get('previous_refs')
+    if previous_refs is not None:
+        fields.add('previous_refs')
     job.require(
         type(packet) is dict
         and set(packet) == {'targets', 'attestation', 'request_ref', 'console_pin', 'issuer_pin'}
@@ -93,6 +96,18 @@ def qualify_packet(packet_raw, targets_raw, *, connection, checker, ref, now):
         ),
         'Exact console cohort changed',
     )
+    job.require(
+        previous_refs is None
+        or (
+            type(previous_refs) is dict
+            and set(previous_refs) == set(body['observations'])
+            and all(
+                type(x) is str and re.fullmatch(r'sha256:[a-f0-9]{64}', x) is not None for x in previous_refs.values()
+            )
+            and len(set(previous_refs.values())) == len(previous_refs)
+        ),
+        'Exact console predecessor set changed',
+    )
     return body, rows, observed_at
 
 
@@ -132,7 +147,22 @@ def claim_once(custody, body, ref):
         job.require(
             info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, 'Independent custody unavailable'
         )
-        name = 'operator-console-' + body['batch_ref'] + '.claim'
+        previous_refs = body.get('previous_refs')
+        generation = body['batch_ref']
+        if previous_refs is not None:
+            job.require(
+                type(previous_refs) is dict
+                and previous_refs
+                and all(
+                    type(x) is str and re.fullmatch(r'sha256:[a-f0-9]{64}', x) is not None
+                    for x in previous_refs.values()
+                ),
+                'Invalid generation',
+            )
+            generation = hashlib.sha256(
+                evidence.canonical({'batch_ref': body['batch_ref'], 'previous_refs': previous_refs})
+            ).hexdigest()
+        name = 'operator-console-' + generation + '.claim'
         handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
         with os.fdopen(handle, 'wb') as stream:
             stream.write(
@@ -141,6 +171,7 @@ def claim_once(custody, body, ref):
                         schema='kaori.automation.operator_console_claim.v1',
                         request_ref=ref,
                         batch_ref=body['batch_ref'],
+                        **({'previous_refs': previous_refs} if previous_refs is not None else {}),
                     )
                 )
             )
@@ -149,6 +180,40 @@ def claim_once(custody, body, ref):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def renewal_payloads(payloads, body, ref):
+    """Bind all independently observed members to the same exact new generation."""
+    previous_refs = body.get('previous_refs')
+    if previous_refs is None:
+        return payloads
+    job.require(
+        ref == hashlib.sha256(evidence.canonical(body)).hexdigest()
+        and set(previous_refs) == {str(p['target']['assignment_id']) for p in payloads}
+        and len(previous_refs) == len(payloads),
+        'Exact renewal payload cohort required',
+    )
+    members = sorted(
+        'console-renewal-'
+        + hashlib.sha256(
+            evidence.canonical(
+                {'target': p['target'], 'previous_ref': previous_refs[str(p['target']['assignment_id'])]}
+            )
+        ).hexdigest()
+        + '.json'
+        for p in payloads
+    )
+    return [
+        dict(
+            p,
+            schema='kaori.automation.ssh_console_evidence.v2',
+            previous_ref=previous_refs[str(p['target']['assignment_id'])],
+            request_ref=ref,
+            batch_ref=body['batch_ref'],
+            members=members,
+        )
+        for p in payloads
+    ]
 
 
 def main():
@@ -182,6 +247,7 @@ def main():
             key, expected = console.public_pin(row, Path.home() / '.ssh' / 'known_hosts')
             observed = body['observations'][str(row['target']['assignment_id'])]
             payloads.append(console.verify_observation(row, key, expected, observed, now=observed_at))
+        payloads = renewal_payloads(payloads, body, args.request_ref)
         if args.prepare_only:
             print(f'OPERATOR_CONSOLE_REQUEST_QUALIFIED={len(rows)}; no signer or publication accessed')
             return 0
