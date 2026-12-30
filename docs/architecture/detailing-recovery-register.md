@@ -452,3 +452,17 @@ Accepted Option B — Composable Scoped Access Assignment, explicitly approved b
 - Unknown/stale group evidence, missing scope or invalid resource denies applicable scoped access. Same-name replacement does not inherit grants; revocation does not prove remote cessation. Existing global RBAC and bounded scoped v1 remain unchanged until separately authorized cutover.
 
 Authority: #724 D1–D5 and AC01–AC15 freeze, #641, AC-D01–D03, pinned Scoped Authorization v1 Decision Record and RBAC Architecture. Rationale: reusable roles, least privilege and explicit resource governance without role proliferation or duplicate authorization engine. No implementation planning, schema, new permission keys, execution activation, canonical lock rewrite or #5172 scope change. Next: AC-D05 — Effective Access & Authorization Evaluation.
+
+### AC-D05 — Effective Access & Authorization Evaluation
+
+Accepted Option B — Explainable Effective Access & Contextual Authorization, explicitly approved by maintainer in current detailing conversation (2026-12-31). Option A — Permission & Assignment Inspection — not selected.
+
+- Separate identity eligibility, effective permission, exact resource authorization and independent operational admission. Preserve canonical RBAC and bounded scoped v1; no automatic cutover.
+- Provide read-only subject-, resource- and permission-centric inspection and contextual Access Inspector in Roles & Access, using shared canonical authority, not a parallel evaluator. No impersonation, grant, token or execution authority.
+- Explain qualified authorization paths, role/permission, exact scope, validity, evidence freshness and sanitized provenance within viewer visibility. Independent valid allow paths may contribute; never combine unrelated permission and scope paths to elevate privilege.
+- Distinguish allowed, denied and unavailable as conceptual decision semantics; unavailable mandatory evidence fails closed. Mandatory sensitive audit persistence remains required. Filter server-side before counts, search, rows, graphs and exports.
+- Historical decisions are immutable evidence, not current permits. Fresh applicable admission remains necessary; revocation invalidates the affected path on next decision without implying remote cessation.
+- Access owns authorization facts; central Intelligence may correlate access drift, excessive/dormant privilege, orphaned or expiring assignments and separation-of-duties risks, without independent grant mutation authority.
+- Preserve Violet, shared components, accessibility and pagination five. Multiple roles, generalized group/service-account assignments and exact evaluation precedence/freshness remain future design subject to separate authority.
+
+Authority: #724 D1–D5 and AC01–AC15, #641, Access Ownership Baseline, Scoped Authorization v1 Decision Record, AC-D01–D04. Rationale: explainable least privilege and contextual assurance without duplicate authorization engine. No implementation planning, schema, permission keys, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D06 — Temporary & Privileged Access.
