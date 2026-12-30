@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hmac import compare_digest
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import load_only
 
 from app.access.scope_policy import lock_explicit_permissions
@@ -22,6 +23,7 @@ from app.access.scoped_grants import (
     qualify_scope_grant_validity,
     require_scope_grant_administrator,
     require_scope_grant_principal,
+    stage_scope_grant_transition,
 )
 from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import (
@@ -49,6 +51,7 @@ from app.infrastructure_automation.security_review import (
     local_security_review_enabled,
 )
 from app.models.automation import AutomationHostAccessBinding
+from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretProviderRepresentation
 from app.models.user import User
@@ -149,16 +152,19 @@ def _request_credential_grant(
     remote_candidate: bool,
     allow_source_only_preparation: bool,
     combined_remote_candidate: bool = False,
+    _stage_only: bool = False,
 ) -> ScopeAccessPolicy:
     committed = False
     try:
         if (
             type(allow_source_only_preparation) is not bool
             or type(combined_remote_candidate) is not bool
+            or type(_stage_only) is not bool
+            or (_stage_only and not allow_source_only_preparation)
             or (combined_remote_candidate and not (remote_candidate and allow_source_only_preparation))
         ):
             raise ScopedGrantRejected('Grant intent is invalid.')
-        if allow_source_only_preparation:
+        if allow_source_only_preparation and not _stage_only:
             begin_security_review_transaction()
         if allow_source_only_preparation:
             required = {
@@ -286,7 +292,8 @@ def _request_credential_grant(
         db.session.flush()
         db.session.add(target)
         db.session.flush()
-        commit_scope_grant_transition(
+        transition = stage_scope_grant_transition if _stage_only else commit_scope_grant_transition
+        transition(
             actor_user_id=actor_user_id,
             policy=policy,
             revision_number=1,
@@ -298,6 +305,109 @@ def _request_credential_grant(
         if not committed:
             db.session.rollback()
     return policy
+
+
+def request_combined_credential_batch(
+    *, actor_user_id: int, connection_id: int, expected_guard: str, validity: ScopeGrantValidity
+) -> int:
+    """Record one exact six-draft technical cohort, atomically with its six audit events."""
+    from app.infrastructure_automation.pilot_access_progress import (
+        combined_batch_guard,
+        committed_pilot_access_progress,
+        draft_selection_guard,
+    )
+
+    committed = False
+    try:
+        begin_security_review_transaction()
+        if not lock_explicit_permissions(
+            actor_user_id,
+            {
+                'roles.manage',
+                'users.manage',
+                'integrations.manage',
+                CREDENTIAL_USE_PERMISSION,
+                'secrets_pki.view',
+                'inventory.view',
+                'jobs.execute',
+            },
+        ):
+            raise ScopedGrantRejected('Grant actors are unavailable.')
+        connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
+        if connection is None:
+            raise ScopedGrantRejected('Grant target is unavailable.')
+        progress = committed_pilot_access_progress(connection, actor_id=actor_user_id, can_request_drafts=True)
+        actual_guard = combined_batch_guard(progress)
+        if actual_guard is None or type(expected_guard) is not str or not compare_digest(expected_guard, actual_guard):
+            raise ScopedGrantRejected('Current access records require review.')
+        now = datetime.now(UTC)
+        starts, ends = qualify_scope_grant_validity(validity, 'operational_access', now=now)
+        if (ends - starts).total_seconds() not in (900, 1800, 3600):
+            raise ScopedGrantRejected('Grant intent is invalid.')
+        # The native evidence intake permits exactly six drafts across this
+        # connection, not a mixture of principals or old operation cohorts.
+        existing = db.session.scalar(
+            select(ScopeAccessPolicy.id)
+            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+            .join(
+                ScopeAccessPolicyRevision,
+                (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
+                & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision),
+            )
+            .where(
+                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
+                or_(
+                    ScopeAccessPolicyRevision.lifecycle_status == 'draft',
+                    and_(
+                        ScopeAccessPolicy.principal_user_id == actor_user_id,
+                        ScopeAccessPolicyRevision.lifecycle_status == 'active',
+                    ),
+                ),
+                ScopeAccessPolicyRevision.effective_until > now,
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            raise ScopedGrantRejected('A current credential cohort already exists.')
+        cohort_selection = set()
+        for row in progress['rows']:
+            assignment = get_scoped_host_assignment(connection_id, row['host_id'], lock=True)
+            if assignment is None:
+                raise ScopedGrantRejected('Grant target is unavailable.')
+            binding = db.session.get(
+                AutomationHostAccessBinding, assignment.id, populate_existing=True, with_for_update=True
+            )
+            if binding is None or not compare_digest(
+                row['draft_guard'],
+                draft_selection_guard(
+                    binding, actor_id=actor_user_id, connection_id=connection_id, host_id=row['host_id']
+                ),
+            ):
+                raise ScopedGrantRejected('Grant target is unavailable.')
+            cohort_selection.add((binding.secret_representation_id, binding.secret_version))
+            if len(cohort_selection) != 1:
+                raise ScopedGrantRejected('The current host references do not form one credential cohort.')
+            intent = CredentialGrantIntent(
+                connection_id, row['host_id'], binding.host_revision, binding.reference_fingerprint
+            )
+            for remote in (False, True):
+                _request_credential_grant(
+                    actor_user_id=actor_user_id,
+                    principal_user_id=actor_user_id,
+                    intent=intent,
+                    validity=validity,
+                    reason_code='operational_access',
+                    remote_candidate=remote,
+                    allow_source_only_preparation=True,
+                    combined_remote_candidate=remote,
+                    _stage_only=True,
+                )
+        db.session.commit()
+        committed = True
+        return 6
+    finally:
+        if not committed:
+            db.session.rollback()
 
 
 def _no_conflicting_active_grant(

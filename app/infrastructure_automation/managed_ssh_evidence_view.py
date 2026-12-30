@@ -8,7 +8,10 @@ from hashlib import sha256
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.credential_evidence import resolve_source_only_credential_evidence
+from app.infrastructure_automation.credential_evidence import (
+    resolve_combined_remote_draft_credential_evidence,
+    resolve_source_only_credential_evidence,
+)
 from app.infrastructure_automation.managed_ssh_evidence_request import (
     _REQUIRED,
     _latest,
@@ -16,6 +19,7 @@ from app.infrastructure_automation.managed_ssh_evidence_request import (
     request_matches,
 )
 from app.infrastructure_automation.managed_ssh_evidence_status import current_controller_status
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.user import User
@@ -55,8 +59,12 @@ def managed_ssh_view(*, connection_id: int, actor_id: int, now: datetime) -> dic
             return {'state': 'unavailable'}
         proofs = []
         for policy, target, revision in rows:
-            evidence = resolve_source_only_credential_evidence(
-                policy, target, now=now, remote_candidate=target.operation_key == REMOTE_PLAYBOOK
+            evidence = (
+                resolve_combined_remote_draft_credential_evidence(policy, target, now=now)
+                if target.operation_key == TECHNICAL_PLAYBOOK
+                else resolve_source_only_credential_evidence(
+                    policy, target, now=now, remote_candidate=target.operation_key == REMOTE_PLAYBOOK
+                )
             )
             if evidence is not None and now < evidence.expires_at and evidence.expires_at >= revision.effective_until:
                 proofs.append((evidence.evidence_ref, evidence.expires_at))

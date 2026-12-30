@@ -22,8 +22,10 @@ from app.infrastructure_automation.credential_evidence import (
 )
 from app.infrastructure_automation.credential_scope_target import (
     READ_ONLY_FACTS_OPERATION,
+    exact_combined_remote_draft_current,
     exact_source_only_credential_draft_current,
 )
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
@@ -56,7 +58,8 @@ def qualify_draft_cohort(rows, *, connection_id: int, now: datetime) -> DraftCoh
     policies = set()
     members = {}
     deadlines = []
-    allowed = {READ_ONLY_FACTS_OPERATION, REMOTE_PLAYBOOK}
+    allowed = {READ_ONLY_FACTS_OPERATION, REMOTE_PLAYBOOK, TECHNICAL_PLAYBOOK}
+    observed_remote = set()
     for policy, target, revision in rows:
         if (
             target.ansible_connection_id != connection_id
@@ -90,12 +93,15 @@ def qualify_draft_cohort(rows, *, connection_id: int, now: datetime) -> DraftCoh
         if original != binding or target.operation_key in operations:
             raise _deny()
         operations.add(target.operation_key)
+        if target.operation_key != READ_ONLY_FACTS_OPERATION:
+            observed_remote.add(target.operation_key)
         deadlines.append(revision.effective_until)
     if (
         len(identities) != 1
         or len(principals) != 1
         or len(members) != 3
-        or any(ops != allowed for _, ops in members.values())
+        or len(observed_remote) != 1
+        or any(ops != ({READ_ONLY_FACTS_OPERATION} | observed_remote) for _, ops in members.values())
         or len({binding[0] for binding, _ in members.values()}) != 3
     ):
         raise _deny()
@@ -128,7 +134,13 @@ def _current_draft_rows(*, connection_id: int, now: datetime):
     ).all()
     cohort = qualify_draft_cohort(rows, connection_id=connection_id, now=now)
     if not all(
-        exact_source_only_credential_draft_current(p, t, now=now, remote_candidate=t.operation_key == REMOTE_PLAYBOOK)
+        (
+            exact_combined_remote_draft_current(p, t, now=now)
+            if t.operation_key == TECHNICAL_PLAYBOOK
+            else exact_source_only_credential_draft_current(
+                p, t, now=now, remote_candidate=t.operation_key == REMOTE_PLAYBOOK
+            )
+        )
         for p, t, _ in rows
     ):
         raise _deny()
@@ -251,17 +263,28 @@ def cohort_reference(rows, *, connection_id: int) -> str:
 
 def _semantic_scope(rows) -> list[bytes]:
     return sorted(
-        canonical_statement({
-            'principal': p.principal_user_id, 'permission': p.permission_key,
-            'scope_level': p.scope_level, 'instance': p.integration_instance_id,
-            'namespace': p.provider_namespace, 'mount': p.mount,
-            'connection': t.ansible_connection_id, 'host': t.host_id,
-            'assignment': t.assignment_id, 'host_revision': t.host_revision,
-            'reference': t.reference_fingerprint, 'profile': t.profile_key,
-            'operation': t.operation_key, 'source': t.source_revision,
-            'secret': t.secret_identity_id, 'representation': t.secret_representation_id,
-            'version': t.secret_version, 'requester': r.requested_by_user_id,
-        })
+        canonical_statement(
+            {
+                'principal': p.principal_user_id,
+                'permission': p.permission_key,
+                'scope_level': p.scope_level,
+                'instance': p.integration_instance_id,
+                'namespace': p.provider_namespace,
+                'mount': p.mount,
+                'connection': t.ansible_connection_id,
+                'host': t.host_id,
+                'assignment': t.assignment_id,
+                'host_revision': t.host_revision,
+                'reference': t.reference_fingerprint,
+                'profile': t.profile_key,
+                'operation': t.operation_key,
+                'source': t.source_revision,
+                'secret': t.secret_identity_id,
+                'representation': t.secret_representation_id,
+                'version': t.secret_version,
+                'requester': r.requested_by_user_id,
+            }
+        )
         for p, t, r in rows
     )
 
@@ -282,14 +305,17 @@ def historical_draft_rows(*, connection_id: int, at: datetime, now: datetime):
             revision.effective_until > at,
             revision.effective_until <= now,
         )
-        .order_by(policy.id).limit(7)
+        .order_by(policy.id)
+        .limit(7)
         .with_for_update(of=(policy, target, revision))
         .execution_options(populate_existing=True)
     ).all()
     return rows
 
 
-def qualify_equivalent_replacement(original: PublicationSelection, old_rows, new_rows, *, connection_id: int, now: datetime) -> str:
+def qualify_equivalent_replacement(
+    original: PublicationSelection, old_rows, new_rows, *, connection_id: int, now: datetime
+) -> str:
     """Prove identical semantic scope with distinct, expired and fresh draft records."""
     original_cohort = qualify_draft_cohort(old_rows, connection_id=connection_id, now=original.issued_at)
     current = qualify_draft_cohort(new_rows, connection_id=connection_id, now=now)

@@ -149,6 +149,24 @@ def commit_scope_grant_transition(
     event_type: str,
     label: str,
 ) -> None:
+    stage_scope_grant_transition(
+        actor_user_id=actor_user_id,
+        policy=policy,
+        revision_number=revision_number,
+        event_type=event_type,
+        label=label,
+    )
+    db.session.commit()
+
+
+def stage_scope_grant_transition(
+    *,
+    actor_user_id: int,
+    policy: ScopeAccessPolicy,
+    revision_number: int,
+    event_type: str,
+    label: str,
+) -> None:
     # Stage the canonical Activity Audit record into the SAME transaction.
     # Unlike record_operational_activity, this propagates persistence errors.
     # Do not put Vault path, mount, namespace, Secret identity or credentials in the audit.
@@ -168,7 +186,6 @@ def commit_scope_grant_transition(
             'audit_contract': 'scoped_policy.v1',
         },
     )
-    db.session.commit()
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +523,9 @@ def _approve_scope_grant(
         revision.lifecycle_status = 'active'
         # The draft's review window and the approved metadata visibility window are distinct.
         revision.effective_from = approved_at if kubespray_metadata else current.effective_from
-        revision.effective_until = approved_at + timedelta(minutes=15) if kubespray_metadata else current.effective_until
+        revision.effective_until = (
+            approved_at + timedelta(minutes=15) if kubespray_metadata else current.effective_until
+        )
         revision.requested_by_user_id = current.requested_by_user_id
         revision.approved_by_user_id = approver_user_id
         revision.approved_at = approved_at

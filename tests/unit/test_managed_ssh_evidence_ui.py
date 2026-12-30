@@ -189,3 +189,54 @@ def test_fragment_post_checks_exact_guard_and_reads_current_state_once(monkeypat
             if matches
             else []
         )
+
+
+def test_technical_drafts_use_exact_technical_proof_reader(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import managed_ssh_evidence_view as view
+    from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
+
+    now = datetime.now(UTC)
+    expires = now + timedelta(minutes=20)
+    rows = [
+        (
+            SimpleNamespace(principal_user_id=1),
+            SimpleNamespace(operation_key=TECHNICAL_PLAYBOOK if i % 2 else 'local'),
+            SimpleNamespace(requested_by_user_id=1, effective_until=expires),
+        )
+        for i in range(6)
+    ]
+    selection = SimpleNamespace(native=SimpleNamespace(deployment=SimpleNamespace(source_owner_id=1)))
+    monkeypatch.setattr(view, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(view, 'lock_explicit_permissions', lambda *args: True)
+    monkeypatch.setattr(view, '_selection_rows', lambda *args: (selection, rows))
+    monkeypatch.setattr(
+        view,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(get=lambda *args, **kwargs: SimpleNamespace(id=1), rollback=lambda: None)
+        ),
+    )
+    evidence = SimpleNamespace(evidence_ref='a' * 64, expires_at=expires)
+    calls = []
+
+    def local_reader(policy, target, **kwargs):
+        assert target.operation_key == 'local' and kwargs['remote_candidate'] is False
+        calls.append('local')
+        return evidence
+
+    def technical_reader(policy, target, **kwargs):
+        assert target.operation_key == TECHNICAL_PLAYBOOK
+        calls.append('technical')
+        return evidence
+
+    monkeypatch.setattr(view, 'resolve_source_only_credential_evidence', local_reader)
+    monkeypatch.setattr(view, 'resolve_combined_remote_draft_credential_evidence', technical_reader)
+    assert view.managed_ssh_view(connection_id=2, actor_id=1, now=now) == {
+        'state': 'ready',
+        'count': 6,
+        'expires_at': expires,
+    }
+    assert calls == ['local', 'technical'] * 3

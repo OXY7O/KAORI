@@ -1240,6 +1240,27 @@ not a retry. The passive worker gains no provider, writer, policy or signer
 mounts. This composition is optional and not registered by the candidate;
 no live provider receipt is claimed by synthetic qualification.
 
+**Full Preflight access-batch candidate:** on the disabled Development
+connection, the owner can prepare the exact three-host selection in a
+single KAORI modal. One transaction records three local credential drafts
+and three technical v4 remote credential drafts, with the existing
+mandatory audit event per record. An overlapping active or draft record,
+a stale host/reference guard, a missing member, or an audit failure holds
+the batch; no partial cohort is committed. Existing facts-only records
+and committed facts evidence are retained.
+
+The managed credential-evidence intake accepts one homogeneous remote
+operation per six-member cohort: the existing facts-only remote operation
+or the exact technical v4 remote operation, never both. Every member
+still passes its original exact-target qualification. The typed signature
+proves the provider identity/version only; its cohort and independent
+local approval are requalified separately. The technical reader does not
+treat an earlier facts-only grant as technical permission. Native setup,
+protected independent DNS/network/privilege/clock observations, technical
+review and attempt-scoped authority remain separate; requesting the batch,
+preparing credential evidence or seeing a ready status is not execution
+admission.
+
 **Technical custody preparation candidate:** the private Development installer
 can prepare all six distinct nonexportable Transit purpose keys and JWT
 workload enrollments in one separately approved, existing native recovery

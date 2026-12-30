@@ -83,6 +83,12 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
         assert submit.evaluate('(button)=>button.form&&button.form.contains(button)')
 
         assert dialog.locator('input[name="confirm_observation"]').get_attribute('required') is not None
+        label = dialog.locator('label:has(input[name="confirm_observation"]) span')
+        expect(label).to_contain_text('I independently observed these host keys.')
+        if width > 640:
+            assert label.evaluate(
+                """el => {const r=document.createRange();r.selectNodeContents(el);return r.getClientRects().length === 1}"""
+            )
         assert dialog.locator('input[name="operation"]').count() == 0
         assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
         for row in dialog.locator('input[name^="observed_"]').all():

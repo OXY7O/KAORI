@@ -6,7 +6,11 @@ import re
 from datetime import datetime
 
 from app.extensions.db import db
-from app.infrastructure_automation.credential_evidence import resolve_source_only_credential_evidence
+from app.infrastructure_automation.credential_evidence import (
+    resolve_combined_remote_draft_credential_evidence,
+    resolve_source_only_credential_evidence,
+)
+from app.infrastructure_automation.remote_combined_technical_source import TECHNICAL_PLAYBOOK
 from app.infrastructure_automation.remote_preflight_source import REMOTE_PLAYBOOK
 from scripts.devcontainer.credential_evidence_intake import (
     PublicationSelection,
@@ -44,8 +48,12 @@ def readback_managed_evidence(original: PublicationSelection, *, connection_id: 
         if len(rows) != 6 or cohort_reference(rows, connection_id=connection_id) != original.cohort_ref:
             raise _deny()
         for policy, target, _ in rows:
-            evidence = resolve_source_only_credential_evidence(
-                policy, target, now=now, remote_candidate=target.operation_key == REMOTE_PLAYBOOK
+            evidence = (
+                resolve_combined_remote_draft_credential_evidence(policy, target, now=now)
+                if target.operation_key == TECHNICAL_PLAYBOOK
+                else resolve_source_only_credential_evidence(
+                    policy, target, now=now, remote_candidate=target.operation_key == REMOTE_PLAYBOOK
+                )
             )
             if evidence is None or evidence.evidence_ref != digest or evidence.expires_at != original.expires_at:
                 raise _deny()
