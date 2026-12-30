@@ -19,7 +19,11 @@ from sqlalchemy import select
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.ssh_trust_authority import ConsoleTarget, resolve_console_evidence
+from app.infrastructure_automation.ssh_trust_authority import (
+    ConsoleTarget,
+    console_evidence_history,
+    console_history_can_renew,
+)
 from app.models.audit import AuditEvent
 from app.models.automation import AutomationHostTrustRevision
 
@@ -83,7 +87,7 @@ def _batch(raw, actor_id, now):
     return packet, rows
 
 
-def build_attestation(raw, observed, *, actor_id, expected_ref, now, nonce):
+def build_attestation(raw, observed, *, actor_id, expected_ref, now, nonce, previous_refs=None):
     try:
         packet, rows = _batch(raw, actor_id, now)
         if (
@@ -109,7 +113,16 @@ def build_attestation(raw, observed, *, actor_id, expected_ref, now, nonce):
             ):
                 raise _deny()
             normalized[key] = value
-        return dict(
+        if previous_refs is not None and (
+            type(previous_refs) is not dict
+            or set(previous_refs) != set(normalized)
+            or any(
+                type(r) is not str or re.fullmatch(r'sha256:[a-f0-9]{64}', r) is None for r in previous_refs.values()
+            )
+            or len(set(previous_refs.values())) != len(previous_refs)
+        ):
+            raise _deny()
+        body = dict(
             schema=SCHEMA,
             connection_id=packet['connection_id'],
             checker_id=actor_id,
@@ -121,6 +134,9 @@ def build_attestation(raw, observed, *, actor_id, expected_ref, now, nonce):
             trust_authorized=False,
             execution_authorized=False,
         )
+        if previous_refs is not None:
+            body['previous_refs'] = dict(previous_refs)
+        return body
     except (ValueError, TypeError, KeyError, AttributeError):
         raise _deny() from None
 
@@ -139,6 +155,7 @@ def qualify_attestation(raw, body, *, actor_id, now):
             expected_ref=body['batch_ref'],
             now=issued,
             nonce=body['nonce'],
+            previous_refs=body.get('previous_refs'),
         )
         return body if canonical_statement(expected) == canonical_statement(body) else None
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -220,32 +237,78 @@ def _latest(connection_id, checker_id):
     )
 
 
+def _heads(rows, now):
+    histories = [console_evidence_history(t, now=now) for _, t in rows]
+    if any(h is None or (h and h[-1].expires_at <= now and not console_history_can_renew(h)) for h in histories):
+        return None
+    return {str(t.assignment_id): h[-1] if h else None for (_, t), h in zip(rows, histories, strict=True)}
+
+
+def _predecessors(heads, now):
+    if heads and all(v is not None and v.expires_at <= now for v in heads.values()):
+        return {key: value.evidence_ref for key, value in heads.items()}
+    return None
+
+
+def _generation_guard(raw, predecessors):
+    batch = sha256(raw).hexdigest()
+    return (
+        sha256(canonical_statement({'batch_ref': batch, 'previous_refs': predecessors})).hexdigest()
+        if predecessors
+        else batch
+    )
+
+
 def _state(raw, rows, checker_id, now):
-    proofs = [resolve_console_evidence(t, now=now) is not None for _, t in rows]
+    heads = _heads(rows, now)
+    if heads is None:
+        return 'review_required', None, None
+    proofs = [v is not None and v.verified_at <= now < v.expires_at for v in heads.values()]
     if all(proofs):
-        return 'evidence_available', None
+        return 'evidence_available', None, None
     if any(proofs):
-        return 'review_required', None
+        return 'review_required', None, None
+    predecessors = _predecessors(heads, now)
+    # A partially published historical batch cannot start another generation.
+    if any(v is not None for v in heads.values()) and predecessors is None:
+        return 'review_required', None, None
     event = _latest(rows[0][1].connection_id, checker_id)
     if (
         event is not None
         and type(event.metadata_json) is dict
         and event.metadata_json.get('batch_ref') == sha256(raw).hexdigest()
     ):
-        body = qualify_attestation(raw, event.metadata_json, actor_id=checker_id, now=now)
-        if body is not None and event.created_at == _utc(body['observed_at']):
-            return 'awaiting_custody', sha256(canonical_statement(body)).hexdigest()
-        return 'review_required', None
-    return 'ready', None
+        record = event.metadata_json
+        try:
+            observed = _utc(record['observed_at'])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return 'review_required', None, None
+        body = qualify_attestation(raw, record, actor_id=checker_id, now=observed)
+        if body is None or event.created_at != observed:
+            return 'review_required', None, None
+        ref = sha256(canonical_statement(body)).hexdigest()
+        if predecessors and all(
+            head.verified_at == observed and head.request_ref == (ref if 'previous_refs' in body else None)
+            for head in heads.values()
+        ):
+            # A completed, fully expired generation can receive a new
+            # explicit observation. Its successor is uniquely predecessor-bound.
+            return 'renewable', None, predecessors
+        if body.get('previous_refs') == predecessors and observed <= now < _utc(body['expires_at']):
+            return 'awaiting_custody', ref, predecessors
+        return 'review_required', None, None
+    if predecessors:
+        return 'review_required', None, None
+    return 'ready', None, None
 
 
 def operator_console_projection(connection_id, checker_id, *, now):
     try:
         raw, rows = _current_targets(connection_id, checker_id, now)
-        state, request_ref = _state(raw, rows, checker_id, now)
+        state, request_ref, predecessors = _state(raw, rows, checker_id, now)
         return dict(
             state=state,
-            batch_ref=sha256(raw).hexdigest(),
+            batch_ref=_generation_guard(raw, predecessors),
             request_ref=request_ref,
             rows=[
                 dict(host=name, assignment_id=target.assignment_id, revision=target.revision_number)
@@ -261,11 +324,17 @@ def operator_console_projection(connection_id, checker_id, *, now):
 def stage_operator_attestation(connection_id, checker_id, *, batch_ref, observed, now):
     """Caller owns fresh identity/CSRF and atomic commit. No provider I/O."""
     raw, rows = _current_targets(connection_id, checker_id, now)
-    state, _ = _state(raw, rows, checker_id, now)
-    if state != 'ready':
+    state, _, predecessors = _state(raw, rows, checker_id, now)
+    if state not in ('ready', 'renewable') or batch_ref != _generation_guard(raw, predecessors):
         raise _deny()
     body = build_attestation(
-        raw, observed, actor_id=checker_id, expected_ref=batch_ref, now=now, nonce=secrets.token_hex(32)
+        raw,
+        observed,
+        actor_id=checker_id,
+        expected_ref=sha256(raw).hexdigest(),
+        now=now,
+        nonce=secrets.token_hex(32),
+        previous_refs=predecessors,
     )
     db.session.add(
         AuditEvent(
@@ -290,8 +359,10 @@ def current_operator_attestation(connection_id, checker_id, request_ref, *, now,
     """
     try:
         raw, rows = _current_targets(connection_id, checker_id, now)
-        if initial and any(resolve_console_evidence(t, now=now) is not None for _, t in rows):
-            return None
+        if initial:
+            state, current_ref, _ = _state(raw, rows, checker_id, now)
+            if state != 'awaiting_custody' or current_ref != request_ref:
+                return None
         event = _latest(connection_id, checker_id)
         if event is None:
             return None

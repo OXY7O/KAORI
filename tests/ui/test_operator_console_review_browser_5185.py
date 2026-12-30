@@ -14,7 +14,15 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize(
-    'state,fresh', [('ready', True), ('ready', False), ('awaiting_custody', True), ('review_required', True)]
+    'state,fresh',
+    [
+        ('ready', True),
+        ('ready', False),
+        ('renewable', True),
+        ('renewable', False),
+        ('awaiting_custody', True),
+        ('review_required', True),
+    ],
 )
 def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, theme, state, fresh):
     env = Environment(
@@ -54,14 +62,16 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
         f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body class="bg-surface-page text-content-primary font-sans p-3">{html}</body></html>'
     )
     page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
-    opener = page.get_by_role('button', name='Review Console Evidence', exact=True)
-    if state == 'ready' and fresh:
+    label = 'Renew Console Evidence' if state == 'renewable' else 'Review Console Evidence'
+    opener = page.get_by_role('button', name=label, exact=True)
+    if state in ('ready', 'renewable') and fresh:
         expect(opener).to_have_count(1)
         assert {'min-h-8', 'bg-surface-card', 'border-outline-default'} <= set(opener.get_attribute('class').split())
         dialog = page.locator('#operator-console-observation')
         expect(dialog).to_have_count(1)
         opener.click()
         expect(dialog).to_be_visible()
+        expect(dialog.get_by_role('heading', name=label, exact=True)).to_be_visible()
         expect(dialog.locator('input[name^="observed_"]')).to_have_count(3)
         submit = dialog.get_by_role('button', name='Record Observations')
         expect(submit).to_be_visible()

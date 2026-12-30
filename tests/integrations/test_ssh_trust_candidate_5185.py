@@ -304,10 +304,14 @@ def test_console_publisher_qualifies_same_exact_envelope(console_store):
     from app.infrastructure_automation.ssh_trust_authority import qualify_console_artifact
 
     now, _, _, revision, target, files, name, payload, envelope = console_store
-    assert qualify_console_artifact(target, files['root.pub'], files[name], now=now).evidence_ref == revision.evidence_ref
-    assert qualify_console_artifact(target, files['root.pub'], envelope(payload | {'source_kind': 'tofu'}), now=now) is None
-    assert qualify_console_artifact(target, files['root.pub'], files[name],
-                                    now=revision.effective_until) is None
+    assert (
+        qualify_console_artifact(target, files['root.pub'], files[name], now=now).evidence_ref == revision.evidence_ref
+    )
+    assert (
+        qualify_console_artifact(target, files['root.pub'], envelope(payload | {'source_kind': 'tofu'}), now=now)
+        is None
+    )
+    assert qualify_console_artifact(target, files['root.pub'], files[name], now=revision.effective_until) is None
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason='isolated root installer')
@@ -326,4 +330,156 @@ def test_console_installer_is_independent_and_write_once(console_store, tmp_path
     assert install_console_envelope(tmp_path, target, files[name], now=now) == revision.evidence_ref
     with pytest.raises(ValueError):
         install_console_envelope(tmp_path, target, envelope(payload | {'console_asset_ref': 'd' * 64}), now=now)
+    assert (tmp_path / name).read_bytes() == files[name]
+
+
+def test_console_renewal_is_append_only_and_current(console_store):
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    original = files[name]
+    observed = revision.effective_until
+    predecessor = revision.evidence_ref
+    renewal_name = ssh_trust_authority.console_renewal_name(target, predecessor)
+    renewed = payload | {
+        'schema': 'kaori.automation.ssh_console_evidence.v2',
+        'verified_at': observed.isoformat(),
+        'expires_at': (observed + timedelta(hours=1)).isoformat(),
+        'previous_ref': predecessor,
+        'request_ref': 'a' * 64,
+        'batch_ref': 'b' * 64,
+        'members': [renewal_name],
+    }
+    files[renewal_name] = envelope(renewed)
+    result = ssh_trust_authority.resolve_console_evidence(target, now=observed)
+    assert result is not None
+    assert result.verified_at == observed
+    assert result.evidence_ref != predecessor
+    assert files[name] == original
+    assert ssh_trust_authority.resolve_console_evidence(target, now=observed + timedelta(hours=1)) is None
+
+
+@pytest.mark.parametrize('failure', ['wrong-predecessor', 'early', 'missing-member', 'wrong-signature'])
+def test_console_renewal_refuses_partial_or_unqualified_generation(console_store, failure):
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    predecessor = revision.evidence_ref
+    observed = revision.effective_until
+    renewal_name = ssh_trust_authority.console_renewal_name(target, predecessor)
+    renewed = payload | {
+        'schema': 'kaori.automation.ssh_console_evidence.v2',
+        'verified_at': observed.isoformat(),
+        'expires_at': (observed + timedelta(hours=1)).isoformat(),
+        'previous_ref': predecessor,
+        'request_ref': 'a' * 64,
+        'batch_ref': 'b' * 64,
+        'members': [renewal_name],
+    }
+    if failure == 'wrong-predecessor':
+        renewed['previous_ref'] = 'sha256:' + 'd' * 64
+    if failure == 'early':
+        renewed['verified_at'] = (observed - timedelta(seconds=1)).isoformat()
+    if failure == 'missing-member':
+        renewed['members'] = sorted([renewal_name, 'console-renewal-' + 'e' * 64 + '.json'])
+    files[renewal_name] = (
+        envelope(renewed, Ed25519PrivateKey.generate()) if failure == 'wrong-signature' else envelope(renewed)
+    )
+    assert ssh_trust_authority.resolve_console_evidence(target, now=observed) is None
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason='isolated root installer')
+def test_console_renewal_installer_preserves_immutable_predecessor(console_store, tmp_path):
+    from scripts.devcontainer.console_authority import install_console_envelope, install_console_root
+
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    pin = files['root.pub']
+    other = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex().encode()
+    install_console_root(tmp_path, pin, issuer_pin=other)
+    assert install_console_envelope(tmp_path, target, files[name], now=now) == revision.evidence_ref
+    observed = revision.effective_until
+    previous = revision.evidence_ref
+    renewal_name = ssh_trust_authority.console_renewal_name(target, previous)
+    renewed = payload | {
+        'schema': 'kaori.automation.ssh_console_evidence.v2',
+        'verified_at': observed.isoformat(),
+        'expires_at': (observed + timedelta(hours=1)).isoformat(),
+        'previous_ref': previous,
+        'request_ref': 'a' * 64,
+        'batch_ref': 'b' * 64,
+        'members': [renewal_name],
+    }
+    signed = envelope(renewed)
+    with pytest.raises(ValueError):
+        install_console_envelope(tmp_path, target, signed, now=now)
+    assert (
+        install_console_envelope(tmp_path, target, signed, now=observed)
+        == 'sha256:' + hashlib.sha256(signed).hexdigest()
+    )
+    assert (tmp_path / name).read_bytes() == files[name]
+    assert (tmp_path / renewal_name).read_bytes() == signed
+    with pytest.raises(ValueError):
+        install_console_envelope(tmp_path, target, envelope(renewed | {'request_ref': 'c' * 64}), now=observed)
+    assert (tmp_path / renewal_name).read_bytes() == signed
+
+
+def test_console_renewal_batch_is_visible_only_after_all_members_and_chains(console_store):
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    other = replace(target, assignment_id=2, host_id='00000000-0000-4000-8000-000000000002')
+    other_name = ssh_trust_authority.console_evidence_name(other)
+    files[other_name] = envelope(payload | {'target': asdict(other)})
+    previous = {t: 'sha256:' + hashlib.sha256(files[n]).hexdigest() for t, n in [(target, name), (other, other_name)]}
+    originals = dict(files)
+    for index in range(2):
+        observed = revision.effective_until + timedelta(hours=index)
+        names = {t: ssh_trust_authority.console_renewal_name(t, previous[t]) for t in previous}
+        next_refs = {}
+        for t in [target, other]:
+            body = payload | {
+                'schema': 'kaori.automation.ssh_console_evidence.v2',
+                'target': asdict(t),
+                'previous_ref': previous[t],
+                'request_ref': str(index + 1) * 64,
+                'batch_ref': 'b' * 64,
+                'members': sorted(names.values()),
+                'verified_at': observed.isoformat(),
+                'expires_at': (observed + timedelta(hours=1)).isoformat(),
+            }
+            files[names[t]] = envelope(body)
+            next_refs[t] = 'sha256:' + hashlib.sha256(files[names[t]]).hexdigest()
+            if t == target:
+                assert all(ssh_trust_authority.resolve_console_evidence(v, now=observed) is None for v in previous)
+        assert all(
+            ssh_trust_authority.resolve_console_evidence(t, now=observed).evidence_ref == next_refs[t] for t in previous
+        )
+        assert all(files[n] == value for n, value in originals.items())
+        originals = dict(files)
+        previous = next_refs
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason='isolated root installer')
+def test_console_renewal_history_limit_refuses_before_write(console_store, tmp_path, monkeypatch):
+    from scripts.devcontainer.console_authority import install_console_envelope, install_console_root
+
+    now, _, _, revision, target, files, name, payload, envelope = console_store
+    pin = files['root.pub']
+    install_console_root(
+        tmp_path, pin, issuer_pin=Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex().encode()
+    )
+    install_console_envelope(tmp_path, target, files[name], now=now)
+    monkeypatch.setattr(ssh_trust_authority, '_MAX_GENERATIONS', 1)
+    previous = revision.evidence_ref
+    observed = revision.effective_until
+    renewal_name = ssh_trust_authority.console_renewal_name(target, previous)
+    signed = envelope(
+        payload
+        | {
+            'schema': 'kaori.automation.ssh_console_evidence.v2',
+            'verified_at': observed.isoformat(),
+            'expires_at': (observed + timedelta(hours=1)).isoformat(),
+            'previous_ref': previous,
+            'request_ref': 'a' * 64,
+            'batch_ref': 'b' * 64,
+            'members': [renewal_name],
+        }
+    )
+    with pytest.raises(ValueError):
+        install_console_envelope(tmp_path, target, signed, now=observed)
+    assert not (tmp_path / renewal_name).exists()
     assert (tmp_path / name).read_bytes() == files[name]
