@@ -118,7 +118,7 @@
                                             <p class="mt-0.5 text-xs text-content-muted">{{ description }}</p>
                                         </div>
                                     </div>
-                                    {% set pending = ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list %}
+                                    {% set pending = (ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list) + (ordered_grants|rejectattr('display_state', 'defined')|selectattr('state', 'equalto', 'draft')|list) %}
                                     <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
                                         {% if current %}
                                             {% set grant = current[0] %}
@@ -173,22 +173,23 @@
                                                             <span class="inline-flex items-center gap-1.5 rounded-lg border border-outline-subtle bg-surface-subtle px-2.5 py-1.5"><span class="font-semibold text-content-primary">{{ history|length }}</span> Previous</span>
                                                         </div>
                                                     </div>
+                                                    {% set history_columns = 'md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_5.5rem_12rem]' if pending else 'md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_7rem]' %}
                                                     {% for batch in ordered_grants|batch(5) %}
                                                         <div data-kaori-grant-history-page {% if not loop.first %}hidden{% endif %}>
                                                             <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card divide-y divide-outline-subtle">
-                                                                <div class="hidden items-center gap-3 bg-surface-subtle px-4 py-2.5 text-xs font-semibold text-content-secondary md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_5.5rem_12rem]">
-                                                                    <span>Account</span><span>Grant Record</span><span class="text-right">Status</span><span class="text-right">Action</span>
+                                                                <div data-kaori-grant-history-header class="hidden items-center gap-3 bg-surface-subtle px-4 py-2.5 text-xs font-semibold text-content-secondary md:grid {{ history_columns }}">
+                                                                    <span>Account</span><span>Grant Record</span><span class="text-right">Status</span>{% if pending %}<span data-kaori-grant-action-column class="text-right">Action</span>{% endif %}
                                                                 </div>
                                                                 {% for grant in batch %}
                                                                     {% set state = grant.display_state|default(grant.state) %}
                                                                     <div data-kaori-grant-history-record class="p-3 sm:px-4 sm:py-3">
-                                                                        <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_5.5rem_12rem]">
+                                                                        <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 {{ history_columns }}">
                                                                             <div class="flex min-w-0 items-center gap-2.5">
                                                                                 <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="user-round" class="h-4 w-4"></i></span>
                                                                                 <p class="min-w-0 break-words text-sm font-semibold text-content-primary">{{ grant.principal_label|default("Account unavailable") }}</p>
                                                                             </div>
                                                                             <div class="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 md:col-span-1 md:row-start-auto">
-                                                                                <span class="inline-flex shrink-0 items-center rounded-md border border-outline-subtle bg-surface-subtle px-2 py-0.5 font-medium text-content-secondary">Revision {{ grant.revision }}</span>
+                                                                                <span class="inline-flex shrink-0 items-center rounded-md bg-surface-subtle px-2 py-0.5 font-medium text-content-secondary">Revision {{ grant.revision }}</span>
                                                                                 <span class="flex min-w-0 items-center gap-1.5 text-content-muted"><i data-lucide="calendar-clock" class="h-4 w-4 shrink-0" aria-hidden="true"></i><span class="min-w-0 break-words">Expires {{ grant.expires_label|default(grant.expires) }}</span></span>
                                                                             </div>
                                                                             <span class="col-start-2 row-start-1 justify-self-end md:col-start-auto md:row-start-auto">
@@ -203,7 +204,7 @@
                                                                                             <input type="hidden" name="operation" value="{{ 'grant_approve' if grant.approve else 'grant_cancel' }}">
                                                                                             <input type="hidden" name="policy_id" value="{{ grant.id }}">
                                                                                             <input type="hidden" name="revision" value="{{ grant.revision }}">
-                                                                                            <button type="submit" class="{{ action_button.classes('secondary') }} whitespace-nowrap">{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
+                                                                                            <button type="submit" class="{{ action_button.classes('secondary') }} whitespace-nowrap"><i data-lucide="{{ 'shield-check' if grant.approve else 'x-circle' }}" class="h-4 w-4" aria-hidden="true"></i>{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
                                                                                         </form>
                                                                                     {% else %}
                                                                                         <p class="text-xs text-content-muted">Awaiting independent approval</p>
@@ -219,13 +220,13 @@
                                                 </div>
                                                 {% set total_records = ordered_grants|length %}
                                                 {% set total_pages = (total_records + 4)//5 %}
-                                                <footer class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-outline-subtle bg-surface-card px-4 py-3 sm:px-5{% if total_pages > 1 %} sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]{% endif %}">
+                                                <footer class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-outline-subtle bg-surface-card px-4 py-3 sm:px-5{% if total_pages > 1 %} sm:grid-cols-[minmax(0,1fr)_auto_auto]{% endif %}">
                                                     <span class="min-w-0 text-xs text-content-muted" aria-live="polite" data-kaori-grant-history-count data-total-records="{{ total_records }}">{{ 'Showing 1–' ~ ([5,total_records]|min) ~ ' of ' ~ total_records ~ ' Records' if total_pages > 1 else total_records ~ (' Record' if total_records == 1 else ' Records') }}</span>
                                                     {% if total_pages > 1 %}
                                                         <nav aria-label="{{ role }} Grant History Pagination" data-kaori-grant-history-navigation
                                                              data-current-class="{{ pagination.current_page_classes() }} min-w-8 px-2"
                                                              data-default-class="{{ pagination.navigation_classes(false) }} min-w-8 px-2"
-                                                             class="col-span-2 row-start-2 flex flex-wrap items-center justify-center gap-1 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                                                             class="col-span-2 row-start-2 flex flex-wrap items-center justify-center gap-1 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:justify-end">
                                                             <button type="button" data-kaori-grant-history-direction="previous" disabled
                                                                     class="{{ pagination.navigation_classes(false) }} min-w-8 px-2 disabled:cursor-not-allowed disabled:opacity-50" aria-label="Previous Page"><i data-lucide="chevron-left" class="h-4 w-4" aria-hidden="true"></i></button>
                                                             {% for number in range(1, total_pages + 1) %}

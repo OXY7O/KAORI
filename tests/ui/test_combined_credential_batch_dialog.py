@@ -39,6 +39,18 @@ def test_combined_batch_modal(page, ready, width, height, theme):
     opener.click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_be_visible()
+    expect(dialog.locator('[data-kaori-batch-overview]')).to_be_visible()
+    assert dialog.locator('[data-kaori-batch-row]:visible').count() == 3
+    if width > 640:
+        expect(dialog.locator('[data-kaori-batch-column-header]')).to_be_visible()
+        assert (
+            dialog.get_by_text('Local Credential', exact=True).evaluate_all(
+                '(els) => els.filter(e=>e.getClientRects().length).length'
+            )
+            == 1
+        )
+    else:
+        expect(dialog.locator('[data-kaori-batch-column-header]')).not_to_be_visible()
     for row in rows:
         expect(dialog.get_by_text(row['name'], exact=True)).to_be_visible()
     assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
