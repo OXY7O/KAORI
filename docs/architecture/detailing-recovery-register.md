@@ -466,3 +466,18 @@ Accepted Option B — Explainable Effective Access & Contextual Authorization, e
 - Preserve Violet, shared components, accessibility and pagination five. Multiple roles, generalized group/service-account assignments and exact evaluation precedence/freshness remain future design subject to separate authority.
 
 Authority: #724 D1–D5 and AC01–AC15, #641, Access Ownership Baseline, Scoped Authorization v1 Decision Record, AC-D01–D04. Rationale: explainable least privilege and contextual assurance without duplicate authorization engine. No implementation planning, schema, permission keys, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D06 — Temporary & Privileged Access.
+
+### AC-D06 — Temporary & Privileged Access
+
+Accepted Option B — Governed Just-in-Time & Time-Bound Privileged Access, explicitly approved by maintainer in current detailing conversation (2026-12-31). Option A — Standing Privileged Roles & Manual Revocation — not selected.
+
+- Distinguish standing, temporary, privileged and independent break-glass access; minimize standing privilege while retaining justified governed standing access. JIT access is distinct from JIT identity provisioning.
+- Just-enough permission and exact resource scope, purpose, justification, policy-driven bounded validity, automatic expiry semantics, explicit revocation and re-evaluation for extensions. No universal duration selected.
+- Separate approval, action-bound identity assurance, grant activation and fresh operational admission; MFA does not grant permission. No repeated manual security ceremony after qualified setup.
+- Consolidate privileged access visibility in Roles & Access Governance, with contextual entry points and canonical approval workflow; preserve Violet, shared components and pagination five.
+- Preserve local Super Admin recovery and existing Break-Glass Runbook; no routine emergency use, automatic scope bypass or removal before proven replacement. Dedicated break-glass designation remains future direction under #641.
+- External credential leases, native provider authorization and domain execution remain independently authoritative. Expiry/revocation invalidates affected access path, not proof of provider credential revocation or remote cessation.
+- Commit lifecycle evidence with sanitized identity, purpose, scope, approval, validity, usage and disposition references; no raw secrets. Central Intelligence correlates privilege risks without independent mutation authority.
+- Generalized JIT elevation, maximum durations, classification policy and provider integration remain future design, not current enforcement.
+
+Authority: #641 and comment 8200430504, #724 AC01–AC15, #562, #575, #114/#690, existing Break-Glass Runbook, AC-D01–D05. No duplicate PAM, MFA, credential broker or approval engine; no implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D07 — Approval & Access Governance.
