@@ -167,8 +167,23 @@ def test_only_exact_role_may_obtain_a_parent(failure, keys, monkeypatch):
         assert job.acquire_parent(**kwargs) == 'parent'
         assert calls == ['login']
     else:
-        with pytest.raises(Exception, match='Managed SSH'):
-            job.acquire_parent(**kwargs)
+        from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureStage
+
+        with FailureStage('sign-login') as diagnostic:
+            with pytest.raises(Exception, match='Managed SSH'):
+                job.acquire_parent(**kwargs)
+            assert (
+                diagnostic.stage
+                == {
+                    'wrong-key': 'identity-bind',
+                    'wrong-purpose': 'identity-bind',
+                    'expired': 'identity-bind',
+                    'drift': 'identity-bind',
+                    'wrong-policy': 'identity-login',
+                    'bad-lease': 'identity-login',
+                    'bad-role-readback': 'identity-role',
+                }[failure]
+            )
         if failure in ('wrong-key', 'wrong-purpose', 'expired', 'drift'):
             assert calls == []
         else:

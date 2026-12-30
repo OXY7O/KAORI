@@ -117,8 +117,23 @@ def test_pair_is_not_released_until_both_parents_retired(failure, monkeypatch):
     if failure == 'none':
         assert leases._with_managed_evidence_children(**kwargs) == b'public-only-fixture'
     else:
-        with pytest.raises(Exception, match='Managed SSH'):
-            leases._with_managed_evidence_children(**kwargs)
+        from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureStage
+
+        with FailureStage('producer') as diagnostic:
+            with pytest.raises(Exception, match='Managed SSH'):
+                leases._with_managed_evidence_children(**kwargs)
+            assert (
+                diagnostic.stage
+                == {
+                    'first-ambiguous': 'child-issue',
+                    'second-ambiguous': 'child-issue',
+                    'expired': 'attempt-current',
+                    'wrong-policy': 'child-issue',
+                    'orphan': 'child-readback',
+                    'producer': 'transit-prepare',
+                    'cleanup': 'parent-retirement',
+                }[failure]
+            )
     assert set(retired) == set(parents)
     if failure != 'cleanup':
         assert not active

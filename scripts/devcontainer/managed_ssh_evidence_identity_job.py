@@ -23,6 +23,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
 )
 from scripts.devcontainer.credential_evidence_intake import PublicationSelection
 from scripts.devcontainer.managed_ssh_evidence_attempt import verify_managed_attempt
+from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureStage, mark_stage
 from scripts.devcontainer.managed_ssh_evidence_install import _public_pin
 from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan
 
@@ -75,6 +76,7 @@ def acquire_parent(
     """
     token = None
     try:
+        mark_stage('identity-bind')
         if (
             purpose not in ('sign', 'inspect')
             or not isinstance(key, rsa.RSAPrivateKey)
@@ -108,6 +110,7 @@ def acquire_parent(
 
         def current():
             nonlocal last
+            mark_stage('identity-current')
             observed = now()
             if (
                 observed < last
@@ -128,12 +131,14 @@ def acquire_parent(
                 != attempt
             ):
                 raise _deny()
+            mark_stage('native-cluster')
             native._require_current_cluster(transport, cluster_id=cluster)
             last = now()
             if not observed <= last < attempt.expires_at:
                 raise _deny()
 
         current()
+        mark_stage('identity-login')
         authority = f'managed-ssh-{purpose}-{plan.fingerprint}'
         mount, _, _ = _identity(authority, cluster)
         assertion = _assertion(authority=authority, cluster_id=cluster, key=key)
@@ -153,6 +158,7 @@ def acquire_parent(
             or type(auth.get('renewable')) is not bool
         ):
             raise _deny()
+        mark_stage('identity-policy')
         principal = native._data(transport, token, '/v1/auth/token/lookup-self')
         acl = native._data(transport, token, '/v1/sys/policies/acl/' + role.parent_policy)
         if (
@@ -169,6 +175,7 @@ def acquire_parent(
             or not native._policy_matches(acl, role.parent_acl)
         ):
             raise _deny()
+        mark_stage('identity-role')
         _check_role(transport, token, role)
         current()
         return token
@@ -195,6 +202,7 @@ def role_job(operation: str, purpose: str, reader, writer) -> None:
 
     if purpose not in ('sign', 'inspect') or operation not in ('login', 'retire'):
         raise _deny()
+    mark_stage('packet-frame')
     message = frame(reader)
     required = {'schema', 'packet'} | ({'parent'} if operation == 'retire' else set())
     if message is None or set(message) != required or message['schema'] != 'kaori.local.managed_ssh_role.request.v1':
@@ -210,6 +218,7 @@ def role_job(operation: str, purpose: str, reader, writer) -> None:
         if verify_at > observed:
             raise _deny()
     packet = verify_packet(raw, now=verify_at)
+    mark_stage('transport')
     transport = KV2HTTPTransport(
         endpoint=native.ENDPOINT,
         policy=KV2TransportPolicy(
@@ -221,6 +230,7 @@ def role_job(operation: str, purpose: str, reader, writer) -> None:
     selection = packet.selection
     cluster = selection.native.deployment.transit.cluster_id
     if operation == 'retire':
+        mark_stage('parent-retirement')
         token = message['parent']
         if not _token(token):
             raise _deny()
@@ -251,6 +261,7 @@ def role_job(operation: str, purpose: str, reader, writer) -> None:
             },
         )
         return
+    mark_stage('identity-key')
     key = _protected_runtime_key('/run/kaori/managed-ssh-role/identity.pem')
     token = acquire_parent(
         selection=selection,
@@ -268,6 +279,7 @@ def role_job(operation: str, purpose: str, reader, writer) -> None:
         transport=transport,
     )
     try:
+        mark_stage('parent-frame')
         write(
             writer,
             {
@@ -308,7 +320,15 @@ def main() -> int:
                 sys.stdout.buffer,
                 {'schema': 'kaori.local.managed_ssh_job.ready.v1', 'job': sys.argv[2] + '-' + sys.argv[1]},
             )
-        role_job(sys.argv[1], sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+        if sys.argv[1] not in ('login', 'retire') or sys.argv[2] not in ('sign', 'inspect'):
+            raise _deny()
+        with FailureStage(sys.argv[2] + '-' + sys.argv[1]) as diagnostic:
+            try:
+                role_job(sys.argv[1], sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+            except Exception:
+                if os.getenv('KAORI_MANAGED_SSH_PREWARM') == '1':
+                    diagnostic.emit(sys.stdout.buffer)
+                raise
         return 0
     except Exception:
         print('MANAGED_SSH_ROLE_JOB=REFUSED; preserve target.', file=sys.stderr, flush=True)

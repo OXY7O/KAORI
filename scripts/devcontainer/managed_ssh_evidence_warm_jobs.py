@@ -13,6 +13,7 @@ import time
 from contextlib import contextmanager
 
 from scripts.devcontainer.managed_issuer_protocol import _DeadlineReader, _DeadlineWriter
+from scripts.devcontainer.managed_ssh_evidence_failure_context import reject_failure_frame
 from scripts.devcontainer.managed_ssh_evidence_protocol import frame, write
 
 READY = 'kaori.local.managed_ssh_job.ready.v1'
@@ -67,7 +68,10 @@ class WarmJob:
             reader, writer = self.streams(deadline=deadline)
             write(writer, message)
             result = frame(reader)
-            if result is None or frame(reader) is not None:
+            reject_failure_frame(result, expected_job=self.expected.get('job'))
+            trailing = frame(reader) if result is not None else None
+            reject_failure_frame(trailing, expected_job=self.expected.get('job'))
+            if result is None or trailing is not None:
                 raise _deny()
             self.finish(deadline=deadline)
             return result

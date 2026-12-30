@@ -23,6 +23,7 @@ from app.infrastructure_automation.managed_ssh_evidence_request import current_m
 from app.integrations.secrets_management.secrets_pki.providers.openbao.ssh_inventory import EnrolledSSHVersion
 from app.secrets_pki.credential_evidence_publication import finalize_openbao_credential_evidence
 from scripts.devcontainer.credential_evidence_intake import qualify_current_publication_selection
+from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureStage, mark_stage
 from scripts.devcontainer.managed_ssh_evidence_installer_selection import qualify_installer_selection
 from scripts.devcontainer.managed_ssh_evidence_job_packet import _verify_packet
 from scripts.devcontainer.managed_ssh_evidence_observe import observe_installed
@@ -52,6 +53,7 @@ def verify_workspace_packet(raw: bytes, *, now: datetime, proof_observed_at: dat
         cid = value['connection_id']
         if type(cid) is not int or not 0 < cid <= 2147483647:
             raise _deny()
+        mark_stage('selection')
         fresh = qualify_current_publication_selection(connection_id=cid, now=now)
         path = fresh.native.path
         if not path.startswith('ssh-enrollment/'):
@@ -79,6 +81,7 @@ def verify_workspace_packet(raw: bytes, *, now: datetime, proof_observed_at: dat
             )
             if install is None or install.evidence_ref != packet.attempt.install_ref:
                 raise _deny()
+        mark_stage('selection-match')
         original = packet.selection
         if (
             original.native != fresh.native
@@ -92,6 +95,7 @@ def verify_workspace_packet(raw: bytes, *, now: datetime, proof_observed_at: dat
         # the committed request. That second canonical query rechecks the
         # same cohort, issuer and install binding independently.
         db.session.rollback()
+        mark_stage('request-current')
         record = current_managed_request(
             connection_id=cid, plan_ref=packet.attempt.plan_ref, install_ref=packet.attempt.install_ref, now=now
         )
@@ -239,6 +243,7 @@ def installer_observe(message, *, now):
 
 def workspace_job(reader, writer) -> None:
     try:
+        mark_stage('packet-frame')
         start = frame(reader)
         if start is not None and start.get('schema') == INSTALLER_OBSERVE:
             if os.getenv('KAORI_MANAGED_SSH_INSTALLER_JOB') != '1':
@@ -262,9 +267,11 @@ def workspace_job(reader, writer) -> None:
         raw = decode(start['packet'], 65536)
         packet = verify_workspace_packet(raw, now=datetime.now(UTC))
         ref = packet.attempt.evidence_ref
+        mark_stage('packet-binding')
         if start['attempt_ref'] != ref:
             raise _deny()
         for seq in range(1, 129):
+            mark_stage('request-frame')
             request = frame(reader)
             if (
                 request is None
@@ -282,6 +289,7 @@ def workspace_job(reader, writer) -> None:
             if operation != 'current':
                 raise _deny()
             current = verify_workspace_packet(raw, now=datetime.now(UTC))
+            mark_stage('current-match')
             if current != packet:
                 raise _deny()
             write(writer, {'schema': RESPONSE, 'attempt_ref': ref, 'sequence': seq, 'status': 'qualified'})
@@ -312,7 +320,13 @@ def main() -> int:
         with app.app_context():
             if os.getenv('KAORI_MANAGED_SSH_PREWARM') == '1':
                 write(sys.stdout.buffer, {'schema': 'kaori.local.managed_ssh_job.ready.v1', 'job': 'workspace'})
-            workspace_job(sys.stdin.buffer, sys.stdout.buffer)
+            with FailureStage('workspace') as diagnostic:
+                try:
+                    workspace_job(sys.stdin.buffer, sys.stdout.buffer)
+                except Exception:
+                    if os.getenv('KAORI_MANAGED_SSH_PREWARM') == '1':
+                        diagnostic.emit(sys.stdout.buffer)
+                    raise
         return 0
     except Exception:
         print('MANAGED_SSH_WORKSPACE_JOB=REFUSED; preserve target.', file=sys.stderr, flush=True)
