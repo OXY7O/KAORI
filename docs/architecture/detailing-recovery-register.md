@@ -614,9 +614,9 @@ Provenance: Access Final Lock v1, #5264, #5270, #5718, #724, AC-D02/D04/D09, IDP
 
 Limitations: historical source only; no deployment qualification, exhaustive compatibility, proof replay/freshness or multi-instance ambiguity test. Original numbered IDP register remains unrecovered. No implementation planning, runtime changes, merge, deploy or #5172 change. Next after acceptance: IDP-D05 SSO & Identity Federation.
 
-### IDP-D05 — SSO & Identity Federation (proposal, pending acceptance)
+### IDP-D05 — SSO & Identity Federation (accepted)
 
-Option A External Identity-Driven Access; recommended Option B Governed Identity Federation & Independent Application Admission.
+Option B Governed Identity Federation & Independent Application Admission explicitly accepted by maintainer on 2026-12-31; Option A External Identity-Driven Access not selected.
 
 Provenance: Access Final Lock v1, #5264, #5270, #641, #724, AC-D02/D05/D06/D09, IDP-D01–D04; historical source at 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/authentication/sso.py, routes.py, identity_provider/registry.py, identity_provider/providers/{google,github}/browser.py and app/definitions/catalogs/access/authentication/identity_provider/providers.yaml. Existing Google OIDC and GitHub OAuth browser adapters; Google token/nonce validation and stable sub, GitHub token exchange/profile numeric ID; provider revision lock and exact provider/subject link resolution; existing linked active accounts separate from JIT admission; JIT requires active non-admin role, explicit allowlist, collision protection, no local password or Super Admin. Google verified email domain allowlist; GitHub currently accepts subject or username, immutable ID preferred. Catalogue PKCE preferred, not proof of mandatory enforcement. Historical source only.
 
