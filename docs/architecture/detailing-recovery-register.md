@@ -723,9 +723,9 @@ Provenance: Access Final Lock v1, ACCESS_OWNERSHIP, AC-D02/D05/D08/D09, IDP-D06�
 
 Limitations: historical source only; ACT18 retained recovered provenance not independently reread; original numbered IDP register unrecovered. Cross-domain identity graph, generalized correlation, assurance qualification and source coverage not established. IDP-D09 storage reconciliation and session timeout/admission selector qualification remain explicit. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D12 Consolidated Domain Design Freeze.
 
-### IDP-D12 — Consolidated Domain Design Freeze (proposal, pending acceptance)
+### IDP-D12 — Consolidated Domain Design Freeze (accepted)
 
-Option A Standalone Identity Management Domain Freeze; recommended Option B Consolidated Federated Identity Architecture & Authority-Bound Design Freeze.
+Option B Consolidated Federated Identity Architecture & Authority-Bound Design Freeze explicitly accepted by maintainer on 2026-12-31; Option A Standalone Identity Management Domain Freeze not selected. Identity Providers Domain Design Frozen: 12/12 supplemental decisions accepted; product architecture only.
 
 Provenance: exact readback of accepted IDP-D01–D11 at e59b4f67f925bc660e3868a9f994aae675182785, Access Final Lock v1, ACCESS_OWNERSHIP, AC01–15 and AC-D01–D10, #641/#724, ACT15–18 recovered direction and historical source 14bde1253544db0f1979ee6c93bd3e3161797080 as individually recorded above. Preserve each decision and its limitations; this consolidation does not supersede canonical authority or reconstruct missing original numbered decisions.
 
