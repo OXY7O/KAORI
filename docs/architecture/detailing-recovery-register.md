@@ -744,9 +744,9 @@ Freeze means accepted product architecture baseline only, not implementation pla
 
 Proposed working register, not recovered historical numbering: AS-D01 Product Positioning & Authentication Security Architecture; AS-D02 Authentication Policy & Assurance Model; AS-D03 Primary Authentication & Credential Security; AS-D04 Multi-Factor Authentication; AS-D05 Factor Enrollment, Recovery & Independent Administrative Access; AS-D06 Bot Protection; AS-D07 Login Protection & Authentication Abuse Prevention; AS-D08 Session Security & Remember Me; AS-D09 Step-Up Authentication & Action-Bound Identity Confirmation; AS-D10 Authentication Experience & Security Feedback; AS-D11 Authentication Evidence, Assurance & Cross-Domain Intelligence; AS-D12 Consolidated Domain Design Freeze. Preserve historical decisions; no implementation planning.
 
-### AS-D01 — Product Positioning & Authentication Security Architecture (proposal, pending acceptance)
+### AS-D01 — Product Positioning & Authentication Security Architecture (accepted)
 
-Option A Centralized Authentication & Identity Security Platform; recommended Option B Federated Authentication Assurance & Independent Session Admission.
+Option B Federated Authentication Assurance & Independent Session Admission explicitly accepted by maintainer on 2026-12-31; Option A Centralized Authentication & Identity Security Platform not selected.
 
 Provenance: Access Final Lock v1, ACCESS_OWNERSHIP, #3138/#3133/#3134/#3136/#3189/#3299/#3305/#5718, AC-D05–D07/D09/D10, IDP-D03/D05/D09–D12; historical source 14bde1253544db0f1979ee6c93bd3e3161797080: docs/design/KAORI_ACCESS_LOCK_V1.md, docs/architecture/ACCESS_OWNERSHIP.md, app/access/authentication/routes.py, app/models/user.py. Source shows local/external credential proof, pending MFA, generation-bound session establishment, remember policy, session deadline functions and user session timestamps. Final Lock preserves four MFA modes, TOTP/single-use recovery, Cloudflare Turnstile Disabled/Always, independent recovery, five framed tabs, committed posture. Historical timeout enforcement qualification remains unresolved; source presence not deployed proof. Issue references retained from canonical documentation, not independently reread.
 
