@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
-@pytest.mark.parametrize('state', ['confirmation', 'fresh', 'empty', 'unavailable'])
+@pytest.mark.parametrize('state', ['confirmation', 'fresh', 'empty', 'unavailable', 'many', 'filtered'])
 def test_access_checker_one_clear_identity_action(page, width, height, theme, state):
     env = Environment(
         loader=ChoiceLoader(
@@ -44,14 +44,20 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
             }
         ]
     )
+    if state in ('many', 'filtered'):
+        metadata = [
+            dict(metadata[0], id=f'fixture-{i}', username=f'maker-{i}') for i in range(8 if state == 'many' else 3)
+        ]
     html = env.get_template('infrastructure_automation/access_checker.html').render(
         connection={'id': 2, 'name': 'Kubespray Fixture'},
         metadata_rows=metadata,
         rows=[],
-        fresh=state == 'fresh',
+        fresh=state in ('fresh', 'many', 'filtered'),
         confirmation_needed=state != 'empty',
         confirm_ref='a' * 64 if state == 'confirmation' else None,
-        metadata_registry=_checker_registry(metadata, 'metadata', ('username',), args={}),
+        metadata_registry=_checker_registry(
+            metadata, 'metadata', ('username',), args={'metadata_q': 'no-match'} if state == 'filtered' else {}
+        ),
         credential_registry=_checker_registry([], 'credential', ('host', 'principal', 'state'), args={}),
     )
     css = (ROOT / 'app/static/css/output.css').read_text()
@@ -81,4 +87,19 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
             expect(page.get_by_role('button', name='Approve Metadata Visibility')).to_have_count(1)
         elif state == 'empty':
             expect(page.get_by_text('Confirm Identity Required', exact=True)).to_have_count(0)
+    guide = page.locator('[data-kaori-independent-review-guide]')
+    expect(guide).to_be_visible()
+    assert guide.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    queue = page.locator('#checker-metadata-registry')
+    if state == 'empty':
+        expect(queue.locator('[data-kaori-metadata-empty]')).to_be_visible()
+        assert queue.locator('table,form,nav').count() == 0
+        assert queue.bounding_box()['height'] < (230 if width < 640 else 180)
+    elif state in ('many', 'filtered'):
+        expect(queue.locator('[data-kaori-metadata-review-table]')).to_be_visible()
+        expect(queue.get_by_role('searchbox')).to_be_visible()
+        assert queue.get_by_role('button', name='Approve Metadata Visibility').count() == (5 if state == 'many' else 0)
+    else:
+        expect(queue.locator('[data-kaori-metadata-compact-list]')).to_be_visible()
+        assert queue.locator('table,nav').count() == 0
     assert page.get_by_text('Sign out and sign in again', exact=False).count() == 0
