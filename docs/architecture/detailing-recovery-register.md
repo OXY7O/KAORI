@@ -425,3 +425,16 @@ Accepted Option B — Typed Subject Architecture, explicitly approved by maintai
 - Preserve existing bounded user-only scoped v1 and current single-role behavior until authorized parity/migration; no generalized group/service/system assignment is represented as presently implemented.
 
 Authority: AC01–AC15 [#724 freeze](https://github.com/OXY7O/KAORI/issues/724#issuecomment-8200424536), #641 privileged boundary; Access Final Lock, RBAC Architecture and Scoped Authorization v1 decision record pinned above. Rationale: separate authentication, identity, membership and authorization ownership without duplicating providers or fabricating human identities. No implementation planning, new workstream, execution enablement, canonical lock rewrite or #5172 scope change. ACT01–ACT14 original records remain unresolved. Next: AC-D03 — Role & Permission Management.
+
+### AC-D03 — Role & Permission Management
+
+Accepted Option B — Capability-Based Role Composition, explicitly approved by maintainer in the current detailing conversation (2026-12-31). Option A — Flat Permission Selection — not selected. Preserve the existing Access Final Lock and AC01–AC15 authority.
+
+- Separate canonical permissions (actions), reusable roles (permission composition), assignments (subjects), resource scope and effective authorization. Role alone does not grant access to every resource.
+- Retain protected Default Roles and governed Custom Roles, existing cloning, lifecycle and reference/deletion safeguards. Role Category is organizational metadata only; no implicit permission, inheritance or scope. Super Admin remains separate protected local authority, not a role/category.
+- Permission Catalog remains code-owned and read-only; organize role composition by domain/capability, expose individual permissions and canonical required dependencies. No UI-created permission keys or new dependency semantics.
+- Show role usage and permission change impact within authorized visibility; retain delegation safeguards, inactive-role semantics and committed Activity Audit. Role editor does not create an independent assignment mechanism.
+- Roles workspace conceptual sections: Overview, Permissions, Usage, Change Impact and Activity; preserve Violet, shared components, existing navigation, responsive/accessibility and default pagination five. Exact placement remains subject to existing lock reconciliation.
+- Reuse roles across resource scopes rather than proliferating roles per cluster, environment or provider. Preserve existing single-role and bounded scoped authorization behavior until separately authorized change; future composable assignments are not current functionality.
+
+Authority: #724 AC01–AC15 freeze, #641, #4060 role category, #4070 scope direction, Access Final Lock and RBAC Architecture pinned above. Rationale: scalable capability-first composition with transparent dependencies and least privilege, without a duplicate authorization engine. No implementation planning, execution activation, canonical lock rewrite or #5172 scope change. Next: AC-D04 — Resource Scope & Access Assignment.
