@@ -30,6 +30,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import S
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretProviderRepresentation, SecretVersionObservation
 from app.secrets_pki.native_credential_reader import NativeCredentialSelection, _paths
+from scripts.devcontainer.managed_ssh_receipt_lineage import ManagedReceiptLineage, bind_managed_receipt_lineage
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -147,6 +148,7 @@ class PublicationSelection:
     cohort_ref: str = ''
     issuer_evidence_ref: str = ''
     verification_key_hex: str = ''
+    managed_receipt_lineage: ManagedReceiptLineage | None = None
 
 
 def prepare_publication_selection(
@@ -183,7 +185,9 @@ def prepare_publication_selection(
     return PublicationSelection(native, now, expires)
 
 
-def qualify_current_publication_selection(*, connection_id: int, now: datetime) -> PublicationSelection:
+def qualify_current_publication_selection(
+    *, connection_id: int, now: datetime, managed: bool = False
+) -> PublicationSelection:
     """Requalify six locked drafts and the same active issuer used by the proof reader."""
     cohort, rows = _current_draft_rows(connection_id=connection_id, now=now)
     policy, target, _ = rows[0]
@@ -210,12 +214,13 @@ def qualify_current_publication_selection(*, connection_id: int, now: datetime) 
         raise _deny()
     qualified = prepare_publication_selection(cohort, selection, path=representation.path, now=now)
     cohort_ref = cohort_reference(rows, connection_id=connection_id)
-    return replace(
+    result = replace(
         qualified,
         cohort_ref=cohort_ref,
         issuer_evidence_ref=selection.issuer_evidence_ref,
         verification_key_hex=selection.verification_key.public_bytes_raw().hex(),
     )
+    return bind_managed_receipt_lineage(result, now=now) if managed is True else result
 
 
 def cohort_reference(rows, *, connection_id: int) -> str:

@@ -14,6 +14,7 @@ from scripts.devcontainer.credential_evidence_intake import (
     cohort_reference,
     qualify_current_publication_selection,
 )
+from scripts.devcontainer.managed_ssh_receipt_lineage import same_receipt_lineage
 
 
 def _deny() -> ValueError:
@@ -29,11 +30,12 @@ def readback_managed_evidence(original: PublicationSelection, *, connection_id: 
             or re.fullmatch(r'[a-f0-9]{64}', digest) is None
         ):
             raise _deny()
-        fresh = qualify_current_publication_selection(connection_id=connection_id, now=now)
+        fresh = qualify_current_publication_selection(connection_id=connection_id, now=now, managed=True)
         if (
             fresh.native != original.native
             or fresh.cohort_ref != original.cohort_ref
             or fresh.issuer_evidence_ref != original.issuer_evidence_ref
+            or not same_receipt_lineage(fresh, original)
             or fresh.verification_key_hex != original.verification_key_hex
             or not original.issued_at <= now < original.expires_at <= fresh.expires_at
         ):

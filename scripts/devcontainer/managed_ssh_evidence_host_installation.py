@@ -299,6 +299,79 @@ def activate_bound_installation(directory, pin, issuer, receipt, *, health, serv
     return installation
 
 
+def existing_native_role_origin(directory, pin, issuer, receipt, *, now):
+    """Read the actual activated native plan for reuse; never select an archive by age.
+
+    The returned signed installation is historical naming evidence only. Every
+    current-source role, native readback and permit is still requalified by the
+    normal installer before activation. Ambiguous distinct origins hold.
+    """
+    fd = _directory_fd(directory)
+    try:
+        entries = os.listdir(fd)
+        if len(entries) > 4096:
+            raise _deny()
+        matches = []
+        historical = False
+        for name in entries:
+            match = re.fullmatch(r'managed-ssh-evidence-readback-([a-f0-9]{40})\.json', name)
+            if match is None:
+                continue
+            source = match[1]
+            if source != issuer.source_sha:
+                historical = True
+            raw = _read(fd, name, 16384)
+            payload = json.loads(raw)['payload']
+            if payload.get('kind') != 'native':
+                continue
+            historical_now = _time(payload['issued_at'])
+            if historical_now > now:
+                raise _deny()
+            old = verify_install_permit(
+                _read(fd, f'managed-issuer-{source}.json', 16384),
+                pin,
+                project=issuer.project,
+                source=source,
+                now=historical_now,
+            )
+            for field in (
+                'project',
+                'connection_id',
+                'cluster_id',
+                'deployment_ref',
+                'key_sha256',
+                'issuer_instance_id',
+                'source_owner_id',
+                'checker_id',
+                'key_version',
+            ):
+                if getattr(old, field) != getattr(issuer, field):
+                    raise _deny()
+            installed = read_installation(directory, pin, old, now=historical_now)
+            if installed is None:
+                if source == issuer.source_sha:
+                    # Same-source prepared recovery is separately qualified;
+                    # it has not established an activated historical origin.
+                    continue
+                raise _deny()
+            verify_bound_receipt(directory, pin, old, installed, receipt, now=historical_now)
+            verified = verify_record(raw, pin, old, installed, now=historical_now)
+            if verified['kind'] != 'native' or installed.native_readback_ref != sha256(raw).hexdigest():
+                raise _deny()
+            matches.append((historical_now, installed))
+        if not matches:
+            if historical:
+                raise _deny()
+            return None
+        if len({(install.plan_ref, install.identity_pins) for _, install in matches}) != 1:
+            raise _deny()
+        return max(matches, key=lambda pair: pair[0])[1].raw
+    except Exception:
+        raise _deny() from None
+    finally:
+        os.close(fd)
+
+
 def find_native_origin(directory, pin, issuer, installation, receipt, *, now):
     """Reuse only an activated, independently signed exact historical native install.
 

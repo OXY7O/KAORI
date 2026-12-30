@@ -11,7 +11,7 @@ from app.common.credential_version_proof import canonical_statement
 from app.secrets_pki.issuer_authority import _read_authority_file
 from scripts.devcontainer.managed_issuer_host_controller import verify_install_permit
 from scripts.devcontainer.managed_ssh_evidence_job_packet import read_receipt
-from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan
+from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, select_role_plan_from_install
 from scripts.devcontainer.managed_ssh_evidence_protocol import decode
 from scripts.ssh_evidence_delegation import validate_intake
 
@@ -35,7 +35,11 @@ class InstallerPacket:
 def qualify_installer_packet(message, *, now: datetime):
     """Read actual protected enrollment receipt and independent issuer permit."""
     try:
-        if type(message) is not dict or set(message) != _FIELDS or message['schema'] != SCHEMA:
+        if (
+            type(message) is not dict
+            or set(message) not in (_FIELDS, _FIELDS | {'role_origin'})
+            or message['schema'] != SCHEMA
+        ):
             raise _deny()
         pin = _read_authority_file('root.pub')
         issuer = verify_install_permit(
@@ -49,7 +53,7 @@ def qualify_installer_packet(message, *, now: datetime):
             raise _deny()
         receipt = read_receipt(message['receipt_name'])
         bundle = decode(message['bundle'], 16384)
-        selection = validate_intake(bundle, receipt=receipt, cluster=issuer.cluster_id, now=now)
+        selection = validate_intake(bundle, receipt=receipt, cluster=issuer.cluster_id, now=now, managed=True)
         deployment = selection.native.deployment
         if (
             json.loads(bundle)['connection_id'] != issuer.connection_id
@@ -76,6 +80,16 @@ def qualify_installer_packet(message, *, now: datetime):
         ).hexdigest()
         if selection.cohort_ref != expected:
             raise _deny()
+        if 'role_origin' in message:
+            selection = select_role_plan_from_install(
+                selection,
+                decode(message['role_origin'], 16384),
+                pin,
+                project=issuer.project,
+                connection_id=issuer.connection_id,
+                now=now,
+                historical=True,
+            )
         plan = managed_evidence_plan(selection, project=issuer.project, connection_id=issuer.connection_id, now=now)
         if plan.fingerprint != message['plan_ref']:
             raise _deny()

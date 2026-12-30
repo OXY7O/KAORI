@@ -130,3 +130,87 @@ def test_issuer_upgrade_hook_never_calls_native_installer(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match='Managed SSH'):
         deployment.rebind_existing_after_issuer_upgrade(host, units=object())
     assert calls == []
+
+
+def test_historical_wrong_custody_pins_refuse_before_independent_signing(monkeypatch, tmp_path):
+    import base64
+    from datetime import timedelta
+
+    from scripts.devcontainer import managed_ssh_evidence_deployment as deployment
+
+    now = datetime.now(UTC)
+    plan = 'a' * 64
+    issuer = SimpleNamespace(
+        project='kaori-dev-fresh-vscode-' + 'a' * 16,
+        connection_id=2,
+        source_sha='b' * 40,
+        job_image='sha256:' + 'c' * 64,
+        cluster_id='cluster',
+        key_sha256='d' * 64,
+        expires_at=now + timedelta(hours=1),
+        evidence_ref='e' * 64,
+    )
+    installer = object.__new__(deployment.InstallerHost)
+    installer.host = SimpleNamespace(directory=tmp_path)
+    installer.issuer = issuer
+    installer.issuer_raw = b'fixture public issuer permit'
+    installer.pin = b'fixture pin'
+    installer.receipt = SimpleNamespace(name='fixture-receipt')
+    installer.role_origin = canonical_statement(
+        {'payload': {'plan_fingerprint': plan, 'sign_identity_sha256': 'f' * 64, 'inspect_identity_sha256': '0' * 64}}
+    )
+    installer.observe = lambda: {
+        'plan_ref': plan,
+        'issuer_install_ref': issuer.evidence_ref,
+        'bundle': 'fixture bundle',
+    }
+    installer.commands = lambda _: SimpleNamespace(installer=lambda mode: ['fixture', mode])
+    public = {
+        purpose: {
+            'public_der': base64.b64encode(purpose.encode()).decode(),
+            'public_sha256': sha256(purpose.encode()).hexdigest(),
+        }
+        for purpose in ('sign', 'inspect')
+    }
+    result = dict(
+        schema='kaori.local.managed_ssh_installer_prepared.v1',
+        plan_ref=plan,
+        issuer_install_ref=issuer.evidence_ref,
+        public={'plan_ref': plan, 'identities': public},
+        payload=dict(
+            schema='kaori.local.managed_ssh_evidence_install.v1',
+            state='active',
+            purpose='publish-typed-public-ssh-evidence',
+            project=issuer.project,
+            connection_id=2,
+            plan_fingerprint=plan,
+            source_sha=issuer.source_sha,
+            job_image=issuer.job_image,
+            sign_identity_sha256=public['sign']['public_sha256'],
+            inspect_identity_sha256=public['inspect']['public_sha256'],
+            key_sha256=issuer.key_sha256,
+            issued_at=now.isoformat(),
+            expires_at=(now + timedelta(minutes=30)).isoformat(),
+        ),
+    )
+    installer.role_health = lambda *_: True
+    installer.same = lambda _: True
+    installer.runtime = lambda: None
+    # The returned statement is internally valid; only the historical custody mismatch must stop it.
+    assert deployment.validate_prepared(result, issuer, installer.observe(), now)[0] == result['payload']
+    calls = []
+
+    def invoke(args, packet, timeout=30):
+        assert args == ['fixture', 'prepare-reuse'] and 'role_origin' in packet
+        calls.append('read-reused-custody')
+        return result
+
+    installer.invoke_json = invoke
+    monkeypatch.setattr(
+        deployment,
+        'sign_with_existing_host_key',
+        lambda *args: pytest.fail('historical wrong pins reached independent signer'),
+    )
+    with pytest.raises(ValueError, match='refused at role-custody'):
+        installer.prepare(allow_create=True)
+    assert calls == ['read-reused-custody']

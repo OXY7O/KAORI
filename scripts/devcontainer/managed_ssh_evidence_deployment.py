@@ -41,6 +41,7 @@ from scripts.devcontainer.managed_issuer_protocol import canonical_statement  # 
 from scripts.devcontainer.managed_ssh_evidence_commands import ManagedSSHCommands  # noqa: E402
 from scripts.devcontainer.managed_ssh_evidence_host_installation import (  # noqa: E402
     activate_bound_installation,
+    existing_native_role_origin,
     find_native_origin,
     historical_plan_exists,
     prepare_bound_installation,
@@ -86,7 +87,7 @@ def _stable_bundle(raw):
     return {k: v for k, v in result.items() if k not in ('issued_at', 'expires_at')}
 
 
-def validate_prepared(result, issuer, observation, now):
+def validate_prepared(result, issuer, observation, now, *, role_origin=None):
     """Host checks exact public role pins and unsigned statement, before signing."""
     if (
         type(result) is not dict
@@ -113,6 +114,16 @@ def validate_prepared(result, issuer, observation, now):
         pins.append(pin)
     if pins[0] == pins[1]:
         raise _deny()
+    if role_origin is not None:
+        # Host already qualified the old activation, exact native readback
+        # and enrolled receipt. A different returned identity must refuse
+        # before emitting even an in-memory independent signature.
+        original = json.loads(role_origin)['payload']
+        if original['plan_fingerprint'] != observation['plan_ref'] or tuple(pins) != (
+            original['sign_identity_sha256'],
+            original['inspect_identity_sha256'],
+        ):
+            raise _deny()
     expected = dict(
         schema='kaori.local.managed_ssh_evidence_install.v1',
         state='active',
@@ -157,6 +168,9 @@ class InstallerHost:
             os.close(fd)
         self.binding = None
         self.runtime()
+        self.role_origin = existing_native_role_origin(
+            host.directory, self.pin, self.issuer, self.receipt, now=datetime.now(UTC)
+        )
 
     def runtime(self):
         if (
@@ -218,6 +232,8 @@ class InstallerHost:
             record=self.receipt.record,
             created_at=datetime.fromisoformat(self.receipt.created_at).isoformat(),
         )
+        if self.role_origin is not None:
+            message['role_origin'] = _encode(self.role_origin)
         observation = self.invoke_json(args, message)
         if (
             set(observation) != {'schema', 'issuer_install_ref', 'plan_ref', 'bundle'}
@@ -273,7 +289,13 @@ class InstallerHost:
                 bundle=observation['bundle'],
                 plan_ref=observation['plan_ref'],
             )
-            allow_create = allow_create and not historical_plan_exists(self.host.directory, observation['plan_ref'])
+            if self.role_origin is not None:
+                packet['role_origin'] = _encode(self.role_origin)
+            allow_create = (
+                allow_create
+                and self.role_origin is None
+                and not historical_plan_exists(self.host.directory, observation['plan_ref'])
+            )
             stage = 'role-root'
             if allow_create and self.invoke_json(
                 commands.installer('root'), {'schema': 'kaori.local.managed_ssh_role_root.prepare.v1'}
@@ -283,7 +305,9 @@ class InstallerHost:
             result = self.invoke_json(
                 commands.installer('prepare' if allow_create else 'prepare-reuse'), packet, timeout=60
             )
-            payload, pins = validate_prepared(result, self.issuer, observation, datetime.now(UTC))
+            payload, pins = validate_prepared(
+                result, self.issuer, observation, datetime.now(UTC), role_origin=self.role_origin
+            )
             stage = 'role-health'
             if self.role_health(observation['plan_ref'], pins) is not True or not self.same(observation):
                 raise _deny()

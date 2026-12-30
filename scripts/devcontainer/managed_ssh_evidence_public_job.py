@@ -160,7 +160,7 @@ def publish_status(message, *, now):
             value['path'].removeprefix('ssh-enrollment/'),
             datetime.fromisoformat(value['selector']['credential']['provider_created_time']),
         )
-        selection = validate_intake(bundle, receipt=receipt, cluster=message['cluster'], now=now)
+        selection = validate_intake(bundle, receipt=receipt, cluster=message['cluster'], now=now, managed=True)
         if value['connection_id'] != message['connection_id']:
             raise _deny()
         digest = publish_controller_status(
@@ -241,6 +241,11 @@ def main():
             or sys.stdout.isatty()
         ):
             raise _deny()
+        if os.getenv('KAORI_MANAGED_SSH_PREWARM') == '1':
+            if sys.argv[1] not in ('qualify', 'install'):
+                raise _deny()
+            # Imports complete; no proof, permit or signature is received yet.
+            write(sys.stdout.buffer, {'schema': 'kaori.local.managed_ssh_job.ready.v1', 'job': 'public-' + sys.argv[1]})
         run_job(sys.argv[1], sys.stdin.buffer, sys.stdout.buffer)
         return 0
     except Exception:

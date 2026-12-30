@@ -15,7 +15,11 @@ from app.infrastructure_automation.managed_ssh_evidence_status import SCHEMA, qu
 from app.secrets_pki.issuer_authority import inspect_signed_authority
 from scripts.devcontainer.credential_evidence_intake import PublicationSelection
 from scripts.devcontainer.issuer_receipt import _read_public_install_file
-from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, verify_managed_install_permit
+from scripts.devcontainer.managed_ssh_evidence_plan import (
+    managed_evidence_plan,
+    select_role_plan_from_install,
+    verify_managed_install_permit,
+)
 
 
 def _deny():
@@ -40,13 +44,16 @@ def publish_controller_status(
     try:
         if os.geteuid() != 0 or status not in ('idle', 'preparing', 'attention', 'ready'):
             raise _deny()
-        plan = managed_evidence_plan(selection, project=project, connection_id=connection_id, now=now)
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         info = os.fstat(fd)
         if info.st_uid != 0 or info.st_mode & 0o022:
             raise _deny()
         fcntl.flock(fd, fcntl.LOCK_EX)
         pin = _read_public_install_file(fd, 'root.pub', 66)
+        selection = select_role_plan_from_install(
+            selection, raw_install, pin, project=project, connection_id=connection_id, now=now
+        )
+        plan = managed_evidence_plan(selection, project=project, connection_id=connection_id, now=now)
         install = verify_managed_install_permit(
             raw_install,
             pin,

@@ -19,7 +19,11 @@ from app.secrets_pki.issuer_authority import (
 )
 from scripts.devcontainer.credential_evidence_intake import qualify_current_publication_selection
 from scripts.devcontainer.managed_ssh_evidence_job_packet import _decode
-from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, verify_managed_install_permit
+from scripts.devcontainer.managed_ssh_evidence_plan import (
+    managed_evidence_plan,
+    select_role_plan_from_install,
+    verify_managed_install_permit,
+)
 from scripts.ssh_evidence_delegation import serialize_intake
 
 
@@ -45,9 +49,12 @@ def observe_installed(raw: bytes, *, now: datetime) -> dict:
         ):
             raise _deny()
         cid = value['connection_id']
-        selection = qualify_current_publication_selection(connection_id=cid, now=now)
-        plan = managed_evidence_plan(selection, project=value['project'], connection_id=cid, now=now)
+        selection = qualify_current_publication_selection(connection_id=cid, now=now, managed=True)
         pin = _read_authority_file('root.pub')
+        selection = select_role_plan_from_install(
+            selection, _decode(value['install']), pin, project=value['project'], connection_id=cid, now=now
+        )
+        plan = managed_evidence_plan(selection, project=value['project'], connection_id=cid, now=now)
         install = verify_managed_install_permit(
             _decode(value['install']),
             pin,

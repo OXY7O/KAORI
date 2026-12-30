@@ -63,6 +63,8 @@ def prepare_role_root(directory):
 
 def prepare_job(message, *, now, allow_create=True):
     verified = qualify_installer_packet(message, now=now)
+    if 'role_origin' in message and allow_create:
+        raise _deny()
     # Must be the dedicated writable role subtree. Never mount the entire
     # project custody volume for role key creation.
     directory = PROJECT_ROOT / 'managed-ssh-roles'

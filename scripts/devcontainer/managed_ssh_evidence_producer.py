@@ -20,6 +20,7 @@ from scripts.devcontainer.managed_ssh_evidence_attempt import verify_managed_att
 from scripts.devcontainer.managed_ssh_evidence_failure_context import mark_stage, preserve_success_stage
 from scripts.devcontainer.managed_ssh_evidence_leases import _with_managed_evidence_children
 from scripts.devcontainer.managed_ssh_evidence_plan import EvidenceRole, managed_evidence_plan
+from scripts.devcontainer.managed_ssh_receipt_lineage import same_receipt_lineage
 
 
 def _deny() -> SecretProviderError:
@@ -85,6 +86,7 @@ def _prepare_managed_proof(
                 or fresh.native != original.native
                 or fresh.cohort_ref != original.cohort_ref
                 or fresh.issuer_evidence_ref != original.issuer_evidence_ref
+                or not same_receipt_lineage(fresh, original)
                 or fresh.verification_key_hex != original.verification_key_hex
                 or fresh.expires_at < original.expires_at
             ):

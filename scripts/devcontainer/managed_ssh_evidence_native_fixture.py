@@ -485,7 +485,7 @@ def main():
 
         def qualify():
             try:
-                return qualify_current_publication_selection(connection_id=2, now=datetime.now(UTC))
+                return qualify_current_publication_selection(connection_id=2, now=datetime.now(UTC), managed=True)
             finally:
                 db.session.rollback()
 

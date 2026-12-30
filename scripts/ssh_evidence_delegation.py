@@ -137,7 +137,9 @@ def serialize_intake(connection_id: int, selection: PublicationSelection) -> byt
     )
 
 
-def validate_intake(bundle: bytes, *, receipt: EnrolledSSHVersion, cluster: str, now: datetime) -> PublicationSelection:
+def validate_intake(
+    bundle: bytes, *, receipt: EnrolledSSHVersion, cluster: str, now: datetime, managed: bool = False
+) -> PublicationSelection:
     """Verify immutable enrolled record and current signed deployment independently."""
     try:
         if type(bundle) is not bytes or not 0 < len(bundle) <= 16384:
@@ -182,6 +184,10 @@ def validate_intake(bundle: bytes, *, receipt: EnrolledSSHVersion, cluster: str,
         if serialize_intake(value['connection_id'], selection) != bundle:
             raise _deny()
         build_proof_delegation_policies(selection, now=now)
+        if managed is True:
+            from scripts.devcontainer.managed_ssh_receipt_lineage import bind_managed_receipt_lineage
+
+            selection = bind_managed_receipt_lineage(selection, now=now)
         return selection
     except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
         raise _deny() from None

@@ -8,7 +8,7 @@ reconcile these roles and the isolated producer before they can be used.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from uuid import UUID
@@ -21,6 +21,7 @@ from scripts.devcontainer.credential_evidence_intake import (
     PublicationSelection,
     build_proof_delegation_policies,
 )
+from scripts.devcontainer.managed_ssh_receipt_lineage import ManagedReceiptLineage
 
 _CHILD_TTL = 60
 _PARENT_TTL = 120
@@ -100,6 +101,22 @@ def managed_evidence_plan(
         ):
             raise _deny()
         old_sign, old_inspect = build_proof_delegation_policies(selection, now=now)
+        # Only role identifiers use the verified original receipt anchor.
+        # The current deployment remains in selection for every proof check.
+        lineage = selection.managed_receipt_lineage
+        role_ref = deployment.evidence_ref
+        if lineage is not None:
+            if (
+                type(lineage) is not ManagedReceiptLineage
+                or lineage.current_ref != deployment.evidence_ref
+                or _DIGEST.fullmatch(lineage.anchor_ref) is None
+                or lineage.anchor_ref not in (lineage.current_ref, *lineage.history)
+            ):
+                raise _deny()
+            role_ref = lineage.anchor_ref
+        legacy_sign_ref = (
+            old_sign.name if role_ref == deployment.evidence_ref else f'kaori-ssh-evidence-sign-{role_ref}'
+        )
         metadata, data, _ = _paths(chosen)
         scope_digest = sha256(
             canonical_statement(
@@ -108,7 +125,7 @@ def managed_evidence_plan(
                     'project': project,
                     'connection_id': connection_id,
                     'deployment_ref': scope.deployment_ref,
-                    'deployment_evidence_ref': deployment.evidence_ref,
+                    'deployment_evidence_ref': role_ref,
                     'cluster_id': binding.cluster_id,
                     'credential_path_sha256': credential.path_sha256,
                     'credential_version': credential.version,
@@ -161,7 +178,7 @@ def managed_evidence_plan(
                 {
                     'schema': 'kaori.local.managed_ssh_evidence_plan.v1',
                     'scope': scope_digest,
-                    'legacy_policy_refs': [old_sign.name, old_inspect.name],
+                    'legacy_policy_refs': [legacy_sign_ref, old_inspect.name],
                     'parent_ttl': _PARENT_TTL,
                     'roles': [
                         {
@@ -179,6 +196,74 @@ def managed_evidence_plan(
         ).hexdigest()
         return ManagedEvidencePlan(project, connection_id, roles, fingerprint)
     except Exception:
+        raise _deny() from None
+
+
+def select_role_plan(selection, *, project, connection_id, expected, now):
+    """Pure unique fingerprint match across independently qualified receipt history.
+
+    This is name derivation, not authorization. Operational callers obtain
+    the expected value from the verified exact signed installation.
+    """
+    if not isinstance(expected, str) or _DIGEST.fullmatch(expected) is None:
+        raise _deny()
+    lineage = selection.managed_receipt_lineage
+    if lineage is None:
+        if (
+            managed_evidence_plan(selection, project=project, connection_id=connection_id, now=now).fingerprint
+            != expected
+        ):
+            raise _deny()
+        return selection
+    matches = []
+    for ref in (lineage.current_ref, *lineage.history):
+        candidate = replace(selection, managed_receipt_lineage=replace(lineage, anchor_ref=ref))
+        if (
+            managed_evidence_plan(candidate, project=project, connection_id=connection_id, now=now).fingerprint
+            == expected
+        ):
+            matches.append(candidate)
+    if len(matches) != 1:
+        raise _deny()
+    return matches[0]
+
+
+def select_role_plan_from_install(selection, raw, pin, *, project, connection_id, now, historical=False):
+    """Authenticate the install's role-name reference; never grant runtime authority.
+
+    Historical mode is only for installer reuse. Operational callers still
+    verify the complete current permit, source, key pins, expiry and attempt.
+    """
+    import json
+
+    from app.secrets_pki.issuer_authority import inspect_signed_authority
+
+    try:
+        when = now
+        if historical is True:
+            when = datetime.fromisoformat(json.loads(raw)['payload']['issued_at'])
+            if when > now:
+                raise _deny()
+        verified = inspect_signed_authority(raw, pin, schema='kaori.local.managed_ssh_evidence_install.v1', now=when)
+        if verified is None:
+            raise _deny()
+        value = verified[0]
+        if (
+            value.get('purpose') != 'publish-typed-public-ssh-evidence'
+            or value.get('project') != project
+            or type(value.get('connection_id')) is not int
+            or value.get('connection_id') != connection_id
+            or value.get('key_sha256') != selection.native.deployment.transit.key_sha256
+            or not all(
+                _DIGEST.fullmatch(value.get(field, '')) for field in ('sign_identity_sha256', 'inspect_identity_sha256')
+            )
+            or value['sign_identity_sha256'] == value['inspect_identity_sha256']
+        ):
+            raise _deny()
+        return select_role_plan(
+            selection, project=project, connection_id=connection_id, expected=value['plan_fingerprint'], now=now
+        )
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
         raise _deny() from None
 
 

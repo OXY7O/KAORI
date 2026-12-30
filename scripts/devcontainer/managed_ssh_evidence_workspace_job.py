@@ -27,10 +27,15 @@ from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureSta
 from scripts.devcontainer.managed_ssh_evidence_installer_selection import qualify_installer_selection
 from scripts.devcontainer.managed_ssh_evidence_job_packet import _verify_packet
 from scripts.devcontainer.managed_ssh_evidence_observe import observe_installed
-from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, verify_managed_install_permit
+from scripts.devcontainer.managed_ssh_evidence_plan import (
+    managed_evidence_plan,
+    select_role_plan_from_install,
+    verify_managed_install_permit,
+)
 from scripts.devcontainer.managed_ssh_evidence_protocol import decode, frame, write
 from scripts.devcontainer.managed_ssh_evidence_publication import qualify_public_payload
 from scripts.devcontainer.managed_ssh_evidence_readback import readback_managed_evidence
+from scripts.devcontainer.managed_ssh_receipt_lineage import same_receipt_lineage
 from scripts.ssh_evidence_delegation import serialize_intake
 
 INSTALLER_OBSERVE = 'kaori.local.managed_ssh_workspace.installer_observe.v1'
@@ -54,7 +59,7 @@ def verify_workspace_packet(raw: bytes, *, now: datetime, proof_observed_at: dat
         if type(cid) is not int or not 0 < cid <= 2147483647:
             raise _deny()
         mark_stage('selection')
-        fresh = qualify_current_publication_selection(connection_id=cid, now=now)
+        fresh = qualify_current_publication_selection(connection_id=cid, now=now, managed=True)
         path = fresh.native.path
         if not path.startswith('ssh-enrollment/'):
             raise _deny()
@@ -87,6 +92,7 @@ def verify_workspace_packet(raw: bytes, *, now: datetime, proof_observed_at: dat
             original.native != fresh.native
             or original.cohort_ref != fresh.cohort_ref
             or original.issuer_evidence_ref != fresh.issuer_evidence_ref
+            or not same_receipt_lineage(original, fresh)
             or original.verification_key_hex != fresh.verification_key_hex
             or original.expires_at > fresh.expires_at
         ):
@@ -214,7 +220,11 @@ def public_session(start, reader, writer):
 def installer_observe(message, *, now):
     """Metadata-only installer probe; never emits an operational draft request."""
     if (
-        set(message) != {'schema', 'project', 'source', 'issuer_install', 'cluster', 'record', 'created_at'}
+        set(message)
+        not in (
+            {'schema', 'project', 'source', 'issuer_install', 'cluster', 'record', 'created_at'},
+            {'schema', 'project', 'source', 'issuer_install', 'cluster', 'record', 'created_at', 'role_origin'},
+        )
         or message['schema'] != INSTALLER_OBSERVE
     ):
         raise _deny()
@@ -232,6 +242,16 @@ def installer_observe(message, *, now):
     issuer = verify_install_permit(
         raw, bytes.fromhex(pin.decode('ascii').strip()), project=message['project'], source=message['source'], now=now
     )
+    if 'role_origin' in message:
+        selection = select_role_plan_from_install(
+            selection,
+            decode(message['role_origin'], 16384),
+            pin,
+            project=issuer.project,
+            connection_id=issuer.connection_id,
+            now=now,
+            historical=True,
+        )
     plan = managed_evidence_plan(selection, project=issuer.project, connection_id=issuer.connection_id, now=now)
     return {
         'schema': 'kaori.local.managed_ssh_workspace.installer_observed.v1',

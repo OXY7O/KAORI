@@ -58,8 +58,12 @@ def qualify_controller_status(raw: bytes, selection, *, connection_id: int, now:
             or value['status'] not in ('idle', 'preparing', 'attention', 'ready')
         ):
             return None
-        from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan
+        from scripts.devcontainer.managed_ssh_evidence_plan import managed_evidence_plan, select_role_plan
 
+        # Heartbeat is presentation only, actual use requires the signed install.
+        selection = select_role_plan(
+            selection, project=value['project'], connection_id=connection_id, expected=value['plan_ref'], now=now
+        )
         plan = managed_evidence_plan(selection, project=value['project'], connection_id=connection_id, now=now)
         return value if value['plan_ref'] == plan.fingerprint else None
     except Exception:

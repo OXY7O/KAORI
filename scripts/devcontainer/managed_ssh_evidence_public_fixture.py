@@ -202,7 +202,7 @@ def main():
         from scripts.devcontainer.credential_evidence_intake import qualify_current_publication_selection
 
         now = datetime.now(UTC)
-        fresh = qualify_current_publication_selection(connection_id=2, now=now)
+        fresh = qualify_current_publication_selection(connection_id=2, now=now, managed=True)
         db.session.rollback()
         observation = observe_installed(
             canonical_statement(
@@ -257,6 +257,7 @@ def main():
             ),
             cluster=binding.cluster_id,
             now=now,
+            managed=True,
         )
         statement = provider_credential_version_statement(
             original.native.selector, issued_at=original.issued_at, expires_at=original.expires_at

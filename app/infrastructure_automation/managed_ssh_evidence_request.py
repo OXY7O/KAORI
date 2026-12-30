@@ -161,7 +161,7 @@ def _latest(connection_id: int, *, lock: bool):
 
 
 def _selection_rows(connection_id, now):
-    selection = qualify_current_publication_selection(connection_id=connection_id, now=now)
+    selection = qualify_current_publication_selection(connection_id=connection_id, now=now, managed=True)
     _, rows = _current_draft_rows(connection_id=connection_id, now=now)
     if cohort_reference(rows, connection_id=connection_id) != selection.cohort_ref:
         raise _deny()

@@ -111,3 +111,60 @@ def test_installer_private_callback(variant):
     else:
         with pytest.raises(Exception, match='Managed SSH'):
             host.drive_installer(reader, writer, expected_ref=ref, finalize=finalize)
+
+
+def test_public_workspace_can_reuse_ready_idle_job_without_cold_start():
+    """Public process imports before proof; authority packet is bound only after proof."""
+    import sys
+    from datetime import UTC, datetime
+
+    from scripts.devcontainer.managed_ssh_evidence_host_finish import public_workspace_session
+    from scripts.devcontainer.managed_ssh_evidence_warm_jobs import READY, warm_jobs
+
+    code = """
+import sys
+from scripts.devcontainer.managed_ssh_evidence_protocol import frame, write
+write(sys.stdout.buffer, {'schema':'kaori.local.managed_ssh_job.ready.v1','job':'workspace'})
+start=frame(sys.stdin.buffer)
+assert start['schema']=='kaori.local.managed_ssh_workspace.public_session.v1'
+write(sys.stdout.buffer, {'schema':'kaori.local.managed_ssh_workspace.public_ready.v1','attempt_ref':start['attempt_ref']})
+req=frame(sys.stdin.buffer)
+assert req['message']['operation']=='readback' and req['message']['attempt_ref']==start['attempt_ref']
+write(sys.stdout.buffer, {'schema':'kaori.local.managed_ssh_workspace.public_finished.v1','attempt_ref':start['attempt_ref'],'readback':6})
+"""
+    ref = 'a' * 64
+    with warm_jobs(
+        {'workspace': ([sys.executable, '-c', code], {'schema': READY, 'job': 'workspace'}, lambda: None)}, timeout=15
+    ) as pool:
+        assert pool['workspace'].qualified and not pool['workspace'].used
+        now = datetime.now(UTC)
+        with public_workspace_session(
+            None, packet=b'fixture', attempt_ref=ref, proof_observed_at=now, prepared_job=pool['workspace']
+        ) as request:
+            from scripts.devcontainer.managed_ssh_evidence_host_finish import encode
+
+            result = request(
+                dict(
+                    schema='kaori.local.managed_ssh_workspace.public_finish.v1',
+                    operation='readback',
+                    packet=encode(b'fixture'),
+                    attempt_ref=ref,
+                    proof_observed_at=now.isoformat(),
+                )
+            )
+            assert result['readback'] == 6
+        assert pool['workspace'].complete
+
+
+def test_public_deadline_preserves_original_proof_observation():
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from scripts.devcontainer.managed_ssh_evidence_host_finish import public_deadline
+
+    now = datetime.now(UTC)
+    assert 0 < public_deadline(now - timedelta(seconds=59)) - time.monotonic() <= 1
+    with pytest.raises(ValueError, match='Managed SSH'):
+        public_deadline(now - timedelta(seconds=60))
+    with pytest.raises(ValueError, match='Managed SSH'):
+        public_deadline(now + timedelta(seconds=1))

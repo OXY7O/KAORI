@@ -140,9 +140,9 @@ class ManagedSSHCommands:
             'scripts.devcontainer.managed_ssh_evidence_producer_job',
         ]
 
-    def public(self, operation: str) -> list[str]:
+    def public(self, operation: str, *, warm: bool = False) -> list[str]:
         """Networkless public-only qualifier or root append-only installer."""
-        if operation not in ('qualify', 'install', 'status'):
+        if operation not in ('qualify', 'install', 'status') or (warm is True and operation == 'status'):
             raise _deny()
         try:
             self._qualify()
@@ -180,6 +180,8 @@ class ManagedSSHCommands:
             ]
         else:
             args += ['--mount', f'type=volume,source={volume},target=/issuer-install,volume-nocopy']
+        if warm is True:
+            args += ['--env', 'KAORI_MANAGED_SSH_PREWARM=1']
         return args + [
             '--workdir',
             '/workspace/kaori',
