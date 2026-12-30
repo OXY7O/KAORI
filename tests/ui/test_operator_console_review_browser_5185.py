@@ -53,12 +53,14 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
     page.set_content(
         f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body class="bg-surface-page text-content-primary font-sans p-3">{html}</body></html>'
     )
+    page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
     opener = page.get_by_role('button', name='Review Console Evidence', exact=True)
     if state == 'ready' and fresh:
         expect(opener).to_have_count(1)
+        assert {'min-h-8', 'bg-surface-card', 'border-outline-default'} <= set(opener.get_attribute('class').split())
         dialog = page.locator('#operator-console-observation')
         expect(dialog).to_have_count(1)
-        dialog.evaluate('(el)=>el.showModal()')
+        opener.click()
         expect(dialog).to_be_visible()
         expect(dialog.locator('input[name^="observed_"]')).to_have_count(3)
         expect(dialog.get_by_role('button', name='Record Observations')).to_be_visible()
@@ -70,6 +72,10 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
         box = dialog.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= width + 1
         assert box['y'] >= 0 and box['y'] + box['height'] <= height + 1
+        dialog.get_by_role('button', name='Cancel').click()
+        expect(dialog).not_to_be_visible()
+        opener.click()
+        expect(dialog).to_be_visible()
         page.keyboard.press('Escape')
         expect(dialog).not_to_be_visible()
     else:

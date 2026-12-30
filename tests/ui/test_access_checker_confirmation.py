@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
@@ -58,7 +58,14 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
         metadata_registry=_checker_registry(
             metadata, 'metadata', ('username',), args={'metadata_q': 'no-match'} if state == 'filtered' else {}
         ),
-        credential_registry=_checker_registry([], 'credential', ('host', 'principal', 'state'), args={}),
+        credential_registry=_checker_registry(
+            [],
+            'credential',
+            ('host', 'principal', 'state'),
+            args={'credential_q': 'worker', 'credential_state': 'draft', 'credential_per_page': 10}
+            if state == 'filtered'
+            else {},
+        ),
     )
     css = (ROOT / 'app/static/css/output.css').read_text()
     page.set_viewport_size({'width': width, 'height': height})
@@ -110,3 +117,36 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
         expect(queue.locator('[data-kaori-metadata-compact-list]')).to_be_visible()
         assert queue.locator('table,nav').count() == 0
     assert page.get_by_text('Sign out and sign in again', exact=False).count() == 0
+
+    credentials = page.locator('#checker-credential-registry')
+    if state == 'filtered':
+        metadata_clear = queue.get_by_role('link', name='Clear Filters', exact=True)
+        credential_clear = credentials.get_by_role('link', name='Clear Filters', exact=True)
+        for clear, registry in (
+            (metadata_clear, 'checker-metadata-registry'),
+            (credential_clear, 'checker-credential-registry'),
+        ):
+            expect(clear).to_be_visible()
+            expect(clear).to_have_attribute('data-kaori-canonical-registry-clear', registry)
+        m = parse_qs(urlsplit(metadata_clear.get_attribute('href')).query)
+        c = parse_qs(urlsplit(credential_clear.get_attribute('href')).query)
+        assert m == {
+            'connection_id': ['2'],
+            'credential_q': ['worker'],
+            'credential_state': ['draft'],
+            'credential_page': ['1'],
+            'credential_per_page': ['10'],
+            'metadata_page': ['1'],
+            'metadata_per_page': ['5'],
+        }
+        assert c == {
+            'connection_id': ['2'],
+            'metadata_q': ['no-match'],
+            'metadata_page': ['1'],
+            'metadata_per_page': ['5'],
+            'credential_page': ['1'],
+            'credential_per_page': ['10'],
+        }
+    else:
+        assert queue.get_by_role('link', name='Clear Filters', exact=True).count() == 0
+        assert credentials.get_by_role('link', name='Clear Filters', exact=True).count() == 0
