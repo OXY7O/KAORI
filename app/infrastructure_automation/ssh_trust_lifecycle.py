@@ -215,6 +215,13 @@ def revoke_host_trust(
         record = _revoked_revision(current, actor_id)
         db.session.add(record)
         db.session.flush()
+        if expired_console_renewal:
+            from app.infrastructure_automation.managed_console_renewal import stage_console_renewal_request
+
+            try:
+                stage_console_renewal_request(assignment, current, record, checker_id=actor_id)
+            except ValueError as exc:
+                raise SSHTrustTransitionDenied('Expired SSH trust renewal is not available.') from exc
         stage_operational_activity(
             user_id=actor_id,
             event_type='automation_host_trust_revoked',

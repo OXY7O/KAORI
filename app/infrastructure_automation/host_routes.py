@@ -1209,6 +1209,20 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 for row in _expired_checker_trust_rows(connection_id, checker_id, now=datetime.now(UTC))
                 if row['assignment_id'] not in active_assignments
             )
+            from app.infrastructure_automation.managed_console_renewal import managed_console_renewal_rows
+
+            try:
+                pending_renewals = managed_console_renewal_rows(connection_id, checker_id, now=datetime.now(UTC))
+            except ValueError:
+                abort(409)
+            for renewal in pending_renewals:
+                matching = [row for row in rows if row['assignment_id'] == renewal['assignment_id']]
+                if matching:
+                    for row in matching:
+                        row['renewal_status'] = renewal['renewal_status']
+                        row['renewal_expires'] = renewal['renewal_expires']
+                else:
+                    rows.append(renewal)
         if len(rows) > 32:
             abort(409)
         renewal_seen = set()
@@ -1421,7 +1435,7 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
         queue_transient_feedback(
             status='success',
             title='Expired Trust Retired',
-            message='Prepare fresh independent console evidence for the next trust revision.',
+            message='Fresh independent console evidence requested for the next trust revision.',
             detail='Previous evidence and audit retained. SSH access and execution remain blocked.',
             action_url=action_url,
             action_label='Open Access Checker',

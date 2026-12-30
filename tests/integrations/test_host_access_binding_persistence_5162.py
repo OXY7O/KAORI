@@ -1650,6 +1650,7 @@ def test_expired_console_renewal_denies_without_mutating_history(activation_stor
         )
     assert AutomationHostTrustRevision.query.count() == 1
     assert Notification.query.filter_by(event_type='automation_host_trust_revoked').count() == 0
+    assert AuditEvent.query.filter_by(action='automation.console_renewal.requested').count() == 0
 
 
 def test_expired_console_renewal_checker_fallback_and_http_guards(activation_store, monkeypatch):
@@ -3833,3 +3834,124 @@ def test_inventory_maker_confirmation_preserves_exact_preview_only(activation_st
         )
     assert AuditEvent.query.count() == before + 1
     assert JobExecution.query.count() == 0
+
+
+def test_managed_console_renewal_request_is_atomic_current_and_non_authorizing(activation_store):
+    from app.infrastructure_automation.managed_console_renewal import (
+        ACTION,
+        current_console_renewal_request,
+    )
+
+    actor, maker, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    assert (
+        current_console_renewal_request(
+            connection_id=connection_id, assignment_id=assignment_id, checker_id=checker, now=datetime.now(UTC)
+        )
+        is None
+    )
+    db.session.rollback()
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+        == 2
+    )
+    request = AuditEvent.query.filter_by(action=ACTION).one()
+    assert request.actor_user_id == checker
+    assert request.metadata_json['revoked_revision'] == 2
+    assert request.metadata_json['trust_authorized'] is request.metadata_json['execution_authorized'] is False
+    intent = current_console_renewal_request(
+        connection_id=connection_id, assignment_id=assignment_id, checker_id=checker, now=datetime.now(UTC)
+    )
+    assert intent is not None and intent.target.revision_number == 3
+    db.session.rollback()
+    from app.infrastructure_automation.managed_console_renewal import managed_console_renewal_rows
+
+    pending = managed_console_renewal_rows(connection_id, checker, now=datetime.now(UTC))
+    assert len(pending) == 1
+    assert pending[0]['renewal_status'] == 'awaiting_evidence'
+    assert pending[0]['state'] == 'trust_only' and pending[0]['trust_ready'] is False
+    db.session.rollback()
+    assert (
+        current_console_renewal_request(
+            connection_id=connection_id, assignment_id=assignment_id, checker_id=maker, now=datetime.now(UTC)
+        )
+        is None
+    )
+    db.session.rollback()
+    assert (
+        current_console_renewal_request(
+            connection_id=connection_id, assignment_id=assignment_id, checker_id=checker, now=intent.expires_at
+        )
+        is None
+    )
+    db.session.rollback()
+    expired = managed_console_renewal_rows(connection_id, checker, now=intent.expires_at)
+    assert len(expired) == 1 and expired[0]['renewal_status'] == 'review_required'
+    assert not expired[0]['trust_ready'] and not expired[0]['renewal_ready']
+    db.session.rollback()
+    assert (
+        ScopeAccessPolicyRevision.query.join(
+            AutomationCredentialScopeTarget,
+            AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicyRevision.policy_id,
+        )
+        .filter(ScopeAccessPolicyRevision.lifecycle_status == 'active')
+        .count()
+        == 0
+    )
+    assert AutomationHostTrustRevision.query.filter_by(lifecycle_status='active').count() == 1
+    binding = db.session.get(AutomationHostAccessBinding, assignment_id)
+    binding.reference_fingerprint = 'f' * 64
+    db.session.commit()
+    assert (
+        current_console_renewal_request(
+            connection_id=connection_id, assignment_id=assignment_id, checker_id=checker, now=datetime.now(UTC)
+        )
+        is None
+    )
+    db.session.rollback()
+
+
+def test_managed_console_renewal_does_not_infer_intent_from_ordinary_revocation(activation_store):
+    from app.infrastructure_automation.managed_console_renewal import ACTION, current_console_renewal_request
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker, connection_id=connection_id, assignment_id=assignment_id, expected_revision=1
+        )
+        == 2
+    )
+    assert AuditEvent.query.filter_by(action=ACTION).count() == 0
+    assert (
+        current_console_renewal_request(
+            connection_id=connection_id, assignment_id=assignment_id, checker_id=checker, now=datetime.now(UTC)
+        )
+        is None
+    )
+    db.session.rollback()
+
+
+def test_managed_console_failed_request_stage_is_domain_denial_and_atomic(activation_store, monkeypatch):
+    from app.infrastructure_automation import managed_console_renewal
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+
+    def unavailable(*args, **kwargs):
+        raise ValueError('synthetic request material unavailable')
+
+    monkeypatch.setattr(managed_console_renewal, 'stage_console_renewal_request', unavailable)
+    with pytest.raises(ssh_trust_lifecycle.SSHTrustTransitionDenied):
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+    assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 1
+    assert AuditEvent.query.filter_by(action=managed_console_renewal.ACTION).count() == 0

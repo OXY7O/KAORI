@@ -237,6 +237,15 @@
                                     <td class="{{ table_ui.cell_classes() }}">
                                         {% if not row.trust_revision %}
                                             {{ integration_status('unknown', 'Not Recorded', display='indicator') }}
+                                        {% elif row.trust_available and row.renewal_status == 'awaiting_evidence' %}
+                                            {{ integration_status('warning', 'Awaiting Independent Evidence', display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">Proof does not authorize access.</p>
+                                        {% elif row.trust_available and row.renewal_status == 'evidence_available' %}
+                                            {{ integration_status('info', 'Evidence Available', display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">Independent approval still required.</p>
+                                        {% elif row.trust_available and row.renewal_status == 'review_required' %}
+                                            {{ integration_status('warning', 'Renewal Review Required', display='indicator') }}
+                                            <p class="text-xs text-content-muted whitespace-nowrap">Request expired; access remains blocked.</p>
                                         {% elif row.trust_available %}
                                             {{ integration_status('warning', 'Revoked', display='indicator') }}
                                         {% elif row.trust_expired %}
