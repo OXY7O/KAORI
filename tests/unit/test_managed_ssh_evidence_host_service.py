@@ -51,7 +51,7 @@ def test_service_unit_is_separate_and_has_no_http_listener():
         ('spec', 'warm-specifications'),
         ('ready', 'warm-ready-sign-login'),
         ('public-ready', 'warm-ready-public-install'),
-        ('reobserve', 'cohort-reobserve'),
+        ('reobserve', 'host-reobserve-transport'),
     ],
 )
 def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, tmp_path, capsys):
@@ -68,7 +68,7 @@ def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, t
     observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)
     count = 0
 
-    def observe():
+    def observe(*, prepared_job=None):
         nonlocal count
         count += 1
         if failure == 'reobserve' and count == 2:
@@ -93,7 +93,7 @@ def test_failed_preclaim_reports_only_fixed_stage(failure, stage, monkeypatch, t
             if report is not None:
                 report('warm-ready-public-install' if failure == 'public-ready' else 'warm-ready-sign-login')
             refuse()
-        yield {}
+        yield {'public-observe': object()}
 
     monkeypatch.setattr(host, 'warm_jobs', warm)
     assert service.cycle() == 'attention'
@@ -121,7 +121,7 @@ def test_diagnostic_output_failure_cannot_skip_attempt_failure_retirement(monkey
     service.sign = lambda _: pytest.fail('No real signer allowed')
     request = {'cohort_ref': 'a' * 64, 'issuer_ref': 'b' * 64, 'nonce': 'd' * 64}
     observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)
-    service.observe = lambda: observation
+    service.observe = lambda **_: observation
     statuses = []
     service.status = lambda _, status: statuses.append(status)
     retired = []
@@ -131,7 +131,7 @@ def test_diagnostic_output_failure_cannot_skip_attempt_failure_retirement(monkey
 
     @contextmanager
     def warm(*_args, **_kwargs):
-        yield {}
+        yield {'public-observe': object()}
 
     def broken_output(*_args, **_kwargs):
         raise BrokenPipeError('fixture diagnostic sink closed')
@@ -146,3 +146,78 @@ def test_diagnostic_output_failure_cannot_skip_attempt_failure_retirement(monkey
     assert service.cycle() == 'attention'
     assert retired == [True]
     assert statuses == ['preparing', 'preparing', 'attention']
+
+
+def test_reobserve_uses_once_ready_workspace_without_cold_start():
+    from scripts.devcontainer import managed_ssh_evidence_host_service as host
+
+    service = object.__new__(host.ManagedSSHHostService)
+    service.issuer = SimpleNamespace(project='fixture', connection_id=2, source_sha='exact', job_image='image')
+    service.installation = SimpleNamespace(raw=b'fixture', identity_pins=(), plan_ref='a' * 64, install_ref='b' * 64)
+    request = {'cohort_ref': 'c' * 64, 'issuer_ref': 'd' * 64}
+    observation = dict(
+        schema='kaori.local.managed_ssh_observation.v1',
+        plan_ref='a' * 64,
+        install_ref='b' * 64,
+        bundle='public',
+        publication_ready=True,
+        request=request,
+    )
+    service.workspace_args = lambda **_: pytest.fail('No cold workspace start during re-observation')
+    service.invoke_json = lambda *_: pytest.fail('No cold observer transport during re-observation')
+    calls = []
+
+    def execute(message, *, deadline):
+        calls.append(message)
+        assert message['schema'] == 'kaori.local.managed_ssh_workspace.observe.v1'
+        assert deadline > host.time.monotonic()
+        return observation
+
+    assert service.observe(prepared_job=SimpleNamespace(execute=execute)) == observation
+    assert len(calls) == 1
+    observation['install_ref'] = '0' * 64
+    with pytest.raises(ValueError):
+        service.observe(prepared_job=SimpleNamespace(execute=execute))
+
+
+@pytest.mark.parametrize(
+    ('variant', 'stage'), [('closed', 'cohort-publication-closed'), ('changed', 'cohort-request-changed')]
+)
+def test_reobserve_rejects_closed_or_changed_cohort_before_signing(variant, stage, monkeypatch, tmp_path, capsys):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer import managed_ssh_evidence_host_service as host
+
+    service = object.__new__(host.ManagedSSHHostService)
+    service.attempts = tmp_path / 'attempts'
+    service.runtime = lambda: None
+    service.status = lambda *_: None
+    request = {'cohort_ref': 'a' * 64, 'issuer_ref': 'b' * 64, 'nonce': 'd' * 64}
+    observation = dict(request=request, publication_ready=True, plan_ref='c' * 64)
+    prepared = object()
+    seen = []
+
+    def observe(*, prepared_job=None):
+        seen.append(prepared_job)
+        if prepared_job is not None:
+            assert prepared_job is prepared
+            if variant == 'closed':
+                return dict(observation, publication_ready=False)
+            return dict(observation, request={**request, 'nonce': 'e' * 64})
+        return observation
+
+    service.observe = observe
+    service.warm_specs = lambda: {'native': None}
+    service.warm_public_specs = lambda: {'public-observe': None}
+    monkeypatch.setattr(host, 'scope_claimed', lambda *a, **kw: False)
+    monkeypatch.setattr(host, 'reserve_preparation', lambda *a, **kw: 'reserved')
+    monkeypatch.setattr(host, 'prepare_attempt', lambda **kw: pytest.fail('No signing after failed re-observation'))
+
+    @contextmanager
+    def warm(specs, **kw):
+        yield {'public-observe': prepared} if 'public-observe' in specs else {}
+
+    monkeypatch.setattr(host, 'warm_jobs', warm)
+    assert service.cycle() == 'attention'
+    assert seen == [None, prepared, None]
+    assert 'MANAGED_SSH_STAGE_REFUSED=' + stage in capsys.readouterr().out

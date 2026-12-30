@@ -90,6 +90,8 @@ _CHILD_STAGES.update({f'{role}-{op}': _ROLE for role in ('sign', 'inspect') for 
 _HOST = frozenset(
     (
         'entry',
+        'reobserve-transport',
+        'reobserve-response',
         'workspace-stream',
         'producer-stream',
         'workspace-start',
