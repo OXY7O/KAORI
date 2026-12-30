@@ -11,6 +11,11 @@ from collections.abc import Callable
 from typing import BinaryIO
 
 from scripts.devcontainer.managed_issuer_protocol import _DeadlineReader, _DeadlineWriter, canonical_statement
+from scripts.devcontainer.managed_ssh_evidence_failure_context import (
+    cleanup_stage,
+    mark_stage,
+    reject_failure_frame,
+)
 
 START = 'kaori.local.managed_ssh_producer.start.v1'
 REQUEST = 'kaori.local.managed_ssh_producer.request.v1'
@@ -123,7 +128,9 @@ def drive_exchange(
     """
     parents = []
     result = None
+    exchange_finished = False
     try:
+        mark_stage('producer-start')
         if (
             not _hex(expected_ref)
             or type(packet) is not bytes
@@ -136,7 +143,9 @@ def drive_exchange(
         )
         challenges = set()
         for sequence in range(1, _MAX_FRAMES + 1):
+            mark_stage('producer-frame')
             msg = frame(reader)
+            reject_failure_frame(msg, expected_job='producer')
             if (
                 msg is None
                 or msg.get('attempt_ref') != expected_ref
@@ -165,10 +174,12 @@ def drive_exchange(
                     role = ('sign', 'inspect')[len(parents)]
                     if msg['purpose'] != role or sequence == 1:
                         raise _deny()
+                    mark_stage(role + '-login')
                     token = acquire(role)
                     if not _token(token) or any(t == token for _, t in parents):
                         raise _deny()
                     parents.append((role, token))
+                    mark_stage('parent-current')
                     if read_current() is not True:
                         raise _deny()
                     response.update(purpose=role, parent=token)
@@ -179,26 +190,34 @@ def drive_exchange(
                 if set(msg) != {'schema', 'attempt_ref', 'sequence', 'payload'} or len(parents) != 2:
                     raise _deny()
                 result = public_payload(decode(msg['payload'], 16384))
-                if frame(reader) is not None or read_current() is not True:
+                mark_stage('producer-frame')
+                trailing = frame(reader)
+                reject_failure_frame(trailing, expected_job='producer')
+                if trailing is not None or read_current() is not True:
                     raise _deny()
                 if on_public_result is not None:
+                    mark_stage('proof-observe')
                     on_public_result(result)
                 break
             else:
                 raise _deny()
         if result is None:
             raise _deny()
+        exchange_finished = True
     except Exception:
         raise _deny() from None
     finally:
-        complete = True
-        for role, token in reversed(parents):
-            try:
-                retire(role, token)
-            except Exception:
-                complete = False
-        if not complete:
-            raise _deny()
+        with cleanup_stage(preserve=not exchange_finished):
+            complete = True
+            for role, token in reversed(parents):
+                try:
+                    retire(role, token)
+                except Exception:
+                    complete = False
+            if not complete:
+                if exchange_finished:
+                    mark_stage('parent-retirement')
+                raise _deny()
     return result
 
 

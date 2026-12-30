@@ -17,6 +17,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.secrets_pki.credential_evidence_publication import _prepare_exact_openbao_transit
 from scripts.devcontainer.credential_evidence_intake import PublicationSelection
 from scripts.devcontainer.managed_ssh_evidence_attempt import verify_managed_attempt
+from scripts.devcontainer.managed_ssh_evidence_failure_context import mark_stage, preserve_success_stage
 from scripts.devcontainer.managed_ssh_evidence_leases import _with_managed_evidence_children
 from scripts.devcontainer.managed_ssh_evidence_plan import EvidenceRole, managed_evidence_plan
 
@@ -63,16 +64,21 @@ def _prepare_managed_proof(
                 now=now,
             )
 
+        mark_stage('attempt')
         attempt = verified(last)
         if attempt is None:
             raise _deny()
+        mark_stage('plan')
         plan = managed_evidence_plan(original, project=project, connection_id=connection_id, now=last)
 
+        @preserve_success_stage
         def current():
             nonlocal last
+            mark_stage('attempt-current')
             now = clock()
             if now < last or verified(now) != attempt or reservation_current(attempt.evidence_ref) is not True:
                 raise _deny()
+            mark_stage('workspace-current')
             fresh = qualify()
             if (
                 type(fresh) is not PublicationSelection
@@ -83,6 +89,7 @@ def _prepare_managed_proof(
                 or fresh.expires_at < original.expires_at
             ):
                 raise _deny()
+            mark_stage('attempt-current')
             observed = clock()
             if not now <= observed < attempt.expires_at or reservation_current(attempt.evidence_ref) is not True:
                 raise _deny()

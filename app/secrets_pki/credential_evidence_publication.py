@@ -257,7 +257,21 @@ def _prepare_exact_openbao_transit(
     invoke it, with fresh committed selection checks at every boundary.
     """
     error = SecretProviderError('Credential evidence signing is unavailable or unqualified.')
+
+    def stage(_label):
+        # Legacy callers never load the private development diagnostic module.
+        pass
+
+    def keep_stage(function):
+        return function
+
     try:
+        if managed_selection is not None:
+            from scripts.devcontainer.managed_ssh_evidence_failure_context import mark_stage, preserve_success_stage
+
+            stage = mark_stage
+            keep_stage = preserve_success_stage
+            stage('transit-prepare')
         statement = provider_credential_version_statement(selector, issued_at=issued_at, expires_at=expires_at)
         binding, scope, credential = deployment.transit, deployment.scope, selector.credential
 
@@ -293,8 +307,10 @@ def _prepare_exact_openbao_transit(
         elif any(v is not None for v in (managed_attempt, managed_project, managed_connection_id, operation_current)):
             raise error
 
+        @keep_stage
         def current() -> datetime:
             nonlocal issuer_evidence_ref
+            stage('transit-current')
             if operation_current is not None and operation_current() is not True:
                 raise error
             now = clock()
@@ -344,9 +360,11 @@ def _prepare_exact_openbao_transit(
         if managed_inspection_policy is not None:
             inspection_policy = managed_inspection_policy
         root, transport = _transport(binding, root=True), _transport(binding)
+        stage('transit-cluster')
         _active_cluster(root, binding)
         key_path = f'{binding.transit_mount}/keys/{binding.key_name}'
         sign_path = f'{binding.transit_mount}/sign/{binding.key_name}'
+        stage('transit-sign-identity')
         status, response = transport._request('/v1/auth/token/lookup-self', token=token)
         identity = response.get('data')
         if (
@@ -361,6 +379,7 @@ def _prepare_exact_openbao_transit(
             <= min(60 if managed_selection is not None else 300, (lease_deadline - current()).total_seconds())
         ):
             raise error
+        stage('transit-sign-capabilities')
         status, response = transport._request(
             '/v1/sys/capabilities-self', method='POST', token=token, payload={'paths': [key_path, sign_path]}
         )
@@ -378,6 +397,7 @@ def _prepare_exact_openbao_transit(
         def read_public_key() -> bytes:
             if managed_selection is not None:
                 current()
+            stage('transit-key')
             status, response = transport._request('/v1/' + key_path, token=token)
             key = qualify_transit_public_key(response.get('data'), binding) if status == 200 else None
             if key is None:
@@ -385,6 +405,7 @@ def _prepare_exact_openbao_transit(
             return key
 
         key = read_public_key()
+        stage('transit-inspect-identity')
         _qualify_token(
             transport,
             inspection_token,
@@ -397,6 +418,7 @@ def _prepare_exact_openbao_transit(
         def read_metadata() -> dict:
             if managed_selection is not None:
                 current()
+            stage('transit-metadata')
             code, body = transport._request('/v1/' + metadata_path, token=inspection_token)
             if code != 200:
                 raise error
@@ -405,6 +427,7 @@ def _prepare_exact_openbao_transit(
         before = read_metadata()
         checked_version = qualify_native_ssh_metadata(selector, before)
         current()
+        stage('transit-data')
         code, native_data = transport._request(
             '/v1/' + data_path, token=inspection_token, kv2_version=credential.version
         )
@@ -420,6 +443,7 @@ def _prepare_exact_openbao_transit(
         del native_data
         if managed_selection is not None:
             current()
+        stage('transit-sign')
         status, response = transport._request(
             '/v1/' + sign_path,
             method='POST',
@@ -436,10 +460,12 @@ def _prepare_exact_openbao_transit(
             or qualify_native_ssh_metadata(selector, read_metadata()) != checked_version
         ):
             raise error
+        stage('transit-readback')
         _active_cluster(root, binding)
         observed_at = current()
         if issuer_evidence_ref is None:
             raise error
+        stage('transit-payload')
         payload = prepare_credential_evidence_payload(
             selector,
             deployment=deployment,

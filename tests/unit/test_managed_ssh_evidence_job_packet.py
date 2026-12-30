@@ -125,5 +125,20 @@ def test_strict_packet_handoff(failure, monkeypatch):
         assert result.selection == value and result.attempt.nonce == packet['nonce']
         assert result.identity_pins == pins
     else:
-        with pytest.raises(Exception, match='Managed SSH'):
-            job.verify_packet(raw, now=now)
+        from scripts.devcontainer.managed_ssh_evidence_failure_context import FailureStage
+
+        with FailureStage('producer') as diagnostic:
+            with pytest.raises(Exception, match='Managed SSH'):
+                job.verify_packet(raw, now=now)
+            assert (
+                diagnostic.stage
+                == {
+                    'extra': 'packet-frame',
+                    'bad-wire': 'packet-frame',
+                    'wrong-receipt': 'packet-receipt',
+                    'wrong-pin': 'packet-permit',
+                    'wrong-connection': 'packet-intake',
+                    'untrusted-permit': 'packet-permit',
+                    'bad-nonce': 'packet-permit',
+                }[failure]
+            )

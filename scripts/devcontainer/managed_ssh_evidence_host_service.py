@@ -31,6 +31,11 @@ from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
 )
 from scripts.devcontainer.managed_issuer_protocol import _DeadlineReader, _DeadlineWriter, canonical_statement  # noqa: E402
 from scripts.devcontainer.managed_ssh_evidence_commands import ManagedSSHCommands  # noqa: E402
+from scripts.devcontainer.managed_ssh_evidence_failure_context import (  # noqa: E402
+    FailureStage,
+    mark_stage,
+    reject_failure_frame,
+)
 from scripts.devcontainer.managed_ssh_evidence_host_attempt import prepare_attempt  # noqa: E402
 from scripts.devcontainer.managed_ssh_evidence_host_finish import (  # noqa: E402
     drive_installer,
@@ -110,6 +115,7 @@ class ManagedSSHHostService:
     def current_installation(self):
         """Fast host-only recheck; full Docker binding at phase boundaries."""
         try:
+            mark_stage('install-source')
             root = Path(__file__).resolve().parents[2]
             head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, check=False, timeout=5)
             clean = subprocess.run(
@@ -119,17 +125,27 @@ class ManagedSSHHostService:
                 check=False,
                 timeout=5,
             )
-            return (
-                head.returncode == 0
-                and head.stdout.decode('ascii').strip() == self.issuer.source_sha
-                and clean.returncode == 0
-                and not clean.stdout
-                and controller_activation_ready(self.host.directory, self.issuer)
-                and read_existing_host_pin(self.host.directory) == self.host.pin
-                and read_installation(self.host.directory, self.host.pin, self.issuer, now=datetime.now(UTC))
-                == self.installation
-                and _receipt(self.issuer, self.installation, self.host.pin, self.host.directory) == self.receipt
-            )
+            if (
+                head.returncode != 0
+                or head.stdout.decode('ascii').strip() != self.issuer.source_sha
+                or clean.returncode != 0
+                or clean.stdout
+            ):
+                return False
+            mark_stage('install-activation')
+            if not controller_activation_ready(self.host.directory, self.issuer):
+                return False
+            mark_stage('install-pin')
+            if read_existing_host_pin(self.host.directory) != self.host.pin:
+                return False
+            mark_stage('install-permit')
+            if (
+                read_installation(self.host.directory, self.host.pin, self.issuer, now=datetime.now(UTC))
+                != self.installation
+            ):
+                return False
+            mark_stage('install-receipt')
+            return _receipt(self.issuer, self.installation, self.host.pin, self.host.directory) == self.receipt
         except Exception:
             return False
 
@@ -293,16 +309,21 @@ class ManagedSSHHostService:
         ref = ticket.evidence_ref
         encoded = encode(packet)
         deadline = time.monotonic() + max(0, min(90, (ticket.expires_at - datetime.now(UTC)).total_seconds()))
+        mark_stage('workspace-stream')
         wreader, wwriter = pool['workspace'].streams(deadline=deadline)
+        mark_stage('producer-stream')
         preader, pwriter = pool['producer'].streams(deadline=deadline)
+        mark_stage('workspace-start')
         write(wwriter, {'schema': 'kaori.local.managed_ssh_workspace.start.v1', 'attempt_ref': ref, 'packet': encoded})
         seq = 0
         observed_at = None
 
         def current():
             nonlocal seq
+            mark_stage('lease-current')
             if not lease.current(ref, now=datetime.now(UTC)) or not self.current_installation():
                 return False
+            mark_stage('workspace-current')
             seq += 1
             write(
                 wwriter,
@@ -313,7 +334,10 @@ class ManagedSSHHostService:
                     'operation': 'current',
                 },
             )
-            return frame(wreader) == {
+            mark_stage('workspace-frame')
+            reply = frame(wreader)
+            reject_failure_frame(reply, expected_job='workspace')
+            return reply == {
                 'schema': 'kaori.local.managed_ssh_workspace.response.v1',
                 'attempt_ref': ref,
                 'sequence': seq,
@@ -321,6 +345,7 @@ class ManagedSSHHostService:
             }
 
         def role(purpose, operation, token=None):
+            mark_stage(purpose + '-' + operation)
             message = {'schema': 'kaori.local.managed_ssh_role.request.v1', 'packet': encoded}
             if token is not None:
                 message['parent'] = token
@@ -356,10 +381,12 @@ class ManagedSSHHostService:
         )
         if observed_at is None:
             raise _deny()
+        mark_stage('producer-exit')
         pool['producer'].finish(deadline=time.monotonic() + 5)
         seq += 1
         close_deadline = time.monotonic() + 10
         worker = pool['workspace'].child
+        mark_stage('workspace-close')
         write(
             _DeadlineWriter(worker.stdin.fileno(), close_deadline),
             {
@@ -369,13 +396,16 @@ class ManagedSSHHostService:
                 'operation': 'close',
             },
         )
-        if frame(_DeadlineReader(worker.stdout.fileno(), close_deadline)) != {
+        reply = frame(_DeadlineReader(worker.stdout.fileno(), close_deadline))
+        reject_failure_frame(reply, expected_job='workspace')
+        if reply != {
             'schema': 'kaori.local.managed_ssh_workspace.response.v1',
             'attempt_ref': ref,
             'sequence': seq,
             'status': 'closed',
         }:
             raise _deny()
+        mark_stage('workspace-exit')
         pool['workspace'].finish(deadline=close_deadline)
         return result, observed_at
 
@@ -488,7 +518,12 @@ class ManagedSSHHostService:
                 stage = 'attempt-claim'
                 lease = claim(self.attempts, ticket, now=datetime.now(UTC), preparation=reservation)
                 stage = 'produce-warm'
-                payload, observed = self.produce_warm(pool, packet, ticket, lease)
+                with FailureStage('host') as diagnostic:
+                    try:
+                        payload, observed = self.produce_warm(pool, packet, ticket, lease)
+                    except Exception:
+                        stage = diagnostic.label
+                        raise
                 stage = 'warm-cleanup'
             stage = 'runtime-recheck'
             self.runtime()
