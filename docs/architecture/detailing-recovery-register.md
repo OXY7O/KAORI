@@ -675,9 +675,9 @@ Provenance: #724 accepted D2 (#2713), #641, #723, AC04/05/08, AC-D02/D04/D05/D08
 
 Limitations: historical source only; original numbered IDP register unrecovered; #641/#723 retained provenance not independently reread this turn. Group evidence contracts, freshness, nested membership, mapping and end-to-end enforcement not qualified. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D09 Provider Trust & Credential Governance.
 
-### IDP-D09 — Provider Trust & Credential Governance (proposal, pending acceptance)
+### IDP-D09 — Provider Trust & Credential Governance (accepted)
 
-Option A Mandatory Centralized Secret Custody; recommended Option B Federated Provider Trust & Governed Credential Custody.
+Option B Federated Provider Trust & Governed Credential Custody explicitly accepted by maintainer on 2026-12-31; Option A Mandatory Centralized Secret Custody not selected.
 
 Provenance: Access Final Lock v1, historical #1309/#1335, AC-D06/D09, IDP-D02/D03/D05/D06/D08, Secrets & PKI domain boundary. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/models/identity.py, app/access/identity_providers/service.py, app/access/authentication/sso.py, docs/design/KAORI_ACCESS_LOCK_V1.md. EncryptedText service credential, legacy environment references, OpenBao source handling, candidate verification and authority-change replacement guards, TLS trust configuration, serialized enabled-state transitions and external credential proof bound to provider/revision/link. Final Lock externalized-secret wording requires reconciliation with encrypted database behavior; no storage authority supersession inferred.
 
