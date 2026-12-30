@@ -132,15 +132,22 @@
             {% endcall %}
         </div>
         {% if posture.handoff %}
-            <div class="space-y-3">
-                {{ section_intro.render('Independent Authority', 'Review the current authority handoff evidence.') }}
-                {% call section_card.render('Authority Handoff Details', 'For the deployment authority only; not a receipt or execution permit.', 'file-check', id='runtime-authority-handoff') %}
-                    <textarea readonly
-                              rows="6"
-                              aria-label="Current runtime preparation handoff"
-                              class="w-full rounded-lg border border-outline-default bg-surface-default p-3 font-mono text-xs leading-5 text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
-                {% endcall %}
-            </div>
+            <section aria-label="Runtime Review Evidence"
+                     data-kaori-copy-root
+                     class="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="flex min-w-0 flex-1 items-center gap-3">
+                    <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-status-success-soft text-status-success-text" aria-hidden="true"><i data-lucide="file-check" class="h-5 w-5"></i></span>
+                    <div class="min-w-0">
+                        <h3 class="text-sm font-semibold text-content-primary">Independent Review Recorded</h3>
+                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Technical evidence is available for the deployment authority.</p>
+                    </div>
+                </div>
+                <button type="button"
+                        data-kaori-download-button
+                        data-download-name="runtime-review-evidence.json"
+                        class="{{ action_button.classes('secondary') }} shrink-0"><i data-lucide="download" class="h-4 w-4" aria-hidden="true"></i>Download Evidence</button>
+                <pre hidden data-kaori-copy-source>{{ posture.handoff|tojson(indent=2) }}</pre>
+            </section>
         {% endif %}
         </div>
     </div>
