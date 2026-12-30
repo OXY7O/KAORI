@@ -63,7 +63,15 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
         opener.click()
         expect(dialog).to_be_visible()
         expect(dialog.locator('input[name^="observed_"]')).to_have_count(3)
-        expect(dialog.get_by_role('button', name='Record Observations')).to_be_visible()
+        submit = dialog.get_by_role('button', name='Record Observations')
+        expect(submit).to_be_visible()
+        expect(
+            dialog.locator('[data-kaori-console-observation-card]').get_by_role('button', name='Record Observations')
+        ).to_be_visible()
+        expect(dialog.locator('footer').get_by_role('button', name='Record Observations')).to_have_count(0)
+        expect(dialog.locator('footer').get_by_role('button', name='Close', exact=True)).to_be_visible()
+        assert submit.evaluate('(button)=>button.form&&button.form.contains(button)')
+
         assert dialog.locator('input[name="confirm_observation"]').get_attribute('required') is not None
         assert dialog.locator('input[name="operation"]').count() == 0
         assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
@@ -72,7 +80,7 @@ def test_operator_console_modal_is_bounded_non_authorizing(page, width, height, 
         box = dialog.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= width + 1
         assert box['y'] >= 0 and box['y'] + box['height'] <= height + 1
-        dialog.get_by_role('button', name='Cancel').click()
+        dialog.get_by_role('button', name='Close', exact=True).click()
         expect(dialog).not_to_be_visible()
         opener.click()
         expect(dialog).to_be_visible()
