@@ -14,3 +14,6 @@
 - RED: missing owner receipt module. GREEN: actual disposable host signer issued canonical receipt; native verification accepted it; malformed, expired, wrong-root, foreign selection, changed ownership, replay, interrupted signing, drift during signature, and tampered receipt conditions refused. Retained claim prevents retries. No live deployment signer used.
 - Final isolated suite: 159 passed (fresh owner/bootstrap/ports/host, managed issuer host controller, technical custody approval/claim/recovery). Ruff format/check passed.
 - Signed receipt exists only in protected local signer custody until published through exact root-owned approval mount. Actual owner UI selection and independent deployed pin readback, mount creation/delivery, canonical lifecycle invocation, and retirement/registration/recovery proof still require real integration. No live X300 changes.
+
+## Independent source review correction
+The existing portable installer preflight now rederives full 64-hex host checkout identity and current exact source; only the canonical host home signer directory is eligible. It is requalified before/after signing and readback. Same-prefix and copied backup signer directories (even with the same synthetic key) refused; reproduction failed before fix. Final regression: 161 passed, Ruff and whitespace checks PASS.

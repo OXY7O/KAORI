@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import os
 import re
+import runpy
 import stat
 from dataclasses import asdict
 from hashlib import sha256
+from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
 from scripts.devcontainer import fresh_native_custody_bootstrap as cohort
@@ -29,13 +31,35 @@ def _deny():
     return ValueError('Fresh custody owner receipt unavailable or incomplete; preserve attempt, no retry')
 
 
+def _portable_identity():
+    # Use the existing host installer preflight, not a value chosen by the
+    # receipt, caller, App or an independently copied signer directory.
+    root = Path(__file__).resolve().parents[2]
+    _, _, identity, source = runpy.run_path(str(root / '.devcontainer/initialize-portable.py'))['preflight']()
+    return identity, source
+
+
+def _host_home():
+    return Path.home()
+
+
+def _canonical_signer_directory(binding):
+    identity, source = _portable_identity()
+    if (
+        not cohort._binding_valid(binding)
+        or re.fullmatch(r'[a-f0-9]{64}', identity) is None
+        or binding.project != 'kaori-dev-fresh-vscode-' + identity[:16]
+        or binding.source != source
+    ):
+        raise _deny()
+    return _host_home() / '.kaori-deployment-signers' / identity
+
+
 def _open(value, directory):
     if (
         type(value) is not cohort.FreshCustodyCohort
         or not cohort._binding_valid(value.binding)
-        or re.fullmatch(r'[a-f0-9]{64}', directory.name) is None
-        or directory.name[:16] != value.binding.project.removeprefix('kaori-dev-fresh-vscode-')
-        or directory.parent.name != '.kaori-deployment-signers'
+        or directory != _canonical_signer_directory(value.binding)
         or directory.resolve(strict=True) != directory
     ):
         raise _deny()
@@ -62,6 +86,7 @@ def _current(value, directory, fd, ports, read_owner_key):
         or len(key) != 32
         or _pin(fd) != key
         or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+        or directory != _canonical_signer_directory(value.binding)
         or directory.resolve(strict=True) != directory
         or ports.read_binding() != value.binding
         or ports.read_approval() != value.fingerprint

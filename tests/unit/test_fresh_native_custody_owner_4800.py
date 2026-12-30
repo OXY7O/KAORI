@@ -11,7 +11,7 @@ from scripts.devcontainer import fresh_native_custody_ports as reader
 
 
 @pytest.fixture
-def owner(setup, tmp_path):
+def owner(setup, tmp_path, monkeypatch):
     binding, _, state, ports, *_ = setup
     value = cohort.prepare_fresh_custody_cohort(binding=binding, ports=ports)
     state['approval'] = value.fingerprint
@@ -33,6 +33,10 @@ def owner(setup, tmp_path):
         path = directory / name
         path.write_bytes(raw)
         path.chmod(0o600)
+    from scripts.devcontainer import fresh_native_custody_owner as writer
+
+    monkeypatch.setattr(writer, '_portable_identity', lambda: (directory.name, binding.source), raising=False)
+    monkeypatch.setattr(writer, '_host_home', lambda: tmp_path, raising=False)
     key = {'pin': public}
     return value, state, directory, ports, key
 
@@ -49,7 +53,17 @@ def test_signed_cohort_receipt_with_existing_disposable_host_signer_is_one_time(
 
 
 @pytest.mark.parametrize(
-    'fault', ['no-approval', 'foreign-approval', 'drift', 'expired', 'wrong-pin', 'foreign-directory']
+    'fault',
+    [
+        'no-approval',
+        'foreign-approval',
+        'drift',
+        'expired',
+        'wrong-pin',
+        'foreign-directory',
+        'duplicate-directory',
+        'duplicate-parent',
+    ],
 )
 def test_false_or_stale_owner_approval_never_signs(owner, fault, monkeypatch):
     from scripts.devcontainer import fresh_native_custody_owner as writer
@@ -65,8 +79,19 @@ def test_false_or_stale_owner_approval_never_signs(owner, fault, monkeypatch):
         state['now'] = min(x.expires_at for x in value.intakes)
     elif fault == 'wrong-pin':
         key['pin'] = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
-    else:
+    elif fault == 'foreign-directory':
         directory = directory.with_name('f' * 64)
+    else:
+        import shutil
+
+        if fault == 'duplicate-directory':
+            duplicate = directory.with_name('a' * 16 + 'f' * 48)
+        else:
+            parent = directory.parent.parent / 'backup' / '.kaori-deployment-signers'
+            parent.mkdir(parents=True, mode=0o700)
+            duplicate = parent / directory.name
+        shutil.copytree(directory, duplicate)
+        directory = duplicate
 
     def refuse_sign(*args, **kwargs):
         pytest.fail('unauthorized owner sign attempted')
