@@ -181,12 +181,24 @@ def prepare_fresh_custody_host(*, project, cluster, ports):
                 RELATIVE,
                 RUNTIME_RELATIVE,
                 TECHNICAL_RELATIVE,
+                'combined-independent-witness',
             )
         ):
             raise _deny()
         _create_once(state / PREPARATION_CLAIM, records.preparation_record(asdict(binding)))
         old_umask = os.umask(0o077)
         try:
+            # Narrow, empty destination for a root-only public receipt job.
+            # Never expose the project state or workload key directories to it.
+            approval_root = state / 'combined-independent-witness'
+            approval_root.mkdir(mode=0o700)
+            (approval_root / 'fresh-custody-approval').mkdir(mode=0o700)
+            for directory in (approval_root, state):
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
             for relative, runtime, technical in GROUPS:
                 current()
                 folder = state / relative
