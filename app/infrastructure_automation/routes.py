@@ -79,6 +79,27 @@ def index() -> ResponseReturnValue:
     connection_id = request.args.get('connection_id', type=int)
     if 'connection_id' in request.args and (connection_id is None or connection_id <= 0):
         abort(404)
+    credential_evidence_open = request.args.get('credential_evidence') is not None
+    if credential_evidence_open and (
+        set(request.args) != {'tab', 'connection_id', 'credential_evidence'}
+        or request.args.getlist('tab') != ['plans']
+        or request.args.getlist('credential_evidence') != ['1']
+        or connection_id is None
+        or len(request.args.getlist('connection_id')) != 1
+        or not local_security_review_enabled()
+        or not all(
+            current_user.has_permission(key)
+            for key in (
+                'inventory.view',
+                'secrets_pki.view',
+                'secrets_pki.use_automation_credential',
+                'jobs.execute',
+                'roles.manage',
+                'users.manage',
+            )
+        )
+    ):
+        abort(404)
     inventory_confirm_ref = request.args.get('inventory_confirm_ref')
     if inventory_confirm_ref is not None and (
         tab != 'inventory'
@@ -445,6 +466,17 @@ def index() -> ResponseReturnValue:
             url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id),
             code=303,
         )
+    if credential_evidence_open:
+        if (
+            details is None
+            or details['connection'].id != connection_id
+            or not details.get('pilot_access')
+            or not is_source_only_inventory_preparation(details['connection'])
+        ):
+            abort(404)
+        # A missing controller marker still renders the safe unavailable state
+        # in the authorized modal, without enabling any request action.
+        details['managed_ssh_evidence_available'] = True
     runtime_review_open = runtime_review == '1'
     if runtime_review_open and (
         details is None or details['connection'].id != connection_id or not details.get('runtime_preparation_available')
@@ -455,6 +487,7 @@ def index() -> ResponseReturnValue:
         active_tab=tab,
         access_reference_host=access_reference_host,
         access_reference_ref=access_reference_ref,
+        credential_evidence_open=credential_evidence_open,
         runtime_review_open=runtime_review_open,
         runtime_review_ref=runtime_review_ref,
         technical_review_open=technical_review_open,
