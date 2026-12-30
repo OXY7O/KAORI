@@ -691,9 +691,9 @@ Provenance: Access Final Lock v1, historical #1309/#1335, AC-D06/D09, IDP-D02/D0
 
 Limitations: historical source not deployment qualification; #1309/#1335 retained provenance not independently reread; original numbered IDP register unrecovered. Full protocol, custody, rotation and session impact qualification not established; externalized-secret wording conflict remains explicit. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D10 Provider Lifecycle, Health & Recovery.
 
-### IDP-D10 — Provider Lifecycle, Health & Recovery (proposal, pending acceptance)
+### IDP-D10 — Provider Lifecycle, Health & Recovery (accepted)
 
-Option A Availability-Driven Automatic Provider Failover; recommended Option B Governed Provider Lifecycle & Evidence-Based Recovery.
+Option B Governed Provider Lifecycle & Evidence-Based Recovery explicitly accepted by maintainer on 2026-12-31; Option A Availability-Driven Automatic Provider Failover not selected.
 
 Provenance: Access Final Lock v1, #5264/#5718, AC-D06/D09, IDP-D02/D03/D06–D09, ACT15–16 recovered direction. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/identity_providers/service.py, routes.py, app/models/identity.py. Existing enabled/disabled, configuration completeness, registration connection-test proof, explicit POST tests, authentication revision advancement on edits, serialized provider-row transitions, linked external account session generation invalidation on disable, transactional rollback and connection-test audit preserved. No continuous health, automatic failover or retirement runtime qualification inferred.
 
