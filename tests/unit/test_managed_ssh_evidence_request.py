@@ -78,3 +78,53 @@ def test_owner_request_exact_non_authorizing_scope(failure):
     assert request_matches(
         record, original, rows, actor=actor, connection_id=2, plan_ref=plan, install_ref=install, now=now
     ) == (failure == 'none')
+
+
+@pytest.mark.parametrize('changed', ['none', 'id', 'actor', 'payload', 'missing'])
+def test_current_request_pins_event_after_canonical_locks(changed, monkeypatch):
+    from app.infrastructure_automation import managed_ssh_evidence_request as requests
+
+    calls = []
+    record = {'fixture': 'request'}
+    first = SimpleNamespace(id=10, actor_user_id=7, metadata_json=record)
+    second = SimpleNamespace(
+        id=11 if changed == 'id' else 10,
+        actor_user_id=8 if changed == 'actor' else 7,
+        metadata_json={'fixture': 'changed'} if changed == 'payload' else record,
+    )
+    if changed == 'missing':
+        second = None
+
+    def latest(connection_id, *, lock):
+        calls.append(('latest', lock))
+        return second if lock else first
+
+    session = SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(id=7), rollback=lambda: None)
+    monkeypatch.setattr(requests, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(requests, '_latest', latest)
+    monkeypatch.setattr(requests, 'lock_explicit_permissions', lambda *a: calls.append(('access', True)) or True)
+    monkeypatch.setattr(requests, '_selection_rows', lambda *a: calls.append(('selection', True)) or (None, []))
+    monkeypatch.setattr(requests, 'request_matches', lambda *a, **kw: True)
+    _, now = selection()
+    result = requests.current_managed_request(connection_id=2, plan_ref='a' * 64, install_ref='b' * 64, now=now)
+    assert calls == [('latest', False), ('access', True), ('selection', True), ('latest', True)]
+    assert result == (record if changed == 'none' else None)
+
+
+def test_current_request_database_error_can_be_reported_without_disclosing_details(monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.infrastructure_automation import managed_ssh_evidence_request as requests
+
+    def fail(*args, **kwargs):
+        raise SQLAlchemyError('fixture sensitive diagnostic must not escape')
+
+    rolled = []
+    monkeypatch.setattr(requests, 'db', SimpleNamespace(session=SimpleNamespace(rollback=lambda: rolled.append(True))))
+    monkeypatch.setattr(requests, '_latest', fail)
+    _, now = selection()
+    params = dict(connection_id=2, plan_ref='a' * 64, install_ref='b' * 64, now=now)
+    assert requests.current_managed_request(**params) is None
+    with pytest.raises(ValueError, match='^Managed SSH evidence request read refused[.]$'):
+        requests.current_managed_request(**params, strict_read=True)
+    assert rolled == [True, True]

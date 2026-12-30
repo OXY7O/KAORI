@@ -60,6 +60,7 @@ _WORKSPACE = frozenset(
         'packet-binding',
         'selection-match',
         'request-current',
+        'request-read',
         'request-frame',
         'current-match',
     )

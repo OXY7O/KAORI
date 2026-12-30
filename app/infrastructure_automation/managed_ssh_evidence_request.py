@@ -12,6 +12,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
@@ -244,28 +245,45 @@ def request_managed_evidence(
         raise ValueError('Managed SSH evidence request refused at ' + stage) from None
 
 
-def current_managed_request(*, connection_id: int, plan_ref: str, install_ref: str, now: datetime) -> dict | None:
+def current_managed_request(
+    *, connection_id: int, plan_ref: str, install_ref: str, now: datetime, strict_read: bool = False
+) -> dict | None:
     """Read committed request, independently requalify exact authority, never mutate."""
     try:
-        event = _latest(connection_id, lock=True)
-        if event is None or type(event.actor_user_id) is not int:
+        # Match the maker view/writer lock order: actor, permissions, cohort,
+        # then the audit event. Never hold its row while waiting for the actor.
+        hint = _latest(connection_id, lock=False)
+        if hint is None or type(hint.actor_user_id) is not int or type(hint.id) is not int:
             return None
-        if not lock_explicit_permissions(event.actor_user_id, _REQUIRED):
+        event_id, actor_id = hint.id, hint.actor_user_id
+        expected = canonical_statement(hint.metadata_json)
+        if not lock_explicit_permissions(actor_id, _REQUIRED):
             return None
-        actor = db.session.get(User, event.actor_user_id, with_for_update={'of': User}, populate_existing=True)
+        actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
         selection, rows = _selection_rows(connection_id, now)
-        if not request_matches(
-            event.metadata_json,
-            selection,
-            rows,
-            actor=actor,
-            connection_id=connection_id,
-            plan_ref=plan_ref,
-            install_ref=install_ref,
-            now=now,
+        event = _latest(connection_id, lock=True)
+        if (
+            event is None
+            or event.id != event_id
+            or event.actor_user_id != actor_id
+            or canonical_statement(event.metadata_json) != expected
+            or not request_matches(
+                event.metadata_json,
+                selection,
+                rows,
+                actor=actor,
+                connection_id=connection_id,
+                plan_ref=plan_ref,
+                install_ref=install_ref,
+                now=now,
+            )
         ):
             return None
         return event.metadata_json
+    except SQLAlchemyError:
+        if strict_read:
+            raise ValueError('Managed SSH evidence request read refused.') from None
+        return None
     except Exception:
         return None
     finally:

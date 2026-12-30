@@ -529,6 +529,9 @@ class ManagedSSHHostService:
                     stage = 'cohort-publication-closed'
                     if refreshed['publication_ready'] is not True:
                         raise _deny()
+                    stage = 'cohort-request-unavailable'
+                    if refreshed['request'] is None:
+                        raise _deny()
                     stage = 'cohort-request-changed'
                     if refreshed['request'] != observation['request']:
                         raise _deny()
