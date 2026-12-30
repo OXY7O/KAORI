@@ -95,6 +95,13 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
         expect(queue.locator('[data-kaori-metadata-empty]')).to_be_visible()
         assert queue.locator('table,form,nav').count() == 0
         assert queue.bounding_box()['height'] < (230 if width < 640 else 180)
+        title = queue.get_by_text('No Metadata Requests', exact=True)
+        tip = queue.get_by_role('button', name='Open guide: OpenBao Metadata Review')
+        expect(tip).to_have_count(1)
+        expect(title.locator('..').get_by_role('button', name='Open guide: OpenBao Metadata Review')).to_have_count(1)
+        title_box, tip_box = title.bounding_box(), tip.bounding_box()
+        assert tip_box['x'] <= title_box['x'] + title_box['width'] + 16
+        assert tip_box['y'] < title_box['y'] + title_box['height'] + 32
     elif state in ('many', 'filtered'):
         expect(queue.locator('[data-kaori-metadata-review-table]')).to_be_visible()
         expect(queue.get_by_role('searchbox')).to_be_visible()
