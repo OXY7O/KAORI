@@ -176,3 +176,69 @@ def test_rebind_main_reports_issuer_and_ssh_phase_truthfully(monkeypatch, capsys
         if failure == 'ssh-timeout':
             assert 'MANAGED_SSH_SOURCE_REBIND=REFUSED' in output.err
             assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' not in output.err
+
+
+@pytest.mark.parametrize(
+    'message,expected',
+    [('Managed SSH deployment refused at role-custody', 'role-custody'), ('untrusted secret or token text', 'rebind')],
+)
+def test_ssh_rebind_reports_only_allowlisted_stage_once(monkeypatch, capsys, message, expected):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_host_service
+    from scripts.devcontainer import managed_ssh_evidence_deployment as module
+
+    calls = []
+    host = SimpleNamespace(permit=SimpleNamespace(project='fixture'))
+    monkeypatch.setattr(sys, 'argv', ['managed_ssh_evidence_deployment.py', '--rebind-if-present'])
+    monkeypatch.setattr(managed_issuer_host_service, 'HostService', lambda: host)
+
+    def refuse(*args, **kw):
+        calls.append('once')
+        raise ValueError(message)
+
+    monkeypatch.setattr(module, 'rebind_existing_after_issuer_upgrade', refuse)
+    assert module.main() == 1
+    assert calls == ['once']
+    err = capsys.readouterr().err
+    assert 'MANAGED_SSH_INSTALLER_STAGE_REFUSED=' + expected in err
+    assert 'untrusted secret or token text' not in err
+
+
+def test_rebind_refusal_at_installer_runtime_is_distinct(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_ssh_evidence_deployment as module
+
+    tmp_path.chmod(0o700)
+    for prefix in ('managed-ssh-evidence-readback-', 'managed-ssh-metadata-readback-'):
+        p = tmp_path / (prefix + 'a' * 40 + '.json')
+        p.write_bytes(b'fixture')
+        p.chmod(0o600)
+    calls = []
+
+    def refuse(*args):
+        calls.append('runtime')
+        raise ValueError('fixture; secret must not leak')
+
+    monkeypatch.setattr(module, 'InstallerHost', refuse)
+    with pytest.raises(ValueError, match='Managed SSH deployment refused at runtime-qualification'):
+        module.rebind_existing_after_issuer_upgrade(SimpleNamespace(directory=tmp_path), units=object())
+    assert calls == ['runtime']
+
+
+def test_installer_receipt_read_reports_exact_sanitized_stage(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_ssh_evidence_deployment as module
+
+    host = SimpleNamespace(permit=object(), pin=b'fixture')
+    monkeypatch.setattr(module, '_receipt_path', lambda _: 'fixture')
+
+    def refused(_):
+        raise ValueError('private fixture not for logs')
+
+    monkeypatch.setattr(module, 'read_receipt', refused)
+    with pytest.raises(ValueError, match='Managed SSH deployment refused at receipt-read') as exc:
+        module.InstallerHost(host)
+    assert 'private fixture' not in str(exc.value)
