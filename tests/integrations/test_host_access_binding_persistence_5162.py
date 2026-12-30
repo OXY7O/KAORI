@@ -3892,3 +3892,72 @@ def test_operator_console_modal_request_is_atomic_exact_and_non_authorizing(acti
     db.session.rollback()
     assert AuditEvent.query.filter_by(action=ACTION).count() == 1
     assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 2
+
+
+def test_managed_ssh_request_read_uses_maker_view_lock_order(activation_store, monkeypatch):
+    # Exercise real PostgreSQL row locks, while isolating the already-qualified
+    # selection/field predicates. No provider, material, signer or evidence I/O.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    from app.access.scope_policy import lock_explicit_permissions
+    from app.infrastructure_automation import managed_ssh_evidence_request as requests
+
+    actor_id, _, intent = activation_store
+    app = current_app._get_current_object()
+    required = {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
+    record = {'fixture': 'immutable-request'}
+    event = AuditEvent(
+        actor_user_id=actor_id,
+        target_type=requests._TARGET,
+        target_id=str(intent.connection_id),
+        action=requests._ACTION,
+        summary='Fixture owner request, no authority',
+        metadata_json=record,
+    )
+    db.session.add(event)
+    db.session.commit()
+    event_id = event.id
+    db.session.rollback()
+
+    monkeypatch.setattr(requests, '_REQUIRED', required)
+    monkeypatch.setattr(requests, '_selection_rows', lambda *_: (None, []))
+    monkeypatch.setattr(requests, 'request_matches', lambda r, *args, **kwargs: r == record)
+    old_latest = requests._latest
+    first_read = Event()
+    view_locked = Event()
+    main_thread = current_thread()
+
+    def latest(connection_id, *, lock):
+        result = old_latest(connection_id, lock=lock)
+        if current_thread() != main_thread and not first_read.is_set():
+            first_read.set()
+            assert view_locked.wait(10)
+        return result
+
+    monkeypatch.setattr(requests, '_latest', latest)
+
+    def observe():
+        with app.app_context():
+            return requests.current_managed_request(
+                connection_id=intent.connection_id,
+                plan_ref='a' * 64,
+                install_ref='b' * 64,
+                now=datetime.now(UTC),
+            )
+
+    # The actual UI locks actor/role/permissions, and then reads the latest
+    # event FOR UPDATE. A controller holding the event first deadlocks here.
+    assert lock_explicit_permissions(actor_id, required)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(observe)
+        assert first_read.wait(10)
+        view_locked.set()
+        ui_event = None
+        try:
+            db.session.execute(text("SET LOCAL lock_timeout = '3s'"))
+            ui_event = old_latest(intent.connection_id, lock=True).id
+        finally:
+            db.session.rollback()
+        assert future.result(timeout=12) == record
+        assert ui_event == event_id

@@ -181,7 +181,12 @@ def test_reobserve_uses_once_ready_workspace_without_cold_start():
 
 
 @pytest.mark.parametrize(
-    ('variant', 'stage'), [('closed', 'cohort-publication-closed'), ('changed', 'cohort-request-changed')]
+    ('variant', 'stage'),
+    [
+        ('closed', 'cohort-publication-closed'),
+        ('changed', 'cohort-request-changed'),
+        ('unavailable', 'cohort-request-unavailable'),
+    ],
 )
 def test_reobserve_rejects_closed_or_changed_cohort_before_signing(variant, stage, monkeypatch, tmp_path, capsys):
     from contextlib import contextmanager
@@ -203,6 +208,8 @@ def test_reobserve_rejects_closed_or_changed_cohort_before_signing(variant, stag
             assert prepared_job is prepared
             if variant == 'closed':
                 return dict(observation, publication_ready=False)
+            if variant == 'unavailable':
+                return dict(observation, request=None)
             return dict(observation, request={**request, 'nonce': 'e' * 64})
         return observation
 

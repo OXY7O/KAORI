@@ -18,6 +18,7 @@ from app.secrets_pki.issuer_authority import (
     credential_publication_name,
 )
 from scripts.devcontainer.credential_evidence_intake import qualify_current_publication_selection
+from scripts.devcontainer.managed_ssh_evidence_failure_context import mark_stage
 from scripts.devcontainer.managed_ssh_evidence_job_packet import _decode
 from scripts.devcontainer.managed_ssh_evidence_plan import (
     managed_evidence_plan,
@@ -84,8 +85,9 @@ def observe_installed(raw: bytes, *, now: datetime) -> dict:
             is not None
         )
         db.session.rollback()
+        mark_stage('request-read')
         request = current_managed_request(
-            connection_id=cid, plan_ref=plan.fingerprint, install_ref=install.evidence_ref, now=now
+            connection_id=cid, plan_ref=plan.fingerprint, install_ref=install.evidence_ref, now=now, strict_read=True
         )
         if request is not None and (
             request.get('cohort_ref') != selection.cohort_ref
