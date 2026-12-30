@@ -75,6 +75,16 @@ def not_recorded():
     )
 
 
+def pre_access_setup_guidance():
+    """Display-only sequence, not evidence of a missing or installed role."""
+    return NativeSetupPosture(
+        'pre_access_unverified',
+        'Verify Installer Setup',
+        'attention',
+        'Verify technical custody and independent sources in the managed installer before renewing host access evidence.',
+    )
+
+
 def unqualified():
     return NativeSetupPosture(
         'unqualified',

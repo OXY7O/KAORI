@@ -19,7 +19,11 @@ from app.extensions.db import db
 from app.infrastructure_automation import remote_combined_technical_request as ledger
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.remote_combined_setup_status import NativeSetupPosture, read_native_setup_status
+from app.infrastructure_automation.remote_combined_setup_status import (
+    NativeSetupPosture,
+    pre_access_setup_guidance,
+    read_native_setup_status,
+)
 from app.infrastructure_automation.remote_combined_technical_source import review_combined_technical_source_candidate
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.remote_result_handoff import _timestamp
@@ -203,7 +207,14 @@ def review_combined_request(*, source, connection_id, viewer_id, now, include_se
         if not ledger._eligible_maker(maker):
             return unavailable()
         target = _target(source, maker, connection_id, now)
-        if target is None or target.context.connection_id != connection_id or target.expires_at <= now:
+        if target is not None and target.context.connection_id != connection_id:
+            return unavailable()
+        if target is None or target.expires_at <= now:
+            # Installer preparation is independent of expiring access. Show
+            # generic guidance only to an eligible reviewer; never read or
+            # claim an installed package without a qualified current target.
+            if include_setup is True and (viewer_id == maker or ledger._eligible_checker(viewer_id)):
+                return replace(unavailable(), source_setup=pre_access_setup_guidance())
             return unavailable()
 
         def present(posture):

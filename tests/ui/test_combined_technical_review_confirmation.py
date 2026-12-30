@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
-@pytest.mark.parametrize('state', ['request', 'acknowledge', 'withdraw', 'blocked', 'fresh', 'changed'])
+@pytest.mark.parametrize(
+    'state', ['request', 'acknowledge', 'withdraw', 'blocked', 'fresh', 'changed', 'setup-required']
+)
 def test_combined_review_confirmation_modal(page, width, height, theme, state):
     env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
 
@@ -29,6 +31,7 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
         'blocked': 'recorded',
         'fresh': 'ready',
         'changed': 'ready',
+        'setup-required': 'unavailable',
     }[state]
     posture = {
         'state': stage,
@@ -38,14 +41,19 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
             'pending': 'Awaiting Review',
             'acknowledged': 'Review Acknowledged',
             'recorded': 'Result Recorded',
+            'unavailable': 'Review Unavailable',
         }[stage],
         'message': 'The current review does not authorize host access.',
-        'guard': 'a' * 64 if state != 'blocked' else None,
+        'guard': 'a' * 64 if state not in ('blocked', 'setup-required') else None,
         'expires_at': '2026-12-29T17:15:00Z' if state in ('acknowledge', 'withdraw') else None,
         'may_request': stage == 'ready',
         'may_acknowledge': state == 'acknowledge',
         'may_withdraw': state == 'withdraw',
     }
+    if state == 'setup-required':
+        from app.infrastructure_automation.remote_combined_setup_status import pre_access_setup_guidance
+
+        posture['source_setup'] = pre_access_setup_guidance().presentation()
     env.globals['fixture_posture'] = posture
     modal = env.from_string("""
         {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
@@ -123,6 +131,12 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
             expect(slot.get_by_role('button', name='Request Review')).to_be_visible()
         elif state == 'changed':
             expect(slot.get_by_role('button', name='Check Current Review')).to_be_visible()
+        elif state == 'setup-required':
+            setup = slot.locator('[data-kaori-independent-source-setup]')
+            expect(setup.get_by_text('Managed Installer Setup', exact=True)).to_be_visible()
+            expect(setup.get_by_text('Verify Installer Setup', exact=True)).to_be_visible()
+            assert setup.get_by_text('technical custody', exact=False).count() == 1
+            assert slot.locator('form').count() == 0
         else:
             expect(slot.get_by_text('Result Recorded', exact=True)).to_be_visible()
     assert dialog.get_by_text('Partial Evidence Recorded', exact=True).count() == 1

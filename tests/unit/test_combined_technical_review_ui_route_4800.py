@@ -268,3 +268,34 @@ def test_confirmation_digest_binds_actor_source_operation_and_does_not_accept_am
     assert ui.combined_review_digest(2, 12, source, replace(posture, may_acknowledge=True)) is None
     assert ui.combined_review_digest(2, 12, source, replace(posture, state='recorded')) is None
     assert ui.combined_review_digest(2, 12, source, replace(posture, may_request=False)) is None
+
+
+@pytest.mark.parametrize('include_setup', [False, True])
+def test_setup_guidance_visible_before_expiring_access_without_changing_review_gate(monkeypatch, include_setup):
+    from datetime import UTC, datetime
+
+    source = SimpleNamespace(fingerprint='b' * 64, revision='c' * 40)
+    monkeypatch.setattr(ui.ledger, '_transaction', lambda: True)
+    monkeypatch.setattr(ui.ledger, '_actor', lambda value: type(value) is int and value > 0)
+    monkeypatch.setattr(ui.ledger, '_utc', lambda value: True)
+    monkeypatch.setattr(ui, '_discover', lambda cid: None)
+    monkeypatch.setattr(ui.ledger, '_eligible_maker', lambda actor: actor == 12)
+    monkeypatch.setattr(ui, '_target', lambda *args: None)
+
+    def never(*args, **kwargs):
+        pytest.fail('Pre-access guidance must not read installed packages or acquire request locks')
+
+    monkeypatch.setattr(ui, 'read_native_setup_status', never)
+    monkeypatch.setattr(ui, 'acquire_resource_admission_locks', never)
+    result = ui.review_combined_request(
+        source=source, connection_id=2, viewer_id=12, now=datetime.now(UTC), include_setup=include_setup
+    )
+    assert result.state == 'unavailable' and result.guard is None
+    assert not any((result.may_request, result.may_acknowledge, result.may_withdraw, result.execution_authorized))
+    if include_setup:
+        assert result.source_setup.label == 'Verify Installer Setup'
+        assert 'technical custody' in result.source_setup.message.lower()
+        assert result.source_setup.registered_count is None
+        assert result.source_setup.full_preflight_verified is False
+    else:
+        assert result.source_setup is None
