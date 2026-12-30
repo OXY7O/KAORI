@@ -481,3 +481,17 @@ Accepted Option B — Governed Just-in-Time & Time-Bound Privileged Access, expl
 - Generalized JIT elevation, maximum durations, classification policy and provider integration remain future design, not current enforcement.
 
 Authority: #641 and comment 8200430504, #724 AC01–AC15, #562, #575, #114/#690, existing Break-Glass Runbook, AC-D01–D05. No duplicate PAM, MFA, credential broker or approval engine; no implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D07 — Approval & Access Governance.
+
+### AC-D07 — Approval & Access Governance
+
+Accepted Option B — Unified Federated Approval & Access Governance, explicitly approved by maintainer in current detailing conversation (2026-12-31). Option A — Domain-Specific Approval Management — not selected.
+
+- Shared governance contract, domain-owned requests, activation, execution and recovery; no duplicate approval engine. Separate authentication, authorization, approval, action-bound assurance and fresh admission.
+- Explicit requester, maker, beneficiary, owner, checker, reviewer, executor, auditor and system actor responsibilities. Independent maker/checker must represent distinct accountable humans where required; ownership or global administrator role alone does not qualify.
+- Risk-proportionate policy and exact request/revision/action/target/beneficiary/validity binding; no silent modification, renewal or replay. Sequential and multi-party review remain future capabilities, not universal quorum.
+- Separate request, grant and execution lifecycles; atomic sensitive decisions with mandatory sanitized evidence, expiry, withdrawal and invalidation; preserve immediate authorized audited revocation. Historical approval is not current execution authority.
+- Consolidated Work Inbox with qualified Assigned to Me, My Requests and History views; authorized filtering before counts/search; contextual review and read-only effective access delta preview. Notifications inform, Activity Audit preserves committed evidence, Inbox presents actionable work.
+- Preserve existing action-bound Confirm Identity, Violet shared components, responsive accessibility, pagination five and zero routine CLI/token transfer or unnecessary re-login.
+- Central Intelligence correlates governance bypass, separation-of-duties risks, bottlenecks and context drift without replacing independent human decisions.
+
+Authority: #724 AC02/09–14 and D1–D5, #641, #6463, AC-D01–D06. Generalized policy, reviewer delegation, quorum and validity contracts remain undecided. No implementation planning, schema, dependency, permission key, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D08 — Access Assurance & Certification.
