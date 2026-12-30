@@ -645,9 +645,9 @@ Provenance: Access Final Lock v1, AC-D02/D04/D05/D06/D09, IDP-D02–D05; histori
 
 Limitations: historical source only, original numbered IDP register unrecovered; candidate model paths identity_provider.py and identity_providers.py returned 404, actual identity.py reviewed. No exhaustive runtime linking, LDAP ambiguity, replay or migration qualification. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D07 Provisioning & Deprovisioning.
 
-### IDP-D07 — Provisioning & Deprovisioning (proposal, pending acceptance)
+### IDP-D07 — Provisioning & Deprovisioning (accepted)
 
-Option A Automatic Provider-Driven Account Lifecycle; recommended Option B Governed Identity Lifecycle & Evidence-Based Provisioning.
+Option B Governed Identity Lifecycle & Evidence-Based Provisioning explicitly accepted by maintainer on 2026-12-31; Option A Automatic Provider-Driven Account Lifecycle not selected.
 
 Provenance: Access Final Lock v1, #2253, #5254, #5264, AC-D02/D04/D06/D08/D09, IDP-D03–D06; historical source at 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/users/service.py, app/access/authentication/sso.py, app/access/identity_providers/provisioning.py and app/models/identity.py. Existing local administration, explicit LDAP projection, optional SSO JIT with active non-admin role and allowlist, collision checks, soft deletion, inactive restore, last-active Local Database Super Admin protection and administrative lifecycle events. No claim of automated external deprovisioning or exhaustive session invalidation qualification.
 
