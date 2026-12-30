@@ -3890,6 +3890,10 @@ def test_managed_console_renewal_request_is_atomic_current_and_non_authorizing(a
         is None
     )
     db.session.rollback()
+    expired = managed_console_renewal_rows(connection_id, checker, now=intent.expires_at)
+    assert len(expired) == 1 and expired[0]['renewal_status'] == 'review_required'
+    assert not expired[0]['trust_ready'] and not expired[0]['renewal_ready']
+    db.session.rollback()
     assert (
         ScopeAccessPolicyRevision.query.join(
             AutomationCredentialScopeTarget,
@@ -3930,3 +3934,24 @@ def test_managed_console_renewal_does_not_infer_intent_from_ordinary_revocation(
         is None
     )
     db.session.rollback()
+
+
+def test_managed_console_failed_request_stage_is_domain_denial_and_atomic(activation_store, monkeypatch):
+    from app.infrastructure_automation import managed_console_renewal
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+
+    def unavailable(*args, **kwargs):
+        raise ValueError('synthetic request material unavailable')
+
+    monkeypatch.setattr(managed_console_renewal, 'stage_console_renewal_request', unavailable)
+    with pytest.raises(ssh_trust_lifecycle.SSHTrustTransitionDenied):
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+    assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 1
+    assert AuditEvent.query.filter_by(action=managed_console_renewal.ACTION).count() == 0

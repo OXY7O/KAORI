@@ -202,6 +202,17 @@ def stage_console_renewal_request(assignment, prior, revoked, *, checker_id):
 
 
 def current_console_renewal_request(*, connection_id, assignment_id, checker_id, now):
+    """Only fresh committed requests may be used by a producer."""
+    return _console_renewal_request(
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        checker_id=checker_id,
+        now=now,
+        for_projection=False,
+    )
+
+
+def _console_renewal_request(*, connection_id, assignment_id, checker_id, now, for_projection):
     """Read one committed request under existing canonical locks; caller rolls back.
 
     A plain revoked record, a notification, old console proof, or a valid UI
@@ -298,9 +309,13 @@ def current_console_renewal_request(*, connection_id, assignment_id, checker_id,
             target,
             revoked_revision=latest.revision_number,
             prior_evidence_ref=prior.evidence_ref,
-            now=now,
+            # Display-only projection may inspect the exact expired request
+            # at its issuance, never authorizing a producer or another nonce.
+            now=event.created_at if for_projection else now,
         )
-        return intent if intent is not None and intent.issued_at == latest.recorded_at else None
+        if intent is None or intent.issued_at != latest.recorded_at or intent.issued_at > now:
+            return None
+        return intent
     except Exception:
         return None
 
@@ -328,7 +343,6 @@ def managed_console_renewal_rows(connection_id, checker_id, *, now):
                     AuditEvent.action == ACTION,
                     AuditEvent.target_id == cast(assignment.id, String),
                     AuditEvent.actor_user_id == checker_id,
-                    AuditEvent.created_at > now - REQUEST_LIFETIME,
                 )
             ),
         )
@@ -340,8 +354,12 @@ def managed_console_renewal_rows(connection_id, checker_id, *, now):
     result = []
     for assignment_id, host in candidates:
         try:
-            intent = current_console_renewal_request(
-                connection_id=connection_id, assignment_id=assignment_id, checker_id=checker_id, now=now
+            intent = _console_renewal_request(
+                connection_id=connection_id,
+                assignment_id=assignment_id,
+                checker_id=checker_id,
+                now=now,
+                for_projection=True,
             )
             if intent is None:
                 continue
@@ -364,7 +382,13 @@ def managed_console_renewal_rows(connection_id, checker_id, *, now):
                     approval_ready=False,
                     trust_ready=False,
                     renewal_ready=False,
-                    renewal_status='evidence_available' if evidence is not None else 'awaiting_evidence',
+                    renewal_status=(
+                        'evidence_available'
+                        if evidence is not None
+                        else 'review_required'
+                        if now >= intent.expires_at
+                        else 'awaiting_evidence'
+                    ),
                     renewal_expires=intent.expires_at,
                 )
             )

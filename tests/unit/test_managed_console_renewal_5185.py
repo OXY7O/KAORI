@@ -423,3 +423,269 @@ def test_workstation_adapter_receipt_to_create_only_console_publication(fixture,
     assert observed == [True] and len(published) == 1
     proof = qualify_console_artifact(f['target'], f['pin'], published[0], now=f['now'])
     assert proof.public_key == f['public']
+
+
+def test_managed_native_installation_dispatch_requires_exact_activation_and_once_claim(fixture, tmp_path):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer.managed_console_native_install import (
+        install_native_console,
+        native_dispatch,
+        native_installation_activation,
+        process_native_dispatch,
+        qualify_native_dispatch,
+        read_native_installation,
+    )
+    from scripts.devcontainer.managed_console_workstation import (
+        WorkstationAsset,
+        workstation_asset_ref,
+        workstation_source_ref,
+    )
+    from scripts.devcontainer.managed_console_workstation_service import installed_workstation_observer
+
+    f = fixture
+    vmx = tmp_path / 'fixture.vmx'
+    vmx.write_bytes(b'synthetic asset')
+    dll = tmp_path / 'vix.dll'
+    dll.write_bytes(b'synthetic SDK')
+    asset = WorkstationAsset(vmx, sha256(vmx.read_bytes()).hexdigest(), dll, sha256(dll.read_bytes()).hexdigest())
+    reg_wire = f['sign'](
+        dict(
+            f['reg'], native_asset_ref=workstation_asset_ref(asset), provider_source_ref=workstation_source_ref(asset)
+        ),
+        f['root'],
+    )
+    registration = qualify_native_console_registration(
+        f['intent'], reg_wire, console_pin=f['pin'], issuer_pin=f['issuer_pin'], now=f['now']
+    )
+    controller = Ed25519PrivateKey.generate()
+    now = f['now']
+    project = 'kaori-dev-fixture'
+    source = 'a' * 40
+    entry = dict(
+        binding_ref=registration.binding_ref,
+        native_asset_ref=registration.native_asset_ref,
+        provider_source_ref=registration.provider_source_ref,
+        credential_ref='1' * 64,
+    )
+    permit = dict(
+        schema='kaori.automation.native_console_install.v1',
+        purpose='independent-public-host-key-read',
+        project=project,
+        source_sha=source,
+        connection_id=f['target'].connection_id,
+        provider_pin=f['provider'].public_key().public_bytes_raw().hex(),
+        controller_pin=controller.public_key().public_bytes_raw().hex(),
+        runtime_ref='2' * 64,
+        entries=[entry],
+        issued_at=(now - timedelta(seconds=10)).isoformat(),
+        expires_at=(now + timedelta(days=1)).isoformat(),
+        trust_authorized=False,
+        execution_authorized=False,
+    )
+    wire = f['sign'](permit, f['root'])
+    activation = f['sign'](native_installation_activation(wire, permit, now=now), f['root'])
+    folder = tmp_path / 'install'
+    folder.mkdir(mode=0o700)
+    scopes = dict(
+        project=project,
+        source_sha=source,
+        connection_id=f['target'].connection_id,
+        expected_entries=[entry],
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        now=now,
+        read_runtime_ref=lambda: '2' * 64,
+    )
+    assert read_native_installation(folder, **scopes) is None
+    installation = install_native_console(folder, wire, activation, **scopes)
+    assert installation is not None
+    assert read_native_installation(folder, **scopes) == installation
+    assert install_native_console(folder, wire, activation, **scopes) == installation
+    assert read_native_installation(folder, **(scopes | {'read_runtime_ref': lambda: '3' * 64})) is None
+    assert read_native_installation(folder, **(scopes | {'source_sha': 'b' * 40})) is None
+    from scripts.devcontainer.managed_console_native_install import issue_native_registration
+
+    reissued = issue_native_registration(
+        f['intent'],
+        installation,
+        read_installation=lambda: read_native_installation(folder, **scopes),
+        read_intent=lambda: f['intent'],
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        clock=lambda: now,
+        sign_console=f['root'].sign,
+    )
+    assert reissued is not None
+    reg_wire = reissued
+    registration = qualify_native_console_registration(
+        f['intent'],
+        reg_wire,
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        now=now,
+    )
+    assert registration is not None
+    assert registration.native_asset_ref == entry['native_asset_ref']
+    assert registration.expires_at <= now + timedelta(hours=24)
+    assert (
+        issue_native_registration(
+            f['intent'],
+            installation,
+            read_installation=lambda: None,
+            read_intent=lambda: f['intent'],
+            console_pin=f['pin'],
+            issuer_pin=f['issuer_pin'],
+            clock=lambda: now,
+            sign_console=f['root'].sign,
+        )
+        is None
+    )
+    request = native_dispatch(f['intent'], registration, installation, now=now, sign_controller=controller.sign)
+    qualified = qualify_native_dispatch(request, f['intent'], registration, installation, now=now)
+    assert qualified is not None
+    assert (
+        qualify_native_dispatch(request, f['intent'], registration, installation, now=now + timedelta(seconds=91))
+        is None
+    )
+    assert (
+        qualify_native_dispatch(
+            request.replace(b'kaori-dev-fixture', b'kaori-dev-foreign'),
+            f['intent'],
+            registration,
+            installation,
+            now=now,
+        )
+        is None
+    )
+    ledger = tmp_path / 'provider'
+    ledger.mkdir(mode=0o700)
+    calls = []
+
+    @contextmanager
+    def lease(credential_ref):
+        assert credential_ref == entry['credential_ref']
+        secret = bytearray(b'synthetic-only')
+        yield b'fixture-user', secret
+        assert secret == bytearray(len(secret))
+
+    class SDK:
+        def __init__(self, path, expected):
+            assert path == dll and expected == asset.sdk_sha256
+
+        def observe_public_key(self, path, *, user, secret, current, scratch):
+            assert path == vmx and current()
+            calls.append('native-read')
+            return f['public'].encode() + b' fixture@synthetic\n'
+
+    observe = installed_workstation_observer(
+        installation=installation,
+        read_installation=lambda: read_native_installation(folder, **scopes),
+        read_asset=lambda ref: asset if ref == entry['native_asset_ref'] else None,
+        read_lease=lease,
+        clock=lambda: now,
+        scratch=tmp_path,
+        sdk_factory=SDK,
+    )
+    kwargs = dict(
+        expected=f['intent'],
+        registration=registration,
+        installation=installation,
+        read_installation=lambda: read_native_installation(folder, **scopes),
+        read_dispatch=lambda: request,
+        read_intent=lambda: f['intent'],
+        read_registration=lambda: registration,
+        clock=lambda: now,
+        observe=observe,
+        sign_provider=f['provider'].sign,
+        ledger_directory=ledger,
+    )
+    receipt = process_native_dispatch(request, **kwargs)
+    assert receipt is not None and calls == ['native-read']
+    assert process_native_dispatch(request, **kwargs) is None
+    assert calls == ['native-read']
+    proof = prepare_managed_console_evidence(
+        expected=f['intent'],
+        read_intent=lambda: f['intent'],
+        read_registration=lambda: reg_wire,
+        provider_receipt=receipt,
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        clock=lambda: now,
+        sign_console=f['root'].sign,
+    )
+    assert qualify_console_artifact(f['target'], f['pin'], proof, now=now).public_key == f['public']
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'wrong-controller',
+        'provider-is-issuer',
+        'duplicate-asset',
+        'wrong-entry',
+        'bad-activation',
+        'runtime-drift',
+        'expired',
+    ],
+)
+def test_installation_fails_closed_before_any_state_write(fixture, tmp_path, fault):
+    from scripts.devcontainer.managed_console_native_install import (
+        install_native_console,
+        native_installation_activation,
+    )
+
+    f = fixture
+    now = f['now']
+    controller = Ed25519PrivateKey.generate()
+    entry = dict(
+        binding_ref=f['registration'].binding_ref,
+        native_asset_ref=f['registration'].native_asset_ref,
+        provider_source_ref=f['registration'].provider_source_ref,
+        credential_ref='1' * 64,
+    )
+    permit = dict(
+        schema='kaori.automation.native_console_install.v1',
+        purpose='independent-public-host-key-read',
+        project='kaori-dev-fixture',
+        source_sha='a' * 40,
+        connection_id=f['target'].connection_id,
+        provider_pin=f['provider'].public_key().public_bytes_raw().hex(),
+        controller_pin=controller.public_key().public_bytes_raw().hex(),
+        runtime_ref='2' * 64,
+        entries=[entry],
+        issued_at=(now - timedelta(seconds=10)).isoformat(),
+        expires_at=(now + timedelta(days=1)).isoformat(),
+        trust_authorized=False,
+        execution_authorized=False,
+    )
+    if fault == 'wrong-controller':
+        permit['controller_pin'] = permit['provider_pin']
+    if fault == 'provider-is-issuer':
+        permit['provider_pin'] = f['issuer_pin'].decode()
+    if fault == 'duplicate-asset':
+        permit['entries'] = [entry, dict(entry, binding_ref='3' * 64)]
+    if fault == 'wrong-entry':
+        permit['entries'] = [dict(entry, credential_ref='4' * 64)]
+    if fault == 'expired':
+        permit['expires_at'] = (now - timedelta(seconds=1)).isoformat()
+    wire = f['sign'](permit, f['root'])
+    activation = f['sign'](
+        native_installation_activation(wire, permit, now=now), f['provider'] if fault == 'bad-activation' else f['root']
+    )
+    tmp_path.chmod(0o700)
+    result = install_native_console(
+        tmp_path,
+        wire,
+        activation,
+        project='kaori-dev-fixture',
+        source_sha='a' * 40,
+        connection_id=f['target'].connection_id,
+        expected_entries=[entry],
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        now=now,
+        read_runtime_ref=lambda: '3' * 64 if fault == 'runtime-drift' else '2' * 64,
+    )
+    assert result is None
+    assert not list(tmp_path.iterdir())

@@ -90,7 +90,16 @@ def _public_key(raw):
 
 
 def read_workstation_public_key(
-    *, asset, native_asset_ref, provider_source_ref, deadline, clock, read_identity, scratch, sdk_factory=VixSdk
+    *,
+    asset,
+    native_asset_ref,
+    provider_source_ref,
+    deadline,
+    clock,
+    read_identity,
+    scratch,
+    sdk_factory=VixSdk,
+    request_current=None,
 ):
     """One exact read through the provider-only credential lease; never retry."""
     try:
@@ -98,7 +107,8 @@ def read_workstation_public_key(
         def current():
             now = clock()
             return (
-                now.utcoffset() == timedelta(0)
+                (request_current is None or request_current() is True)
+                and now.utcoffset() == timedelta(0)
                 and deadline.utcoffset() == timedelta(0)
                 and now < deadline
                 and workstation_asset_ref(asset) == native_asset_ref

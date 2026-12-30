@@ -16,7 +16,11 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize(
     'state,label',
-    [('awaiting_evidence', 'Awaiting Independent Evidence'), ('evidence_available', 'Evidence Available')],
+    [
+        ('awaiting_evidence', 'Awaiting Independent Evidence'),
+        ('evidence_available', 'Evidence Available'),
+        ('review_required', 'Renewal Review Required'),
+    ],
 )
 def test_renewal_status_is_bounded_and_cannot_approve(page, width, height, theme, state, label):
     env = Environment(
