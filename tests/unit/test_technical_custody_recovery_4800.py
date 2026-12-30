@@ -270,3 +270,117 @@ def test_completed_custody_returns_only_exact_six_independently_read_pins(monkey
     assert result.prior == prior
     assert result.pins == tuple((p, roots[p], refs[p]) for p in PURPOSES)
     assert tuple(calls) == PURPOSES
+
+
+@pytest.mark.parametrize('mode', ['absent', 'partial', 'qualified', 'drift', 'read-atime', 'replace-folder'])
+def test_technical_custody_preflight_is_read_only_and_never_recovers(monkeypatch, tmp_path, mode):
+    from scripts.devcontainer import portable_technical_witness_install as host
+
+    state = tmp_path / PROJECT
+    state.mkdir(mode=0o700)
+    folder = state / host.TECHNICAL_RELATIVE
+    if mode in ('partial', 'qualified', 'read-atime', 'replace-folder'):
+        folder.mkdir(mode=0o700)
+    monkeypatch.setattr(host, 'PARENT', tmp_path)
+    monkeypatch.setattr(
+        host, '_git', lambda *a: ('d' * 40 if mode == 'drift' else SOURCE) if a[0] == 'rev-parse' else ''
+    )
+    prior = host.PriorCustody(tuple('workload-' + str(i) for i in range(4)), tuple('root-' + str(i) for i in range(4)))
+    monkeypatch.setattr(host, 'prior_custody', lambda *_: prior)
+    completed = host.CompletedTechnicalCustody(
+        SOURCE, b'intake', b'proof', prior, tuple((p, 'a' * 64, 'b' * 64) for p in PURPOSES)
+    )
+    calls = []
+    if mode == 'read-atime':
+        from types import SimpleNamespace
+
+        original_lstat = type(folder).lstat
+
+        def changing_atime(path):
+            info = original_lstat(path)
+            if path != folder:
+                return info
+            # Repeated ordinary read: deterministic atime change only,
+            # even with a relatime/noatime fixture filesystem.
+            attributes = {
+                name: getattr(info, name)
+                for name in (
+                    'st_dev',
+                    'st_ino',
+                    'st_mode',
+                    'st_uid',
+                    'st_gid',
+                    'st_nlink',
+                    'st_size',
+                    'st_mtime_ns',
+                    'st_ctime_ns',
+                    'st_atime_ns',
+                )
+            }
+            attributes['st_atime_ns'] += len(calls)
+            return SimpleNamespace(**attributes)
+
+        monkeypatch.setattr(type(folder), 'lstat', changing_atime)
+
+    def read(*args):
+        calls.append(args)
+        if mode == 'partial':
+            raise ValueError('Unqualified technical custody')
+        if mode == 'read-atime':
+            # A read-only directory access may update atime but not content.
+            list(folder.iterdir())
+        if mode == 'replace-folder':
+            folder.rename(folder.with_name('old-fixture-directory'))
+            folder.mkdir(mode=0o700)
+        return completed
+
+    monkeypatch.setattr(host, 'read_completed_technical', read)
+    if mode in ('partial', 'drift', 'replace-folder'):
+        with pytest.raises(ValueError):
+            host.read_technical_custody_preflight(PROJECT, CLUSTER, SOURCE, IMAGE, '/fixture/KAORI', state)
+        assert len(calls) == (0 if mode == 'drift' else 1)
+    else:
+        result = host.read_technical_custody_preflight(PROJECT, CLUSTER, SOURCE, IMAGE, '/fixture/KAORI', state)
+        assert result.state == ('custody_required' if mode == 'absent' else 'qualified')
+        assert result.completed == (None if mode == 'absent' else completed)
+        assert (
+            result.execution_authorized
+            is result.enrollment_authorized
+            is result.provider_registration_authorized
+            is False
+        )
+        assert len(calls) == (0 if mode == 'absent' else 1)
+    assert folder.exists() is (mode in ('partial', 'qualified', 'read-atime', 'replace-folder'))
+
+
+def test_technical_custody_preflight_unreadable_is_not_absent(monkeypatch, tmp_path):
+    import os
+    from pathlib import Path
+
+    from scripts.devcontainer import portable_technical_witness_install as host
+
+    state = tmp_path / PROJECT
+    state.mkdir(mode=0o700)
+    folder = state / host.TECHNICAL_RELATIVE
+    monkeypatch.setattr(host, 'PARENT', tmp_path)
+    monkeypatch.setattr(host, '_git', lambda *a: SOURCE if a[0] == 'rev-parse' else '')
+    prior = host.PriorCustody(tuple('workload-' + str(i) for i in range(4)), tuple('root-' + str(i) for i in range(4)))
+    monkeypatch.setattr(host, 'prior_custody', lambda *_: prior)
+    monkeypatch.setattr(host, 'read_completed_technical', lambda *a: pytest.fail('unreadable is not qualified'))
+    original = Path.lstat
+    original_os = os.lstat
+
+    def refused(path, *args, **kwargs):
+        if Path(path) == folder:
+            raise PermissionError('protected input unreadable')
+        return original_os(path, *args, **kwargs)
+
+    def refused_path(path):
+        if path == folder:
+            raise PermissionError('protected input unreadable')
+        return original(path)
+
+    monkeypatch.setattr(os, 'lstat', refused)
+    monkeypatch.setattr(Path, 'lstat', refused_path)
+    with pytest.raises(PermissionError):
+        host.read_technical_custody_preflight(PROJECT, CLUSTER, SOURCE, IMAGE, '/fixture/KAORI', state)
