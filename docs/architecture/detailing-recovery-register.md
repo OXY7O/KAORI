@@ -495,3 +495,17 @@ Accepted Option B — Unified Federated Approval & Access Governance, explicitly
 - Central Intelligence correlates governance bypass, separation-of-duties risks, bottlenecks and context drift without replacing independent human decisions.
 
 Authority: #724 AC02/09–14 and D1–D5, #641, #6463, AC-D01–D06. Generalized policy, reviewer delegation, quorum and validity contracts remain undecided. No implementation planning, schema, dependency, permission key, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D08 — Access Assurance & Certification.
+
+### AC-D08 — Access Assurance & Certification
+
+Accepted Option B — Continuous Access Assurance & Governed Certification, explicitly approved by maintainer in current detailing conversation (2026-12-31). Option A — Periodic Manual Access Review — not selected.
+
+- Separate continuous assurance, review, formal certification, governed remediation and audit. Read-only Access Overview projects identity, entitlement, scope, privilege, governance, usage, drift and evidence posture; no opaque universal score.
+- Support subject, resource, role, privileged, group, machine identity, provider and governance reviews using canonical Effective Access; periodic, event-driven, risk-driven and on-demand triggers, policy-driven intervals without universal defaults.
+- Bounded certification campaigns, qualified accountable reviewers and exact entitlement/evidence revision binding. Conceptual decisions certify, modify, revoke, escalate or unable to assess. Certification does not grant or extend access; overdue disposition follows policy, never delays mandatory authorization denial or revocation.
+- Distinguish review completion from verified remediation; provider-native disposition independently verified. Missing usage evidence is not proof of dormant privilege; unavailable sources are not compliant or resolved. Reconciliation requires qualified identity mapping, comparable entitlement semantics and managed/external/unknown ownership distinction.
+- Access owns committed facts and review lifecycle; central Intelligence owns findings, recommendations and Accepted Risk; exceptions do not bypass authorization. Reports and Data Lifecycle retain authorized export and retention boundaries.
+- Reuse Roles & Access Governance, Work Inbox, Violet shared components, accessibility and pagination five; exact placement subject to Final Lock reconciliation. Preserve sanitized historical certification and disposition evidence.
+- Review intervals, certification validity, reviewer assignment, provider coverage, campaign state and overdue enforcement remain future contracts, not current runtime claims.
+
+Authority: #724 AC14, #900, #721, Access Ownership Baseline v1.1, AC-D01–D07. No duplicate recommendation, audit or authorization engine; no implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D09 — Cross-Domain Authorization.
