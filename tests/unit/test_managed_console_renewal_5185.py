@@ -333,3 +333,93 @@ def test_native_provider_issues_only_current_independent_readback(fixture, fault
         assert published is not None
     else:
         assert result is None and calls == ['observe']
+
+
+def test_workstation_adapter_receipt_to_create_only_console_publication(fixture, tmp_path):
+    from contextlib import contextmanager
+
+    from scripts.devcontainer.managed_console_provider import produce_native_console_receipt
+    from scripts.devcontainer.managed_console_renewal_controller import process_managed_console_renewal
+    from scripts.devcontainer.managed_console_workstation import (
+        WorkstationAsset,
+        read_workstation_public_key,
+        workstation_asset_ref,
+        workstation_source_ref,
+    )
+
+    f = fixture
+    vmx = tmp_path / 'fixture.vmx'
+    vmx.write_bytes(b'synthetic asset')
+    sdk = tmp_path / 'vix.dll'
+    sdk.write_bytes(b'synthetic library')
+    asset = WorkstationAsset(vmx, sha256(vmx.read_bytes()).hexdigest(), sdk, sha256(sdk.read_bytes()).hexdigest())
+    reg = dict(
+        f['reg'], native_asset_ref=workstation_asset_ref(asset), provider_source_ref=workstation_source_ref(asset)
+    )
+    wire = f['sign'](reg, f['root'])
+    registered = qualify_native_console_registration(
+        f['intent'], wire, console_pin=f['pin'], issuer_pin=f['issuer_pin'], now=f['now']
+    )
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir(mode=0o700)
+    observed = []
+    published = []
+
+    @contextmanager
+    def identity(ref):
+        assert ref == registered.native_asset_ref
+        secret = bytearray(b'fixture-only')
+        yield b'fixture-user', secret
+        assert secret == bytearray(len(secret))
+
+    class SDK:
+        def __init__(self, path, expected):
+            assert path == sdk and expected == asset.sdk_sha256
+
+        def observe_public_key(self, path, *, user, secret, current, scratch):
+            assert path == vmx and current()
+            observed.append(True)
+            return f['public'].encode() + b' fixture@synthetic\n'
+
+    def observe(intent, registration):
+        return produce_native_console_receipt(
+            expected=intent,
+            registration=registration,
+            read_intent=lambda: f['intent'],
+            read_registration=lambda: registered,
+            read_native_public_key=lambda ref, deadline: read_workstation_public_key(
+                asset=asset,
+                native_asset_ref=ref,
+                provider_source_ref=registered.provider_source_ref,
+                deadline=deadline,
+                clock=lambda: f['now'],
+                read_identity=identity,
+                scratch=tmp_path,
+                sdk_factory=SDK,
+            ),
+            clock=lambda: f['now'],
+            sign_provider=f['provider'].sign,
+        )
+
+    def publish(target, raw):
+        assert target == f['target']
+        published.append(raw)
+
+    inputs = dict(
+        expected=f['intent'],
+        read_intent=lambda: f['intent'],
+        read_registration=lambda: wire,
+        observe_provider=observe,
+        console_pin=f['pin'],
+        issuer_pin=f['issuer_pin'],
+        clock=lambda: f['now'],
+        sign_console=f['root'].sign,
+        publish_console=publish,
+        read_public=lambda target: published[0] if published else None,
+        ledger_directory=ledger,
+    )
+    assert process_managed_console_renewal(**inputs) == 'recorded'
+    assert process_managed_console_renewal(**inputs) == 'held'
+    assert observed == [True] and len(published) == 1
+    proof = qualify_console_artifact(f['target'], f['pin'], published[0], now=f['now'])
+    assert proof.public_key == f['public']
