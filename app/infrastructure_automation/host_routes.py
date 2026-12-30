@@ -78,6 +78,10 @@ from app.infrastructure_automation.kubernetes.inventory_document import is_sourc
 from app.infrastructure_automation.managed_ssh_evidence_request import request_managed_evidence
 from app.infrastructure_automation.managed_ssh_evidence_status import controller_marker
 from app.infrastructure_automation.managed_ssh_evidence_view import managed_ssh_view
+from app.infrastructure_automation.operator_console_review import (
+    operator_console_projection,
+    stage_operator_attestation,
+)
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.remote_activation_request import (
     RemoteActivationRequestDenied,
@@ -1260,9 +1264,14 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         metadata_rows = _metadata_draft_rows(instance_id, checker_id=checker_id) if instance_id else []
         if len(metadata_rows) > 32:
             abort(409)
+        console_review = (
+            operator_console_projection(connection_id, checker_id, now=datetime.now(UTC)) if super_checker else None
+        )
         review_refs = request.args.getlist('review_ref')
         confirmation_needed = bool(
-            metadata_rows or any(row['approval_ready'] or row['trust_ready'] or row['renewal_ready'] for row in rows)
+            metadata_rows
+            or any(row['approval_ready'] or row['trust_ready'] or row['renewal_ready'] for row in rows)
+            or (console_review is not None and console_review['state'] == 'ready')
         )
         confirm_ref = (
             access_confirmation_ref(connection_id, cast(User, current_user))
@@ -1299,6 +1308,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
             fresh=fresh,
             confirm_ref=confirm_ref if not fresh else None,
             confirmation_needed=confirmation_needed,
+            console_review=console_review,
         )
     if not form.validate_on_submit():
         abort(400)
@@ -1428,6 +1438,66 @@ def prepare_expired_console_renewal(connection_id: int) -> ResponseReturnValue:
             committed_audit=True,
         )
     return redirect(action_url)
+
+
+@bp.post('/<int:connection_id>/access-checker/operator-console-observation')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def record_operator_console_observation(connection_id: int) -> ResponseReturnValue:
+    """Development attestation only. No signing, trust or execution action."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not is_local_super_checker(cast(User, current_user)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    try:
+        validate_csrf(request.form.get('csrf_token'))
+    except ValidationError:
+        abort(400)
+    fields = list(request.form.items(multi=True))
+    if len(fields) > 35 or len({k for k, _ in fields}) != len(fields):
+        abort(400)
+    observed = {k.removeprefix('observed_'): v for k, v in fields if re.fullmatch(r'observed_[1-9][0-9]{0,9}', k)}
+    if (
+        set(request.form) != {'csrf_token', 'batch_ref', 'confirm_observation'} | {'observed_' + k for k in observed}
+        or request.form.get('confirm_observation') != 'yes'
+        or re.fullmatch(r'[a-f0-9]{64}', request.form.get('batch_ref', '')) is None
+        or not observed
+    ):
+        abort(400)
+    if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
+        return _access_checker_confirmation_required(connection_id)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        stage_operator_attestation(
+            connection_id, actor_id, batch_ref=request.form['batch_ref'], observed=observed, now=datetime.now(UTC)
+        )
+        db.session.commit()
+    except (ValueError, SQLAlchemyError, ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Console Observation Not Recorded',
+            message='The current batch or independently observed fingerprint did not qualify.',
+            detail='No console evidence, SSH trust or execution was authorized.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Console Observations Recorded',
+            message='Awaiting independent custody publication. SSH trust and execution remain blocked.',
+            committed_audit=True,
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id),
+        code=303,
+    )
 
 
 @bp.route('/<int:connection_id>/runtime-preparation', methods=['GET', 'POST'])

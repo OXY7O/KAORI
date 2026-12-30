@@ -3833,3 +3833,62 @@ def test_inventory_maker_confirmation_preserves_exact_preview_only(activation_st
         )
     assert AuditEvent.query.count() == before + 1
     assert JobExecution.query.count() == 0
+
+
+def test_operator_console_modal_request_is_atomic_exact_and_non_authorizing(activation_store):
+    from app.infrastructure_automation.operator_console_review import (
+        ACTION,
+        current_operator_attestation,
+        operator_console_projection,
+        stage_operator_attestation,
+    )
+
+    _, _, checker, assignment_id, connection_id = _expired_console_renewal_fixture(activation_store)
+    assert operator_console_projection(connection_id, checker, now=datetime.now(UTC)) is None
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=connection_id,
+            assignment_id=assignment_id,
+            expected_revision=1,
+            expired_console_renewal=True,
+        )
+        == 2
+    )
+    now = datetime.now(UTC)
+    projection = operator_console_projection(connection_id, checker, now=now)
+    assert projection['state'] == 'ready' and len(projection['rows']) == 1
+    prior = AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id, revision_number=1).one()
+    observed = {
+        str(assignment_id): 'SHA256:' + base64.b64encode(bytes.fromhex(prior.host_key_digest[7:])).decode().rstrip('=')
+    }
+    db.session.rollback()
+    with pytest.raises(ValueError):
+        stage_operator_attestation(
+            connection_id,
+            checker,
+            batch_ref=projection['batch_ref'],
+            observed={str(assignment_id): 'SHA256:' + 'A' * 43},
+            now=now,
+        )
+    db.session.rollback()
+    assert AuditEvent.query.filter_by(action=ACTION).count() == 0
+    ref = stage_operator_attestation(
+        connection_id, checker, batch_ref=projection['batch_ref'], observed=observed, now=now
+    )
+    db.session.commit()
+    result = operator_console_projection(connection_id, checker, now=now)
+    assert result['state'] == 'awaiting_custody' and result['request_ref'] == ref
+    assert current_operator_attestation(connection_id, checker, ref, now=now, initial=True)
+    assert current_operator_attestation(connection_id, checker, ref, now=now + timedelta(minutes=10)) is None
+    assert (
+        operator_console_projection(connection_id, checker, now=now + timedelta(minutes=10))['state']
+        == 'review_required'
+    )
+    with pytest.raises(ValueError):
+        stage_operator_attestation(
+            connection_id, checker, batch_ref=projection['batch_ref'], observed=observed, now=now
+        )
+    db.session.rollback()
+    assert AuditEvent.query.filter_by(action=ACTION).count() == 1
+    assert AutomationHostTrustRevision.query.filter_by(assignment_id=assignment_id).count() == 2
