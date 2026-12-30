@@ -32,10 +32,17 @@ def test_modal_content_state_has_one_action_and_no_manual_secret_fields(state, l
     assert 'controller status' not in html.lower()
     if state == 'access_required':
         assert 'automatically' in html.lower()
+        assert 'Review current access records.' in html
     assert ('name="guard"' in html) == (state == 'requestable')
     assert ('6/6' in html) == (state == 'ready')
     assert 'private key' not in html.lower() and 'terminal' not in html.lower()
-    assert 'credential evidence does not grant access' in html.lower()
+    assert 'credential evidence does not grant access' not in html.lower()
+    dialog = env.get_template('infrastructure_automation/_managed_ssh_evidence_dialog.html').render(
+        details={'connection': {'id': 2, 'name': 'Kubespray Fixture'}}
+    )
+    footer = dialog.split('<footer', 1)[1].split('</footer>', 1)[0]
+    assert 'Credential evidence does not grant access or authorize execution.' in footer
+    assert 'data-kaori-dialog-close' in footer
 
 
 @pytest.mark.parametrize('method', ['GET', 'POST'])

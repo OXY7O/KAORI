@@ -1,8 +1,8 @@
 {% import "components/action_button.html" as action_button %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
-{% set states = {'requestable': ('Ready to Prepare', 'info', 'shield-check', 'KAORI verifies the current credential evidence automatically.', 'Independent Checker approval remains required.'), 'preparing': ('Preparing Evidence', 'info', 'loader-circle', 'KAORI is verifying the six credential records.', 'Status refreshes automatically while this window is open.'), 'ready': ('Evidence Ready', 'success', 'shield-check', 'All six credential records have verified evidence.', 'Continue with independent access review.'), 'access_required': ('Access Preparation Required', 'warning', 'clipboard-list', 'Review the current access records before preparing evidence.', 'KAORI checks credential metadata automatically.'), 'held': ('Review Required', 'warning', 'shield-alert', 'This request could not be completed safely.', 'An administrator must review the current request before it can continue.'), 'unavailable': ('Preparation Unavailable', 'warning', 'circle-help', 'Credential evidence preparation is not ready yet.', 'Check again after setup, or ask your administrator for help.')} %}
+{% set states = {'requestable': ('Ready to Prepare', 'info', 'shield-check', 'KAORI verifies the current credential evidence automatically.', 'Independent Checker approval remains required.'), 'preparing': ('Preparing Evidence', 'info', 'loader-circle', 'KAORI is verifying the six credential records.', 'Status refreshes automatically while this window is open.'), 'ready': ('Evidence Ready', 'success', 'shield-check', 'All six credential records have verified evidence.', 'Continue with independent access review.'), 'access_required': ('Access Preparation Required', 'warning', 'clipboard-list', 'Review current access records.', 'KAORI checks credential metadata automatically.'), 'held': ('Review Required', 'warning', 'shield-alert', 'This request could not be completed safely.', 'An administrator must review the current request before it can continue.'), 'unavailable': ('Preparation Unavailable', 'warning', 'circle-help', 'Credential evidence preparation is not ready yet.', 'Check again after setup, or ask your administrator for help.')} %}
 {% set state = states.get(view.state, states['unavailable']) %}
-<div data-kaori-managed-ssh-evidence-content class="space-y-4">
+<div data-kaori-managed-ssh-evidence-content>
     <section aria-label="Credential Evidence"
              class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
         {% if view.state == 'ready' %}
@@ -109,7 +109,5 @@
             {% endif %}
         {% endif %}
     </section>
-    <p class="flex items-start gap-2 rounded-lg border border-outline-subtle bg-surface-card px-3 py-2 text-xs leading-5 text-content-muted"><i data-lucide="info"
-   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
-   aria-hidden="true"></i>Credential evidence does not grant access or authorize execution.</p>
+
 </div>

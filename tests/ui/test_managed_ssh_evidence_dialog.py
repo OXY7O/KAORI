@@ -38,6 +38,13 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
     slot = modal.locator('[data-kaori-managed-ssh-evidence-content]')
     expect(slot).to_be_visible()
     assert slot.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    footer = modal.locator('footer')
+    note = footer.get_by_text('Credential evidence does not grant access or authorize execution.', exact=True)
+    expect(note).to_be_visible()
+    expect(footer.get_by_role('button', name='Close')).to_be_visible()
+    assert (
+        slot.get_by_text('Credential evidence does not grant access or authorize execution.', exact=True).count() == 0
+    )
     assert modal.locator('input[name="token"],input[name="signature"]').count() == 0
     if state == 'requestable':
         action = slot.get_by_role('button', name='Prepare Evidence')
@@ -53,6 +60,12 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
         action = slot.get_by_role('link', name='Review Access Records')
         expect(action).to_be_visible()
         expect(action).to_have_attribute('hx-boost', 'false')
+        line = slot.get_by_text('Review current access records.', exact=True)
+        expect(line).to_be_visible()
+        if width > 640:
+            assert line.evaluate(
+                'el => {const r=document.createRange();r.selectNodeContents(el);return r.getClientRects().length === 1}'
+            )
     elif state == 'ready':
         expect(slot.get_by_text('6/6', exact=True)).to_be_visible()
         expect(slot.get_by_text('Next Step: Independent Access Review')).to_be_visible()
