@@ -583,9 +583,9 @@ Provenance: source inspection at 14bde1253544db0f1979ee6c93bd3e3161797080: app/d
 
 Limitations: reviewed historical source, not current deployment; multi-instance behavior not exhaustively qualified; guessed app/access/identity_providers/registry.py returned 404, actual adapter registry found under authentication/identity_provider. No original numbered IDP register recovered. No implementation planning, runtime change, provider support expansion, merge, deploy or #5172 change. Next after acceptance: IDP-D03 Local Database Identity.
 
-### IDP-D03 — Local Database Identity (proposal, pending acceptance)
+### IDP-D03 — Local Database Identity (accepted)
 
-Option A Emergency-Only Local Identity; recommended Option B Governed Local Identity & Independent Recovery Authority.
+Option B Governed Local Identity & Independent Recovery Authority explicitly accepted by maintainer on 2026-12-31; Option A Emergency-Only Local Identity not selected.
 
 Provenance: Access Final Lock v1, #641, #2253, #5249, #5254, #5452, AC-D02/D06/D09, IDP-D01/D02; historical source at 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/authentication/local_database.py, app/models/user.py, existing providers.yaml. Source establishes local password verification, active account eligibility, local-only Super Admin constraint, password replacement session generation, last-active local Super Admin safeguards, inactive restore, durable lockout exclusion for local Super Admin (not request limits), enrolled local recovery safeguard for required MFA modes. Not current deployment qualification.
 
