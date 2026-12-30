@@ -823,7 +823,7 @@ def rebind_existing_after_issuer_upgrade(host, *, units=None):
 
 def main():
     try:
-        if sys.argv[1:] not in (['--transition'], ['--rebind']):
+        if sys.argv[1:] not in (['--transition'], ['--rebind'], ['--rebind-if-present']):
             raise _deny()
         if sys.argv[1:] == ['--transition'] and not all(
             stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)
@@ -831,15 +831,22 @@ def main():
             raise _deny()
         from scripts.devcontainer.managed_issuer_host_service import HostService
 
-        installer = InstallerHost(HostService())
-        if sys.argv[1:] == ['--rebind']:
-            if rebind_existing_after_issuer_upgrade(installer.host, units=UserUnits(installer.issuer.project)) is None:
-                raise _deny()
+        host = HostService()
+        if sys.argv[1:] in (['--rebind'], ['--rebind-if-present']):
+            # Fresh issuer-only installs may have no enrollment receipt yet.
+            # The rebind helper checks for installed history before opening custody.
+            result = rebind_existing_after_issuer_upgrade(host, units=UserUnits(host.permit.project))
+            if result is None:
+                if sys.argv[1:] == ['--rebind']:
+                    raise _deny()
+                print('MANAGED_SSH_SOURCE_REBIND=NOT_INSTALLED; no native recovery or request.', flush=True)
+                return 0
             print(
-                'MANAGED_SSH_INSTALLER_SERVICE=REBOUND; existing role custody; no native recovery or execution.',
+                'MANAGED_SSH_SOURCE_REBIND=PASS; existing role custody; no native recovery or execution.',
                 flush=True,
             )
             return 0
+        installer = InstallerHost(host)
         from scripts.devcontainer.managed_ssh_combined_transition import combined_native_transition
         from scripts.devcontainer.managed_ssh_metadata_plan import metadata_plan
 

@@ -207,7 +207,7 @@ def activate_prepared_service(
 
 def main() -> int:
     try:
-        if sys.argv[1:] not in (['--prepare'], ['--activate']) or os.name != 'posix':
+        if sys.argv[1:] not in (['--prepare'], ['--activate'], ['--activate-issuer-only']) or os.name != 'posix':
             raise _deny()
         raw = sys.stdin.buffer.read(16385) if sys.argv[1] == '--prepare' else b''
         if sys.argv[1] == '--prepare' and not 0 < len(raw) <= 16384:
@@ -242,7 +242,7 @@ def main() -> int:
         if install_wsl_identity(unit_directory, unit_name, os.environ.get('WSL_DISTRO_NAME', '')):
             reload()
 
-        if sys.argv[1] == '--activate':
+        if sys.argv[1] in ('--activate', '--activate-issuer-only'):
 
             def start(unit):
                 result = subprocess.run(
@@ -279,7 +279,12 @@ def main() -> int:
                 report=service.report_status,
                 now=datetime.now(UTC),
             )
-            print('MANAGED_ISSUER_INSTALLER_SERVICE=ACTIVE; protected UI status available; no request issued')
+            print(
+                'MANAGED_ISSUER_INSTALLER_SERVICE=ACTIVE; protected UI status available; no request issued', flush=True
+            )
+            if sys.argv[1] == '--activate-issuer-only':
+                return 0
+            # Legacy combined invocation only; canonical orchestrators use independent phases.
             # Existing exact managed SSH installations rebind under this
             # authorized installer upgrade, never another native root recovery.
             try:
