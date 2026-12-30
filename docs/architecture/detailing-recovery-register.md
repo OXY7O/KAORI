@@ -598,9 +598,9 @@ Provenance: Access Final Lock v1, #641, #2253, #5249, #5254, #5452, AC-D02/D06/D
 
 No new authentication engine, runtime change, implementation planning, schema, provider support expansion, merge, deploy or #5172 change. Next after acceptance: IDP-D04 LDAP & Directory Integration.
 
-### IDP-D04 — LDAP & Directory Integration (proposal, pending acceptance)
+### IDP-D04 — LDAP & Directory Integration (accepted)
 
-Option A Directory-Centric Identity Management; recommended Option B Governed Directory Integration & Controlled Identity Projection.
+Option B Governed Directory Integration & Controlled Identity Projection explicitly accepted by maintainer on 2026-12-31; Option A Directory-Centric Identity Management not selected.
 
 Provenance: Access Final Lock v1, #5264, #5270, #5718, #724, AC-D02/D04/D09, IDP-D01–D03; historical source at 14bde1253544db0f1979ee6c93bd3e3161797080: app/definitions/catalogs/access/authentication/identity_provider/providers.yaml; app/access/authentication/identity_provider/adapters/ldap/{client,credential,directory}.py; app/access/identity_providers/{routes,provisioning,provisioning_proof,service}.py. Existing LDAP catalogue requires explicit administrative projection, no JIT; credential and directory adapters separate; bounded escaped search, configurable stable attribute, LDAPS/StartTLS, required certificate validation, system/custom public CA, existing database/OpenBao/legacy env service credential paths; projection proof signed, actor/provider-bound, 600 seconds, not a claim of one-time consumption or full freshness qualification; duplicate subject and username/email checks, delegated active role, no local password or Super Admin for projected user. Existing permissions identity_providers.view/manage/provision. Existing ordinary credential adapter binds linked DN; strict reauthentication method has stable subject readback, not established for all ordinary login paths.
 
