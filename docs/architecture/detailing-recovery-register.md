@@ -630,9 +630,9 @@ Provenance: Access Final Lock v1, #5264, #5270, #641, #724, AC-D02/D05/D06/D09, 
 
 Limitations: original numbered IDP register unrecovered; historical source not deployment qualification; complete callback/state/PKCE and session enforcement not exhaustively reviewed; issue references retained from existing recovered authority, not independently reread in this turn. No implementation planning, application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D06 Identity Resolution & Account Linking.
 
-### IDP-D06 — Identity Resolution & Account Linking (proposal, pending acceptance)
+### IDP-D06 — Identity Resolution & Account Linking (accepted)
 
-Option A Attribute-Based Automatic Identity Linking; recommended Option B Authority-Bound Identity Resolution & Governed Account Linking.
+Option B Authority-Bound Identity Resolution & Governed Account Linking explicitly accepted by maintainer on 2026-12-31; Option A Attribute-Based Automatic Identity Linking not selected.
 
 Provenance: Access Final Lock v1, AC-D02/D04/D05/D06/D09, IDP-D02–D05; historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/models/identity.py, app/access/identity_providers/provisioning.py, app/access/authentication/sso.py, app/access/authentication/identity_provider/adapters/ldap/credential.py. Existing ExternalIdentityLink unique provider_id+subject and user_id+provider_id, mutable username/DN/email/display name, projection type and synchronization timestamp. SSO exact provider/subject resolution; administrative projection rejects existing subject and active-record username/email collisions (query excludes deleted records, not necessarily inactive accounts); LDAP ordinary login iterates username-matched enabled provider links and returns first successful linked-DN bind. Generalized multi-provider login, ambiguity resolution and stable-subject readback across all ordinary LDAP paths not established.
 
