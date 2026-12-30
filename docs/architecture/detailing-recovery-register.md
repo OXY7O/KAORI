@@ -509,3 +509,17 @@ Accepted Option B — Continuous Access Assurance & Governed Certification, expl
 - Review intervals, certification validity, reviewer assignment, provider coverage, campaign state and overdue enforcement remain future contracts, not current runtime claims.
 
 Authority: #724 AC14, #900, #721, Access Ownership Baseline v1.1, AC-D01–D07. No duplicate recommendation, audit or authorization engine; no implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D09 — Cross-Domain Authorization.
+
+### AC-D09 — Cross-Domain Authorization
+
+Accepted Option B — Federated Cross-Domain Authorization & Native Authority, explicitly approved by maintainer in current detailing conversation (2026-12-31). Option A — Centralized Universal Authorization — not selected.
+
+- Shared canonical identity, permission, exact scope, governance, operational admission and native provider authority layers; only applicable layers required, all mandatory layers must pass. Preserve allow-only default-deny scoped v1, no implicit inheritance or Super Admin scope bypass, and existing global RBAC until approved cutover.
+- Capability/domain-first canonical resource identity; relationships and ownership are not grants. Candidate scope families require domain-specific acceptance; no universal provider IAM or permission mapping.
+- Separate application access, provider human access, integration machine credentials and execution-scoped authority. Qualified originating actor or separately governed system authority; no fabricated human or unrestricted worker privilege.
+- Cross-domain joins intersect owning-domain permission and scope before counts, pagination, search, graph, enrichment, export and serialization. Unauthorized contributions and existence must not leak; unavailable authorized sources yield qualified partial/unknown evidence.
+- Reuse read-only contextual Access Inspector and Access Overview coverage, Violet shared components and pagination five; sanitized denial reasons and no impersonation or grant issuance.
+- Delegation bounded by delegator authority, exact scope, validity and applicable policy; provider-native authorization and domain-owned execution/recovery remain independent. Revocation denies new applicable admission, not proof of remote cessation.
+- Central Intelligence owns cross-domain risk findings, recommendations and Accepted Risk; domain-owned committed facts and Activity Audit preserve sanitized actor, target, scope revision, decision, admission and disposition correlation.
+
+Authority: #638, #724 D1–D5 and AC01–AC15, #641, #114, #556, #900, RBAC Architecture, Scoped Authorization v1 Decision Record, AC-D01–D08. Generalized scope families, mapping, machine delegation and freshness remain future contracts. No implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D10 — Consolidated Domain Design Freeze.
