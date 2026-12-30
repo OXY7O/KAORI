@@ -376,10 +376,30 @@ class HostService:
             independent_sign=independent_sign,
         )
         self.runtime()
+        try:
+            initial = adapters.read_pending()
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            # Only an approved, authentic expired deployment receipt can enter
+            # the separate renewal path. Never retry a custody attempt or
+            # weaken current receipt requirements in the ordinary controller.
+            from scripts.devcontainer.managed_deployment_receipt_renewal import run_managed_receipt_cycle
+
+            if run_managed_receipt_cycle(self) == 'renewed':
+                return 'idle'  # Checker verification and issuer remain separate.
+            raise
+        first = True
+
+        def pending():
+            nonlocal first
+            if first:
+                first = False
+                return initial
+            return adapters.read_pending()
+
         return run_controller_cycle(
             permit=self.permit,
             attempt_directory=self.attempts,
-            read_pending=adapters.read_pending,
+            read_pending=pending,
             read_published=adapters.read_published,
             native_sign=adapters.native_sign,
             publish=adapters.publish,
