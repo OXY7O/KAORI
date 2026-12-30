@@ -707,9 +707,9 @@ Provenance: Access Final Lock v1, #5264/#5718, AC-D06/D09, IDP-D02/D03/D06–D09
 
 Limitations: historical source not deployed qualification; #5264/#5718 and ACT15–16 retained provenance not independently reread this turn; original numbered IDP register unrecovered. Monitoring cadence, health thresholds, recovery/retirement contracts and session impact beyond existing disable behavior remain unqualified. IDP-D09 documentation reconciliation remains open. No application changes, runtime tests, merge, deploy or #5172 change. Next after acceptance: IDP-D11 Identity Assurance & Cross-Domain Correlation.
 
-### IDP-D11 — Identity Assurance & Cross-Domain Correlation (proposal, pending acceptance)
+### IDP-D11 — Identity Assurance & Cross-Domain Correlation (accepted)
 
-Option A Centralized Identity Graph & Universal Trust Scoring; recommended Option B Federated Identity Assurance & Evidence-Bound Cross-Domain Correlation.
+Option B Federated Identity Assurance & Evidence-Bound Cross-Domain Correlation explicitly accepted by maintainer on 2026-12-31; Option A Centralized Identity Graph & Universal Trust Scoring not selected.
 
 Provenance: Access Final Lock v1, ACCESS_OWNERSHIP, AC-D02/D05/D08/D09, IDP-D06–D10, ACT18 recovered direction. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/models/identity.py, app/access/authentication/sso.py, docs/design/KAORI_ACCESS_LOCK_V1.md, docs/architecture/ACCESS_OWNERSHIP.md. Exact provider/subject uniqueness, user/provider uniqueness, mutable synchronized attributes, revision/link-bound external credential proof, provider-specific JIT admission, independent actor/target evidence and source-permissioned audit preserved. Existing GitHub subject_allowlist implementation also accepts username: admission selector is not canonical identity proof. Final Lock historical timeout configuration/enforcement statements require qualification reconciliation; no runtime guarantee inferred.
 
