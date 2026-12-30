@@ -17,7 +17,7 @@
                     <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary" aria-hidden="true">
                         <i data-lucide="shield-check" class="h-4 w-4"></i>
                     </span>
-                    <h4 class="text-xs font-semibold text-content-primary">Independent Sources</h4>
+                    <h4 class="text-xs font-semibold text-content-primary">{{ 'Managed Installer Setup' if posture.source_setup.state == 'pre_access_unverified' else 'Independent Sources' }}</h4>
                     {% if posture.source_setup.registered_count is not none %}
                         <span class="text-xs font-medium tabular-nums text-content-secondary" data-kaori-setup-source-count>{{ posture.source_setup.registered_count }}/4</span>
                     {% endif %}

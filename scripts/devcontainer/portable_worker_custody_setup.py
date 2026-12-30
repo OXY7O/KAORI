@@ -26,6 +26,7 @@ BASE = '/run/kaori/worker-custody-provision'
 RELATIVE = 'worker-custody-provision'
 RUNTIME_RELATIVE = 'runtime-authority-provision'
 TECHNICAL_RELATIVE = 'technical-witness-provision'
+MANAGED_TECHNICAL_CLAIM = 'managed-technical-custody-claim.json'
 
 
 def _relative(runtime=False, technical=False):
@@ -36,6 +37,13 @@ def _relative(runtime=False, technical=False):
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def require_legacy_technical_custody_unclaimed(state: Path) -> None:
+    require(
+        not os.path.lexists(state / MANAGED_TECHNICAL_CLAIM),
+        'Managed technical custody attempt exists; reconcile it independently, do not retry through recovery',
+    )
 
 
 def _mount(project: str, relative: str, target: str, *, read_only: bool = True) -> str:
@@ -273,6 +281,7 @@ def main(project: str, *, runtime: bool = False, technical: bool = False) -> Non
         return
     require(not os.path.lexists(folder), 'Existing or partial worker custody preparation; do not retry automatically')
     if technical:
+        require_legacy_technical_custody_unclaimed(state)
         from scripts.devcontainer.portable_technical_witness_install import prior_custody
 
         prior = prior_custody(project, cluster, source, image, state)
