@@ -438,3 +438,17 @@ Accepted Option B — Capability-Based Role Composition, explicitly approved by 
 - Reuse roles across resource scopes rather than proliferating roles per cluster, environment or provider. Preserve existing single-role and bounded scoped authorization behavior until separately authorized change; future composable assignments are not current functionality.
 
 Authority: #724 AC01–AC15 freeze, #641, #4060 role category, #4070 scope direction, Access Final Lock and RBAC Architecture pinned above. Rationale: scalable capability-first composition with transparent dependencies and least privilege, without a duplicate authorization engine. No implementation planning, execution activation, canonical lock rewrite or #5172 scope change. Next: AC-D04 — Resource Scope & Access Assignment.
+
+### AC-D04 — Resource Scope & Access Assignment
+
+Accepted Option B — Composable Scoped Access Assignment, explicitly approved by maintainer in the current detailing conversation (2026-12-31). Option A — Role-Centric Resource Assignment — not selected.
+
+- Separate reusable role, typed subject, exact resource scope and validity through an explicit governed assignment relationship. This is a conceptual product model, not a schema or replacement of existing permission-specific scoped v1 policies.
+- Preserve Role → Permission prerequisite, allow-only/default-deny scoped enforcement, canonical immutable resource identity and no implicit inheritance, wildcard grants, Team/ownership-derived grants or provider privilege. Super Admin global authority is not an automatic scoped bypass.
+- Domain owners define resource identities and relationships; environment and hierarchy labels alone do not confer scope. Cross-domain correlation intersects source-appropriate permissions and scopes before rows, counts, search, graphs or exports.
+- Direct, group, service-account, temporary and privileged assignments are conceptual product classifications. Group and service-account enforcement remain staged under existing authority; System Actors retain independent domain-owned execution authority.
+- Preserve accepted D1 lifecycle: draft, active, suspended, revoked, expired, withdrawn; explicit re-admission for suspension, terminal revocation/expiry, sensitive maker-checker, immediate audited revocation effective at next decision. Pending approval is workflow presentation, not a new policy state. No fixed expiry does not mean irrevocable.
+- Consolidated Roles & Access Assignments workspace with subject, role, exact scope, validity, justification, impact preview, lifecycle and authorized filters; existing Violet, HTMX, accessibility and pagination five. Exact placement remains subject to Final Lock reconciliation.
+- Unknown/stale group evidence, missing scope or invalid resource denies applicable scoped access. Same-name replacement does not inherit grants; revocation does not prove remote cessation. Existing global RBAC and bounded scoped v1 remain unchanged until separately authorized cutover.
+
+Authority: #724 D1–D5 and AC01–AC15 freeze, #641, AC-D01–D03, pinned Scoped Authorization v1 Decision Record and RBAC Architecture. Rationale: reusable roles, least privilege and explicit resource governance without role proliferation or duplicate authorization engine. No implementation planning, schema, new permission keys, execution activation, canonical lock rewrite or #5172 scope change. Next: AC-D05 — Effective Access & Authorization Evaluation.
