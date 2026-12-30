@@ -55,6 +55,16 @@ def test_managed_ssh_evidence_modal(page, state, width, height, theme):
         expect(action).to_have_attribute('hx-boost', 'false')
     elif state == 'ready':
         expect(slot.get_by_text('6/6', exact=True)).to_be_visible()
+        expect(slot.get_by_text('Next Step: Independent Access Review')).to_be_visible()
+        metrics = slot.locator('[data-kaori-evidence-ready-summary] > div')
+        assert metrics.count() == 2
+        boxes = [item.bounding_box() for item in metrics.all()]
+        if width > 640:
+            assert abs(boxes[0]['y'] - boxes[1]['y']) < 2
+            assert abs(boxes[0]['width'] - boxes[1]['width']) < 2
+        else:
+            assert boxes[1]['y'] >= boxes[0]['y'] + boxes[0]['height']
+        assert slot.get_by_role('button', name='Prepare Evidence').count() == 0
     page.locator('#automation-managed-ssh-evidence-slot').evaluate(
         "el=>document.dispatchEvent(new CustomEvent('htmx:responseError',{detail:{target:el}}))"
     )
