@@ -523,3 +523,37 @@ Accepted Option B — Federated Cross-Domain Authorization & Native Authority, e
 - Central Intelligence owns cross-domain risk findings, recommendations and Accepted Risk; domain-owned committed facts and Activity Audit preserve sanitized actor, target, scope revision, decision, admission and disposition correlation.
 
 Authority: #638, #724 D1–D5 and AC01–AC15, #641, #114, #556, #900, RBAC Architecture, Scoped Authorization v1 Decision Record, AC-D01–D08. Generalized scope families, mapping, machine delegation and freshness remain future contracts. No implementation planning, runtime change, canonical lock rewrite or #5172 scope change. Next: AC-D10 — Consolidated Domain Design Freeze.
+
+### AC-D10 — Consolidated Domain Design Freeze (proposal, pending acceptance)
+
+Proposed Option B — Preserve and Consolidate Existing Authority. Option A — replace original decisions with a new standalone freeze — not recommended. This synthesis is not a new accepted decision until explicit maintainer approval.
+
+Historical provenance: [AC01–AC15 accepted 2026-12-30](https://github.com/OXY7O/KAORI/issues/724#issuecomment-8200424536), verbatim consolidated record in [detailing-recovered-decisions.md](detailing-recovered-decisions.md). Supplemental provenance: AC-D01–AC-D09 accepted in current detailing conversation, recorded above and pinned at commit f531c300f9626766b0dd738c5634c8151b83159b. Preserve [D1–D5](https://github.com/OXY7O/KAORI/issues/724#issuecomment-6352000999), [#641 reconciliation](https://github.com/OXY7O/KAORI/issues/641#issuecomment-8200430504), #638, Access Final Lock v1, RBAC Architecture and Scoped Authorization v1 Decision Record. Conflicts require explicit authority reconciliation.
+
+| Original decision | Supplemental elaboration | Consolidated product baseline |
+| --- | --- | --- |
+| AC01 | AC-D05, AC-D09 | Unified canonical authorization, domain enforcement, provider native authority, least privilege. |
+| AC02 | AC-D05–D07, AC-D09 | Independent identity, permission, scope, assurance, approval and fresh admission. |
+| AC03 | AC-D05, AC-D09 | Engine-agnostic; native baseline retained; no engine selected. |
+| AC04 | AC-D02 | Human, group, service account and system actor distinct; no implicit Team grant. |
+| AC05 | AC-D03–D05 | Reusable capability roles and explicit scoped assignments; no cross-product privilege. |
+| AC06 | AC-D04, AC-D09 | Exact canonical resource identity, versioned grants and pre-aggregation filtering. |
+| AC07 | AC-D04, AC-D09 | Distinct deployment/managed environment, tenant and future organization boundaries. |
+| AC08 | AC-D04, AC-D09 | Exact scope default; explicit enumerated descendants only under applicable accepted policy; dynamic inheritance deferred. |
+| AC09 | AC-D04, AC-D06, AC-D09 | Bounded delegation and temporary access; independent entitlement/session/credential/execution lifetimes. |
+| AC10 | AC-D06 | Governed JIT/JEA and independent local emergency recovery. |
+| AC11 | AC-D07 | Federated approval, exact revision binding, independent checker and domain execution. |
+| AC12 | AC-D02, AC-D09 | Qualified execution-scoped machine authority; no fabricated human. |
+| AC13 | AC-D01, AC-D03–D09 | Consolidated Violet workspaces, contextual Inspector, Work Inbox, server-side enforcement. |
+| AC14 | AC-D05, AC-D07–D09 | Committed sanitized evidence, continuous assurance, certification and central Intelligence. |
+| AC15 | All supplemental decisions | Preserve existing incremental adoption authority; no implementation planning in this freeze. |
+
+Product ownership: Authentication owns identity/session assurance; Access owns application permission, admitted scope, assignments and access review; owning domains own operation admission, execution and recovery; providers own native authorization; shared governance owns decision contract; Activity Audit presents committed evidence; central Intelligence owns findings, recommendations and Accepted Risk. No duplicate IAM/PAM/approval/evaluator/audit engines.
+
+Workspace synthesis: retain Access Overview, User Management, Identity Providers, Authentication Security, Roles & Access, Permission Catalog, Activity Audit. Future contextual Users/Groups/Service Accounts and Roles/Assignments/Effective Access/Governance (requests, privilege, reviews, certification history); Work Inbox for qualified actionable reviews. System actors contextual to owning domain. Exact placement subject to Final Lock reconciliation. Violet, light/dark, responsive, accessibility, HTMX, shared components, pagination five, zero routine CLI.
+
+Product invariants: permission is WHAT, scope is WHICH; no implicit hierarchy, ownership or Super Admin scoped bypass; no unrelated permission/scope cross-product; sensitive mandatory evidence fails closed; immediate authorized audited revocation; no approval replay or silent extension; no unauthorized counts/graphs/exports; missing evidence is unknown, not compliant; certification does not grant access; expiry is not remote cessation; provider denial remains authoritative.
+
+Preserve existing global single-role RBAC and bounded user-first scoped v1 until separately authorized parity/cutover. Future generalized roles, group/service account assignments, scope families, JIT, approval patterns, certification and cross-domain coverage are design direction, not qualified runtime. Open product contracts: exact scope registry per domain, membership freshness, delegation and validity policy, reviewer eligibility/quorum, certification intervals and overdue disposition, provider evidence coverage, exact UI placement, engine qualification. No new technical contracts selected.
+
+Acceptance of this proposal freezes the consolidated product direction only. It does not rewrite canonical locks, authorize implementation, create workstreams, admit execution, merge PR #6724, or change #5172. Original missing chat alternatives remain unresolved where not recovered. Next domain selection remains separate; later master detailing order is not verified.
