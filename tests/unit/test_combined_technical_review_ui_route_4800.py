@@ -248,7 +248,7 @@ def test_remote_review_panel_prioritizes_current_action_and_has_one_evidence_sta
     if current_review_available:
         assert 'hx-trigger="load once"' in html
         assert html.index('id="automation-combined-review-slot"') < html.index(
-            'data-kaori-combined-technical-evidence' if combined_available else 'Review Status'
+            'data-kaori-combined-technical-evidence' if combined_available else 'Worker Receipt'
         )
     assert html.count('data-kaori-evidence-detail-panel') == 1
     assert 'Access, SSH trust, worker admission and runtime attestation remain separate' in html

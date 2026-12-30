@@ -610,7 +610,7 @@
                             </section>
                         {% endcall %}
                         {% if details.can_jobs and details.remote_review %}
-                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Committed worker review receipt.', icon='server-cog', footer_text='Historical review evidence never authorizes remote execution or Kubernetes mutation.', size='standard', auto_open=technical_review_open|default(false), cycle_focus=true) %}
+                            {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Review current technical readiness and recorded evidence.', icon='server-cog', footer_text='Read-only review. No host execution or cluster mutation.', size='standard', auto_open=technical_review_open|default(false), cycle_focus=true) %}
                                 {% include "infrastructure_automation/_remote_preflight_review_panel.html" %}
                             {% endcall %}
                         {% endif %}

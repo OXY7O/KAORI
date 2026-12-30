@@ -95,6 +95,12 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
     expect(dialog).to_be_visible()
     slot = dialog.locator('#automation-combined-review-slot')
     slot.evaluate('(el, html) => el.innerHTML = html', fragment)
+    expect(dialog.locator('[data-kaori-current-review-card]')).to_be_visible()
+    expect(dialog.locator('[data-kaori-historical-review-card]')).to_be_visible()
+    expect(dialog.locator('[data-kaori-review-boundary]')).to_be_visible()
+    assert dialog.locator('[data-kaori-current-review-card]').evaluate(
+        '(el)=>Boolean(el.compareDocumentPosition(el.parentElement.querySelector("[data-kaori-historical-review-card]")) & Node.DOCUMENT_POSITION_FOLLOWING)'
+    )
     assert dialog.get_by_role('heading', name='Remote Preflight Review', exact=True).count() == 1
     assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
     assert slot.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')

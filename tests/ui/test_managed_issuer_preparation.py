@@ -203,6 +203,9 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     dialog = page.get_by_role('dialog', name='Owner Grant History')
     expect(dialog).to_be_visible()
     expect(dialog.get_by_text('Current & Previous Grants', exact=True)).to_be_visible()
+    assert dialog.locator('[data-kaori-grant-action-column]').count() == 0
+    if width > 1000:
+        expect(dialog.locator('[data-kaori-grant-history-header]:visible')).to_be_visible()
     expect(dialog.get_by_text('1 Current', exact=True)).to_be_visible()
     expect(dialog.get_by_text('22 Previous', exact=True)).to_be_visible()
     first_row = dialog.locator('[data-kaori-grant-history-record]:visible').first
@@ -228,6 +231,7 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     expect(checker_dialog.get_by_text('Showing 1–5 of 101 Records')).to_be_visible()
     assert checker_dialog.locator('[data-kaori-grant-history-index]:visible').count() <= 5
     assert checker_dialog.locator('[data-kaori-grant-history-record]:visible').count() == 5
+    assert checker_dialog.locator('[data-kaori-grant-action-column]').count() >= 1
     action = checker_dialog.locator('form').filter(has=page.get_by_role('button', name='Approve Scoped Grant'))
     expect(action.get_by_role('button')).to_be_visible()
     assert action.locator('input[name=policy_id]').input_value() == 'checker-0'
@@ -240,6 +244,7 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
     revoker.get_by_role('button', name='View Revoker Grant History').click()
     single = page.get_by_role('dialog', name='Revoker Grant History')
     expect(single.get_by_text('1 Record', exact=True)).to_be_visible()
+    assert single.locator('[data-kaori-grant-action-column]').count() == 0
     assert single.get_by_role('button', name='Previous Page').count() == 0
     assert single.get_by_role('button', name='Next Page').count() == 0
     page.keyboard.press('Escape')
