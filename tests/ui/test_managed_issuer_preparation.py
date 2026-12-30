@@ -110,7 +110,8 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
 
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_grant_history_bounded_and_accessible(page, width, height, theme):
+@pytest.mark.parametrize('legacy_display_state', [False, True])
+def test_grant_history_bounded_and_accessible(page, width, height, theme, legacy_display_state):
     env = Environment(
         loader=ChoiceLoader(
             [
@@ -150,6 +151,8 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme):
         )
         for i in range(101)
     ]
+    if legacy_display_state:
+        next(grant for grant in grants if grant['id'] == 'checker-0').pop('display_state')
     grants += [
         dict(
             id='revoker-0',

@@ -118,7 +118,7 @@
                                             <p class="mt-0.5 text-xs text-content-muted">{{ description }}</p>
                                         </div>
                                     </div>
-                                    {% set pending = ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list %}
+                                    {% set pending = (ordered_grants|selectattr('display_state', 'defined')|selectattr('display_state', 'equalto', 'draft')|list) + (ordered_grants|rejectattr('display_state', 'defined')|selectattr('state', 'equalto', 'draft')|list) %}
                                     <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
                                         {% if current %}
                                             {% set grant = current[0] %}
