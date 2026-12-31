@@ -7,9 +7,12 @@ import html
 import re
 import secrets
 import time
+from datetime import UTC, datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
+
+from scripts.devcontainer import fresh_lifecycle_decision as lifecycle_decision
 
 CSS = '''
 *{box-sizing:border-box}body{margin:0;background:#f6f4fa;color:#211a32;font:15px/1.55 system-ui,sans-serif}
@@ -46,6 +49,13 @@ class InstallerUI:
         self.fingerprint = None
         self.phase = 'selection'
         self.final_seen = False
+        self.stage_request = None
+        self.stage_approval = None
+        self.previous_phase = None
+        self.completed_stages = set()
+        self.stage_binding = None
+        self.protected_input = None
+        self.protected_previous = None
         self.server = HTTPServer(('127.0.0.1', 0), Handler)
         self.server.wizard = self
         self.server.timeout = 0.4
@@ -64,6 +74,56 @@ class InstallerUI:
         self.fingerprint = fingerprint
         self.phase = 'approval'
 
+    def await_stage(self, request, now):
+        lifecycle_decision.approval_payload(request, now)
+        previous = {'virgin-schema': 'preparing', 'internal-workers': 'approved'}[request.stage]
+        if (
+            self.phase != previous
+            or self.stage_request is not None
+            or request.stage in self.completed_stages
+            or (request.stage == "internal-workers" and (
+                "virgin-schema" not in self.completed_stages
+                or self.stage_binding != (request.binding, request.session_nonce)
+            ))
+        ):
+            raise ValueError('Installer stage review is not current')
+        self.previous_phase = previous
+        self.stage_request = request
+        self.stage_approval = None
+        self.phase = 'stage-review'
+
+    def finish_stage(self, request, now):
+        """Called only after the host has qualified and delivered its signed decision."""
+        lifecycle_decision.approval_payload(request, now)
+        if (
+            self.phase != 'stage-approved'
+            or self.stage_request != request
+            or self.stage_approval != request.fingerprint
+        ):
+            raise ValueError('Installer stage approval is not current')
+        self.completed_stages.add(request.stage)
+        self.stage_binding = (request.binding, request.session_nonce)
+        self.phase = self.previous_phase
+        self.previous_phase = self.stage_request = self.stage_approval = None
+
+    def await_protected_input(self, protected):
+        from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
+
+        if (type(protected) is not ProtectedInstallerUI or protected.public_origin != self.origin
+                or self.phase not in {'preparing', 'approved'} or self.protected_input is not None
+                or not protected.current() or protected.phase != 'pair'):
+            raise ValueError('Protected installer input is not current')
+        self.protected_previous = self.phase
+        self.protected_input = protected
+        self.phase = 'protected-input'
+
+    def finish_protected_input(self, protected):
+        if (self.phase != 'protected-input' or self.protected_input is not protected
+                or protected.phase != 'consumed'):
+            raise ValueError('Protected installer input has not been consumed')
+        self.phase = self.protected_previous
+        self.protected_input = self.protected_previous = None
+
     def wait(self, predicate, deadline):
         while not predicate() and time.monotonic() < deadline:
             self.server.handle_request()
@@ -71,12 +131,34 @@ class InstallerUI:
 
     def page(self):
         csrf = html.escape(self.csrf)
-        snap = '<meta http-equiv="refresh" content="3">' if self.phase in {'preparing', 'approved'} else ''
+        hero_title = 'Infrastructure Automation'
+        hero_detail = 'Secure, managed setup for a new installation.'
+        if self.phase in {'stage-review', 'stage-approved'}:
+            hero_title = 'Application Setup'
+            hero_detail = {
+                'virgin-schema': 'Step 3 of 5 · Application database and administrator',
+                'internal-workers': 'Step 4 of 5 · Application services',
+            }[self.stage_request.stage]
+        snap = '<meta http-equiv="refresh" content="3">' if self.phase in {'preparing', 'approved', 'stage-approved', 'protected-input'} else ''
         if self.phase == 'selection':
             heading = 'Prepare Managed Infrastructure Automation'
             detail = 'KAORI can create the protected identities needed for governed infrastructure automation. You can also continue without preparing them.'
             cards = '<div class="details"><div class="detail"><small>Setup scope</small><strong>New installation</strong></div><div class="detail"><small>Credential handling</small><strong>Managed by KAORI</strong></div></div>'
             buttons = '<button name="action" value="skip">Continue Without Automation</button><button class="primary" name="action" value="prepare">Prepare Automation</button>'
+        elif self.phase == 'protected-input':
+            hero_title = 'Application Setup'
+            hero_detail = 'Protected input for this installation'
+            heading = 'Continue With Secure Input'
+            detail = 'Open the protected KAORI form. Keep this setup tab open for verification.'
+            cards = buttons = ''
+        elif self.phase == 'stage-review':
+            stage = self.stage_request
+            heading, detail = {
+                'virgin-schema': ('Prepare Application Database', 'Initialize this new database; existing installations stay unchanged.'),
+                'internal-workers': ('Start Application Services', 'Start the verified local workers and scheduler; remote execution stays unavailable.'),
+            }[stage.stage]
+            cards = f'<div class="details"><div class="detail"><small>Installation</small><strong>New Development target</strong></div><div class="detail"><small>Operation</small><strong>Local setup only</strong></div></div><p class="subtitle">Verified setup reference</p><code>{html.escape(stage.fingerprint)}</code>'
+            buttons = f'<input type="hidden" name="fingerprint" value="{html.escape(stage.fingerprint)}"><button name="action" value="cancel-stage">Cancel</button><button class="primary" name="action" value="approve-stage">Approve Stage</button>'
         elif self.phase == 'approval':
             heading = 'Review Protected Setup'
             detail = 'The installer independently verified the prepared identities. Approve this exact setup to continue.'
@@ -86,6 +168,7 @@ class InstallerUI:
             phases = {
                 'preparing': ('Preparing Installation', 'KAORI is preparing the protected identities. Follow any initial setup requirements; keep this tab open.'),
                 'approved': ('Setup Approved', 'KAORI is completing the protected installation. No manual token or signature is required.'),
+                'stage-approved': ('Stage Approval Received', 'KAORI is verifying your decision against the current installation. Keep this tab open.'),
                 'skipped': ('Continue Without Automation', 'The installation will continue without managed automation custody.'),
                 'complete': ('Setup Complete', 'The protected custody installation finished. You can close this tab.'),
                 'failed': ('Setup Stopped', 'The installation did not complete. Preserve the target; do not retry automatically.'),
@@ -93,7 +176,16 @@ class InstallerUI:
             heading, detail = phases[self.phase]
             cards = buttons = ''
         form = f'<form method="post" action="/"><input type="hidden" name="csrf" value="{csrf}"><div class="actions">{buttons}</div></form>' if buttons else ''
-        return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{snap}<title>KAORI Setup</title><style>{CSS}</style></head><body><main><header class="hero"><div class="brand"><span class="mark" aria-hidden="true">&#9671;</span>KAORI &middot; INSTALLATION</div><h1>Infrastructure Automation</h1><p>Secure, managed setup for a new installation.</p></header><section class="card"><div class="eyebrow">Protected Setup</div><h2>{heading}</h2><p>{detail}</p>{cards}<div class="boundary">This setup does not grant host access, register providers, or authorize execution.</div>{form}</section><p class="footer">Local setup session &middot; No manual credential handling</p></main></body></html>'.encode()
+        if self.phase == 'protected-input':
+            protected = self.protected_input
+            with protected.lock:
+                if protected.current() and protected.phase == 'pair' and protected.claim is not None:
+                    form = f'<form method="post" action="{html.escape(protected.origin)}/pair" target="_blank" rel="noopener"><input type="hidden" name="claim" value="{html.escape(protected.claim)}"><div class="actions"><button class="primary" type="submit">Open Secure Input</button></div></form>'
+                elif protected.phase in {'input', 'submitted', 'consumed', 'share', 'share-displayed', 'acknowledged'}:
+                    cards = '<p class="boundary">Secure input is open or being verified. Return to this tab after completion.</p>'
+                else:
+                    cards = '<p class="boundary">Secure input stopped or expired. Preserve this installation for review.</p>'
+        return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{snap}<title>KAORI Setup</title><style>{CSS}</style></head><body><main><header class="hero"><div class="brand"><span class="mark" aria-hidden="true">&#9671;</span>KAORI &middot; INSTALLATION</div><h1>{html.escape(hero_title)}</h1><p>{html.escape(hero_detail)}</p></header><section class="card"><div class="eyebrow">Protected Setup</div><h2>{heading}</h2><p>{detail}</p>{cards}<div class="boundary">This setup does not grant host access, register providers, or authorize execution.</div>{form}</section><p class="footer">Local setup session &middot; Public approvals only</p></main></body></html>'.encode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,7 +208,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Content-Security-Policy', f"default-src 'none'; style-src 'sha256-{STYLE_HASH}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        target = ''
+        if self.wizard.phase == 'protected-input' and self.wizard.protected_input is not None:
+            target = ' ' + self.wizard.protected_input.origin
+        self.send_header('Content-Security-Policy', f"default-src 'none'; style-src 'sha256-{STYLE_HASH}'; form-action 'self'{target}; base-uri 'none'; frame-ancestors 'none'")
         for key, value in headers.items():
             self.send_header(key.replace('_', '-'), value)
         self.end_headers()
@@ -175,6 +270,17 @@ class Handler(BaseHTTPRequestHandler):
         if w.phase == 'selection' and set(data) == {'action'} and action in {'prepare', 'skip'}:
             w.decision = action
             w.phase = 'preparing' if action == 'prepare' else 'skipped'
+        elif w.phase == 'stage-review' and set(data) == {'action', 'fingerprint'} and action in {'approve-stage', 'cancel-stage'}:
+            stage = w.stage_request
+            try:
+                lifecycle_decision.approval_payload(stage, datetime.now(UTC))
+                if not secrets.compare_digest(data['fingerprint'], stage.fingerprint):
+                    raise ValueError()
+            except ValueError:
+                self.reply(409)
+                return
+            w.stage_approval = stage.fingerprint if action == 'approve-stage' else 'cancelled'
+            w.phase = 'stage-approved' if action == 'approve-stage' else 'failed'
         elif w.phase == 'approval' and set(data) == {'action', 'fingerprint'} and secrets.compare_digest(data['fingerprint'], w.fingerprint) and action in {'approve', 'cancel'}:
             w.approved = w.fingerprint if action == 'approve' else 'cancelled'
             w.phase = 'approved' if action == 'approve' else 'failed'

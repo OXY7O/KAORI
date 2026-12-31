@@ -15,7 +15,7 @@ import stat
 import subprocess
 import time
 import webbrowser
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -34,6 +34,7 @@ class Session:
     custody: Path
     pin: bytes
     selection: bytes
+    stage_directory: Path | None = None
 
 
 def _deny():
@@ -207,8 +208,35 @@ def _capture(docker, context, args, limit=65536):
     return result.stdout
 
 
+def _stage_mounts(session, readonly=False):
+    if session.stage_directory is None:
+        return []
+    from scripts.devcontainer.fresh_lifecycle_stage_native import STAGES
+
+    path = session.stage_directory
+    if (path != session.directory.parent / ('kaori-fresh-lifecycle-' + session.nonce)
+            or path.resolve(strict=True) != path or not path.is_dir()
+            or any(c in str(path) for c in (',', '$', '\n', '\r', '\x00', '"'))):
+        raise _deny()
+    return ['--mount', f'type=bind,source={path},target={STAGES}' + (',readonly' if readonly else '')]
+
+
+def _open_stage_session(session):
+    parent = session.directory.parent
+    path = parent / ('kaori-fresh-lifecycle-' + session.nonce)
+    fd = _directory(parent)
+    try:
+        os.mkdir(path.name, mode=0o700, dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    fd = _directory(path)
+    os.close(fd)
+    return replace(session, stage_directory=path)
+
+
 def _mounts_for_session(args, image, session):
-    """The only added mounts are the scoped public exchange and installed pin."""
+    """Add the scoped public exchanges and installed read-only pin only."""
     folder = str(session.directory)
     if (
         not session.directory.is_absolute()
@@ -222,6 +250,7 @@ def _mounts_for_session(args, image, session):
         *args[:-4], '--pull', 'never',
         '--mount', f'type=bind,source={folder},target={EXCHANGE}',
         '--mount', f'type=volume,source={project}-issuer-authority,volume-subpath=root.pub,volume-nocopy,target={PIN},readonly',
+        *_stage_mounts(session),
         *args[-4:],
     ]
 
@@ -251,6 +280,7 @@ def _qualify_daemon_binds(docker, context, checkout, session, operator_image):
         '--security-opt', 'no-new-privileges:true', '--entrypoint', '/bin/false',
         '--mount', f'type=bind,source={checkout},target=/workspace/kaori,readonly',
         '--mount', f'type=bind,source={session.directory},target={EXCHANGE},readonly',
+        *_stage_mounts(session, readonly=True),
         operator_image,
     ], 1024).decode('ascii').strip()
     if re.fullmatch(r'[a-f0-9]{64}', cid) is None:
@@ -263,14 +293,18 @@ def _qualify_daemon_binds(docker, context, checkout, session, operator_image):
     try:
         mounts = json.loads(raw[5])
         results = []
-        if type(mounts) is not list or len(mounts) != 2:
+        targets = ['/workspace/kaori', str(EXCHANGE)]
+        if session.stage_directory is not None:
+            from scripts.devcontainer.fresh_lifecycle_stage_native import STAGES
+            targets.append(str(STAGES))
+        if type(mounts) is not list or len(mounts) != len(targets):
             raise _deny()
-        for target in ('/workspace/kaori', str(EXCHANGE)):
+        for target in targets:
             matches = [m for m in mounts if m.get('Destination') == target]
             if len(matches) != 1 or matches[0].get('Type') != 'bind' or matches[0].get('RW') is not False:
                 raise _deny()
             results.append(source_path(matches[0]['Source'], '.'))
-        if results[0] == results[1]:
+        if len(set(results)) != len(results):
             raise _deny()
         return tuple(results)
     finally:
@@ -313,8 +347,15 @@ def _inspect_live(docker, context, session, value, operator_image, seen, expecte
     ):
         raise _deny()
     source = source_path(checkout['Source'], '.')
-    if (source, source_path(folder['Source'], '.')) != expected_binds:
+    if (source, source_path(folder['Source'], '.')) != expected_binds[:2]:
         raise _deny()
+    if session.stage_directory is not None:
+        from scripts.devcontainer.fresh_lifecycle_stage_native import STAGES
+        stage_mount = exactly(str(STAGES))
+        if (len(expected_binds) != 3 or stage_mount.get('Type') != 'bind'
+                or stage_mount.get('RW') is not True
+                or source_path(stage_mount['Source'], '.') != expected_binds[2]):
+            raise _deny()
     workspace = _capture(docker, context, ['ps', '--no-trunc', '-q', '--filter',
         'label=com.docker.compose.project=' + project, '--filter', 'label=com.docker.compose.service=workspace'], 1024).decode('ascii').strip()
     if re.fullmatch(r'[a-f0-9]{64}', workspace) is None:
@@ -326,6 +367,79 @@ def _inspect_live(docker, context, session, value, operator_image, seen, expecte
     if observed != value.binding.image + '|true|' + project + '|workspace' or network != project:
         raise _deny()
     return _capture(docker, context, launch.job_command(value, checkout=source, phase='inspect'), 4096)
+
+
+def _inspect_stage_live(docker, context, session, value, operator_image, seen, expected_binds):
+    from scripts.devcontainer.fresh_lifecycle_stage_native import STAGES
+    from scripts.devcontainer.portable_docker import source_path
+
+    project = 'kaori-dev-fresh-vscode-' + session.identity[:16]
+    name = 'kaori-portable-operator-' + session.identity[:16]
+    raw = _capture(docker, context, ['inspect', '--type', 'container', '--format',
+        '{{.Id}}|{{.Image}}|{{.State.Running}}|{{json .Mounts}}', name])
+    cid, image, running, mounts = raw.decode('ascii').strip().split('|', 3)
+    if (re.fullmatch(r'[a-f0-9]{64}', cid) is None or image != operator_image
+            or running != 'true' or seen not in ([], [cid]) or len(expected_binds) != 3
+            or (value.binding.project, value.binding.source, value.binding.image) != (project, session.source, image)):
+        raise _deny()
+    if not seen:
+        seen.append(cid)
+    mounts = json.loads(mounts)
+    for target, expected in zip(('/workspace/kaori', str(exchange.EXCHANGE), str(STAGES)), expected_binds, strict=True):
+        matched = [m for m in mounts if m.get('Destination') == target]
+        if (len(matched) != 1 or matched[0].get('Type') != 'bind'
+                or matched[0].get('RW') is not True or source_path(matched[0]['Source'], '.') != expected):
+            raise _deny()
+    for target, volume, rw in ((str(exchange.PIN), project+'-issuer-authority', False),
+                               ('/home/vscode/.kaori-dev/fresh', 'kaori-dev-native-portable-state-v1', True)):
+        matched = [m for m in mounts if m.get('Destination') == target]
+        if len(matched) != 1 or matched[0].get('Type') != 'volume' or matched[0].get('Name') != volume or matched[0].get('RW') is not rw:
+            raise _deny()
+    # Reproduce the fixed portable operator UID/GID transition. Docker exec
+    # --user 1000:1000 alone loses its socket supplemental group. The exact
+    # inspected operator has only the existing setuid/setgid capabilities;
+    # the Python inspector runs nonroot and only reads public state.
+    inspector = (
+        'set +x; set -eu; socket_gid=$(stat -c %g /var/run/docker.sock); groups=1000; '
+        '[[ "$socket_gid" = 1000 ]] || groups="1000,$socket_gid"; '
+        'exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs '
+        'python3 -B -m scripts.devcontainer.fresh_lifecycle_stage_native inspect "$@"'
+    )
+    return _capture(docker, context, ['exec', '--user', '0:0', '--workdir', '/workspace/kaori', cid,
+        'bash', '-ec', inspector, 'kaori-stage-inspector', project, value.binding.cluster,
+        value.stage], 1024).decode('ascii').strip()
+
+
+def _service_stage(ui, child, session, stage, deadline, *, check, inspect, clock, operator_image):
+    from scripts.devcontainer import fresh_lifecycle_stage_host as stage_host
+    from scripts.devcontainer.fresh_lifecycle_decision import WINDOW
+
+    if session.stage_directory is None:
+        raise _deny()
+    path = session.stage_directory / (stage + '.request.json')
+    if not ui.wait(lambda: child.poll() is not None or os.path.lexists(path), deadline) or child.poll() is not None:
+        raise _deny()
+    reviewed = []
+    def live():
+        if child.poll() is not None:
+            raise _deny()
+        check()
+    def approve(value):
+        ui.await_stage(value, clock())
+        remaining = max(0, (value.issued + WINDOW - clock()).total_seconds())
+        if not ui.wait(lambda: ui.stage_approval is not None or child.poll() is not None,
+                       min(deadline, time.monotonic() + remaining)) or child.poll() is not None:
+            return None
+        reviewed.append(value)
+        return ui.stage_approval
+    result = stage_host.respond_stage(session.stage_directory, claim_dir=session.custody,
+        project='kaori-dev-fresh-vscode-' + session.identity[:16], source=session.source,
+        image=operator_image, session_nonce=session.nonce, stage=stage, pin=session.pin,
+        clock=clock, check=live, inspect=inspect, approve=approve,
+        sign=lambda payload: _signed(session.custody, payload, session.pin))
+    if len(reviewed) != 1 or reviewed[0].fingerprint != result:
+        raise _deny()
+    ui.finish_stage(reviewed[0], clock())
 
 
 def _refuse(session):
@@ -377,7 +491,7 @@ def run_fresh_owner_installer(*, context, socket_source, identity, source, image
         operator_image, revision = exact_image.split('|')
         if re.fullmatch(r'sha256:[a-f0-9]{64}', operator_image) is None or revision != source:
             raise _deny()
-        session = start_selection(identity, source, secrets.token_hex(16), check=check, now=datetime.now(UTC))
+        session = _open_stage_session(start_selection(identity, source, secrets.token_hex(16), check=check, now=datetime.now(UTC)))
         expected_binds = _qualify_daemon_binds(docker, context, checkout, session, operator_image)
         if check() != (identity, source):
             raise _deny()
@@ -385,11 +499,17 @@ def run_fresh_owner_installer(*, context, socket_source, identity, source, image
         child = subprocess.Popen(['docker', '--context', context, *args], cwd=checkout)
         deadline = time.monotonic() + 3500
         try:
+            seen = []
+            def inspect_stage(value):
+                if child.poll() is not None:
+                    raise _deny()
+                return _inspect_stage_live(docker, context, session, value, operator_image, seen, expected_binds)
+            _service_stage(ui, child, session, 'virgin-schema', deadline, check=check,
+                           inspect=inspect_stage, clock=lambda: datetime.now(UTC), operator_image=operator_image)
             def ready():
                 return child.poll() is not None or os.path.lexists(session.directory / exchange.REQUEST)
             if not ui.wait(ready, deadline) or child.poll() is not None:
                 raise _deny()
-            seen = []
             def inspect(value):
                 if child.poll() is not None:
                     raise _deny()
@@ -403,6 +523,8 @@ def run_fresh_owner_installer(*, context, socket_source, identity, source, image
                     return None
                 return ui.approved
             respond(session, check=check, inspect=inspect, approve=approve, clock=lambda: datetime.now(UTC))
+            _service_stage(ui, child, session, 'internal-workers', deadline, check=check,
+                           inspect=inspect_stage, clock=lambda: datetime.now(UTC), operator_image=operator_image)
             if not ui.wait(lambda: child.poll() is not None, deadline):
                 raise _deny()
             code = child.returncode
