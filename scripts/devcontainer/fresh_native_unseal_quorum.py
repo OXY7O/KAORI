@@ -40,6 +40,7 @@ class UnsealScope:
     custody_complete_sha256: str
     roster_sha256: str
     quorum: tuple[int,...]
+    readiness: admission.EscrowReadiness
 
 
 @dataclass(frozen=True,slots=True)
@@ -105,6 +106,9 @@ class NativeUnsealQuorum:
                 type(scope) is not UnsealScope or not preinit._valid(scope.binding)
                 or state!=admission.PARENT/scope.binding.project or state.resolve(strict=True)!=state
                 or any(not re.fullmatch(r'[a-f0-9]{64}',x) for x in (scope.dispatch_sha256,scope.custody_complete_sha256,scope.roster_sha256))
+                or type(scope.readiness) is not admission.EscrowReadiness
+                or (scope.readiness.binding,scope.readiness.roster_sha256)!=(scope.binding,scope.roster_sha256)
+                or not re.fullmatch(r'[a-f0-9]{32}',scope.readiness.session_nonce)
                 or type(scope.quorum) is not tuple or len(scope.quorum)!=3 or len(set(scope.quorum))!=3
                 or any(type(slot) is not int or not 1<=slot<=5 for slot in scope.quorum)
                 or not all(callable(value) for value in (qualify_scope,qualify_share,observe,submit,clock))
@@ -137,8 +141,11 @@ class NativeUnsealQuorum:
         complete=delivery._read(fd,custody.COMPLETE)
         data=json.loads(complete)
         pending_data=json.loads(pending)
+        dispatch_data=json.loads(dispatch)
         if (
             sha256(dispatch).hexdigest()!=self.scope.dispatch_sha256
+            or public.canonical(dispatch_data)!=dispatch
+            or dispatch_data.get('escrow_readiness_sha256')!=sha256(public.canonical(asdict(self.scope.readiness))).hexdigest()
             or sha256(complete).hexdigest()!=self.scope.custody_complete_sha256
             or public.canonical(data)!=complete or public.canonical(pending_data)!=pending
             or data.get('schema')!='kaori.native_encrypted_custody.complete.v1'
