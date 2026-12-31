@@ -915,9 +915,9 @@ Provenance: accepted AS-D01–D10, IDP-D11, AC-D08/D09/D10, ACT18 recovered dire
 
 Limitations: original numbered AS decisions unrecovered; current merged runtime, full event catalogue/field coverage, actual source retention and archive continuity, hosted AL-05 load/freshness/notification qualification, current rule admission status and cross-domain correlation coverage not independently verified. No new implementation planning, runtime changes/tests, merge, deploy, metadata mutation or #5172 change. Next AS-D12 Consolidated Domain Design Freeze.
 
-### AS-D12 — Consolidated Domain Design Freeze (proposal, pending acceptance)
+### AS-D12 — Consolidated Domain Design Freeze (accepted)
 
-Option A Rebaseline Authentication Security as a Centralized Security Platform; recommended Option B Consolidated Federated Authentication Architecture & Authority-Bound Design Freeze.
+Option B Consolidated Federated Authentication Architecture & Authority-Bound Design Freeze explicitly accepted by maintainer on 2026-12-31; Option A Rebaseline Authentication Security as a Centralized Security Platform not selected. Domain 03 product detailing frozen; all qualification limitations retained.
 
 Provenance: all eleven accepted AS-D01–D11 sections above, exact approval checkpoint eb17d49117764f5483a5eab784c0cadcbe896df6; AC-D10 and IDP-D12 freezes, Access Final Lock v1, ACCESS_OWNERSHIP, historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080, and each section's original issue/source references and limitations remain normative within their scope. This consolidation does not supersede or broaden individual accepted decisions. Original numbered AS register remains unrecovered; supplemental numbering is not represented as original.
 
