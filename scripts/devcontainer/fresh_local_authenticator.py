@@ -785,7 +785,9 @@ def answer_with_local_agent(
     loopback bearer URL, or default authorization is allowed. The caller
     must supply the admitted recipient-only approval port and durable claims.
     """
-    if not callable(approval_port):
+    from scripts.devcontainer.fresh_recipient_https_approval import RecipientHTTPSApproval
+
+    if type(approval_port) is not RecipientHTTPSApproval or approval_port.value != value:
         raise _deny()
     return answer_native_request(
         conn,

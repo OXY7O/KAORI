@@ -777,3 +777,31 @@ claim directory across service restarts: the exact native request nonce or
 encrypted dispatch/slot is claimed before approval/signing. The recipient verifies
 the canonical request against the exact roster and displays project, source,
 session, role, request kind and ordinal or encrypted dispatch evidence.
+
+### Independently admitted recipient HTTPS transport and selected stock hold
+
+The concrete recipient confirmation transport reuses the protected installer TLS
+server. A deployment-owner-signed cohort binds all seven separate recipient
+certificate fingerprints and SPKI fingerprints to unique HTTPS origins and the
+exact roster, source, session, and native enrollment. The owner must admit
+existing recipient-owned certificate/key custody independently; importing client
+private keys into a shared Windows CurrentUser profile is not acceptable.
+Certificate-authenticated session plus explicit purpose-bound approval POST is
+not WebAuthn user verification. No credentials are minted or enrolled here.
+
+On a selected protected prompt, certificate pin+SPKI is independently required
+for pairing, existing cookie authorization, native proof initiation, password
+submission, share display/acknowledgement and encrypted handoff. The owner
+certificate is used only for the initial browser trust and owner requests.
+The independent proof request runs asynchronously so the selected recipient can
+open its fixed nonsecret HTTPS approval origin and return to the wizard. No
+shared browser launch, bearer link, or automatic affirmative decision.
+
+The stock selected launch remains held: the canonical lifecycle coordinator
+and independently admitted live recipient certificates have not been composed
+into the stock installer. Choosing Prepare Automation shows Setup Needs
+Independent Enrollment and returns nonzero before signing, starting a child,
+or initializing infrastructure; no legacy terminal fallback. Explicitly
+unselected legacy Development installation remains unchanged. Disposable
+fixture tests verify actual TLS and distinct synthetic certificates; these
+are not stock positive UAT or real authority.

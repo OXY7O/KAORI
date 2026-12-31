@@ -95,6 +95,8 @@ def _signer(path, uid, gid, pipe, fault):
             assert proof['challenge_sha256'] == sha256(public.canonical(request['challenge'])).hexdigest()
             if fault == 'refused':
                 return
+            if fault == 'none' and (not pipe.poll(10) or pipe.recv() != 'approve'):
+                return
             actual = Ed25519PrivateKey.generate() if fault == 'wrong-signer' else key
             signed = public.canonical({'payload': proof, 'signature': actual.sign(public.canonical(proof)).hex()})
             native._send_frame(connection, signed, 4096)
@@ -211,14 +213,78 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
             )
             assert adapter.status() == {'principals': 7, 'recipients': 6, 'quorum': 3, 'state': 'enrolled'}
             assert adapter.qualify_recipient(2).principal == entries[selected].principal
+            browser_cohort = None
+            if fault == 'none':
+                from cryptography import x509
+                from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+                from scripts.devcontainer import fresh_recipient_https_approval as browser
+                from tests.unit.test_fresh_recipient_https_approval_5636 import _client, _openssl
+
+                ca, ca_key = tmp_path / 'ca.crt', tmp_path / 'ca.key'
+                _openssl(
+                    'req',
+                    '-x509',
+                    '-newkey',
+                    'rsa:2048',
+                    '-nodes',
+                    '-days',
+                    '1',
+                    '-subj',
+                    '/CN=fixture-ca',
+                    '-keyout',
+                    ca_key,
+                    '-out',
+                    ca,
+                )
+                ca_pin = sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
+                ca_file = records / ('browser-ca-' + ca_pin + '.pem')
+                ca_file.write_text(ca.read_text())
+                ca_file.chmod(0o600)
+                owner_key, owner_cert = _client(tmp_path, ca, ca_key, 'owner')
+                recipient_key, recipient_cert = _client(tmp_path, ca, ca_key, 'recipient')
+                for index, entry in enumerate(entries):
+                    role, slot = entry.principal.role, entry.principal.slot
+                    cert = owner_cert if index == 0 else recipient_cert if index == selected else None
+                    client_pin = (
+                        sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+                        if cert
+                        else format(index + 20, '064x')
+                    )
+                    spki = (
+                        sha256(
+                            x509.load_pem_x509_certificate(cert.read_bytes())
+                            .public_key()
+                            .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+                        ).hexdigest()
+                        if cert
+                        else format(index + 30, '064x')
+                    )
+                    policy = browser.policy_payload(
+                        adapter.roster,
+                        entry,
+                        client_pin=client_pin,
+                        client_spki=spki,
+                        ca_pin=ca_pin,
+                        port=25000 + index,
+                        issued=now,
+                    )
+                    path = records / ('browser-' + role + ('-' + str(slot) if role == 'custodian' else '') + '.json')
+                    path.write_bytes(
+                        public.canonical({'payload': policy, 'signature': owner.sign(public.canonical(policy)).hex()})
+                    )
+                    path.chmod(0o600)
+                browser_cohort = browser.RecipientBrowserCohort(adapter)
             gate = identity.CustodianGate(adapter.roster)
             req = native.Request(project, source, nonce, 'd' * 32, 'custodian-delivery', 2, 2)
             tls = https.create_local_certificate(tmp_path / 'tls')
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.load_verify_locations(cafile=str(tls.certificate))
+            if browser_cohort:
+                ctx.load_cert_chain(owner_cert, owner_key)
             material = bytearray(b'VEVTVC1PTkxZLVNIQVJF')
             with https.ProtectedInstallerUI(tls, tls.fingerprint, 'http://127.0.0.1:54321') as ui:
-                ui.bind_native_authenticator(adapter)
+                ui.bind_native_authenticator(adapter, recipient_browser_cohort=browser_cohort)
                 # Existing strict TLS browser acceptance remains a separate
                 # platform gate. This lab exercises the actual HTTPS wire.
                 ui.prepare_browser_trust(trust.WindowsTLSReadback(ui.origin, tls.fingerprint, 'Root', now), nonce, now)
@@ -249,7 +315,20 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                     ui.take_browser_trust(nonce)
                     ui.next_share_delivery = 2
                     ui.prepare_bound(req, gate, share=material)
+                    if browser_cohort:
+                        # Controller/owner cert cannot redeem the exact custodian
+                        # pairing token, even though it knows the token.
+                        assert post('/pair', {'claim': ui.claim}, origin=ui.public_origin)[0] == 403
+                        recipient_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                        recipient_ctx.load_verify_locations(cafile=str(tls.certificate))
+                        recipient_ctx.load_cert_chain(recipient_cert, recipient_key)
+                        controller_conn = conn
+                        conn = HTTPSConnection(url.hostname, url.port, context=recipient_ctx, timeout=20)
                     cookie = pair()
+                    if browser_cohort:
+                        controller_conn.request('GET', '/', headers={'Cookie': cookie})
+                        resp = controller_conn.getresponse()
+                        assert resp.status == 403 and bytes(material) not in resp.read()
                     conn.request('GET', '/', headers={'Cookie': cookie})
                     response = conn.getresponse()
                     body = response.read()
@@ -267,6 +346,34 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                     )
                     if fault == 'none':
                         assert status == 303
+                        if browser_cohort:
+                            conn.request('GET', '/', headers={'Cookie': cookie})
+                            pending = conn.getresponse()
+                            assert pending.status == 200 and b'Open Independent Approval' in pending.read()
+                            exchanges[selected].send('approve')
+                            import time
+
+                            until = time.monotonic() + 5
+                            while ui.phase == 'identity-review' and time.monotonic() < until:
+                                time.sleep(0.02)
+                            assert ui.phase == 'share'
+                        if browser_cohort:
+                            controller_conn.request('GET', '/', headers={'Cookie': cookie})
+                            resp = controller_conn.getresponse()
+                            assert resp.status == 403 and bytes(material) not in resp.read()
+                            controller_conn.request(
+                                'POST',
+                                '/ack',
+                                urlencode({'csrf': ui.csrf, 'prompt': ui.prompt_nonce, 'action': 'ack'}),
+                                {
+                                    'Origin': ui.origin,
+                                    'Cookie': cookie,
+                                    'Content-Type': 'application/x-www-form-urlencoded',
+                                },
+                            )
+                            resp = controller_conn.getresponse()
+                            assert resp.status == 403
+                            resp.read()
                         conn.request('GET', '/', headers={'Cookie': cookie})
                         response = conn.getresponse()
                         assert response.status == 200 and bytes(material) in response.read()
@@ -275,6 +382,57 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                             == 303
                         )
                         assert ui.take_share_ack(2) is True
+                        if browser_cohort:
+                            # The owner stage must require the opposite exact
+                            # identity, not merely any enrolled browser cert.
+                            owner_request = native.Request(project, source, nonce, 'e' * 32, 'admin-password', 0, 6)
+                            ui.prepare_bound(owner_request, gate)
+                            assert post('/pair', {'claim': ui.claim}, origin=ui.public_origin)[0] == 403
+                            recipient_conn = conn
+                            conn = controller_conn
+                            owner_cookie = pair()
+                            exchanges[0].send('serve')
+                            assert (
+                                post(
+                                    '/native-identity',
+                                    {'csrf': ui.csrf, 'prompt': ui.prompt_nonce, 'action': 'verify'},
+                                    owner_cookie,
+                                )[0]
+                                == 303
+                            )
+                            conn.request('GET', '/', headers={'Cookie': owner_cookie})
+                            pending = conn.getresponse()
+                            assert pending.status == 200 and b'Open Independent Approval' in pending.read()
+                            exchanges[0].send('approve')
+                            until = time.monotonic() + 5
+                            while ui.phase == 'identity-review' and time.monotonic() < until:
+                                time.sleep(0.02)
+                            assert ui.phase == 'input'
+                            recipient_conn.request('GET', '/', headers={'Cookie': owner_cookie})
+                            resp = recipient_conn.getresponse()
+                            assert resp.status == 403
+                            resp.read()
+                            fields = {
+                                'csrf': ui.csrf,
+                                'prompt': ui.prompt_nonce,
+                                'value': 'only-fixture-password',
+                                'confirmation': 'only-fixture-password',
+                            }
+                            recipient_conn.request(
+                                'POST',
+                                '/submit',
+                                urlencode(fields),
+                                {
+                                    'Origin': ui.origin,
+                                    'Cookie': owner_cookie,
+                                    'Content-Type': 'application/x-www-form-urlencoded',
+                                },
+                            )
+                            resp = recipient_conn.getresponse()
+                            assert resp.status == 403
+                            resp.read()
+                            assert post('/submit', fields, owner_cookie)[0] == 303
+                            assert ui.take('admin-password', 0) == bytearray(b'only-fixture-password')
                     else:
                         assert status == 403
                         assert ui.phase == 'aborted' and not any(material)

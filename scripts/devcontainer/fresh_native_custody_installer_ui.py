@@ -256,6 +256,7 @@ class InstallerUI:
                 'skipped': ('Continue Without Automation', 'The installation will continue without managed automation custody.'),
                 'complete': ('Setup Complete', 'The protected custody installation finished. You can close this tab.'),
                 'failed': ('Setup Stopped', 'The installation did not complete. Preserve the target; do not retry automatically.'),
+                'independent-enrollment-required': ('Setup Needs Independent Enrollment', 'Managed setup requires independently enrolled recipients and a qualified installer coordinator. No infrastructure was initialized. Close this tab and contact your deployment administrator.'),
                 'native-proof-approved': ('Request Approved', 'Your independent authenticator is verifying the exact request.'),
                 'native-proof-refused': ('Request Declined', 'Protected input remains locked.'),
             }
@@ -336,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(303, Location='/', Set_Cookie=f'{w.cookie}={w.session}; Path=/; HttpOnly; SameSite=Strict')
         elif self.path == '/' and self.authorized():
             self.reply(200, w.page())
-            if w.phase in {'complete', 'failed', 'skipped','native-proof-approved','native-proof-refused'}:
+            if w.phase in {'complete', 'failed', 'skipped','native-proof-approved','native-proof-refused','independent-enrollment-required'}:
                 w.final_seen = True
         else:
             self.reply(403)

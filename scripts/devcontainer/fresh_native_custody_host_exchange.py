@@ -9,14 +9,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import shutil
 import stat
 import subprocess
 import time
 import webbrowser
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -490,8 +488,10 @@ def bind_selected_native_enrollment(ui,secure,session,*,clock,check):
         source=session.source,session_nonce=session.nonce,clock=clock,qualify_authority=qualify_authority)
     if adapter.status()!={'principals':7,'recipients':6,'quorum':3,'state':'enrolled'}:
         raise _deny()
+    from scripts.devcontainer.fresh_recipient_https_approval import RecipientBrowserCohort
+    browser_cohort=RecipientBrowserCohort(adapter)
     ui.bind_native_enrollment(adapter)
-    secure.bind_native_authenticator(adapter)
+    secure.bind_native_authenticator(adapter,recipient_browser_cohort=browser_cohort)
     return adapter
 
 
@@ -621,55 +621,11 @@ def run_fresh_owner_installer(*, context, socket_source, identity, source, image
             return docker(context, operator_args(socket_source, identity, image, 'install')).returncode
         if ui.decision != 'prepare':
             raise _deny()
-        exact_image = _capture(docker, context, ['image', 'inspect', '--format',
-            '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}', image], 1024).decode('ascii').strip()
-        operator_image, revision = exact_image.split('|')
-        if re.fullmatch(r'sha256:[a-f0-9]{64}', operator_image) is None or revision != source:
-            raise _deny()
-        session = _open_stage_session(start_selection(identity, source, secrets.token_hex(16), check=check, now=datetime.now(UTC)))
-        expected_binds = _qualify_daemon_binds(docker, context, checkout, session, operator_image)
-        if check() != (identity, source):
-            raise _deny()
-        args = _mounts_for_session(operator_args(socket_source, identity, operator_image, 'install'), operator_image, session)
-        child = subprocess.Popen(['docker', '--context', context, *args], cwd=checkout)
-        deadline = time.monotonic() + 3500
-        try:
-            seen = []
-            def inspect_stage(value):
-                if child.poll() is not None:
-                    raise _deny()
-                return _inspect_stage_live(docker, context, session, value, operator_image, seen, expected_binds)
-            _service_stage(ui, child, session, 'virgin-schema', deadline, check=check,
-                           inspect=inspect_stage, clock=lambda: datetime.now(UTC), operator_image=operator_image)
-            def ready():
-                return child.poll() is not None or os.path.lexists(session.directory / exchange.REQUEST)
-            if not ui.wait(ready, deadline) or child.poll() is not None:
-                raise _deny()
-            def inspect(value):
-                if child.poll() is not None:
-                    raise _deny()
-                return _inspect_live(docker, context, session, value, operator_image, seen, expected_binds)
-            def approve(value):
-                ui.await_exact(value.fingerprint)
-                left = min((exchange._time(json.loads(raw)['expires_at']) - datetime.now(UTC)).total_seconds()
-                           for raw in value.raw_intakes)
-                if not ui.wait(lambda: ui.approved is not None or child.poll() is not None,
-                               min(deadline, time.monotonic() + max(0, left))) or child.poll() is not None:
-                    return None
-                return ui.approved
-            respond(session, check=check, inspect=inspect, approve=approve, clock=lambda: datetime.now(UTC))
-            _service_stage(ui, child, session, 'internal-workers', deadline, check=check,
-                           inspect=inspect_stage, clock=lambda: datetime.now(UTC), operator_image=operator_image)
-            if not ui.wait(lambda: child.poll() is not None, deadline):
-                raise _deny()
-            code = child.returncode
-            ui.phase = 'complete' if code == 0 else 'failed'
-            ui.wait(lambda: ui.final_seen, time.monotonic() + 30)
-            return code
-        except Exception:
-            _refuse(session)
-            ui.phase = 'failed'
-            # Do not stop or remove an uncertain partially-installed target.
-            # The existing protected child observes refusal and fails closed.
-            ui.wait(lambda: child.poll() is not None and ui.final_seen, time.monotonic() + 30)
-            raise _deny() from None
+        # There is no admitted stock selected lifecycle coordinator yet.
+        # In particular, the ordinary install operator still starts legacy
+        # INITIALIZE before protected pre-init. Never start that child for a
+        # selected managed installation; the explicit unselected path above
+        # is independent and unchanged.
+        ui.phase='independent-enrollment-required'
+        ui.wait(lambda:ui.final_seen,time.monotonic()+30)
+        return 1

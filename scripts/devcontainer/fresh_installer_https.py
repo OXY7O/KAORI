@@ -185,6 +185,8 @@ class ProtectedInstallerUI:
         self._encrypted_gate = self._encrypted_deliver = self._encrypted_qualify = self._encrypted_result = None
         self._auth_clock=lambda:datetime.now(UTC)
         self._native_authenticator=None
+        self._recipient_browser_cohort=None
+        self._native_pending=False
         self.lock = threading.RLock()
         self.kind = None
         self.ordinal = None
@@ -213,6 +215,7 @@ class ProtectedInstallerUI:
                 self.value[:] = b'\0' * len(self.value)
             self.value = self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'aborted'
+            self._native_pending=False
             self._browser_session = self._pending_browser_session = None
             self._browser_expires = 0.0
             if self._identity_gate is not None:
@@ -239,6 +242,7 @@ class ProtectedInstallerUI:
             ):
                 raise _deny()
             self.kind, self.ordinal = kind, ordinal
+            self._native_pending=False
             self.claim = secrets.token_urlsafe(32)
             self.session = secrets.token_urlsafe(32)
             self.csrf = secrets.token_urlsafe(32)
@@ -282,15 +286,45 @@ class ProtectedInstallerUI:
             if self._browser_session!=session_nonce or not time.monotonic()<self._browser_expires:
                 raise _deny()
 
-    def bind_native_authenticator(self,authenticator):
+    def bind_native_authenticator(self,authenticator,*,recipient_browser_cohort=None):
         from scripts.devcontainer.fresh_local_authenticator import NativeAuthenticator
+        from scripts.devcontainer.fresh_recipient_https_approval import RecipientBrowserCohort
 
         with self.lock:
             if (type(authenticator) is not NativeAuthenticator or self.phase not in {'idle','consumed'}
                     or self._native_authenticator is not None
                     or authenticator.qualify_roster()!=authenticator.roster):
                 raise _deny()
+            if recipient_browser_cohort is not None:
+                if (type(recipient_browser_cohort) is not RecipientBrowserCohort
+                        or recipient_browser_cohort.adapter is not authenticator):
+                    raise _deny()
+                recipient_browser_cohort.require_current()
+                self.server.context.load_verify_locations(cadata=recipient_browser_cohort.ca_pem)
+                self.server.context.verify_mode=ssl.CERT_REQUIRED
+                self._recipient_browser_cohort=recipient_browser_cohort
             self._native_authenticator=authenticator
+
+    def _recipient_principal(self):
+        cohort=self._recipient_browser_cohort
+        if cohort is None:
+            return None
+        if self.kind=='browser-trust':
+            return cohort.roster.principals[0]
+        if self.identity_challenge is not None:
+            if self._encrypted_gate is not None:
+                return self.identity_challenge.enrollment.principal
+            return self.identity_challenge.principal
+        raise _deny()
+
+    def recipient_browser_matches(self, connection):
+        if self._recipient_browser_cohort is None:
+            return True
+        try:
+            return self._recipient_browser_cohort.matches(
+                self._recipient_principal(),connection.getpeercert(binary_form=True))
+        except Exception:
+            return False
 
     def _authorize_native_identity(self):
         with self.lock:
@@ -310,10 +344,30 @@ class ProtectedInstallerUI:
                 proof=gate.proof_payload(challenge,self._auth_clock())
             if adapter.qualify_roster()!=roster or adapter.roster!=roster:
                 raise _deny()
-            wire=adapter.proof(challenge,proof)
+        wire=adapter.proof(challenge,proof)
+        with self.lock:
             if not self.current() or adapter.qualify_roster()!=roster or self.identity_challenge!=challenge:
                 raise _deny()
             self._authorize_identity(wire)
+            self._native_pending=False
+
+    def start_native_identity(self):
+        # The selected recipient HTTPS approval is independent. Release the
+        # wizard HTTP request so the recipient can open the authenticated
+        # approval page while the one native request is outstanding.
+        if self._recipient_browser_cohort is None:
+            self._authorize_native_identity()
+            return
+        with self.lock:
+            if self._native_pending or self.phase!='identity-review' or not self.current():
+                raise _deny()
+            self._native_pending=True
+            def perform():
+                try:
+                    self._authorize_native_identity()
+                except Exception:
+                    self.abort()
+            threading.Thread(target=perform,daemon=True).start()
 
     def prepare_bound(self,request,gate,*,share=None):
         from scripts.devcontainer.fresh_custodian_identity import CustodianGate
@@ -451,6 +505,12 @@ class ProtectedInstallerUI:
             return True
 
     def current(self):
+        if self._recipient_browser_cohort is not None:
+            try:
+                self._recipient_browser_cohort.require_current()
+            except Exception:
+                self.abort()
+                return False
         if self._encrypted_gate is not None:
             try:
                 self.require_browser_trust(self._encrypted_gate.roster.session_nonce)
@@ -513,7 +573,14 @@ class ProtectedInstallerUI:
             if self._native_authenticator is not None:
                 detail='Continue using the designated independent native authenticator. Its approval is required before protected input opens.'
                 form=f'<form id="credential-entry" method="post" action="/native-identity">{hidden}<input type="hidden" name="action" value="verify"></form>'
-                action='Confirm Designated Identity'
+                if self._recipient_browser_cohort is not None and self._native_pending:
+                    origin=self._recipient_browser_cohort.origin_for(self._recipient_principal())
+                    detail='Open your independently authenticated approval, then return here to check the decision.'
+                    form=(f'<p><a target="_blank" rel="noopener noreferrer" href="{html.escape(origin)}">Open Independent Approval</a></p>'
+                          '<p><a href="/">Check Approval Status</a></p>')
+                    action=''
+                else:
+                    action='Confirm Designated Identity'
             else:
                 encoded=base64.b64encode(self.identity_challenge.raw).decode('ascii')
                 form=f'<div id="identity-verification" data-challenge="{html.escape(encoded)}" data-csrf="{html.escape(self.csrf)}" data-prompt="{html.escape(self.prompt_nonce)}"></div>'
@@ -551,7 +618,7 @@ class ProtectedInstallerUI:
         else:
             raise _deny()
         footer = ''
-        if self.phase=='identity-review' and self._native_authenticator is None:
+        if self.phase=='identity-review' and (self._native_authenticator is None or self._native_pending):
             footer=f'<form method="post" action="/cancel">{hidden}<div class="actions"><button type="submit">Cancel Setup</button></div></form>'
         elif action:
             footer = f'<form id="cancel-setup" method="post" action="/cancel">{hidden}</form><div class="actions"><button type="submit" form="cancel-setup">Cancel Setup</button><button class="primary" type="submit" form="credential-entry">{html.escape(action)}</button></div>'
@@ -590,7 +657,8 @@ class ProtectedHandler(BaseHTTPRequestHandler):
             if w.session is None or len(self.headers.get_all('Cookie', [])) != 1:
                 return False
             cookie = SimpleCookie(self.headers['Cookie'])
-            return w.cookie in cookie and secrets.compare_digest(cookie[w.cookie].value, w.session)
+            return (w.recipient_browser_matches(self.connection) and w.cookie in cookie
+                    and secrets.compare_digest(cookie[w.cookie].value, w.session))
         except (CookieError, UnicodeError, ValueError):
             return False
 
@@ -624,6 +692,9 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                 self.reply(403)
                 return
             if self.path == '/pair' and self.headers.get_all('Origin') == [w.public_origin] and w.phase == 'pair':
+                if not w.recipient_browser_matches(self.connection):
+                    self.reply(403)
+                    return
                 try:
                     data = self.fields()
                     if set(data) != {'claim'} or not secrets.compare_digest(data['claim'], w.claim):
@@ -654,7 +725,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                 self.reply(200,body)
                 return
             if self.path=='/native-identity' and self.headers.get_all('Origin')==[w.origin] and self.authorized():
-                if w.phase!='identity-review' or w._native_authenticator is None:
+                if w.phase!='identity-review' or w._native_authenticator is None or w._native_pending:
                     self.reply(409)
                     return
                 try:
@@ -663,7 +734,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                             or not secrets.compare_digest(data['csrf'],w.csrf)
                             or not secrets.compare_digest(data['prompt'],w.prompt_nonce)):
                         raise _deny()
-                    w._authorize_native_identity()
+                    w.start_native_identity()
                 except (ValueError,UnicodeError,OSError,TypeError):
                     w.abort()
                     self.reply(403)
