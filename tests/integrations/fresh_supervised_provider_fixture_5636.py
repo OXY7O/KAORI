@@ -60,17 +60,22 @@ def _ready_pipe(pipe,timeout=10):
 
 
 def run_lab(*,folder,nonce,provider,provider_image,database,database_image,operator,operator_image,
-            fingerprints,recipient_dir,ca,virgin,check_runtime,run):
-    """Internal fixture-only operation on already verified random resources."""
+            fingerprints,recipient_dir,ca):
+    """Internal fixture-only operation on independently verified random resources."""
+    from tests.integrations.fresh_provider_wire_fixture_5636 import BAO, PG, qualify_supervised_resources, run
     if (
         not re.fullmatch(r'[a-f0-9]{32}',nonce) or folder.parent!=Path('/dev/shm')
         or not folder.name.startswith('kaori-wire-fixture-'+nonce+'-')
-        or operator_image!=OPERATOR_IMAGE or len(set((provider,database,operator)))!=3
+        or operator_image!=OPERATOR_IMAGE or provider_image!=BAO.rsplit("@",1)[1] or database_image!=PG
+        or len(set((provider,database,operator)))!=3
+        or any(re.fullmatch(r"[a-f0-9]{64}",item) is None for item in (provider,database,operator))
+        or recipient_dir!=folder/"bao-input/installer-custody" or ca!=folder/"tls/ca.crt"
     ):
         raise _deny()
     # Real virgin readback from the fixture, not a user-supplied provider.
-    check_runtime()
-    virgin()
+    def qualify_virgin():
+        return qualify_supervised_resources(folder,nonce,provider,database,operator,operator_image)
+    qualify_virgin()
     source=subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()
     identity=sha256(nonce.encode()).hexdigest()
     binding=preinit.PreInitBinding('kaori-dev-fresh-vscode-'+identity[:16],identity,source,
@@ -143,8 +148,7 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
                 try:
                     selected,scope,command,attempt,control_binding,captured,ended=pipe.recv()
                     def qualify_selected():
-                        check_runtime()
-                        virgin()
+                        qualify_virgin()
                         return selected
                     def qualify_capture():
                         custody._external_current(state,capture.target)
@@ -229,8 +233,7 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
                 return completion.read_seal_status(selected,command,daemon_identity,docker=docker,
                     qualify_daemon=qualify_daemon,qualify_dispatch=qualify_dispatch,read_public_digest=read_digest)
             def before():
-                check_runtime()
-                virgin()
+                qualify_virgin()
                 return selected
             result=supervisor.run_selected_control_init(state,selected,capture,scope,owner_control=owner_control,
                 observer_control_for=observer_for,qualify_owner_control=lambda:owner_control,
@@ -245,11 +248,18 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
                 raise _deny()
             print('DISPOSABLE_SUPERVISED_NATIVE_INIT=PASS; exact six encrypted packets, daemon and signed seal completion; lab authority only')
         finally:
+            lingering=False
             for proc in workers:
                 proc.join(5)
                 if proc.is_alive():
                     proc.terminate()
                     proc.join(3)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(3)
+                lingering=lingering or proc.is_alive()
             for pipe in connections:
                 pipe.close()
             admission.PARENT=old_parent
+            if lingering:
+                raise _deny()

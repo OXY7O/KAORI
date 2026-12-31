@@ -92,6 +92,91 @@ def check_container(identifier,nonce,pin,network):
         or value.get("State",{}).get("Running") is not True
     ):
         raise _deny()
+    return value
+
+
+def fixture_ids(kind,nonce):
+    if kind not in ("container","network") or re.fullmatch(r"[a-f0-9]{32}",nonce) is None:
+        raise _deny()
+    command=["docker",kind,"ls","--no-trunc","--filter","label="+LABEL+"="+nonce,"--format","{{.ID}}"]
+    if kind=="container":
+        command.insert(3,"--all")
+    raw,_=run(command)
+    ids=raw.decode().splitlines()
+    if len(ids)!=len(set(ids)) or any(re.fullmatch(r"[a-f0-9]{64}",identifier) is None for identifier in ids):
+        raise _deny()
+    return ids
+
+
+def fixture_network(nonce):
+    ids=fixture_ids("network",nonce)
+    if len(ids)!=1:
+        raise _deny()
+    value=inspect_resource("network",ids[0],nonce)
+    if value.get("Name")!="kaori-wire-fixture-"+nonce or value.get("Internal") is not True:
+        raise _deny()
+    return value
+
+
+def qualify_supervised_resources(folder,nonce,provider,database,operator,operator_image,*,virgin=True):
+    name="kaori-wire-fixture-"+nonce
+    if folder.resolve(strict=True)!=folder or folder.parent!=Path("/dev/shm"):
+        raise _deny()
+    network=fixture_network(nonce)
+    if set(network.get("Containers",{}))!={provider,database,operator}:
+        raise _deny()
+    for identifier,pin,suffix,source,dest,tmpfs in (
+        (provider,BAO.rsplit("@",1)[1],"-bao",folder/"bao-input","/openbao/config/tls",set()),
+        (database,PG,"-pg",folder/"pg-input","/run/fixture-pg",{"/var/lib/postgresql/data","/tmp/fixture-pg"}),
+        (operator,operator_image,"-operator",None,None,set()),
+    ):
+        value=check_container(identifier,nonce,pin,name)
+        host=value.get("HostConfig",{})
+        mounts=value.get("Mounts",[])
+        binds=[mount for mount in mounts if mount.get("Type")=="bind"]
+        if (value.get("Name")!="/"+name+suffix
+                or set((host.get("Tmpfs") or {}).keys())!=tmpfs
+                or any(mount.get("Type") not in ("bind","tmpfs") for mount in mounts)
+                or any(mount.get("Type")=="tmpfs" and mount.get("Destination") not in tmpfs for mount in mounts)
+                or len(binds)!=(1 if source is not None else 0)
+                or host.get("PidMode") not in ("",None)
+                or host.get("IpcMode")=="host"):
+            raise _deny()
+        if source is not None:
+            mount=binds[0]
+            if source.resolve(strict=True)!=source or (mount.get("Source"),mount.get("Destination"),mount.get("RW"))!=(str(source),dest,False):
+                raise _deny()
+    if virgin:
+        observed,rc=status(provider)
+        if (rc!=2 or observed.get("initialized") is not False or observed.get("sealed") is not True
+                or observed.get("storage_type")!="postgresql"):
+            raise _deny()
+    return True
+
+
+def cleanup_fixture(nonce):
+    """Discover only exact nonce/name-bound fixtures, including ambiguous creation."""
+    name="kaori-wire-fixture-"+nonce
+    containers=fixture_ids("container",nonce)
+    networks=fixture_ids("network",nonce)
+    allowed={name+"-pg",name+"-bao",name+"-operator"}
+    seen=set()
+    for identifier in containers:
+        value=inspect_resource("container",identifier,nonce)
+        current=value.get("Name","").removeprefix("/")
+        if current not in allowed or current in seen:
+            raise _deny()
+        seen.add(current)
+    for identifier in networks:
+        value=inspect_resource("network",identifier,nonce)
+        if value.get("Name")!=name or value.get("Internal") is not True or len(networks)!=1:
+            raise _deny()
+    for identifier in containers:
+        run(["docker","container","rm","--force",identifier])
+    for identifier in networks:
+        run(["docker","network","rm",identifier])
+    if fixture_ids("container",nonce) or fixture_ids("network",nonce):
+        raise _deny()
 
 
 def status(container):
@@ -113,8 +198,6 @@ def fixture(*,supervised=False):
     image_ready()
     nonce=secrets.token_hex(16)
     name="kaori-wire-fixture-"+nonce
-    network=None
-    containers=[]
     # Test-only keys/configuration live in a new tmpfs tree, not KAORI state.
     with tempfile.TemporaryDirectory(prefix=name+"-",dir="/dev/shm") as temporary:
         folder=Path(temporary)
@@ -173,7 +256,6 @@ def fixture(*,supervised=False):
                 "-e","POSTGRES_USER=fixture","-e","POSTGRES_DB=fixture","-e","POSTGRES_PASSWORD_FILE=/run/fixture-pg/password",
                 "--entrypoint","sh",PG,"-ec",
                 "cp /run/fixture-pg/server.* /tmp/fixture-pg/; chown postgres:postgres /tmp/fixture-pg/server.*; chmod 600 /tmp/fixture-pg/server.key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/fixture-pg/server.crt -c ssl_key_file=/tmp/fixture-pg/server.key"])[0].decode().strip()
-            containers.append(pg)
             def pg_ready():
                 check_container(pg,nonce,PG,name)
                 run(["docker","exec",pg,"pg_isready","-U","fixture","-d","fixture"])
@@ -182,7 +264,6 @@ def fixture(*,supervised=False):
             bao=run([*common,"--name",name+"-bao","--network-alias","secret-store","--cap-drop","ALL",
                 "--user",f"{os.getuid()}:{os.getgid()}","--mount",f"type=bind,source={bao_input},target=/openbao/config/tls,readonly",
                 "--entrypoint","bao",BAO,"server","-config=/openbao/config/tls/fixture.hcl"])[0].decode().strip()
-            containers.append(bao)
             def virgin():
                 check_container(bao,nonce,BAO.rsplit("@",1)[1],name)
                 observed,rc=status(bao)
@@ -194,14 +275,9 @@ def fixture(*,supervised=False):
                 from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
                 operator=run([*common,"--name",name+"-operator","--network-alias","operator-witness","--read-only","--cap-drop","ALL",
                     "--entrypoint","sleep",supervised_lab.OPERATOR_IMAGE,"240"])[0].decode().strip()
-                containers.append(operator)
-                def check_runtime():
-                    check_container(pg,nonce,PG,name)
-                    check_container(bao,nonce,BAO.rsplit("@",1)[1],name)
-                    check_container(operator,nonce,supervised_lab.OPERATOR_IMAGE,name)
                 supervised_lab.run_lab(folder=folder,nonce=nonce,provider=bao,provider_image=BAO.rsplit("@",1)[1],
                     database=pg,database_image=PG,operator=operator,operator_image=supervised_lab.OPERATOR_IMAGE,
-                    fingerprints=fingerprints,recipient_dir=recipient_dir,ca=tls/"ca.crt",virgin=virgin,check_runtime=check_runtime,run=run)
+                    fingerprints=fingerprints,recipient_dir=recipient_dir,ca=tls/"ca.crt")
                 return
             # Fixture-only provider wire inspection. No production capture
             # durability or external native authority is asserted.
@@ -245,15 +321,12 @@ def fixture(*,supervised=False):
                     raise _deny()
             print("DISPOSABLE_PROVIDER_WIRE_UNSEAL=PASS; three original share slots; no live KAORI installation")
         finally:
-            for home in holders.iterdir():
-                subprocess.run(["/usr/bin/gpgconf","--homedir",str(home),"--kill","all"],
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,check=False)
-            for identifier in reversed(containers):
-                inspect_resource("container",identifier,nonce)
-                run(["docker","container","rm","--force",identifier])
-            if network is not None:
-                inspect_resource("network",network,nonce)
-                run(["docker","network","rm",network])
+            try:
+                for home in holders.iterdir():
+                    subprocess.run(["/usr/bin/gpgconf","--homedir",str(home),"--kill","all"],
+                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,check=False)
+            finally:
+                cleanup_fixture(nonce)
 
 
 def main():
