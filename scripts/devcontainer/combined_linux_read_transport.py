@@ -223,10 +223,13 @@ def _directory_identity(directory):
 
 
 class ReadServer:
-    def __init__(self, admission, ca, cert, key, claim_directory, claim_identity):
+    def __init__(self, admission, ca, cert, key, claim_directory, claim_identity, *, require_current=None):
         if type(admission) is not ReadAdmission:
             raise _deny()
         admission.qualify()
+        if require_current is not None and not callable(require_current):
+            raise _deny()
+        self.require_current = require_current or (lambda: None)
         self.admission = admission
         self.context = _context(ca, cert, key, admission.server_pin, admission.server_spki, server=True)
         self.directory = Path(claim_directory)
@@ -297,12 +300,16 @@ class ReadServer:
             raw.settimeout(_remaining(deadline))
             with self.context.wrap_socket(raw, server_side=True) as conn:
                 _peer(conn, self.admission.client_pin, self.admission.client_spki)
+                self.require_current()
                 value = _frame_read(conn, deadline)
                 canonical = _request(value, self.admission)
                 source.qualify_local_binding(self.admission.binding, self.admission.binding.purpose)
+                self.require_current()
                 self._claim(value)
+                self.require_current()
                 _request(value, self.admission)
                 observation = self._observe(value['query'])
+                self.require_current()
                 _request(value, self.admission)
                 _peer(conn, self.admission.client_pin, self.admission.client_spki)
                 if _directory_identity(self.directory) != self.identity:
