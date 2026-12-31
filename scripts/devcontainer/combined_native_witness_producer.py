@@ -425,7 +425,12 @@ def _provider_observations(
             or rows['reference_synchronized'] is not True
         ):
             raise _deny()
-        _windows(rows['windows'], targets, not_before=appointment.issued_at, issued_at=_timestamp(payload['issued_at']))
+        _windows(
+            rows['windows'],
+            targets,
+            not_before=_timestamp(start['issued_at']),
+            issued_at=_timestamp(payload['issued_at']),
+        )
     else:
         if type(rows) is not list or not 1 <= len(rows) <= 24:
             raise _deny()

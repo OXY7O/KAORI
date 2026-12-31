@@ -1,0 +1,130 @@
+"""The native source adapters cannot infer trust or broad policy."""
+
+from hashlib import sha256
+
+import pytest
+
+from scripts.devcontainer import combined_linux_native_sources as native
+
+
+def test_dns_answers_bounded_and_nonlocal():
+    assert native.dns_answers(b'192.0.2.10 STREAM x.example\n192.0.2.10 DGRAM x.example\n') == ('192.0.2.10',)
+    for raw in (b'127.0.0.1 STREAM x\n', b'not-an-ip STREAM x\n', b'192.0.2.10 BAD x\n'):
+        with pytest.raises(native.SourceRefused):
+            native.dns_answers(raw)
+
+
+def test_actual_kernel_policy_only_observes_simple_complete_endpoint_policy():
+    raw = b'{"nftables":[{"metainfo":{"version":"1.0"}},{"table":{"family":"inet","name":"filter"}},{"chain":{"family":"inet","table":"filter","name":"input","type":"filter","hook":"input","prio":0,"policy":"drop"}},{"chain":{"family":"inet","table":"filter","name":"output","type":"filter","hook":"output","prio":0,"policy":"accept"}}]}'
+    assert native.endpoint_policy(raw) == ('denied', 'allowed')
+    assert native.endpoint_policy(b'{"nftables":[]}') == ('unknown', 'unknown')
+    with_rule = raw[:-2] + b',{"rule":{"family":"inet","table":"filter","chain":"input","expr":[]}}]}'
+    assert native.endpoint_policy(with_rule) == ('unknown', 'unknown')
+
+
+def test_native_policy_listing_is_not_command_execution():
+    uid = b'lab:x:1001:1001:Lab:/home/lab:/bin/bash\n'
+    policy = b'Matching Defaults entries for lab on labhost:\n    env_reset\n\nUser lab may run the following commands on labhost:\n    (ALL : ALL) NOPASSWD: ALL\n'
+    assert native.privilege_metadata(uid, policy, principal='lab', expected_uid=1001) == 'eligible'
+    assert (
+        native.privilege_metadata(uid, policy + b'    (root) !/usr/bin/bash\n', principal='lab', expected_uid=1001)
+        == 'unknown'
+    )
+    assert (
+        native.privilege_metadata(uid, policy.replace(b'NOPASSWD:', b'PASSWD:'), principal='lab', expected_uid=1001)
+        == 'unknown'
+    )
+    assert native.privilege_metadata(uid, policy, principal='lab', expected_uid=1002) == 'unknown'
+    assert (
+        native.privilege_metadata(
+            uid, policy.replace(b'env_reset', b'env_reset, requiretty'), principal='lab', expected_uid=1001
+        )
+        == 'unknown'
+    )
+
+
+def test_independent_clock_requires_actual_sync_and_bounded_monotonic_sample():
+    assert native.clock_sample(b'yes\n', b'yes\n', epoch_ms=1000, elapsed_ms=15) == 1000
+    for state, elapsed in [(b'no\n', 1), (b'yes\n', 5001), (b'yes\n', -1)]:
+        with pytest.raises(native.SourceRefused):
+            native.clock_sample(b'yes\n', state, epoch_ms=1000, elapsed_ms=elapsed)
+
+
+def test_local_binding_checks_exact_owner_admitted_identity(monkeypatch):
+    binding = native.LocalSourceBinding('dns_resolution', 'asset1', '1' * 64, '2' * 64, resolver_fingerprint='3' * 64)
+    monkeypatch.setattr(native, '_machine_fingerprint', lambda: '1' * 64)
+    monkeypatch.setattr(native, '_implementation_fingerprint', lambda: '2' * 64)
+    native.qualify_local_binding(binding, 'dns_resolution')
+    with pytest.raises(native.SourceRefused):
+        native.qualify_local_binding(binding, 'network_path_policy')
+    monkeypatch.setattr(native, '_machine_fingerprint', lambda: sha256(b'different').hexdigest())
+    with pytest.raises(native.SourceRefused):
+        native.qualify_local_binding(binding, 'dns_resolution')
+
+
+def test_endpoint_allow_is_not_end_to_end_network_authority():
+    src = native.LocalSourceBinding('network_path_policy', 'a', '1' * 64, '2' * 64, network_namespace_ref='3' * 64)
+    dst = native.LocalSourceBinding('network_path_policy', 'b', '4' * 64, '2' * 64, network_namespace_ref='5' * 64)
+    path = ('api', 'a', 'b', 'tcp', 6443)
+    a = native.EndpointPolicyObservation(src, 'allowed', 'allowed', 'a' * 64)
+    b = native.EndpointPolicyObservation(dst, 'allowed', 'allowed', 'b' * 64)
+    denied = native.EndpointPolicyObservation(dst, 'denied', 'allowed', 'b' * 64)
+    external = native.ExternalPathObservation(path, 'allowed', 'c' * 64)
+    assert native.qualify_path(a, b, None, path)[0] == 'unknown'
+    assert native.qualify_path(a, denied, external, path)[0] == 'denied'
+    assert native.qualify_path(a, b, external, path)[0] == 'allowed'
+    with pytest.raises(native.SourceRefused):
+        native.qualify_path(a, b, native.ExternalPathObservation(path, 'allowed', 'not-a-digest'), path)
+    with pytest.raises(native.SourceRefused):
+        native.qualify_path(
+            a, b, native.ExternalPathObservation(('api', 'a', 'b', 'tcp', 443), 'allowed', 'c' * 64), path
+        )
+    with pytest.raises(native.SourceRefused):
+        native.qualify_path(a, a, external, path)
+
+
+def test_clock_capture_cannot_invent_or_replay_windows(monkeypatch):
+    binding = native.LocalSourceBinding('independent_clock_reference', 'ref', '1' * 64, '2' * 64)
+    readings = iter((1000, 1010, 1020, 1030, 1040, 1050))
+    monkeypatch.setattr(native, 'observe_reference_clock', lambda actual: next(readings))
+    clock = native.ReferenceClockCapture(binding, ('a', 'b', 'c'))
+    with pytest.raises(native.SourceRefused):
+        clock.rows('a' * 64)
+    with pytest.raises(native.SourceRefused):
+        clock.begin('a')
+    clock.arm(binding, ('a', 'b', 'c'), 'a' * 64, 1000)
+    clock.begin('a')
+    with pytest.raises(native.SourceRefused):
+        clock.begin('a')
+    clock.end('a')
+    clock.begin('b')
+    clock.end('b')
+    clock.begin('c')
+    clock.end('c')
+    assert clock.rows('a' * 64) == {
+        'reference_synchronized': True,
+        'windows': [
+            {'asset_id': 'a', 'before_epoch_ms': 1000, 'after_epoch_ms': 1010},
+            {'asset_id': 'b', 'before_epoch_ms': 1020, 'after_epoch_ms': 1030},
+            {'asset_id': 'c', 'before_epoch_ms': 1040, 'after_epoch_ms': 1050},
+        ],
+    }
+    with pytest.raises(native.SourceRefused):
+        clock.rows('a' * 64)
+
+
+def test_reference_capture_refuses_concurrent_close(monkeypatch):
+    binding = native.LocalSourceBinding('independent_clock_reference', 'ref', '1' * 64, '2' * 64)
+    capture = native.ReferenceClockCapture(binding, ('a', 'b', 'c'))
+    capture.arm(binding, ('a', 'b', 'c'), 'a' * 64, 1000)
+
+    def sample(actual):
+        with pytest.raises(native.SourceRefused):
+            capture.close()
+        return 1000
+
+    monkeypatch.setattr(native, 'observe_reference_clock', sample)
+    capture.begin('a')
+    capture.close()
+    with pytest.raises(native.SourceRefused):
+        capture.end('a')
