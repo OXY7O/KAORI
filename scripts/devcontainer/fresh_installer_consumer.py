@@ -73,6 +73,7 @@ class NativeCredentialConsumer:
         self._cluster = None
         self._preinit_binding = preinit_binding
         self._cluster_record = None
+        self._completed = {}
         self._verify_server = verify_server
         self._qualify = qualify
         self._announce = announce
@@ -113,6 +114,30 @@ class NativeCredentialConsumer:
             self._failed = True
             raise _deny() from None
 
+    def _check_records(self, fd, *, pending=None, cluster=None):
+        names = set(os.listdir(fd))
+        if delivery._read(fd,SESSION)!=self._session_record:
+            raise _deny()
+        if pending is None:
+            if PENDING in names:
+                raise _deny()
+        elif delivery._read(fd,PENDING)!=pending:
+            raise _deny()
+        if cluster is None:
+            if CLUSTER_BINDING in names:
+                raise _deny()
+        elif delivery._read(fd,CLUSTER_BINDING)!=cluster:
+            raise _deny()
+        known={name for name in names if name.startswith('fresh-credential-consumer-') and name.endswith('.verified')}
+        if known!=set(self._completed) or any(delivery._read(fd,name)!=raw for name,raw in self._completed.items()):
+            raise _deny()
+
+    def _recheck_active(self):
+        if self._active_attempt is None:
+            raise _deny()
+        with delivery._locked(self._state) as fd:
+            self._check_records(fd,pending=self._active_attempt,cluster=self._cluster_record)
+
     def _begin(self, phase):
         record=public.canonical({'schema':'kaori.fresh_consumer.attempt.v1',
             'session_sha256':sha256(self._session_record).hexdigest(),'phase':phase,
@@ -120,26 +145,27 @@ class NativeCredentialConsumer:
             **({'cluster_binding_sha256':sha256(self._cluster_record).hexdigest()} if self._cluster_record else {}),
             **public.FLAGS})
         with delivery._locked(self._state) as fd:
-            if delivery._read(fd,SESSION)!=self._session_record:
-                raise _deny()
-            if phase!='initial-custody' and delivery._read(fd,CLUSTER_BINDING)!=self._cluster_record:
-                raise _deny()
+            self._check_records(fd,cluster=self._cluster_record)
             delivery._create(fd,PENDING,record)
+            self._check_records(fd,pending=record,cluster=self._cluster_record)
         return record
 
     def _finish(self, phase, record):
         # A nonzero exit, timeout, failed readback or interruption leaves the
         # pending record intact. No subsequent launcher may replay the target.
         receipt='fresh-credential-consumer-'+phase+'.verified'
+        raw=public.canonical({'schema':'kaori.fresh_consumer.completion.v1',
+            'attempt_sha256':sha256(record).hexdigest(),'phase':phase,**public.FLAGS})
         with delivery._locked(self._state) as fd:
-            if delivery._read(fd,SESSION)!=self._session_record or delivery._read(fd,PENDING)!=record:
-                raise _deny()
-            delivery._create(fd,receipt,public.canonical({'schema':'kaori.fresh_consumer.completion.v1',
-                'attempt_sha256':sha256(record).hexdigest(),'phase':phase,**public.FLAGS}))
+            self._check_records(fd,pending=record,cluster=self._cluster_record)
+            delivery._create(fd,receipt,raw)
+            self._completed[receipt]=raw
+            self._check_records(fd,pending=record,cluster=self._cluster_record)
             os.unlink(PENDING,dir_fd=fd)
             os.fsync(fd)
+            self._check_records(fd,cluster=self._cluster_record)
             if self._sequence.complete_all:
-                if any('fresh-credential-consumer-'+name+'.verified' not in os.listdir(fd) for name in _PHASES):
+                if set(self._completed)!={'fresh-credential-consumer-'+name+'.verified' for name in _PHASES}:
                     raise _deny()
                 os.unlink(SESSION,dir_fd=fd)
                 os.fsync(fd)
@@ -171,15 +197,14 @@ class NativeCredentialConsumer:
                 **public.FLAGS,
             })
             with delivery._locked(self._state) as fd:
-                if (
-                    PENDING in os.listdir(fd) or delivery._read(fd,SESSION)!=self._session_record
-                    or 'fresh-credential-consumer-initial-custody.verified' not in os.listdir(fd)
-                    or read()!=value
-                ):
+                self._check_records(fd)
+                if set(self._completed)!={'fresh-credential-consumer-initial-custody.verified'} or read()!=value:
                     raise _deny()
+                self._check_records(fd)
                 delivery._create(fd,CLUSTER_BINDING,record)
-                if delivery._read(fd,CLUSTER_BINDING)!=record or read()!=value:
+                if read()!=value:
                     raise _deny()
+                self._check_records(fd,cluster=record)
             self._cluster=value.cluster_id
             self._cluster_record=record
             return value.cluster_id
@@ -189,8 +214,10 @@ class NativeCredentialConsumer:
 
     def _request(self, phase):
         self._qualify(phase)
+        self._recheck_active()
         request = self._sequence.begin(phase)
         self._announce(request)
+        self._recheck_active()
         return request
 
     def _get(self, phase):
@@ -198,6 +225,7 @@ class NativeCredentialConsumer:
         value = native.native_input(self._folder, request, verify_server=self._verify_server)
         try:
             self._qualify(phase)
+            self._recheck_active()
             if type(value) is not bytearray or not value or b'\n' in value or b'\r' in value or b'\0' in value:
                 raise _deny()
             self._sequence.complete(request)
@@ -208,6 +236,7 @@ class NativeCredentialConsumer:
 
     def _run(self, phase, arguments, frame):
         self._qualify(phase)
+        self._recheck_active()
         command = ['bash', str(_ROOT / 'scripts/devcontainer/fresh-compose.sh'),
                    self._sequence.project, *arguments, self._cluster]
         result = subprocess.run(
@@ -216,11 +245,13 @@ class NativeCredentialConsumer:
         )
         if result.returncode != 0 or self._active_attempt is None:
             raise _deny()
+        self._recheck_active()
         attempt=sha256(self._active_attempt).hexdigest()
         # A completed shell is not evidence that a Docker-owned consumer stopped.
         # Only the future independently qualified daemon readback may release HOLD.
         if self._confirm_done(phase,attempt)!=attempt:
             raise _deny()
+        self._recheck_active()
 
     def deliver_initial_shares(self, shares):
         phase = 'initial-custody'
@@ -248,6 +279,7 @@ class NativeCredentialConsumer:
                 # Retain only unconfirmed originals with the native caller on failure.
                 _wipe(share)
                 self._qualify(phase)
+                self._recheck_active()
                 self._sequence.complete(request)
 
     def administrator(self):

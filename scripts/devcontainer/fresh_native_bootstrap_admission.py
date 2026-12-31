@@ -166,7 +166,7 @@ def encrypted_init_plan(receipt,readiness,*,read_public_digest,qualify_dispatch)
             'docker','exec',receipt.binding.provider_container,'env',
             *sum((['-u',name] for name in ('BAO_TOKEN','VAULT_TOKEN','BAO_SKIP_VERIFY','VAULT_SKIP_VERIFY',
                 'BAO_CAPATH','VAULT_CAPATH','BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','VAULT_ADDR','VAULT_CACERT',
-                'BAO_NAMESPACE','VAULT_NAMESPACE','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY',
+                'BAO_NAMESPACE','VAULT_NAMESPACE','BAO_CLIENT_CERT','BAO_CLIENT_KEY','VAULT_CLIENT_CERT','VAULT_CLIENT_KEY','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY',
                 'https_proxy','http_proxy','all_proxy')),[]),
             'NO_PROXY=secret-store','no_proxy=secret-store',
             'BAO_ADDR=https://secret-store:8200','BAO_CACERT=/openbao/config/tls/ca.crt',

@@ -414,3 +414,81 @@ def test_precluster_consumer_refuses_cluster_drift_or_sealed_state(monkeypatch,t
     assert not (state/consumer.CLUSTER_BINDING).exists()
     with pytest.raises(ValueError):
         channel.administrator()
+
+
+@pytest.mark.parametrize('when',['input','native-result','daemon-result'])
+@pytest.mark.parametrize('mutate',['delete','replace'])
+def test_consumer_refuses_cluster_record_drift_during_phase(monkeypatch,tmp_path,when,mutate):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+    from scripts.devcontainer import fresh_installer_native_input as native
+    state=state_fixture(tmp_path)
+    calls=[]
+    def drift():
+        marker=state/consumer.CLUSTER_BINDING
+        if mutate=='delete':
+            marker.unlink()
+        else:
+            marker.write_bytes(b'foreign')
+    password=bytearray(PASSWORD.encode())
+    def receive(*_args,**_kwargs):
+        if when=='input':
+            drift()
+        return password
+    def run(*_args,**_kwargs):
+        calls.append('run')
+        if when=='native-result':
+            drift()
+        return type('Result',(),{'returncode':0})()
+    def confirm(_phase,attempt):
+        if when=='daemon-result':
+            drift()
+        return attempt
+    monkeypatch.setattr(native,'native_deliver',lambda *_args,**_kwargs: True)
+    monkeypatch.setattr(native,'native_input',receive)
+    monkeypatch.setattr(consumer.subprocess,'run',run)
+    channel=consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,None,
+        preinit_binding=preinit_fixture(),state=state,verify_server=lambda *_:None,
+        qualify=lambda *_:None,announce=lambda *_:None,confirm_done=confirm)
+    channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5)))
+    channel.bind_cluster(cluster_fixture)
+    with pytest.raises(ValueError):
+        channel.administrator()
+    assert calls==([] if when=='input' else ['run'])
+    assert not any(password)
+    assert (state/consumer.PENDING).is_file() and not (state/'fresh-credential-consumer-administrator.verified').exists()
+
+
+def test_consumer_refuses_tampered_initial_completion_before_binding(monkeypatch,tmp_path):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+    from scripts.devcontainer import fresh_installer_native_input as native
+    state=state_fixture(tmp_path)
+    monkeypatch.setattr(native,'native_deliver',lambda *_args,**_kwargs: True)
+    channel=consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,None,
+        preinit_binding=preinit_fixture(),state=state,verify_server=lambda *_:None,
+        qualify=lambda *_:None,announce=lambda *_:None,confirm_done=lambda _,attempt:attempt)
+    channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5)))
+    (state/'fresh-credential-consumer-initial-custody.verified').write_bytes(b'foreign')
+    with pytest.raises(ValueError):
+        channel.bind_cluster(cluster_fixture)
+    assert not (state/consumer.CLUSTER_BINDING).exists()
+
+
+def test_consumer_refuses_tampered_prior_completion_during_daemon_readback(monkeypatch,tmp_path):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+    from scripts.devcontainer import fresh_installer_native_input as native
+    state=state_fixture(tmp_path)
+    monkeypatch.setattr(native,'native_deliver',lambda *_args,**_kwargs: True)
+    monkeypatch.setattr(native,'native_input',lambda *_args,**_kwargs:bytearray(PASSWORD.encode()))
+    monkeypatch.setattr(consumer.subprocess,'run',lambda *_args,**_kwargs:type('Result',(),{'returncode':0})())
+    def confirm(_phase,attempt):
+        (state/'fresh-credential-consumer-initial-custody.verified').write_bytes(b'foreign')
+        return attempt
+    channel=consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,None,
+        preinit_binding=preinit_fixture(),state=state,verify_server=lambda *_:None,
+        qualify=lambda *_:None,announce=lambda *_:None,confirm_done=confirm)
+    channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5)))
+    channel.bind_cluster(cluster_fixture)
+    with pytest.raises(ValueError):
+        channel.administrator()
+    assert (state/consumer.PENDING).is_file()
+    assert not (state/'fresh-credential-consumer-administrator.verified').exists()

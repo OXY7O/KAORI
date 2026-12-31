@@ -92,6 +92,7 @@ def test_encrypted_init_plan_only_uses_exact_independent_public_recipients(tmp_p
                       '-root-token-pgp-key='+admission.RECIPIENT_PATHS[5]]
     assert '-key-shares=5' in args and '-key-threshold=3' in args
     assert not any('keybase:' in x for x in args)
+    assert all(args[args.index(name)-1]=='-u' for name in ('BAO_CLIENT_CERT','BAO_CLIENT_KEY','VAULT_CLIENT_CERT','VAULT_CLIENT_KEY'))
     observed[admission.RECIPIENT_PATHS[0]]='f'*64
     with pytest.raises(ValueError):
         admission.encrypted_init_plan(receipt,ready,read_public_digest=observed.__getitem__,qualify_dispatch=lambda:receipt)
