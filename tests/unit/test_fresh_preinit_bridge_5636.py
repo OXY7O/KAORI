@@ -58,6 +58,7 @@ def test_native_wait_and_host_response_bind_one_exact_request(tmp_path):
             completed.set()
         assert result.result(timeout=5)==request.fingerprint
     assert events==['click','sign','consumed']
+    assert decision.refuse(folder) is False
     with pytest.raises(ValueError):
         bridge.wait_native_exchange(folder,state,binding,'4'*32,pin,clock=lambda:now,
                                     qualify=observed,qualify_consumed=observed_consumed,pause=wait)
@@ -163,3 +164,36 @@ def test_cancelled_preinit_bridge_refuses_native_consumption_without_signing(tmp
             native.result(timeout=5)
     assert (folder/decision.REFUSED).read_bytes()==b'refused'
     assert not list(state.iterdir()) and not list(custody.iterdir())
+
+
+def test_failed_postpublication_qualification_cannot_be_consumed(tmp_path):
+    binding=binding_fixture()
+    now=datetime.now(UTC)
+    key=Ed25519PrivateKey.generate()
+    pin=key.public_key().public_bytes_raw()
+    folder=tmp_path/'exchange'
+    state=tmp_path/'state'
+    for path in (folder,state):
+        path.mkdir(mode=0o700)
+    args=dict(binding=binding,session_nonce='4'*32,request_nonce='5'*32)
+    request=decision.read_request(decision.request_wire(issued=now,**args),now=now,**args)
+    decision.issue_request(folder,request,clock=lambda:now,qualify=lambda:binding)
+    payload=decision.approval_payload(request,now)
+    wire=public.canonical({'payload':payload,'signature':key.sign(public.canonical(payload)).hex()})
+    def qualify_host():
+        if (folder/decision.APPROVAL).exists():
+            raise ValueError('host observation changed after writing provisional approval')
+        return binding
+    with pytest.raises(ValueError):
+        decision.publish_approval(folder,request,pin,wire,clock=lambda:now,qualify=qualify_host)
+    assert (folder/decision.APPROVAL).exists()
+    assert not (folder/decision.DELIVERED).exists()
+    with pytest.raises(ValueError):
+        decision.consume_approval(folder,state,request,pin,clock=lambda:now,qualify=lambda:binding,
+                                  qualify_consumed=lambda _:binding)
+    assert not list(state.iterdir())
+    assert decision.refuse(folder) is True
+    with pytest.raises(ValueError):
+        decision.consume_approval(folder,state,request,pin,clock=lambda:now,qualify=lambda:binding,
+                                  qualify_consumed=lambda _:binding)
+    assert not list(state.iterdir())

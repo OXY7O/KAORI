@@ -74,7 +74,7 @@ def wait_native_exchange(folder,state,binding,nonce,pin,*,clock,qualify,qualify_
                 decision._not_refused(fd)
                 if delivery._read(fd,decision.REQUEST)!=request.raw:
                     raise _deny()
-                approved=decision.APPROVAL in os.listdir(fd)
+                approved=decision.DELIVERED in os.listdir(fd)
             if approved:
                 return decision.consume_approval(folder,state,request,pin,clock=clock,
                     qualify=qualify,qualify_consumed=qualify_consumed)
