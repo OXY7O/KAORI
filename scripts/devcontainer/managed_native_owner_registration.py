@@ -315,8 +315,20 @@ def install_native_owner_registration(host, payload, *, read_approval, clock):
         if read_approval() != approval or _qualify(host, payload, fd, clock()) != value or canonical(payload) != exact:
             raise _deny()
         stage = 'registration-claim'
-        journal._create(fd, name + '.pending', canonical(dict(schema=SCHEMA, approval=approval)))
+        claim = canonical(dict(schema=SCHEMA, approval=approval))
+        journal._create(fd, name + '.pending', claim)
         stage = 'registration-signature'
+        host.runtime()
+        if (
+            _qualify(host, payload, fd, clock()) != value
+            or canonical(payload) != exact
+            or journal._optional(fd, name + '.pending') != claim
+            or issuer._pin(fd) != host.pin
+            or journal._optional(fd, ACTIVE) != (None if prior is None else prior.wire)
+            or read_approval() != approval
+            or not _time(payload['issued_at']) <= clock() < _time(payload['expires_at'])
+        ):
+            raise _deny()
         signature = issuer.sign_with_existing_host_key(host.directory, exact, host.pin)
         raw = canonical(dict(payload=payload, signature=signature.hex()))
         if _verify_envelope(raw, host.pin) != payload or read_approval() != approval:
@@ -652,6 +664,14 @@ def activate_registered_controller(host, unit_content, *, read_approval, start, 
         ):
             raise _deny()
         journal._create(fd, SERVICE_ACTIVATION + '.pending', statement)
+        host.runtime()
+        if (
+            _active(host, fd, clock()) != selection
+            or issuer._read(fd, SERVICE_ACTIVATION + '.pending', 4096) != statement
+            or read_approval() != fingerprint
+            or not _time(selection.payload['issued_at']) <= clock() < _time(selection.payload['expires_at'])
+        ):
+            raise _deny()
     finally:
         os.close(fd)
     start()

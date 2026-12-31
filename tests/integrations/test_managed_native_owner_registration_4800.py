@@ -648,3 +648,71 @@ def test_source_batch_approval_and_exact_once_phases(selected, monkeypatch, faul
         assert registration.prepare_registered_source_batch(host, receipts, **args) == result
         assert registration.prepare_registered_source_batch(host, receipts, **args) == result
         assert calls == ['generation', 'publish', 'enrollment', 'readback', 'readback']
+
+
+@pytest.mark.parametrize('fault', ['approval', 'expiry'])
+def test_owner_registration_refuses_drift_after_claim_before_signing(selected, monkeypatch, fault):
+    service, payload, _, clock = selected
+    monkeypatch.setattr(registration, 'qualify_readers', lambda *a, **kw: None)
+    expected = sha256(canonical(payload)).hexdigest()
+    state = {'approval': expected, 'now': clock()}
+    create = registration.journal._create
+    sign_calls = []
+    sign = registration.issuer.sign_with_existing_host_key
+
+    def claim(fd, name, raw):
+        create(fd, name, raw)
+        if name.startswith(registration.PREFIX) and name.endswith('.pending'):
+            if fault == 'approval':
+                state['approval'] = None
+            else:
+                state['now'] += timedelta(minutes=15)
+
+    def signer(*args, **kwargs):
+        sign_calls.append(True)
+        return sign(*args, **kwargs)
+
+    monkeypatch.setattr(registration.journal, '_create', claim)
+    monkeypatch.setattr(registration.issuer, 'sign_with_existing_host_key', signer)
+    with pytest.raises(ValueError):
+        registration.install_native_owner_registration(
+            service, payload, read_approval=lambda: state['approval'], clock=lambda: state['now']
+        )
+    assert sign_calls == []
+    prefix = registration.PREFIX + payload['catalog_fingerprint']
+    assert (service.directory / (prefix + '.pending')).is_file()
+    assert not (service.directory / (prefix + '.json')).exists()
+    assert not (service.directory / registration.ACTIVE).exists()
+
+
+def test_controller_refuses_approval_drift_after_claim_before_start(selected, monkeypatch):
+    from scripts.devcontainer.managed_issuer_host_service import native_source_service_unit
+
+    service, payload, _, clock = selected
+    monkeypatch.setattr(registration, 'qualify_readers', lambda *a, **kw: None)
+    monkeypatch.setattr(registration, 'qualify_source_package_readiness', lambda *a, **kw: None)
+    registration.install_native_owner_registration(
+        service, payload, read_approval=lambda: sha256(canonical(payload)).hexdigest(), clock=clock
+    )
+    content = native_source_service_unit('/home/fixture/KAORI', '/usr/bin/python3')
+    state = {'approval': sha256(registration.controller_activation_statement(service, content)).hexdigest()}
+    create = registration.journal._create
+    calls = []
+
+    def claim(fd, name, raw):
+        create(fd, name, raw)
+        if name == registration.SERVICE_ACTIVATION + '.pending':
+            state['approval'] = None
+
+    monkeypatch.setattr(registration.journal, '_create', claim)
+    with pytest.raises(ValueError):
+        registration.activate_registered_controller(
+            service,
+            content,
+            read_approval=lambda: state['approval'],
+            start=lambda: calls.append(True),
+            active=lambda: bool(calls),
+            clock=clock,
+        )
+    assert calls == []
+    assert not registration.native_owner_controller_active(service, content)

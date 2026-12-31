@@ -121,3 +121,26 @@ def test_interrupted_successor_refuses_stale_current_and_restores_only_exact_rec
     assert result.catalog_fingerprint == '5' * 64
     assert active.read_active_source_selection(scope=scope, read_scope=lambda: scope) == result
     assert (path / active._record_name(first.catalog_fingerprint)).is_file()
+
+
+def test_activation_drift_before_cas_preserves_previous_pointer(active_store, monkeypatch):
+    active, job, scope, path, state = active_store
+    first = active.select_managed_source_generation(
+        scope=scope, read_scope=lambda: scope, activation_ports={}, initial=True
+    )
+    previous = (path / active.ACTIVE).read_bytes()
+    state['value'] = job.ManagedSourceActivation(
+        scope, first.catalog_fingerprint, '5' * 64, '6' * 64, '7' * 64, '8' * 64
+    )
+    commit = active._replace_active
+
+    def stale(fd, raw, verify):
+        state['value'] = replace(state['value'], status_fingerprint='9' * 64)
+        return commit(fd, raw, verify)
+
+    monkeypatch.setattr(active, '_replace_active', stale)
+    with pytest.raises(AutomationPilotDenied):
+        active.select_managed_source_generation(
+            scope=scope, read_scope=lambda: scope, activation_ports={}, initial=False
+        )
+    assert (path / active.ACTIVE).read_bytes() == previous

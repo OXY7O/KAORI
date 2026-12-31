@@ -284,22 +284,24 @@ def select_managed_source_generation(*, scope, read_scope, activation_ports, ini
         raw = _wire(record)
         if _decode(raw, scope) != record:
             raise _deny()
-        # Job readback and scope checks precede the active pointer lock. Never use
-        # a caller-provided record or recursive read of the locked active store.
+        # Activation readback uses the independent package/status/job readers,
+        # not the active selection. Repeat it under the writer lock before each
+        # publication boundary rather than displacing a still-current predecessor.
         fd = _open(scope, 'writer')
-        current = _current(fd, scope, pending=record)
-        if current == record:
+
+        def verify():
+            if qualify(**activation_ports) != activation:
+                raise _deny()
             _fd_current(scope, 'writer', fd)
             if read_scope() != scope:
                 raise _deny()
+
+        current = _current(fd, scope, pending=record)
+        if current == record:
+            verify()
             return record
         if (None if current is None else current.catalog_fingerprint) != predecessor:
             raise _deny()
-
-        def verify():
-            _fd_current(scope, 'writer', fd)
-            if read_scope() != scope:
-                raise _deny()
 
         verify()
         name = _record_name(record.catalog_fingerprint)
