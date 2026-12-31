@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import stat
+from typing import TextIO
 
 import click
 from flask.cli import with_appcontext
@@ -31,6 +33,22 @@ def _validate_admin_password(password: str | None) -> str:
         raise click.ClickException(f'ADMIN_PASSWORD policy violation: {policy_error}')
 
     return normalized
+
+
+def _protected_installer_password(stream: TextIO) -> str:
+    """Accept one bounded, closed native installer pipe, never a replay file."""
+    try:
+        if stream.isatty() or not stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode):
+            raise ValueError
+        raw = stream.buffer.read(4 * LOCAL_PASSWORD_MAX_LENGTH + 2)
+        if not raw.endswith(b'\n') or len(raw) > 4 * LOCAL_PASSWORD_MAX_LENGTH + 1:
+            raise ValueError
+        password = raw[:-1].decode('utf-8', errors='strict')
+        if password != password.strip() or not password.isprintable():
+            raise ValueError
+    except (AttributeError, OSError, UnicodeError, ValueError):
+        raise click.ClickException('Invalid protected installer input.') from None
+    return _validate_admin_password(password)
 
 
 def _prompt_initial_admin_password() -> str:
@@ -67,51 +85,7 @@ def _is_admin_level_user(user: User) -> bool:
     return bool(user.is_super_admin or role_is_access_admin_level(user.role_record))
 
 
-@click.command(
-    'bootstrap-admin',
-    short_help='Bootstrap the first local super administrator using approved operator material.',
-    help=(
-        'Bootstrap the first local database-backed break-glass super administrator. '
-        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private operator prompt. '
-        'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
-        'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
-    ),
-)
-@click.option('--prompt-password', is_flag=True, help='Enter the first local admin password privately; no ENV value.')
-@with_appcontext
-def bootstrap_admin(prompt_password: bool = False) -> None:
-    """Create the first local break-glass super administrator.
-
-    This command is intentionally one-time by default. It refuses to create
-    another bootstrap administrator when an active super administrator already
-    exists. Use reset-admin-password for explicit credential recovery.
-    """
-
-    username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
-    email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
-    password = os.getenv('ADMIN_PASSWORD')
-    if _active_super_admin_exists():
-        raise click.ClickException('Active super administrator already exists; no password input required.')
-    if prompt_password:
-        from sys import stdin
-
-        native_server = os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
-        if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
-            raise click.ClickException(
-                'Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.'
-            )
-        password = _prompt_initial_admin_password()
-
-    if not username:
-        raise click.ClickException('ADMIN_USERNAME is not configured')
-
-    if not email:
-        raise click.ClickException('ADMIN_EMAIL is not configured')
-
-    password = _validate_admin_password(password)
-
-    seed_default_rbac()
-
+def _new_initial_admin(username: str, email: str, password: str) -> User:
     if _active_super_admin_exists():
         raise click.ClickException(
             'Active super administrator already exists. Refusing to create another bootstrap admin.'
@@ -136,10 +110,77 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     user.set_password(password)
     user.must_change_password = True
 
+    return user
+
+
+@click.command(
+    'bootstrap-admin',
+    short_help='Bootstrap the first local super administrator using approved operator material.',
+    help=(
+        'Bootstrap the first local database-backed break-glass super administrator. '
+        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private operator prompt. '
+        'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
+        'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
+    ),
+)
+@click.option('--prompt-password', is_flag=True, help='Enter the first local admin password privately; no ENV value.')
+@click.option('--protected-installer-stdin', is_flag=True, hidden=True)
+@with_appcontext
+def bootstrap_admin(prompt_password: bool = False, protected_installer_stdin: bool = False) -> None:
+    """Create the first local break-glass super administrator.
+
+    This command is intentionally one-time by default. It refuses to create
+    another bootstrap administrator when an active super administrator already
+    exists. Use reset-admin-password for explicit credential recovery.
+    """
+
+    username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
+    email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
+    password = os.getenv('ADMIN_PASSWORD')
+    if _active_super_admin_exists():
+        raise click.ClickException('Active super administrator already exists; no password input required.')
+    if protected_installer_stdin:
+        from sys import stdin
+
+        if (
+            prompt_password
+            or 'ADMIN_PASSWORD' in os.environ
+            or os.getenv('APP_ENV') != 'development'
+            or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+            or os.getenv('KAORI_NATIVE_FRESH_BOOTSTRAP') != '1'
+            or db.engine.dialect.name != 'postgresql'
+            or User.query.first() is not None
+            or not username
+            or not email
+        ):
+            raise click.ClickException('Protected installer requires virgin native Development bootstrap.')
+        password = _protected_installer_password(stdin)
+    elif prompt_password:
+        from sys import stdin
+
+        native_server = os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
+        if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
+            raise click.ClickException(
+                'Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.'
+            )
+        password = _prompt_initial_admin_password()
+
+    if not username:
+        raise click.ClickException('ADMIN_USERNAME is not configured')
+
+    if not email:
+        raise click.ClickException('ADMIN_EMAIL is not configured')
+
+    password = _validate_admin_password(password)
+
+    if not protected_installer_stdin:
+        seed_default_rbac()
+        user = _new_initial_admin(username, email, password)
+
     # The first PostgreSQL administrator and the two verified Local storage
     # selectors share one database transaction. Never initialize storage for
     # an existing user estate or use a legacy ENV destination for fresh setup.
-    if db.engine.dialect.name == 'postgresql' and User.query.first() is None:
+    if protected_installer_stdin or (db.engine.dialect.name == 'postgresql' and User.query.first() is None):
         from app.artifact_storage.configuration import stage_fresh_local_storage
         from app.artifact_storage.runtime_lock import storage_runtime_pair_lock
 
@@ -148,6 +189,10 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
             try:
                 if User.query.first() is not None:
                     raise click.ClickException('First administrator bootstrap is no longer virgin.')
+                if protected_installer_stdin:
+                    # Keep even RBAC baseline writes in the virgin transaction.
+                    seed_default_rbac(commit=False)
+                    user = _new_initial_admin(username, email, password)
                 db.session.add(user)
                 db.session.flush()
                 stage_fresh_local_storage(actor_id=user.id)

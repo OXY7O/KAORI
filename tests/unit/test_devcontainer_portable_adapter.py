@@ -1134,7 +1134,7 @@ def test_pinned_worker_adapter_projects_digest_into_canonical_compose(monkeypatc
     assert observed == [pin]
 
 
-def test_portable_fresh_recovery_accepts_only_two_exact_operator_invocations():
+def test_portable_fresh_recovery_accepts_only_exact_operator_invocations():
     root = TRANSPORT['ROOT']
     prefix = [
         *TRANSPORT['compose_prefix'](PROJECT),
@@ -1146,6 +1146,7 @@ def test_portable_fresh_recovery_accepts_only_two_exact_operator_invocations():
     program = 'native-local-recovery-operator'
     for operation in (
         [*run, '-T', program, 'enroll-installer-stdin', cluster],
+        [*run, '-T', program, 'verify-install-recovery-stdin', cluster],
         [*run, program, 'verify-install-recovery', cluster],
     ):
         assert TRANSPORT['split_compose_command']([*prefix, *operation], PROJECT) == (
@@ -1155,6 +1156,7 @@ def test_portable_fresh_recovery_accepts_only_two_exact_operator_invocations():
     for operation in (
         ['up', program],
         [*run, program, 'enroll-installer-stdin', cluster],
+        [*run, program, 'verify-install-recovery-stdin', cluster],
         [*run, '-T', program, 'verify-install-recovery', cluster],
         [*run, program, 'recover-inventory-publisher', cluster],
         [*run, program, 'verify-install-recovery', 'wrong'],

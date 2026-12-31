@@ -3747,6 +3747,7 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
             and operation[:-1]
             in (
                 [*base, '-T', service, 'enroll-installer-stdin'],
+                [*base, '-T', service, 'verify-install-recovery-stdin'],
                 [*base, service, 'verify-install-recovery'],
             ),
             'unreviewed local recovery bootstrap operation',

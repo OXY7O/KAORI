@@ -20,6 +20,16 @@ fresh_context() {
   state="$HOME/.kaori-dev/fresh/$project"
 }
 
+# Any selected protected credential session with uncertain completion holds
+# the target. The native consumer clears it only after verified final proof.
+require_no_fresh_credential_hold() {
+  local marker
+  for marker in fresh-credential-consumer.pending fresh-credential-consumer.session; do
+    [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] ||
+      abort 'protected credential consumer reconciliation required; preserve target and independent custody'
+  done
+}
+
 check_port() {
   [[ "$1" =~ ^[0-9]{4,5}$ && "$1" != 0* ]] ||
     abort 'supply an alternate loopback port (1024-65535, not 5000)'

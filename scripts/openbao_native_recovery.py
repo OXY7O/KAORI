@@ -843,17 +843,19 @@ _MIN_RECOVERY_SHARE_BYTES = 16
 _MAX_RECOVERY_SHARE_BYTES = 33
 
 
+def _decode_recovery_share(share: str) -> bytes:
+    try:
+        return bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
+    except (ValueError, binascii.Error):
+        return b''
+
+
 def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
     """Validate local input before creating an attempt; never echo secrets."""
     shares: list[bytes] = []
     while len(shares) < 3:
         share = prompt(f'Independent custodian share {len(shares) + 1}/3: ')
-        try:
-            raw = (
-                bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
-            )
-        except (ValueError, binascii.Error):
-            raw = b''
+        raw = _decode_recovery_share(share)
         del share
         if not _MIN_RECOVERY_SHARE_BYTES <= len(raw) <= _MAX_RECOVERY_SHARE_BYTES:
             print(
@@ -1106,12 +1108,39 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     return root, password
 
 
+def installer_recovery_handoff(stream: TextIO, target: str, cluster_id: str) -> tuple[tuple[bytes, ...], str]:
+    """Exact single-attempt quorum proof; no private terminal or root credential."""
+    require(not stream.isatty() and stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode))
+    try:
+        frame = stream.buffer.read(512)
+        require(len(frame) < 512)
+        fields = frame.decode('ascii', errors='strict').split('\n')
+    except (OSError, UnicodeError, ValueError):
+        require(False)
+        raise AssertionError from None
+    require(len(fields) == 7 and fields[-1] == '' and fields[:2] == [target, cluster_id])
+    shares = tuple(_decode_recovery_share(share) for share in fields[2:5])
+    password = fields[5]
+    require(
+        len(set(shares)) == 3
+        and all(_MIN_RECOVERY_SHARE_BYTES <= len(share) <= _MAX_RECOVERY_SHARE_BYTES for share in shares)
+        and re.fullmatch(r'[!-~]{32,64}', password) is not None
+    )
+    return shares, password
+
+
+def _refuse_installer_prompt(_message: str) -> str:
+    raise SecretProviderError('Unexpected private input in protected installer proof.')
+
+
 def _local_ssh_recovery_enabled() -> bool:
     return os.getenv('KAORI_LOCAL_SSH_RECOVERY') == '1' and os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1'
 
 
 def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = False) -> str | None:
     """Keep local installer custody separate from server and recovery actions."""
+    if action == 'verify-install-recovery-stdin':
+        return local if not server and re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', local) else None
     if local:
         if (
             not server
@@ -1154,7 +1183,8 @@ def main() -> None:
         require(len(sys.argv) in (3, 4, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
         requested_action = action
-        install_proof = action == 'verify-install-recovery'
+        pipe_proof = action == 'verify-install-recovery-stdin'
+        install_proof = pipe_proof or action == 'verify-install-recovery'
         if install_proof:
             action = 'verify-recovery'
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', *_QUORUM_ACTIONS))
@@ -1188,7 +1218,7 @@ def main() -> None:
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
         stage = 'private terminal or installer pipe validation'
-        if installer:
+        if installer or pipe_proof:
             require(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode))
         else:
             require(sys.stdin.isatty() and sys.stdout.isatty())
@@ -1246,6 +1276,11 @@ def main() -> None:
             else:
                 print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
+        prepared_shares = None
+        pipe_password = None
+        if pipe_proof:
+            stage = 'private installer quorum input validation'
+            prepared_shares, pipe_password = installer_recovery_handoff(sys.stdin, target, cluster_id)
         stage = 'provider identity and recovery input verification'
         _require_current_cluster(transport, cluster_id=cluster_id)
         enrollment = inventory_recovery_admission(target, cluster_id) if action == _INVENTORY_RECOVERY_ACTION else None
@@ -1304,8 +1339,7 @@ def main() -> None:
             if negative_proof:
                 negative_certificate_inputs(fingerprints)
         # Collect and validate input before scoped login or provider mutation.
-        prepared_shares = None
-        if action in _QUORUM_ACTIONS:
+        if action in _QUORUM_ACTIONS and not pipe_proof:
             stage = 'independent recovery confirmation'
             confirmation = (
                 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
@@ -1376,7 +1410,13 @@ def main() -> None:
             enroll(transport, cluster_id, hidden('Transient initial root: '), password)
             print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
-        if install_proof and local_target:
+        if pipe_proof:
+            assert pipe_password is not None
+            try:
+                token = operator_login(transport, pipe_password)
+            finally:
+                del pipe_password
+        elif install_proof and local_target:
             token = install_operator_login(transport)
         else:
             password = hidden('OpenBao recovery operator password (not KAORI login or signer passphrase): ')
@@ -1392,7 +1432,7 @@ def main() -> None:
                     transport,
                     cluster_id,
                     token,
-                    hidden,
+                    _refuse_installer_prompt if pipe_proof else hidden,
                     prepared_shares=prepared_shares,
                     verify_identity=action != 'rehearse',
                     startup_references=references,
