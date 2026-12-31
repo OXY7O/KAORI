@@ -199,3 +199,31 @@ requires explicit integration of the pre-init encrypted custody/decrypt
 adapter; never silently reuse the current plaintext synthetic delivery
 fixture as proof of release readiness. No new recipient keys, trust
 enrollment, provider mutation, or live initialization have been performed.
+
+## External encrypted output custody
+
+After one-time native dispatch, only six separately encrypted OpenPGP packets
+are accepted for external custody. The adapter requires exact pre-init
+dispatch/readiness, a separately observed external directory (outside the
+entire KAORI portable-state root), and six distinct recipient fingerprints.
+GnuPG packet inspection uses an empty temporary keyring, verifies the
+recipient key ID and complete encrypted packet framing, and refuses extra
+packets, wrong recipients or truncated data. Structural validation is not
+proof that the designated user has decrypted it; full recipient identity
+and external encryption-key enrollment remain independent authority.
+
+Create a public pending record before writing, then fsync and read back each
+separate ciphertext envelope. No ciphertext or plaintext goes into KAORI's
+project state; the public completion contains digests only. A partial or
+ambiguous write remains held for independent external recovery, not a
+repeated init. The fixture uses six disposable synthetic GnuPG keys and
+dummy payloads without starting or initializing OpenBao.
+
+The standard UI should expose a single progress experience: Verify
+Custodians, Preserve Recovery Materials, Confirm Recovery, Create Admin,
+Complete Setup. The protected browser must authenticate each independent
+recipient and request only their own ciphertext/decrypt operation. No
+combined plaintext share collection, manual token or terminal is allowed.
+The pinned native output adapter, actual recipient enrollment/decrypt
+adapter, protected unseal quorum, independently verified receipt delivery,
+and retirement proof are still required before live execution.
