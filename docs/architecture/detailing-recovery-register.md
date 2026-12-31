@@ -952,9 +952,9 @@ Option B Personal Settings & Governed Product Reference explicitly accepted by m
 
 Limitations: original numbered Settings register unrecovered; historical source review only, full current implementation, merged PR contents, deployed settings, all preference/catalogue/evidence services, compatibility bands and browser/security UAT not independently qualified. Existing Final Lock initial three-tab scope and older latest-five/7:5 enrollment text explicitly superseded by later amendments, not erased. No implementation planning, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next after acceptance ST-D02.
 
-### ST-D02 — Personal Preferences, Time Zone & Regional Format (proposal, pending acceptance)
+### ST-D02 — Personal Preferences, Time Zone & Regional Format (accepted)
 
-Option A Unified User & Operational Localization; recommended Option B Canonical UTC & Account-Scoped Presentation Preferences.
+Option B Canonical UTC & Account-Scoped Presentation Preferences explicitly accepted by maintainer on 2026-12-31; Option A Unified User & Operational Localization not selected.
 
 Provenance: Settings Final Lock v1 and app/settings/README.md, app/settings/routes.py, app/settings/general/actions.py, app/settings/general/forms.py, app/common/timezone.py reviewed at historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080; issue bodies #395/#1157/#1174/#2225/#2475/#2880/#3040/#3066/#5518/#5519 reviewed; ST-D01 accepted 81899b1abcb3ccfe3c9f1172d6b3cc3b38667f24. Historical source is not deployed qualification.
 
