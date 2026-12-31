@@ -577,3 +577,23 @@ only the public environment marker, not provider key input or wire
 normalization. Actual harmless disposable Docker exec verified the
 marker survives both event rows and exec inspection; no provider init
 repeat. Exact native daemon qualification and enrollment remain gated.
+
+## Independent signed initialization completion
+
+Compose exactly bound capture-owner public dispatch and six-packet
+quarantine completion with independently reread actual daemon
+exec evidence and fixed read-only native seal status. The selected
+observer identity must differ from the dispatcher and capture owner;
+its independently qualified enrolled signing pin and separate external
+receipt directory are bound to the exact attempt, provider source,
+owner claim, event/exec evidence, output and six ciphertext digests.
+The receipt is signed, create-only, and reread against independent
+current evidence before yielding the existing NativeInitCompletion
+interface. CLI success, raw output, a changed receipt or a foreign
+observer/daemon/seal cannot supply authority. The seal reader rebuilds
+the exact admitted command, strips the init operation marker and calls
+only fixed bao status over pinned local Docker with provider identity
+before and after. Tests use synthetic provider observations but actual
+Ed25519 signed public records. Real independent observer enrollment,
+supervisor launch, external durable storage and stock activation
+remain gates. No live provider init repeated.
