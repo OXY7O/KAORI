@@ -26,7 +26,7 @@ from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer import fresh_native_custody_records as records
 from scripts.devcontainer import fresh_native_custody_retirement as finish
 from scripts.devcontainer.portable_docker import PARENT
-from scripts.devcontainer.portable_worker_custody_setup import _read_private, plan_command
+from scripts.devcontainer.portable_worker_custody_setup import MANAGED_TECHNICAL_CLAIM, _read_private, plan_command
 from scripts.devcontainer.technical_custody_public import purposes
 
 EXCHANGE = Path('/run/kaori/fresh-owner-exchange')
@@ -291,6 +291,7 @@ def prepare_public(binding, checkout, check):
         'combined-independent-witness',
         records.PREPARATION_CLAIM,
         records.PROVISION_CLAIM,
+        MANAGED_TECHNICAL_CLAIM,
         public.PENDING_FILE,
         public.LEASE_FILE,
         records.PUBLICATION_PENDING,
