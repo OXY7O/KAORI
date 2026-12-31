@@ -1188,3 +1188,248 @@ Design discussion IS01–IS12 accepted. Last inspected catalog baseline holding 
 #### Recovery disposition
 
 Phase 0 remains in progress: original general Integration numbered register not recovered; IS01–IS12 recovered, not renumbered. Full long-document clause review, individual IS decision records, remaining foundation comments (#556/#1907/#4796/#473 and provider lifecycle/security authorities), later current-source reconciliation and broader merged PR provenance remain outstanding. No implementation planning or new numbered decisions; existing approved workstream references in verbatim historical source are archival, not new planning. No code/runtime/metadata/merge/deploy/release/#5172 change. Exact readback required.
+
+### Integrations Phase 0 — individual approvals and provenance reconciliation checkpoint
+
+All IS01–IS12 approvals retrieved individually (11 distinct comments, IS01/02 shared). Exact source bodies archived below. IS01/02 historical holding 4af0151f0c25d8c51d5b99b5663fb46b48849d1e already projected Settings Integration Security with integrations.manage + system.manage, historical staging e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7 retained Overview origin link, as stated in approval record, not independently current-source verified. Preserve ST-D10 existing two-workspace freeze and IS01 approved administrative extension; no silent supersession, no assertion current deployed availability. IS09 tab names provisional. Independent maker/checker not equivalent to dual RBAC; exact scoped approval, native trust, revocation and in-flight reconciliation, coverage and migration retain individual authority.
+
+Foundation review: #556 closed architecture, IA01–IA20 accepted comment 8217220761 already recovered; native Ansible execution, Git exact SHA, KAORI governance, immutable Plan and independent verification. #1907 open hybrid Container Runtime foundation; comment 6163600542 explicitly planning baseline only, not all proposals approved; Docker-first direction not admitted provider matrix entry. #4796 open, P07.15 consolidation 7917702793 and IA cross-reference 8217222285 preserve #5172 exact first-cluster scope and separate execution authority. #473 closed annual five-year API qualification, annual review advances policy generation, not automatic execution eligibility; #5156 separate exact source/EE/OS/topology/operation qualification. #5948 exact origin and CA, UI-managed scoped trust, no host trust files, no upload-as-approval. #5200/#5203 internal deployment-owned vs external independently registered OpenBao same provider implementation, separate Vault identity, native bootstrap/recovery authority, no arbitrary reveal. #5184 typed exact credential-use grant independent metadata access; #5185 independent out-of-band SSH host-key proof no TOFU. #2591 provider-neutral Secrets & PKI operational ownership; #5821 independent Report/Archive Local/S3 backend lifecycle, not generic Integration binding. Issue bodies reviewed in excerpts; not exhaustive comments or current runtime qualification.
+
+Additional historical architecture source blobs at 14bde1253544db0f1979ee6c93bd3e3161797080: integration-runtime.md dd9a4d586275da958d0ed0579a49753edd476435; integration-lifecycle.md c734c085deeb67ab57cb63ac8d283c4a060d93d3; provider-adapter.md a81702247c3d8212780bb5b796bafc6573d24cba; consumer-pattern.md cce966968e699ba207e5e731932a81a0511fe994 (docs/architecture/). Readiness separate health; runtime observation cannot rewrite configuration; manual/scheduled adapter parity, Beat no I/O, sanitized diagnostics, immutable observation vs administrative audit. Consumer resolves exact asset/capabilities/readiness/health/role/priority; fallback only among independently eligible sources for qualified reads, not security bypass or automatic mutation retry. Adapter key not product category; provider identity preserved. Older illustrative module paths and future-history language superseded by later canonical namespace/persistence evidence.
+
+Full heading index retrieved for both long lock/standard sources, not equivalent to complete clause review. Notification amendments retained for Domain 06, no renumbering or forced provider-detail layout. #5308 supersedes older title arrangement, #5314 standalone evidence boundary, #2774 supersedes #2760 action layout, #2787 supersedes centered More modal, #2823 Details-only supersedes two-action layout, #5740 committed Active posture/Archived Read-only, #5742 Overview Guide placement. Baseline Kubernetes optional Secret access separate namespace Role/RoleBinding never baseline ClusterRole. #4842 Ansible Full Validation source-only, 8+2 gates separate execution. Heading index:
+
+
+docs/design/KAORI_INTEGRATIONS_LOCK_V1.md (ea7e56c31b81f620f92a2bd7bf2be656837e6b2d):
+- L1: KAORI Integrations Lock v1
+- L6: Locked Scope
+- L21: Guide-owned operating boundaries — Visual UAT (#5335, 2026-11-28)
+- L38: Frozen Workspace Architecture
+- L40: Capability and Validation
+- L67: Runtime Health and Diagnostics
+- L96: Configuration
+- L113: Bindings and Consumers
+- L121: Tables, Loading, and Pagination
+- L129: Shared Detail Actions
+- L139: Kubernetes RBAC Boundary
+- L145: Frozen Visual Contract
+- L154: Dead / Legacy Paths Removed
+- L163: Change Policy
+- L175: Enforcement
+- L191: Notification Channels Workspace Navigation — scoped approval (#2662, 2026-10-22)
+- L232: Notification Channels UAT Density & Journal Controls (#2680, 2026-10-22)
+- L257: Notification Channels Title Guide & Evidence Panel Refinement (#2685, 2026-10-22)
+- L278: Notification Delivery Statistics — approved Visual UAT (#5314, 2026-11-28)
+- L313: Notification Channel Table Controls and Evidence Density (#2692, 2026-10-22)
+- L333: Notification Channel Setup Summary Copy (#2699, 2026-10-23)
+- L347: Notification Channel Inventory Row Density (#2708, 2026-10-23)
+- L377: Notification Channel Lifecycle Action Interaction (#2717, 2026-10-23)
+- L402: Notification Channel Inventory Controlled Row Height (#2721, 2026-10-23)
+- L420: Channel Inventory Symmetry, Scroll, and Deletion Guidance (#2731, 2026-10-23)
+- L446: Responsive Channel Inventory Table Fit (#2734, 2026-10-23)
+- L456: Channel Deletion Lock Presentation (#2734, 2026-10-23)
+- L475: Terminal Notification Channel Retirement — Persistence (#2748 / #2749)
+- L488: Retired Channel Delivery Eligibility (#2750)
+- L499: Archived Channels Inventory & Confirmation (#2751)
+- L517: Notification Channel Compact Row and Lifecycle Copy (#2760, 2026-10-23)
+- L530: Notification Channels — Summary → Inspect → Act (#2774, 2026-10-23)
+- L566: Destructive confirmation from View More (#2774, #2787)
+- L576: Notification Channel View More Dropdown (#2787, 2026-10-23)
+- L597: Notification Channels — Committed Overview and Lifecycle Modal Parity (#2800, 2026-10-23)
+- L630: Notification Channels — Compact Operational Snapshot UAT refinement (#2809, 2026-10-23)
+- L655: Notification Channels — Details-first Channel Actions (#2823, 2026-10-23)
+- L695: Notification Channel Inventory — Balanced Column Density (#2832, 2026-10-23)
+- L713: Notification Delivery — Hot Journal and Data Lifecycle Handoff (#2849, 2026-10-23)
+- L737: Notification Channel Details — Semantic Action Hierarchy (#2860, 2026-10-23)
+- L762: Provider-aware Retry-After admitted source contract (#1475, 2026-10-23)
+- L780: Notification Channel lifecycle semantic indicators (#5740, 2026-12-01)
+- L784: Integration Overview — scoped Guides and provider card alignment (#5742, 2026-12-01)
+
+docs/design/components/INTEGRATIONS_WORKSPACE_STANDARD.md (dc99c527b6f0cd1cd2f49b9536ee35c63c7377f8):
+- L1: Integrations Workspace Standard
+- L7: Purpose
+- L11: Global Hierarchy
+- L270: Shared Components
+- L327: Domain Landing Workspace Contract
+- L396: Integration Overview Landing Contract
+- L451: Harbor Connection Configuration UAT Contract
+- L482: Provider Front Page Contract
+- L587: Provider Registration Action Footer Contract
+- L735: Evidence density and Copy actions (UAT #4716)
+- L812: Provider Registry Contract
+- L827: Coverage Contract
+- L863: Runtime Overview Contract
+- L879: Semantic Status Contract
+- L903: Compact Label Role Contract
+- L934: Technical Evidence Contract
+- L949: Runtime History Contract
+- L973: Binding Contract
+- L979: Kubernetes Front-Page Coverage Contract
+- L985: Kubernetes Registry Navigation Contract
+- L989: Action Contract
+- L1005: Responsive Contract
+- L1013: Deliberate Technical-Evidence Scrolling Exceptions
+- L1019: Final Lock Ownership
+- L1023: Review Checklist
+- L1035: Dark Mode Brand Allocation
+- L1056: Single-Line Compact Label Contract
+- L1062: Recent Runtime Observation Detail Contract
+- L1090: Provider Binding Workspace Layout
+- L1104: Toast Countdown Contract
+- L1124: DRY Ownership Rules
+- L1134: Final Refinement Guardrails — 2026-08-07
+- L1166: Connection Registration Dark Mode
+- L1172: Provider Capability Registry Loading and Interaction
+- L1182: Provider Capability Matrix Alignment
+- L1200: Provider Runtime Alignment
+- L1214: Capability Registry detail interaction
+- L1228: Final Integration Audit Refinements — 2026-08-08
+- L1242: Domain workspace visual and runtime feedback contract
+- L1276: Provider empty-state and registration consistency
+- L1293: Asset-owner provider lifecycle
+- L1329: Asset-owner detail workspace parity
+- L1342: Shared provider detail and observability coverage
+- L1364: Provider Detail Workspace Final Contract
+- L1381: Notification Channels
+- L1401: Observability metrics-source contract
+- L1410: Compact Domain Guidance
+- L1429: Hero context status ownership (#5410)
+
+Original general Integration detailing register search: GitHub queries '"Integration" "maintainer-approved" in:comments', '"Integrations" "design freeze" in:comments', '"Integration" "detailing" in:comments' returned related domain authorities but no original general numbered register; last query zero results. Not proof of nonexistence. No new numbering. Phase 0 remains open pending full clause and provider-specific comment/merged PR review, current-source reconciliation and any original register recovery. Prior two holding PRs verified; no additional PR merge claims this checkpoint. No code, runtime, tests, metadata, deployment, release or #5172 change.
+
+#### Individual approval source archive (verbatim)
+
+
+### #6368 comment 7918224461
+
+https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918224461
+
+## Maintainer-approved design IS01–IS02 — Integration Security positioning and progressive workspace (2026-12-21 WIB)
+
+Maintainer selected Option B for both decisions: Settings → Integration Security is central administrative integration-security governance, not merely relocated Origin Approvals and not a replacement for provider-owned connections, Access, Secrets & PKI, Security posture, Intelligence or Activity Audit. Use a coherent workspace with Overview and progressively admitted capability tabs; exact tab decomposition remains under design. Ref #6361/#5948; no duplicate policy store, secret/CA/firewall engine, credential/trust ownership takeover or universal origin approval.
+
+Read-only source baseline: holding 4af0151f0c25d8c51d5b99b5663fb46b48849d1e, staging e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7, main 1eebb4558720e3c9c4d8a4ef264280478dd73c2f. Holding canonical workspace_navigation_catalog.py already exposes Settings/Integration Security with dual integrations.manage + system.manage and workspace_navigation.py maps integrations.origin_approvals to that capability; staging still links Origin Approvals from Integrations Overview. Existing holding page remains integrations/origin_approvals.html with Origin Approvals heading and GET/POST /integrations/origin-approvals, existing decision/audit/revision/CSRF mechanism and provider scope harbor/vault/openbao. Breadcrumb resolver lacks explicit matching Settings ownership for this endpoint; reconcile canonical navigation/route identity and maintain compatibility/access checks. Provider matrix at holding has no destination admission metadata in typed reader; #6362–#6367/#6369 remain separate source/enforcement/assurance owners. Do not infer runtime coverage or invent fields from draft metadata. Use committed bounded projections, safe truthful unknown/coverage and shared Violet/HTMX/light-dark/mobile/default pagination patterns. Design acceptance only; no code, branch, runtime, policy activation or admission; runtime/Visual QA NOT RUN. Detailed capability and tab/authority decisions follow before implementation.
+
+
+### #6368 comment 7918330975
+
+https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918330975
+
+## Maintainer-approved design IS04 — Contextual destination approval and resumable registration
+
+Maintainer selected Option B. Ref #6361 IS03, #6363/#5948 and preceding IS01–IS02. Provider registration resolves source-qualified destination admission mode before credential-bearing I/O; if an applicable explicit origin approval is missing, surface contextual request/handoff to central Integration Security, with independent administrative decision and existing dual RBAC, audit, exact provider/origin/scope/evidence/revision/currentness, then return to the same eligible registration intent. Preserve safe nonsecret form context only via qualified existing mechanisms; no raw credentials in request/browser persistence, untrusted return target or implicit approval. Existing matching still-current approval can be reused across connections only within its exact authorized provider/origin/scope/policy; each connection independently validates transport, provider identity, permissions and readiness. Material changes/revocation invalidate affected proof; no connection-test-driven approval or universal HTTPS approval on native alternative admission modes. Current origin service is decision registry; actual request/resume workflow requires source review and bounded qualification, not assumed implemented. Design only; no code, approval, policy/credential/runtime change or official admission.
+
+
+### #6368 comment 7918592334
+
+https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918592334
+
+## Maintainer-approved design IS09 — Progressive Integration Security workspace
+
+Maintainer selected Option B. Settings → Integration Security is one administrative workspace using existing Violet/HTMX/shared navigation and UI patterns, progressively exposing Overview (committed security posture/attention), Origin Approvals (request/review/approval/expiry/revocation), Trust Coverage (read-first scoped native trust evidence), and Provider Coverage (provider/operation/runtime path evidence per IS08 #6362). Tab names and wireframe are conceptual pending canonical navigation/source review; do not show unimplemented tabs or fabricated counts. Phase 1: relocate and preserve existing Origin Approvals and access; phase 2: overview/provider coverage once evidence exists; phase 3: trust coverage; phase 4: cross-domain Intelligence projection under #900, not a local recommendation engine. Reuse existing pagination default 5, light/dark, responsive, loading/error/empty states, accessible controls and Visual QA. Keep provider configuration/credential lifecycle/Access RBAC/Automation Control/Audit with canonical owners. Mutation actions require server-side authorized scope, current proof, and IS07 governance; no weakening existing RBAC or implicit policy activation. #6368 remains bounded to UI/relocation, later phases require their existing owning workstreams and acceptance. Design only: no implementation, runtime, Project metadata or promotion changes.
+
+
+### #6361 comment 7918284810
+
+https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918284810
+
+## Maintainer-approved design IS03 — Shared security layers, provider-specific admission (2026-12-21 WIB)
+
+Maintainer selected Option B. Ref #6368 IS01–IS02, #5948 and #6362–#6369. Normalize destination admission, network/DNS/egress, transport identity/trust, authentication, provider authorization, execution authority, verification/currentness as distinct security predicates. They are not seven manual approval steps; each provider's exact qualified native contract determines applicable gates and evidence. Destination approval cannot substitute for CA/host-key/egress/credential/operation checks; transport trust cannot imply destination admission. Verify applicable gates before credential-bearing I/O and on all qualified runtime/worker/consumer/scheduled paths; fail closed on unknown/stale/revoked scope, avoid universal manual HTTPS approval or implicit allow-all. Settings central policy/coverage; provider connection owns scoped configuration, Secrets & PKI credential lifecycle, Access identity/RBAC, Automation Control execution, Intelligence findings and Activity Audit historical evidence; no second stores or security engines. Provider examples are conceptual, not proven coverage. Reuse canonical provider matrix and shared primitives after exact source review. Design only; no code, configuration, policy activation, runtime/official admission. Next detailed destination admission workflow.
+
+
+### #6361 comment 7918363625
+
+https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918363625
+
+## Maintainer-approved design IS05 — Central transport trust visibility, scoped native trust assignment
+
+Maintainer selected Option B. Ref #5948, #6368 IS01–IS04, #714 and existing SSH/installer trust owners. Integration Security owns policy/committed coverage projections and contextual navigation, not duplicate public-CA registry, CA private key/issuer, secret store, SSH known-hosts manager or installer trust. Preserve per-provider/connection System or Custom CA and exact scoped origin/trust proof; public CA material reuse only via already qualified canonical custody/reference, never global implicit trust or cross-provider grant. Distinguish Kubernetes CA, SSH host key, mTLS credential, external PKI and bundled installer-owned trust. Revalidate leaf renewal under still-valid trusted chain/hostname, changed CA/host key or scope invalidates affected proof and requires applicable independently governed assignment/verification; no insecure fallback, TOFU shortcut or automatic trust acceptance. Show committed coverage/freshness/unknown/expiry and actual transport evidence; Intelligence owns findings. Source-qualified parity across registration, consumers and workers required. Design only; no code, trust/credential change, policy activation, runtime or official admission.
+
+
+### #6361 comment 7918487362
+
+https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918487362
+
+## Maintainer-approved design IS07 — Integration Security RBAC and administrative authority
+
+Maintainer selected Option B. Reuse Access/RBAC authority (#724), existing server-side permission checks and action-bound Confirm Identity (#6463); do not create a second authentication engine or speculative new roles. Dual permissions (`integrations.manage` and `system.manage` in the existing origin approval route) do not by themselves establish independent human review. Grant/expansion of destination or trust authority requires distinct maker and checker identities, scoped immutable revision, fresh action/session-bound identity confirmation, atomic decision/evidence/audit and no self-approval; applicable existing controls must not be weakened. Routine changes follow the relevant approved policy. Emergency revocation is a separately governed, authorized, scoped, step-up-confirmed action with reason, audit, impact visibility and independent post-review; no automatic restore/reapproval. Existing permission/access behavior and authority boundaries must be source-reviewed before implementation; no role, policy or runtime mutation authorized here. Refs #6363 #6368 #6369. Design only; coverage and enforcement remain subject to independent qualification.
+
+
+### #6361 comment 7918630952
+
+https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918630952
+
+## Maintainer-approved design IS10 — Central Intelligence and cross-domain security correlation
+
+Maintainer selected Option B. Apply accepted architecture #900: Integration Security and provider domains own authoritative normalized committed policy/admission/trust/coverage facts; Intelligence owns Rule Catalog, findings, recommendations, correlation, Accepted Risk and alert escalation semantics. Settings may project summaries and link to canonical lifecycle, not create a second intelligence engine. Correlate actual evidence-backed dependencies (e.g. OpenBao origin expiry → credential consumers → automation/provisioning); unknown relationships remain unknown. Candidate rules include impending expiry, trust change, revocation impact, incomplete/stale coverage and policy revision drift, subject to existing rule taxonomy and qualification. Accepted Risk does not bypass enforced controls; Intelligence cannot grant/extend authority, change trust, release credentials, disable verification or execute mutations automatically. Route remediation through authorized domain workflow or Automation Control, independent review as applicable, followed by verification/updated committed evidence. Coordinate #6362–#6369 and existing Intelligence owners; no new duplicated registry or engine. Design only; no code, runtime, approval or Project metadata changes.
+
+
+### #6361 comment 7918756467
+
+https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918756467
+
+## Maintainer-approved design IS12 — Incremental security delivery with independent assurance; consolidated IS01–IS12
+
+Maintainer selected Option B on all twelve design decisions. This comment consolidates the already recorded approvals as implementation-design references for KaO and the existing bounded child workstreams; it is not authorization to mutate runtime, activate policy, merge, promote, or release.
+
+| ID | Approved design | Decision record |
+|---|---|---|
+| IS01 | Settings → Integration Security owns central administrative governance, not provider connections or credential custody | https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918224461 |
+| IS02 | Progressive workspace, committed read-first overview, no duplicate security engine | same IS01 record |
+| IS03 | Shared security predicates with provider-native admission, no universal manual origin approval | https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918284810 |
+| IS04 | Contextual approval request and return to same eligible registration intent; exact scoped reuse, no secrets in browser persistence | https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918330975 |
+| IS05 | Central trust visibility, native scoped CA/SSH/identity custody and qualification | https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918363625 |
+| IS06 | Versioned standing/time-bound policy, expiry/revocation, scoped dependent evidence currentness and safe in-flight reconciliation | https://github.com/OXY7O/KAORI/issues/6363#issuecomment-7918397645 |
+| IS07 | Existing RBAC, independent maker-checker for grants/expansion, session/action-bound step-up, governed emergency revocation | https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918487362 |
+| IS08 | Existing canonical provider matrix plus evidence-qualified provider/operation/runtime-path coverage | https://github.com/OXY7O/KAORI/issues/6362#issuecomment-7918528871 |
+| IS09 | Progressive Overview / Origin Approvals / Trust Coverage / Provider Coverage; names provisional until canonical UI/source qualification | https://github.com/OXY7O/KAORI/issues/6368#issuecomment-7918592334 |
+| IS10 | Central Intelligence under #900; committed domain facts, evidence-backed correlation, governed remediation; no bypass via Accepted Risk | https://github.com/OXY7O/KAORI/issues/6361#issuecomment-7918630952 |
+| IS11 | Assessment-first, idempotent progressive migration, no blind approval or weakening of controls | https://github.com/OXY7O/KAORI/issues/6369#issuecomment-7918701192 |
+| IS12 | Incremental delivery and independent assurance per exact admitted scope; no big-bang activation or requirement to finish planned providers before useful available-provider increments | this record |
+
+### Existing workstream sequence and boundaries
+
+1. #6362 (existing draft reference #6370): canonical admission declarations, exact-source baseline and negative catalog tests; no runtime enforcement. Reconcile current PR/branch status and documentation before work.
+2. #6363: shared committed policy, proof, revision, expiry/revocation and existing-provider enforcement with scoped authorization. Coordinate #6463 authentication and #724 authorization; do not create duplicate stores or authentication logic.
+3. #6364 Observability, #6365 Storage, #6366 Orchestration, #6367 Source Control: bounded provider-native enforcement covering registration, operational consumers, workers and scheduled paths; coordinate existing Registry and Secrets & PKI owners through #6363. Five admission modes remain governed by #6361's original contract. No blanket allow or universal manual HTTPS gate.
+4. #6368: canonical Settings placement and preserve existing functionality/RBAC; independent non-enforcing UI preparation may proceed within its own authority. Progressive coverage projections only once committed evidence exists; no placeholders misrepresented as live coverage. Follow Violet, shared components, HTMX, accessibility, pagination 5 and Visual QA.
+5. Intelligence correlation under #900 and existing owning workstreams; migration under #6369 with domain enforcement owners. No second lifecycle/registry/engine. If scope exceeds an existing child, reconcile/decompose the authority before implementation rather than expanding silently.
+6. #6369: independent exact-candidate assurance per increment and final accepted scope, documented rollback, Human Acceptance and release-specific qualification. Keep foundation open until agreed scope accepted.
+
+### Assurance and delivery gates
+Source review and documented threat/coverage matrix; positive/negative tests for missing/unknown/mismatched declarations, denied unauthorized I/O, TLS/CA/host-key and credential/operation authorization, redirects/proxy/network boundaries, dual permission and no self-approval, action/session challenge binding/replay/expiry/atomic failure, revision races, stale or revoked proof, worker/consumer/scheduled parity, migration idempotency/no implicit approval, audit redaction and evidence provenance. Preserve historical evidence and do not restore revoked authority via rollback. Reuse existing checks (Developer Check, Full Admission, applicable pytest, ruff, djlint, pyright, prettier, verify_* and security gates); record exact SHA, commands, outcomes, staging positive/negative UAT and independent human review, including Visual QA where user-visible. CI success alone is not acceptance. Follow canonical issue → work branch → implementation/commit → Developer Check → PR to kaori/staging → Full Admission → staging/UAT → Human Acceptance → promotion PR to main → release if required. No direct main changes.
+
+### Kubespray Day 1 dependency boundary
+Do not make all Integration Security tabs/providers, Intelligence migration or full foundation completion prerequisites for first cluster. The first authorized provisioning workflow still requires its own approved exact-scope controls: checker identity/authentication, OpenBao security authority, inventory publication/readback/native verification, Ansible/SSH trust and execution authority, independent plan approval, independent Kubernetes API verification and automatic registration only after verification. Existing blockers and owner review remain; neither this design nor partial coverage grants execution, publication, enrollment or policy authority. Consult #5172/#4796 and relevant #5257/#6463 records without expanding Day 1.
+
+### Status
+Design discussion IS01–IS12 accepted. Last inspected catalog baseline holding 9e4fe06816c7e3cdd4eafe3ed85be5ca7241a1a7 had 25 entries (10 available, 15 planned), not proof of implementation/admission. Current code/PR state and approved documentation require fresh review before any implementation. No code, branches, PRs, runtime, configuration, policy activation, Project metadata, official admission or promotion changed by this decision. Implementation, tests, independent qualification and UAT are not performed by this design consolidation.
+
+
+### #6363 comment 7918397645
+
+https://github.com/OXY7O/KAORI/issues/6363#issuecomment-7918397645
+
+## Maintainer-approved design IS06 — Versioned policy validity, revocation and dependent proof currentness
+
+Maintainer selected Option B. Ref #6361/#6368 IS01–IS05 and #5948. Support standing and time-bound approvals under qualified policy, committed revision/authority/evidence/audit; standing does not mean irrevocable. Semantic pending/rejected/active/expired/revoked/review-required outcomes map to canonical existing contract after source review, not automatic new schema. Preview authorized dependent connections/jobs/runs and impact without blocking urgent authorized revocation simply because dependencies exist. Enforce revoked/expired/stale scope on new requests, scheduled dispatch and credential-bearing I/O at qualified enforcement boundaries; in-flight operations require safe-stop/currentness/reconciliation, not false promise of cancelling remote work already dispatched. Preserve credentials, external resources, committed historical evidence and last verification provenance; no implicit deletion, auto-reapproval or global trust invalidation. Material origin/policy/trust/credential/worker changes invalidate affected proof only, require scoped revalidation before use, preserve unrelated still-valid decisions. Central Intelligence evaluates expiry/revocation/staleness, never re-approves. Exact request/consumer/worker parity, concurrency/negative and independent security qualification required. Design only, no policy change, activation, code or runtime/admission.
+
+
+### #6362 comment 7918528871
+
+https://github.com/OXY7O/KAORI/issues/6362#issuecomment-7918528871
+
+## Maintainer-approved design IS08 — Evidence-based Provider Security Coverage
+
+Maintainer selected Option B. Refs #6361 IS03/IS05/IS07, #6363–#6369 and #6370. Extend the existing canonical provider matrix and typed metadata, not a second provider registry. Separate lifecycle (available/planned), declared admission requirements, exact-candidate implementation coverage, and current committed operation/instance/runtime evidence. Coverage must distinguish registration/validation, operational consumers, workers and scheduled paths, with provider-native applicable predicates; a successful connection test or available catalog entry is not proof of full coverage. Planned providers remain non-admitted. Missing/partial/stale/revoked evidence must never imply verified/admitted; enforce applicable gates under the respective enforcement workstreams, not this declaration-only issue. Status names (Verified/Partial/Unverified/Stale/Blocked/Planned) are conceptual projections; map to canonical KAORI taxonomy after source review, not new persisted states by default. Display in #6368 and correlate findings via existing Intelligence authority; #6369 owns independent assurance and final qualification. Baseline inspected at holding commit 9e4fe06816c7e3cdd4eafe3ed85be5ca7241a1a7: 25 catalog entries, 10 available, 15 planned; typed reader does not declare destination admission yet. Provider-specific examples remain illustrative pending exact-path qualification. No code, configuration, policy activation, runtime or promotion authorized; #6362 remains bounded to source declarations/baseline/tests.
+
+
+### #6369 comment 7918701192
+
+https://github.com/OXY7O/KAORI/issues/6369#issuecomment-7918701192
+
+## Maintainer-approved design IS11 — Assessment-first progressive migration
+
+Maintainer selected Option B. Discover existing integrations from committed configuration, assess destination/trust/authentication and applicable runtime-path evidence without mutation, report gaps through central Intelligence (#900), remediate through canonical authority, qualify exact scope, then activate new enforcement in separately approved stages. Preserve existing valid scoped approvals, CA/credential references and current enforcement; no blind approval, global bypass, insecure fallback, automatic credential rotation, destructive re-registration or weakening of existing controls. Unverified legacy state is not approved, planned providers remain non-admitted, changed scope requires requalification, confirmed violations obey applicable enforcement. Any proposed transitional compatibility window applies only to newly introduced controls and requires explicit scoped time-bound authority, risk/impact review, audit, expiration and safe exit; it cannot bypass current mandatory safeguards. Migration must be idempotent, resumable, auditable, and rollback must not restore revoked authority. Coordinate #6363–#6368; #6369 owns exact-candidate positive/negative assurance, staging UAT, rollback and Human Acceptance. Design only; no migration, policy activation, code, runtime or Project metadata changes.
+
