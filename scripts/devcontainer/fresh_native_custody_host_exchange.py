@@ -109,6 +109,62 @@ def start_selection(identity, source, nonce, *, check, now):
     return Session(identity, source, nonce, folder, custody, pin, wire)
 
 
+def read_preselected_session(identity,source,*,check,clock):
+    """Recover one existing owner-signed session, never sign/enroll on discovery.
+
+    The external owner must choose this nonce before recipient enrollment. A
+    missing, ambiguous, stale or already-used session cannot start stock setup.
+    """
+    if check()!=(identity,source) or not re.fullmatch(r'[a-f0-9]{64}',identity) or not re.fullmatch(r'[a-f0-9]{40}',source):
+        raise _deny()
+    home=Path.home().resolve(strict=True)
+    custody=home/'.kaori-deployment-signers'/identity
+    parent=home/'.kaori-fresh-owner-exchanges'
+    fd=_directory(custody)
+    parent_fd=None
+    try:
+        parent_fd=_directory(parent)
+        pin=signer._pin(fd)
+        sessions=[]
+        for name in os.listdir(fd):
+            match=re.fullmatch(r'fresh-native-enrollment-([a-f0-9]{32})',name)
+            if match is None:
+                continue
+            nonce=match.group(1)
+            folder=parent/('kaori-fresh-owner-'+nonce)
+            stage_folder=parent/('kaori-fresh-lifecycle-'+nonce)
+            if not os.path.lexists(folder):
+                continue
+            selection_fd=_directory(folder)
+            try:
+                wire=signer._read(selection_fd,exchange.SELECTION,4096)
+                row=exchange._verify_envelope(wire,pin)
+                if (row.get('identity'),row.get('nonce'))!=(identity,nonce):
+                    raise _deny()
+                # Authentic earlier-source/expired selection is history, not
+                # authorization to resume. Current-source used sessions hold.
+                issued=exchange._time(row['issued_at'])
+                if exchange.selection_payload(identity,row['source'],nonce,issued)!=row:
+                    raise _deny()
+                if row['source']!=source or clock()>=exchange._time(row['expires_at']):
+                    continue
+                exchange.verify_selection(wire,pin,identity=identity,source=source,nonce=nonce,now=clock())
+                if set(os.listdir(selection_fd))!={exchange.SELECTION} or os.path.lexists(stage_folder):
+                    raise _deny()
+                enrollment_fd=_directory(custody/name)
+                os.close(enrollment_fd)
+                sessions.append(Session(identity,source,nonce,folder,custody,pin,wire))
+            finally:
+                os.close(selection_fd)
+        if len(sessions)!=1 or signer._pin(fd)!=pin or check()!=(identity,source):
+            raise _deny()
+        return sessions[0]
+    finally:
+        if parent_fd is not None:
+            os.close(parent_fd)
+        os.close(fd)
+
+
 def respond(session, *, check, inspect, approve, clock):
     """Inspect, display exact owner choice, and sign one immutable cohort once."""
     if type(session) is not Session:
@@ -490,6 +546,8 @@ def bind_selected_native_enrollment(ui,secure,session,*,clock,check):
         raise _deny()
     from scripts.devcontainer.fresh_recipient_https_approval import RecipientBrowserCohort
     browser_cohort=RecipientBrowserCohort(adapter)
+    from scripts.devcontainer.fresh_selected_recipient_material import stage_host
+    stage_host(session,adapter,check=check,clock=clock)
     ui.bind_native_enrollment(adapter)
     secure.bind_native_authenticator(adapter,recipient_browser_cohort=browser_cohort)
     return adapter
