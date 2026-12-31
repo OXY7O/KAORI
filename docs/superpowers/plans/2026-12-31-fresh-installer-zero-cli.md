@@ -107,3 +107,27 @@ qualification of inherited locks and mounted exchange, independent custodian
 handoff and exact browser leaf trust must precede live activation. The
 synthetic unit and Chromium fixtures prove the source contract and public
 interaction, not an actual virgin-provider observation or real initialization.
+
+## Native pre-init bridge and Windows trust-readiness checkpoint
+
+The native bridge exchanges a single pre-init request over the exact selected
+lifecycle mount and canonical target directory, confirms native identity before
+and after durable consumption, and returns only that invocation's public
+decision. Host tooling separately inspects the fixed operator container, image,
+mounts, session and full independent native binding, then presents its exact
+Violet approval and signs only after the current owner click. Binding-only
+inspection does not acquire the public request lock, avoiding recursive lock
+acquisition while publishing. Stock launcher activation remains deliberately
+disabled until credential transport and independent custody are qualified.
+An old consumed record is never a resume permit.
+
+The read-only Windows/WSL trust qualifier requires the exact current setup
+leaf in one CurrentUser trust store and an OS-default strict TLS handshake
+to the exact loopback IPv4 origin, including the exact peer SHA-256. It does
+not import certificates, alter system trust, allow certificate exceptions,
+or infer Windows trust from the Linux CA store. Unsupported hosts and missing,
+ambiguous, mismatched or untrusted leaves refuse. This is platform readiness
+only; independent browser acceptance, separately authenticated custodian
+handoff and actual native command completion are still required before
+production credential transport is activated. Synthetic tests and a real
+Windows missing-leaf negative probe do not establish positive browser trust.

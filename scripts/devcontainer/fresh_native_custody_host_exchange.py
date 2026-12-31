@@ -369,7 +369,7 @@ def _inspect_live(docker, context, session, value, operator_image, seen, expecte
     return _capture(docker, context, launch.job_command(value, checkout=source, phase='inspect'), 4096)
 
 
-def _inspect_stage_live(docker, context, session, value, operator_image, seen, expected_binds):
+def _bound_stage_operator(docker, context, session, operator_image, seen, expected_binds):
     from scripts.devcontainer.fresh_lifecycle_stage_native import STAGES
     from scripts.devcontainer.portable_docker import source_path
 
@@ -379,8 +379,7 @@ def _inspect_stage_live(docker, context, session, value, operator_image, seen, e
         '{{.Id}}|{{.Image}}|{{.State.Running}}|{{json .Mounts}}', name])
     cid, image, running, mounts = raw.decode('ascii').strip().split('|', 3)
     if (re.fullmatch(r'[a-f0-9]{64}', cid) is None or image != operator_image
-            or running != 'true' or seen not in ([], [cid]) or len(expected_binds) != 3
-            or (value.binding.project, value.binding.source, value.binding.image) != (project, session.source, image)):
+            or running != 'true' or seen not in ([], [cid]) or len(expected_binds) != 3):
         raise _deny()
     if not seen:
         seen.append(cid)
@@ -395,6 +394,13 @@ def _inspect_stage_live(docker, context, session, value, operator_image, seen, e
         matched = [m for m in mounts if m.get('Destination') == target]
         if len(matched) != 1 or matched[0].get('Type') != 'volume' or matched[0].get('Name') != volume or matched[0].get('RW') is not rw:
             raise _deny()
+    return project,cid
+
+
+def _inspect_stage_live(docker, context, session, value, operator_image, seen, expected_binds):
+    project,cid=_bound_stage_operator(docker,context,session,operator_image,seen,expected_binds)
+    if (value.binding.project,value.binding.source,value.binding.image)!=(project,session.source,operator_image):
+        raise _deny()
     # Reproduce the fixed portable operator UID/GID transition. Docker exec
     # --user 1000:1000 alone loses its socket supplemental group. The exact
     # inspected operator has only the existing setuid/setgid capabilities;
@@ -408,6 +414,74 @@ def _inspect_stage_live(docker, context, session, value, operator_image, seen, e
     return _capture(docker, context, ['exec', '--user', '0:0', '--workdir', '/workspace/kaori', cid,
         'bash', '-ec', inspector, 'kaori-stage-inspector', project, value.binding.cluster,
         value.stage], 1024).decode('ascii').strip()
+
+
+
+def _inspect_preinit_live(docker,context,session,value,operator_image,seen,expected_binds,*,request):
+    """Native binding-only readback never takes the public request directory lock."""
+    from scripts.devcontainer import fresh_preinit_decision as decision
+
+    project,cid=_bound_stage_operator(docker,context,session,operator_image,seen,expected_binds)
+    binding=value.binding
+    if (
+        type(binding) is not decision.PreInitBinding
+        or (binding.project,binding.identity,binding.source,binding.operator_image,binding.operator_container)
+            != (project,session.identity,session.source,operator_image,cid)
+        or value.session_nonce!=session.nonce
+    ):
+        raise _deny()
+    inspector=(
+        'set +x; set -eu; socket_gid=$(stat -c %g /var/run/docker.sock); groups=1000; '
+        '[[ "$socket_gid" = 1000 ]] || groups="1000,$socket_gid"; '
+        'exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs '
+        'python3 -B -m scripts.devcontainer.fresh_preinit_bridge "$@"'
+    )
+    mode='inspect-request' if request else 'inspect-binding'
+    raw=_capture(docker,context,['exec','--user','0:0','--workdir','/workspace/kaori',cid,
+        'bash','-ec',inspector,'kaori-preinit-inspector',mode,project],4096).strip()
+    result=json.loads(raw)
+    expected={'binding':asdict(binding),'session_nonce':session.nonce}
+    if request:
+        expected['request_sha256']=value.fingerprint
+    if result!=expected or raw!=public.canonical(expected):
+        raise _deny()
+    return value.fingerprint if request else binding
+
+
+def _service_preinit(ui,child,session,deadline,*,check,inspect,qualify,clock,operator_image):
+    """Dormant host-side pre-init review; selected launcher wiring is separate."""
+    from scripts.devcontainer import fresh_preinit_bridge as bridge
+    from scripts.devcontainer import fresh_preinit_decision as decision
+
+    folder=session.stage_directory
+    if folder is None:
+        raise _deny()
+    try:
+        if not ui.wait(lambda:child.poll() is not None or os.path.lexists(folder/decision.REQUEST),deadline) or child.poll() is not None:
+            raise _deny()
+        value=bridge.read_host_request(folder,identity=session.identity,source=session.source,operator_image=operator_image,
+                                      session_nonce=session.nonce,now=clock())
+        def live():
+            if child.poll() is not None:
+                raise _deny()
+            check()
+            return qualify(value)
+        def review(request):
+            ui.await_preinit(request,clock())
+            remaining=max(0,(request.issued+decision.WINDOW-clock()).total_seconds())
+            if (not ui.wait(lambda:ui.preinit_approval is not None or child.poll() is not None,
+                            min(deadline,time.monotonic()+remaining)) or child.poll() is not None):
+                return None
+            return ui.preinit_approval
+        result=bridge.respond_host(folder,claim_dir=session.custody,request=value,pin=session.pin,clock=clock,
+                                   qualify=live,inspect=inspect,approve=review,
+                                   sign=lambda payload:_signed(session.custody,payload,session.pin))
+        if result!=value.fingerprint:
+            raise _deny()
+        ui.finish_preinit(value,clock())
+    except Exception:
+        decision.refuse(folder)
+        raise _deny() from None
 
 
 def _service_stage(ui, child, session, stage, deadline, *, check, inspect, clock, operator_image):
