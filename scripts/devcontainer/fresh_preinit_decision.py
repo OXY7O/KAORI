@@ -24,6 +24,7 @@ REQUEST_SCHEMA = 'kaori.native_fresh_preinit.request.v1'
 APPROVAL_SCHEMA = 'kaori.native_fresh_preinit.approval.v1'
 REQUEST = 'preinit.request.json'
 APPROVAL = 'preinit.approval.json'
+DELIVERED = 'preinit.delivered.json'
 REFUSED = 'preinit.refused'
 CLAIM = 'fresh-preinit.consumed.json'
 VIRGIN = {'initialized': False, 'sealed': True, 'storage_type': 'postgresql',
@@ -178,7 +179,7 @@ def issue_request(folder,request,*,clock,qualify):
         _qualify(request,clock,qualify)
         with delivery._locked(folder) as fd:
             _not_refused(fd)
-            if REQUEST in os.listdir(fd) or APPROVAL in os.listdir(fd):
+            if any(name in os.listdir(fd) for name in (REQUEST,APPROVAL,DELIVERED)):
                 raise _deny()
             _current(request,clock())
             delivery._create(fd,REQUEST,request.raw)
@@ -187,12 +188,28 @@ def issue_request(folder,request,*,clock,qualify):
         raise _deny() from None
 
 
+def _delivery_record(raw,wire):
+    return public.canonical({
+        'schema':'kaori.native_fresh_preinit.delivery.v1',
+        'request_sha256':sha256(raw).hexdigest(),'approval_sha256':sha256(wire).hexdigest(),
+        **public.FLAGS,
+    })
+
+
 def refuse(folder):
-    """Cancel a pending pre-init decision without revoking a delivered one."""
+    """Cancel incomplete publication; never revoke a fully committed delivery."""
     try:
         with delivery._locked(folder) as fd:
-            if APPROVAL in os.listdir(fd):
-                return False
+            if DELIVERED in os.listdir(fd):
+                try:
+                    if delivery._read(fd,DELIVERED)==_delivery_record(
+                        delivery._read(fd,REQUEST),delivery._read(fd,APPROVAL)
+                    ):
+                        return False
+                except Exception:
+                    pass
+                # Partial or altered marker has no delivered authority.
+
             if REFUSED not in os.listdir(fd):
                 delivery._create(fd,REFUSED,b'refused')
             elif delivery._read(fd,REFUSED)!=b'refused':
@@ -217,6 +234,10 @@ def publish_approval(folder,request,pin,wire,*,clock,qualify):
                 raise _deny()
             verify_approval(wire,pin,request=request,now=clock())
             _qualify(request,clock,qualify)
+            _current(request,clock())
+            # Commit point: only after every mandatory host post-write check.
+            # Native cannot consume the provisional approval in its absence.
+            delivery._create(fd,DELIVERED,_delivery_record(request.raw,wire))
     except Exception:
         raise _deny() from None
 
@@ -234,6 +255,9 @@ def consume_approval(folder,state,request,pin,*,clock,qualify,qualify_consumed):
             if delivery._read(fd,REQUEST)!=request.raw:
                 raise _deny()
             wire=delivery._read(fd,APPROVAL)
+            delivered=_delivery_record(request.raw,wire)
+            if delivery._read(fd,DELIVERED)!=delivered:
+                raise _deny()
             verify_approval(wire,pin,request=request,now=clock())
             _qualify(request,clock,qualify)
             receipt=public.canonical({
@@ -244,7 +268,7 @@ def consume_approval(folder,state,request,pin,*,clock,qualify,qualify_consumed):
             _current(request,clock())
             delivery._create(native,CLAIM,receipt)
             if (delivery._read(native,CLAIM)!=receipt or delivery._read(fd,REQUEST)!=request.raw
-                    or delivery._read(fd,APPROVAL)!=wire):
+                    or delivery._read(fd,APPROVAL)!=wire or delivery._read(fd,DELIVERED)!=delivered):
                 raise _deny()
             _qualify(request,clock,lambda:qualify_consumed(receipt))
             verify_approval(wire,pin,request=request,now=clock())
@@ -265,7 +289,7 @@ def respond(folder, *, claim_dir, request, pin, clock, qualify, inspect, approve
             _qualify(request,clock,qualify)
             with delivery._locked(folder) as fd:
                 _not_refused(fd)
-                if APPROVAL in os.listdir(fd) or delivery._read(fd,REQUEST)!=request.raw:
+                if (APPROVAL in os.listdir(fd) or DELIVERED in os.listdir(fd) or delivery._read(fd,REQUEST)!=request.raw):
                     raise _deny()
             _current(request,clock())
 
