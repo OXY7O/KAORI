@@ -161,3 +161,41 @@ a cluster ID exists, bind the real cluster after native unseal, qualify the
 daemon-owned completion callback, and establish real independent identity
 enrollment/browser trust. No invented cluster ID, automatic retry, actual
 provider initialization, trust enrollment, or standard user CLI fallback.
+
+## Native pre-cluster binding and encrypted initialization admission
+
+The native credential consumer now starts with a real pre-init provider
+binding but **no cluster UUID**. The initial five custody delivery slots
+complete before binding a cluster. The later binding requires two consistent
+observations of that same provider identity with actual initialized/unsealed
+status and a real canonical UUID; a public create-only cluster receipt then
+binds all subsequent administrator/recovery commands. No credential input
+is accepted before the cluster binding. Canonical session, phase and claim
+records refuse alternate state directories, drift or replay.
+
+A separate native dispatch claim revalidates signed pre-init decision and
+delivery, canonical native consumption, a fresh clock, exact virgin state and
+independently qualified encrypted external-custody readiness for five
+distinct share recipients plus the initial root recipient. The dispatch
+record is durable before any mutation and ordinary CLI/lifecycle refuses
+incomplete pre-init/dispatch claims. Read-only native identity observation
+shares the pinned provider/network/config/TLS checks across virgin and
+post-unseal phases.
+
+### Custody protection before a real initialization
+
+The pinned OpenBao binary's operator init help confirms native
+-pgp-keys and -root-token-pgp-key support (see
+https://openbao.org/docs/commands/operator/init/). Prefer provider-native
+encrypted outputs under distinct independently qualified external
+recipient keys, not a plaintext bundle stranded in the wizard process.
+The new command planner is fixed to that encrypted-output mode and exact
+public recipient digests; it does not execute. A real initializer must
+first qualify independently durable ciphertext delivery, then preserve
+and expose only each recipient's encrypted material. Actual decrypt/unseal
+handoff must be supported by the protected authenticated browser, including
+the temporary root recipient and the three original share holders. This
+requires explicit integration of the pre-init encrypted custody/decrypt
+adapter; never silently reuse the current plaintext synthetic delivery
+fixture as proof of release readiness. No new recipient keys, trust
+enrollment, provider mutation, or live initialization have been performed.

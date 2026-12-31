@@ -24,7 +24,7 @@ fresh_context() {
 # the target. The native consumer clears it only after verified final proof.
 require_no_fresh_credential_hold() {
   local marker
-  for marker in fresh-credential-consumer.pending fresh-credential-consumer.session; do
+  for marker in fresh-credential-consumer.pending fresh-credential-consumer.session fresh-preinit.consumed.json fresh-preinit.dispatch.json; do
     [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] ||
       abort 'protected credential consumer reconciliation required; preserve target and independent custody'
   done

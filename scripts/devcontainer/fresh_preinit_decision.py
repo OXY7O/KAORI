@@ -27,6 +27,7 @@ APPROVAL = 'preinit.approval.json'
 DELIVERED = 'preinit.delivered.json'
 REFUSED = 'preinit.refused'
 CLAIM = 'fresh-preinit.consumed.json'
+DISPATCH = 'fresh-preinit.dispatch.json'
 VIRGIN = {'initialized': False, 'sealed': True, 'storage_type': 'postgresql',
           'services': ['db', 'redis', 'secret-store'], 'provider_rows': 0, 'application_schema_objects': 0}
 
@@ -325,7 +326,7 @@ def respond(folder, *, claim_dir, request, pin, clock, qualify, inspect, approve
         raise _deny() from None
 
 
-def virgin_markers(state, source, *, provider_count, app_count, consumed_claim=None):
+def virgin_markers(state, source, *, provider_count, app_count, consumed_claim=None, dispatch_claim=None):
     """Refuse existing or partially attempted native target; no secret reads."""
     from scripts.devcontainer import fresh_native_custody_records as records
     from scripts.devcontainer.fresh_lifecycle_stage_native import _file
@@ -349,6 +350,11 @@ def virgin_markers(state, source, *, provider_count, app_count, consumed_claim=N
             if os.path.lexists(state/CLAIM):
                 raise _deny()
         elif type(consumed_claim) is not bytes or _read_private(state/CLAIM,4096)!=consumed_claim:
+            raise _deny()
+        if dispatch_claim is None:
+            if os.path.lexists(state/DISPATCH):
+                raise _deny()
+        elif consumed_claim is None or type(dispatch_claim) is not bytes or _read_private(state/DISPATCH,4096)!=dispatch_claim:
             raise _deny()
         _file(state/'native-preinit',0)
         _file(state/'postgres-runtime.input')
