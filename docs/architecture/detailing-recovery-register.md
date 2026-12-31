@@ -898,9 +898,9 @@ Provenance: AS-D01–D09, IDP-D03/D05/D10, AC-D07, #6463/#6457 recovered in AS-D
 
 Limitations: original numbered AS register unrecovered; current templates/routes, full merged PR contents, redirect remediation status, browser/provider/HTMX runtime and accessibility UAT not independently qualified. No new feedback taxonomy persisted, universal wizard, new policy thresholds, implementation planning, runtime changes/tests, merge, deploy, metadata mutation or #5172 change. Next AS-D11 Authentication Evidence, Assurance & Cross-Domain Intelligence.
 
-### AS-D11 — Authentication Evidence, Assurance & Cross-Domain Intelligence (proposal, pending acceptance)
+### AS-D11 — Authentication Evidence, Assurance & Cross-Domain Intelligence (accepted)
 
-Option A Centralized Authentication Risk Engine & Unified Security Event Store; recommended Option B Federated Authentication Evidence & Purpose-Bound Security Intelligence.
+Option B Federated Authentication Evidence & Purpose-Bound Security Intelligence explicitly accepted by maintainer on 2026-12-31; Option A Centralized Authentication Risk Engine & Unified Security Event Store not selected.
 
 Provenance: accepted AS-D01–D10, IDP-D11, AC-D08/D09/D10, ACT18 recovered direction, #5361 atomic pending admission, #3208 policy feedback, #6463 action-bound confirmation, #5420 AL-05 and #5423 AL-05B, #5442 AL-05C, #5266 and #5718 Activity Audit presentation. Historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/authentication/AUTHENTICATION_SECURITY.md and docs/design/KAORI_ACCESS_LOCK_V1.md reread relevant sections; docs/architecture/ACCESS_OWNERSHIP.md queried but no matching extracted lines. Preserve source-owned evidence boundaries and historical qualification limitations.
 
