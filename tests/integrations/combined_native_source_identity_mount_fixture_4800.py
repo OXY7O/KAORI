@@ -52,6 +52,9 @@ def prepare(*, enrollment=False):
                 file = directory / reader.FILE
                 file.write_bytes(raw)
                 file.chmod(0o444)
+                marker = directory / reader.COMMIT
+                marker.write_bytes(reader._commit_bytes(raw))
+                marker.chmod(0o444)
     catalog = root / 'catalog'
     catalog.mkdir()
     if enrollment:

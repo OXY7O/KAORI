@@ -43,6 +43,8 @@ from scripts.devcontainer.portable_docker import VOLUME, private_subpath
 SCHEMA = 'kaori.automation.combined_native_provider_source_identity.v1'
 CATALOG_SCHEMA = 'kaori.automation.combined_native_source_catalog.v1'
 FILE = 'source-identity.json'
+COMMIT = 'source-identity.commit'
+_RECORD_FILES = sorted((FILE, COMMIT))
 IDENTITY_PATHS = {purpose: Path('/run/kaori/combined-native-source-identity') / purpose for purpose in sorted(PURPOSES)}
 _WRITER_PATH = Path('/run/kaori/combined-native-source-identity-writer')
 
@@ -169,6 +171,10 @@ def _qualify_wire(wire, scope, source, now):
         raise _deny()
 
 
+def _commit_bytes(wire):
+    return canonical_statement({'schema': SCHEMA, 'receipt_sha256': sha256(wire).hexdigest()})
+
+
 def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, read_native_pin, clock, excluded_keys):
     """Create the existing read_provider_source port; no registration authority.
 
@@ -195,7 +201,7 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
             if read_native_pin('provider:' + purpose) != expected_pin:
                 raise _deny()
             target = IDENTITY_PATHS[purpose]
-            expected_files = [FILE] if source else []
+            expected_files = _RECORD_FILES if source else []
             _require_mount(scope, purpose)
             if sorted(os.listdir(target)) != expected_files:
                 raise _deny()
@@ -203,10 +209,18 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
             if source is not None:
                 wire = read_authority_file(target, FILE)
                 _qualify_wire(wire, scope, source, clock())
+                if read_authority_file(target, COMMIT) != _commit_bytes(wire):
+                    raise _deny()
             _require_mount(scope, purpose)
             if (
                 sorted(os.listdir(target)) != expected_files
-                or (source is not None and read_authority_file(target, FILE) != wire)
+                or (
+                    source is not None
+                    and (
+                        read_authority_file(target, FILE) != wire
+                        or read_authority_file(target, COMMIT) != _commit_bytes(wire)
+                    )
+                )
                 or read_expectation(purpose) != expectation
                 or read_native_pin('provider:' + purpose) != expected_pin
                 or read_scope() != scope
@@ -222,22 +236,27 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
     return read
 
 
+def _require_writer_fd(scope, purpose, fd):
+    _require_identity_mount(scope, purpose, _WRITER_PATH, readonly=False)
+    info = os.fstat(fd)
+    current = _WRITER_PATH.lstat()
+    if (
+        (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != 0
+        or info.st_mode & 0o022
+        or os.fstatvfs(fd).f_flag & os.ST_RDONLY
+    ):
+        raise _deny()
+
+
 def _open_identity_writer(scope, purpose):
     if os.geteuid() != 0:
         raise _deny()
     _require_identity_mount(scope, purpose, _WRITER_PATH, readonly=False)
     fd = os.open(_WRITER_PATH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        info = os.fstat(fd)
-        current = _WRITER_PATH.lstat()
-        if (
-            (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
-            or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != 0
-            or info.st_mode & 0o022
-            or os.fstatvfs(fd).f_flag & os.ST_RDONLY
-        ):
-            raise _deny()
+        _require_writer_fd(scope, purpose, fd)
         return fd
     except BaseException:
         os.close(fd)
@@ -268,31 +287,57 @@ def publish_native_source_identity(
                 read_scope() != scope
                 or read_expectation(purpose) != expectation
                 or read_native_pin('provider:' + purpose) != source.pin
+                or read_scope() != scope
             ):
                 raise _deny()
             _qualify_wire(wire, scope, source, clock())
+            if fd is not None:
+                _require_writer_fd(scope, purpose, fd)
 
         check()
         fd = _open_identity_writer(scope, purpose)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check()
 
-        def read():
-            info = os.stat(FILE, dir_fd=fd, follow_symlinks=False)
+        def read(name):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if stat.S_IMODE(info.st_mode) != 0o444 or info.st_nlink != 1:
                 raise _deny()
-            return _read_public_install_file(fd, FILE, 16384)
+            return _read_public_install_file(fd, name, 16384)
+
+        commit = _commit_bytes(wire)
+
+        def exact_record():
+            if sorted(os.listdir(fd)) != _RECORD_FILES or read(FILE) != wire or read(COMMIT) != commit:
+                raise _deny()
+            _require_writer_fd(scope, purpose, fd)
 
         names = os.listdir(fd)
         if names:
-            if names != [FILE] or read() != wire:
-                raise _deny()
+            # An incomplete receipt is not resumable merely because the owner
+            # and native pin later become current. Preserve it for review.
+            exact_record()
             check()
+            exact_record()
             return 'already-recorded'
+
         if _write_once_public_receipt(fd, FILE, wire, check) != wire:
             raise _deny()
-        if os.listdir(fd) != [FILE] or read() != wire:
+
+        def before_commit():
+            if read(FILE) != wire:
+                raise _deny()
+            check()
+
+        if os.listdir(fd) != [FILE]:
             raise _deny()
-        check()
+        before_commit()
+        # The immutable digest marker is the commit point, written only after
+        # receipt readback and fresh scope/pin/mount verification. Readers refuse
+        # any standalone receipt or partial/conflicting publication.
+        if _write_once_public_receipt(fd, COMMIT, commit, before_commit) != commit:
+            raise _deny()
+        exact_record()
         return 'published'
     except Exception:
         raise _deny() from None
@@ -354,7 +399,12 @@ def issue_native_source_identity(
                 raise _deny()
             if source_manifest_fingerprint(purpose, assets, read_binding) != source.source_fingerprint:
                 raise _deny()
-            if read_expectation(purpose) != expectation or read_native_pin('provider:' + purpose) != source.pin:
+            if (
+                read_expectation(purpose) != expectation
+                or read_native_pin('provider:' + purpose) != source.pin
+                or read_scope() != scope
+                or not _window(issued_at, expires_at, clock())
+            ):
                 raise _deny()
 
         current()
@@ -371,7 +421,20 @@ def issue_native_source_identity(
             'mutation_authorized': False,
         }
         current()
-        wire = _sign(payload, sign, source.pin.public_key, clock())
+
+        def authorized_sign(statement):
+            # Last checks after remote binding reads; never call the native
+            # signer if the selection, pin, scope or freshness already drifted.
+            if (
+                read_expectation(purpose) != expectation
+                or read_native_pin('provider:' + purpose) != source.pin
+                or read_scope() != scope
+                or not _window(issued_at, expires_at, clock())
+            ):
+                raise _deny()
+            return sign(statement)
+
+        wire = _sign(payload, authorized_sign, source.pin.public_key, clock())
         current()
         _qualify_wire(wire, scope, source, clock())
         return wire

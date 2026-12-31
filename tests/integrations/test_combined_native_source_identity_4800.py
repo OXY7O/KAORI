@@ -56,6 +56,7 @@ def source_ports(package_fixture, monkeypatch, tmp_path):
     )
     wire = _envelope(payload, f['keys']['provider:' + P])
     (dirs[P] / reader.FILE).write_bytes(wire)
+    (dirs[P] / reader.COMMIT).write_bytes(reader._commit_bytes(wire))
     ports = dict(
         scope=scope,
         read_scope=f['ports']['read_scope'],
@@ -104,6 +105,8 @@ def test_source_mounts_are_separate_read_only_and_scope_bound(source_ports):
         'foreign-scope',
         'wrong-key',
         'wrong-reference',
+        'commit-mismatch',
+        'commit-missing',
         'wrong-source',
         'wrong-signer',
         'expired',
@@ -139,6 +142,12 @@ def test_identity_refuses_uncertain_or_unqualified_sources(source_ports, monkeyp
         payload['public_key'] = '1' * 64
     elif fault == 'wrong-reference':
         payload['authority_ref'] = '2' * 64
+    elif fault == 'commit-mismatch':
+        (dirs[P] / reader.COMMIT).write_bytes(b'{}')
+        rewrite = False
+    elif fault == 'commit-missing':
+        (dirs[P] / reader.COMMIT).unlink()
+        rewrite = False
     elif fault == 'wrong-source':
         payload['source_fingerprint'] = '3' * 64
     elif fault == 'wrong-signer':
@@ -169,7 +178,9 @@ def test_identity_refuses_uncertain_or_unqualified_sources(source_ports, monkeyp
     elif fault == 'reused-root':
         ports['excluded_keys'] += (f['provider_sources'][P].pin.public_key,)
     if rewrite:
-        path.write_bytes(_envelope(payload, signer))
+        wire = _envelope(payload, signer)
+        path.write_bytes(wire)
+        (dirs[P] / reader.COMMIT).write_bytes(reader._commit_bytes(wire))
     with pytest.raises(AutomationPilotDenied):
         reader.bind_native_provider_source_reader(**ports)(purpose)
     assert f['signed'] == []
@@ -188,21 +199,21 @@ def test_unavailable_is_explicit_owner_readback_on_empty_mount(source_ports):
 
 
 def test_source_identity_enrollment_writes_only_current_independent_signed_receipt(source_ports, monkeypatch):
-    import os
-
     f, reader, dirs, expected, _, ports = source_ports
     wire = (dirs[P] / reader.FILE).read_bytes()
     # A disposable, root-owned writer directory; the fixed mount qualification
     # is exercised independently by the Docker mount fixture.
     (dirs[P] / reader.FILE).unlink()
-    monkeypatch.setattr(reader, '_open_identity_writer', lambda scope, purpose: os.open(dirs[purpose], os.O_RDONLY))
+    (dirs[P] / reader.COMMIT).unlink()
+    monkeypatch.setattr(reader, '_WRITER_PATH', dirs[P])
+    monkeypatch.setattr(reader, '_require_identity_mount', lambda *a, **kw: None)
     result = reader.publish_native_source_identity(wire, purpose=P, **ports)
     assert result == 'published'
     assert (dirs[P] / reader.FILE).read_bytes() == wire
     assert reader.bind_native_provider_source_reader(**ports)(P) == expected[P].source
     assert reader.publish_native_source_identity(wire, purpose=P, **ports) == 'already-recorded'
     assert f['signed'] == []
-    assert len(list(dirs[P].iterdir())) == 1
+    assert len(list(dirs[P].iterdir())) == 2
     # A different signed valid receipt must not replace the existing generation.
     import json
     from datetime import timedelta
@@ -220,6 +231,7 @@ def test_enrollment_refuses_unqualified_receipt_before_writer(source_ports, monk
     f, reader, dirs, expectations, payload, ports = source_ports
     path = dirs[P] / reader.FILE
     path.unlink()
+    (dirs[P] / reader.COMMIT).unlink()
     signer = f['keys']['provider:' + P]
     if fault == 'wrong-pin':
         f['native']['provider:' + P] = f['pins']['provider:' + next(iter(PURPOSES - {P}))]
@@ -238,7 +250,19 @@ def test_enrollment_refuses_unqualified_receipt_before_writer(source_ports, monk
     assert not f['signed']
 
 
-@pytest.mark.parametrize('fault', [None, 'wrong-source', 'wrong-pin', 'owner-drift', 'binding-drift', 'wrong-signer'])
+@pytest.mark.parametrize(
+    'fault',
+    [
+        None,
+        'wrong-source',
+        'wrong-pin',
+        'owner-drift',
+        'binding-drift',
+        'wrong-signer',
+        'scope-after-binding',
+        'expiry-after-binding',
+    ],
+)
 def test_issue_source_receipt_from_exact_owner_selected_native_bindings(source_ports, fault):
     from scripts.devcontainer.combined_linux_native_sources import LocalSourceBinding
     from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
@@ -257,6 +281,11 @@ def test_issue_source_receipt_from_exact_owner_selected_native_bindings(source_p
 
     def read_binding(asset):
         reads.append(asset)
+        if len(reads) == 2 * len(assets):
+            if fault == 'scope-after-binding':
+                f['current_scope'] = replace(f['scope'], connection_id=1000)
+            elif fault == 'expiry-after-binding':
+                f['now'] = _END
         if fault == 'binding-drift' and len(reads) > len(assets):
             return replace(bindings[asset], resolver_fingerprint='6' * 64)
         return bindings[asset]
@@ -348,3 +377,55 @@ def test_owner_source_catalog_is_independently_pinned_and_explicit(source_ports,
             read()
     else:
         assert read() == expected[P]
+
+
+def test_failed_post_write_currentness_cannot_be_read_as_committed(source_ports, monkeypatch):
+    f, reader, dirs, expectations, _, ports = source_ports
+    path = dirs[P] / reader.FILE
+    wire = path.read_bytes()
+    path.unlink()
+    (dirs[P] / reader.COMMIT).unlink()
+    original = expectations[P]
+    write = reader._write_once_public_receipt
+
+    def interrupted(fd, name, value, verify):
+        result = write(fd, name, value, verify)
+        expectations[P] = replace(original, state='unavailable', source=None)
+        return result
+
+    monkeypatch.setattr(reader, '_WRITER_PATH', dirs[P])
+    monkeypatch.setattr(reader, '_require_identity_mount', lambda *a, **kw: None)
+    monkeypatch.setattr(reader, '_write_once_public_receipt', interrupted)
+    with pytest.raises(AutomationPilotDenied):
+        reader.publish_native_source_identity(wire, purpose=P, **ports)
+    assert path.read_bytes() == wire  # preserve uncertain evidence
+    expectations[P] = original
+    with pytest.raises(AutomationPilotDenied):
+        reader.bind_native_provider_source_reader(**ports)(P)
+    with pytest.raises(AutomationPilotDenied):
+        reader.publish_native_source_identity(wire, purpose=P, **ports)
+    assert not (dirs[P] / reader.COMMIT).exists()
+    assert path.read_bytes() == wire
+
+
+def test_detached_writer_directory_is_refused_before_publication(source_ports, monkeypatch):
+    f, reader, dirs, _, _, ports = source_ports
+    path = dirs[P] / reader.FILE
+    wire = path.read_bytes()
+    path.unlink()
+    (dirs[P] / reader.COMMIT).unlink()
+    detached = dirs[P].with_name('detached-writer')
+    monkeypatch.setattr(reader, '_WRITER_PATH', dirs[P])
+    monkeypatch.setattr(reader, '_require_identity_mount', lambda *a, **kw: None)
+    lock = reader.fcntl.flock
+
+    def detach(fd, flags):
+        lock(fd, flags)
+        dirs[P].rename(detached)
+        dirs[P].mkdir()
+
+    monkeypatch.setattr(reader.fcntl, 'flock', detach)
+    with pytest.raises(AutomationPilotDenied):
+        reader.publish_native_source_identity(wire, purpose=P, **ports)
+    assert not list(detached.iterdir())
+    assert not list(dirs[P].iterdir())
