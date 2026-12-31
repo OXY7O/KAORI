@@ -109,3 +109,14 @@ def test_cleanup_refuses_foreign_name_even_with_nonce(monkeypatch):
     monkeypatch.setattr(fixture,'run',lambda *_args:pytest.fail('unknown resource cannot be removed'))
     with pytest.raises(RuntimeError):
         fixture.cleanup_fixture(nonce)
+
+
+def test_supervised_unseal_requires_explicit_separate_mode(monkeypatch):
+    from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised
+
+    calls=[]
+    monkeypatch.setattr(sys,'argv',['fixture','--execute-supervised-unseal'])
+    monkeypatch.setattr(supervised,'prepare_only',lambda:calls.append('ready'))
+    monkeypatch.setattr(fixture,'fixture',lambda **flags:calls.append(flags))
+    fixture.main()
+    assert calls==['ready',{'supervised':True,'unseal':True}]

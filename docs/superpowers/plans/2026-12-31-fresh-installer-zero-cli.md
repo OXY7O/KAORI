@@ -679,3 +679,18 @@ exact external committed decrypt receipts and sequential quorum result are
 tested together with synthetic provider observations; no live unseal or
 root retirement is claimed. Native client completion waits within the
 existing per-share TTL, not an arbitrary ten-second UI timeout.
+
+## Disposable supervised unseal fixture (prepared, not executed)
+
+Explicit separate supervised-unseal mode initializes a newly isolated pinned
+provider once, then continues within its same temporary state and six original
+recipient keys. Three separately forked custodian signers use the actual
+GnuPG decrypt adapter and authenticated sink transport; three independent
+observer processes read exact public sink/commit and daemon evidence while
+the native controller owns the attempt lock. The fixture constructs a
+synthetic signed roster before initialization, exercises the selected
+session and actual native command, and requires matching final cluster
+identity. Old data, native user credentials, external deployment, stock
+activation and post-unseal root retirement are excluded. Run only with
+explicit approval of the disposable qualification; prior standalone init
+and direct wire success are not repeated as independent milestones.

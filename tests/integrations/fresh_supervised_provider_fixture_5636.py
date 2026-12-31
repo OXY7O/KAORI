@@ -60,7 +60,7 @@ def _ready_pipe(pipe,timeout=10):
 
 
 def run_lab(*,folder,nonce,provider,provider_image,database,database_image,operator,operator_image,
-            fingerprints,recipient_dir,ca):
+            fingerprints,recipient_dir,ca,unseal_homes=None):
     """Internal fixture-only operation on independently verified random resources."""
     from tests.integrations.fresh_provider_wire_fixture_5636 import BAO, PG, qualify_supervised_resources, run
     if (
@@ -82,6 +82,17 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
         operator,operator_image,provider,provider_image,database,database_image,sha256(ca.read_bytes()).hexdigest())
     if not preinit._valid(binding):
         raise _deny()
+    if unseal_homes is not None:
+        from tests.integrations import fresh_supervised_unseal_fixture_5636 as unseal_lab
+        if tuple(unseal_homes)!=tuple(folder/'holders'/str(slot) for slot in range(1,7)):
+            raise _deny()
+        with unseal_lab.clients(binding,unseal_homes) as lab:
+            return _run_lab(folder,nonce,provider,fingerprints,recipient_dir,binding,qualify_virgin,run,
+                lab=lab,homes=unseal_homes)
+    return _run_lab(folder,nonce,provider,fingerprints,recipient_dir,binding,qualify_virgin,run)
+
+
+def _run_lab(folder,nonce,provider,fingerprints,recipient_dir,binding,qualify_virgin,run,*,lab=None,homes=None):
     paths=admission.RECIPIENT_PATHS
     digests={}
     for path in paths:
@@ -92,8 +103,8 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
         if raw.decode().split()[0]!=expected:
             raise _deny()
         digests[path]=expected
-    readiness=admission.EscrowReadiness(binding,secrets.token_hex(16),
-        sha256(b'fixture-only-roster'+nonce.encode()).hexdigest(),
+    readiness=admission.EscrowReadiness(binding,lab[0].session_nonce if lab is not None else secrets.token_hex(16),
+        lab[0].fingerprint if lab is not None else sha256(b'fixture-only-roster'+nonce.encode()).hexdigest(),
         sha256(b'fixture-only-escrow'+nonce.encode()).hexdigest(),tuple(digests[p] for p in paths[:5]),digests[paths[5]])
     # Synthetic explicit lab authorization only. This receipt must never
     # be imported, interpreted or reused as a real installer admission.
@@ -247,6 +258,9 @@ def run_lab(*,folder,nonce,provider,provider_image,database,database_image,opera
             if any(_ready_pipe(pipe)!='returned' for pipe in connections):
                 raise _deny()
             print('DISPOSABLE_SUPERVISED_NATIVE_INIT=PASS; exact six encrypted packets, daemon and signed seal completion; lab authority only')
+            if lab is not None:
+                from tests.integrations import fresh_supervised_unseal_fixture_5636 as unseal_lab
+                unseal_lab.run_quorum(folder,nonce,state,dispatch,target,result,*lab,homes,docker,daemon_identity,qualify_daemon)
         finally:
             lingering=False
             for proc in workers:
