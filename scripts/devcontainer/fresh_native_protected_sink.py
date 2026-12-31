@@ -94,6 +94,11 @@ class ProtectedUnsealSink:
             self._material[:]=b'\0'*len(self._material)
         self._material=None
 
+    def abort(self):
+        with self._lock:
+            self._failed=True
+            self._wipe()
+
     def _fresh(self,req):
         now=self.clock()
         if (
