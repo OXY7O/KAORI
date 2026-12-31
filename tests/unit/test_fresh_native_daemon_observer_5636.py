@@ -14,7 +14,7 @@ from tests.unit.test_fresh_encrypted_custody_5636 import external_directory as e
 
 
 @pytest.mark.parametrize('fault',['none','missing-die','duplicate','wrong-container','wrong-image','running',
-    'nonzero','wrong-args','late-start','wrong-exec','wrong-die','before-owner-dispatch','wrong-operation'])
+    'nonzero','wrong-args','late-start','wrong-exec','wrong-die','before-owner-dispatch','wrong-operation','mixed-pre-dispatch'])
 def test_daemon_exec_requires_exact_cohort_and_stopped_identity(tmp_path,monkeypatch,external_directory,fault):
     _,dispatch,_,target,_=context(tmp_path,monkeypatch,external_directory)
     issued=datetime.now(UTC).replace(microsecond=0)
@@ -72,6 +72,8 @@ def test_daemon_exec_requires_exact_cohort_and_stopped_identity(tmp_path,monkeyp
         bound=replace(bound,dispatched_at=issued+timedelta(seconds=3))
     elif fault=='wrong-operation':
         bound=replace(bound,operation_marker='d'*64)
+    elif fault=='mixed-pre-dispatch':
+        rows.insert(0,event('exec_create: '+text,0,exec_id='8'*64))
     kwargs=dict(owner_dispatch=bound,read_exec=inspect_exec,read_provider=inspect_provider)
     if fault=='none':
         evidence=observer.correlate_exec(selected,command,attempt,daemon,end,tuple(rows),**kwargs)

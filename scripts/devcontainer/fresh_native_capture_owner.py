@@ -305,6 +305,10 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
         executor.require_capture_ready(state,capture,attempt)
         if read_owner_dispatch(state,owner,selected,command,attempt)!=dispatched:
             raise _deny()
+        now=clock()
+        if (type(now) is not datetime or now.utcoffset()!=timedelta(0) or not dispatched.dispatched_at<=now<selected.expires
+                or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher):
+            raise _deny()
         # Executable, local daemon, and exact command are independently bound.
         # No inherited Docker context, user config, shell, stdin, or retries.
         proc=subprocess.Popen(command,executable=f'/proc/self/fd/{docker_fd}',pass_fds=(docker_fd,),stdin=subprocess.DEVNULL,

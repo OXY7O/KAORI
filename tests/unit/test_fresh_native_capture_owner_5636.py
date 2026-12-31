@@ -19,7 +19,7 @@ from tests.unit.test_fresh_native_executor_5636 import init_output
 from tests.unit.test_fresh_native_executor_5636 import quarantine_directory as quarantine_directory
 
 
-@pytest.mark.parametrize('fault',['none','wrong-owner','wrong-command','expired','existing-claim','aliased-claim','docker-drift','dispatcher-drift'])
+@pytest.mark.parametrize('fault',['none','wrong-owner','wrong-command','expired','existing-claim','aliased-claim','docker-drift','dispatcher-drift','readback-expired','readback-dispatcher-drift'])
 def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_directory,quarantine_directory,fault):
     custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
     now=datetime.now(UTC)
@@ -66,11 +66,18 @@ def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_
             path=claim.directory/owner_module.CLAIM
             path.touch(mode=0o600)
             path.write_bytes(owner_module.claim_wire(owner))
+        final_read=[False]
+        original_read=owner_module.read_owner_dispatch
+        def late_read(*args):
+            result=original_read(*args)
+            final_read[0]=True
+            return result
+        monkeypatch.setattr(owner_module,'read_owner_dispatch',late_read)
         def clock():
-            return selected.expires if fault=='expired' else now
+            return selected.expires if fault=='expired' or (fault=='readback-expired' and final_read[0]) else now
         observe=owner_module.observe_process
         def observe_drift(pid):
-            if fault=='dispatcher-drift' and drift[0] and pid==dispatcher.pid:
+            if ((fault=='dispatcher-drift' and drift[0]) or (fault=='readback-dispatcher-drift' and final_read[0])) and pid==dispatcher.pid:
                 return replace(dispatcher,start_ticks=dispatcher.start_ticks+1)
             return observe(pid)
         monkeypatch.setattr(owner_module,'observe_process',observe_drift)

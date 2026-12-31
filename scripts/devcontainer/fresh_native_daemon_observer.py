@@ -170,9 +170,11 @@ def correlate_exec(selected,command,attempt,daemon,ended,events,*,owner_dispatch
             timestamp=row.get('timeNano')
             if type(timestamp) is not int:
                 raise _deny()
-            if not start_bound<=timestamp<=stop_bound:
-                continue
             action=row.get('Action')
+            if not start_bound<=timestamp<=stop_bound:
+                if action in ('exec_create: '+command_text,'exec_start: '+command_text):
+                    raise _deny()
+                continue
             attrs=row['Actor']['Attributes']
             exec_id=attrs.get('execID')
             if not _digest(exec_id):
