@@ -39,6 +39,7 @@ def test_native_init_executor_custodies_exact_ciphertext_once(tmp_path,monkeypat
     expected=quorum.SealObservation(dispatch.binding,True,0,'',None)
     capture=executor.CaptureLease(replace(target,directory=quarantine_directory,directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,"c"*64)
     def run(args,attempt):
+        assert executor.require_capture_ready(state,capture,attempt)==sha256(attempt).hexdigest()
         assert args[:3]==['docker','exec',dispatch.binding.provider_container]
         assert 'BAO_MAX_RETRIES=0' in args and 'VAULT_MAX_RETRIES=0' in args
         calls.append(args)
@@ -174,3 +175,26 @@ def test_valid_ciphertext_quarantined_even_if_native_completion_uncertain(tmp_pa
     with pytest.raises(ValueError):
         executor.execute_encrypted_init(state,selected,**kwargs)
     assert calls==[1]
+
+
+def test_dispatch_refuses_quarantine_marker_drift_after_preparation(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    from scripts.devcontainer import fresh_native_provider_executor as executor
+
+    custody,dispatch,state,target,_=context(tmp_path,monkeypatch,external_directory)
+    now=datetime.now(UTC)
+    selected=executor.InitAdmission(dispatch,target,'a'*64,now,now+timedelta(seconds=90))
+    capture=executor.CaptureLease(replace(target,directory=quarantine_directory,
+        directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,'c'*64)
+    calls=[]
+    def qualify_before():
+        marker=capture.target.directory/executor.CAPTURE_PENDING
+        if marker.exists():
+            marker.write_bytes(b'foreign')
+        return selected
+    plan=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
+        target.readiness.root_recipient_sha256),strict=True))
+    with pytest.raises(ValueError):
+        executor.execute_encrypted_init(state,selected,clock=lambda:now,qualify_before=qualify_before,
+            qualify_target=lambda:target,qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,
+            qualify_completion=lambda *_:None,capture=capture,qualify_capture=lambda:capture,run_captured=lambda *_:calls.append(1))
+    assert not calls

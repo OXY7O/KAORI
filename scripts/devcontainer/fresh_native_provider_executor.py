@@ -77,6 +77,17 @@ def _capture_wire(result):
         **asdict(result),**public.FLAGS})
 
 
+def require_capture_ready(state,capture,attempt):
+    """Both dispatcher and independent capture owner must check before dispatch."""
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    with custody._locked_external(state,capture.target) as fd:
+        if set(os.listdir(fd))!={CAPTURE_PENDING} or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt):
+            raise _deny()
+        custody._external_current(state,capture.target,fd)
+    return sha256(attempt).hexdigest()
+
+
 def capture_output(state,capture,attempt,raw,*,returncode):
     """External daemon-owned capture callback: persist qualified packets before return.
 
@@ -248,13 +259,15 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
                 raise _deny()
             before()
             custody._external_current(state,target,external)
+            require_capture_ready(state,capture,attempt)
             if os.listdir(external) or delivery._read(fd,PENDING)!=attempt or delivery._read(fd,admission.DISPATCH)!=dispatch.raw:
                 raise _deny()
             if not selected.issued<=clock()<selected.expires:
                 raise _deny()
             # No direct subprocess stdout fallback: only the independently
-            # qualified capture owner may dispatch, and must escrow output
-            # before reporting back, including uncertain command outcomes.
+            # qualified capture owner may dispatch, and must independently
+            # recheck require_capture_ready at its own command boundary,
+            # then escrow output before reporting, including uncertain outcomes.
             result=run_captured(command,attempt)
             if qualify_capture()!=capture:
                 raise _deny()
