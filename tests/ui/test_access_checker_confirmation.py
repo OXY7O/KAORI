@@ -97,7 +97,8 @@ def test_access_checker_one_clear_identity_action(page, width, height, theme, st
     guide = page.locator('[data-kaori-independent-review-guide]')
     expect(guide).to_be_visible()
     assert guide.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
-    queue = page.locator('#checker-metadata-registry')
+    queue = guide.locator('#checker-metadata-registry')
+    expect(guide.get_by_role('link', name='Credential & SSH Trust Review')).to_have_attribute('href', '#checker-credential-registry')
     if state == 'empty':
         expect(queue.locator('[data-kaori-metadata-empty]')).to_be_visible()
         assert queue.locator('table,form,nav').count() == 0
