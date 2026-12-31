@@ -212,6 +212,61 @@ def _resolver_owner(resolver: Path) -> tuple[int, ...]:
     return (0, uid)
 
 
+def _read_nsswitch_policy(origin: Path, authselect_target: Path) -> bytes:
+    """Read the regular NSS configuration or the exact root-owned authselect link.
+
+    CentOS/RHEL installs /etc/nsswitch.conf as a symlink to the supported
+    authselect leaf. Never follow arbitrary or user-controlled symlinks.
+    """
+    try:
+
+        def locate():
+            link = origin.lstat()
+            if link.st_uid != 0:
+                raise _deny()
+            if stat.S_ISLNK(link.st_mode):
+                literal = os.readlink(origin)
+                if literal not in (str(authselect_target), str(authselect_target.relative_to(origin.parent))) or (
+                    origin.resolve(strict=True) != authselect_target
+                ):
+                    raise _deny()
+                target = authselect_target
+            elif stat.S_ISREG(link.st_mode) and origin.resolve(strict=True) == origin:
+                target = origin
+            else:
+                raise _deny()
+            for parent in {origin.parent, origin.parent.parent, target.parent, target.parent.parent}:
+                info = parent.lstat()
+                if (
+                    not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != 0
+                    or info.st_mode & 0o022
+                    or parent.resolve(strict=True) != parent
+                ):
+                    raise _deny()
+            info = target.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise _deny()
+            return target, (
+                link.st_dev,
+                link.st_ino,
+                link.st_ctime_ns,
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
+
+        target, identity = locate()
+        raw = _read_regular(target, 16384)
+        if locate() != (target, identity):
+            raise _deny()
+        return raw
+    except (OSError, ValueError):
+        raise _deny() from None
+
+
 def resolver_policy_fingerprint() -> str:
     """Native effective resolver configuration, not the separately signed DNS policy."""
     try:
@@ -231,7 +286,7 @@ def resolver_policy_fingerprint() -> str:
             if not stat.S_ISDIR(info.st_mode) or info.st_uid not in allowed or info.st_mode & 0o022:
                 raise _deny()
         raw = _read_regular(resolver, 16384, owners=owners)
-        nss = _read_regular(Path('/etc/nsswitch.conf'), 16384)
+        nss = _read_nsswitch_policy(Path('/etc/nsswitch.conf'), Path('/etc/authselect/nsswitch.conf'))
         hosts = _read_regular(Path('/etc/hosts'), 65536)
         if origin.resolve(strict=True) != resolver or _resolver_owner(resolver) != owners:
             raise _deny()
@@ -384,17 +439,38 @@ def privilege_metadata(passwd: bytes, policy: bytes, *, principal: str, expected
         if prefix and not prefix[0].startswith(f'Matching Defaults entries for {principal} on '):
             return 'unknown'
         defaults = ','.join(prefix[1:]).split(',') if prefix else []
-        permitted = {'env_reset', 'mail_badpass', 'use_pty'}
+        permitted = {
+            'env_reset',
+            'mail_badpass',
+            'use_pty',
+            '!visiblepw',
+            'always_set_home',
+            'match_group_by_gid',
+            'always_query_group_plugin',
+        }
+        # Only the observed standard RHEL locale/terminal variables. An
+        # unrecognized preservation rule (e.g. LD_PRELOAD), custom run-as
+        # default or authentication override remains Unknown.
+        rhel_env = set(
+            'COLORS DISPLAY HOSTNAME HISTSIZE KDEDIR LS_COLORS MAIL PS1 PS2 QTDIR USERNAME LANG '
+            'LC_ADDRESS LC_CTYPE LC_COLLATE LC_IDENTIFICATION LC_MEASUREMENT LC_MESSAGES '
+            'LC_MONETARY LC_NAME LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME LC_ALL LANGUAGE '
+            'LINGUAS _XKB_CHARSET XAUTHORITY'.split()
+        )
         for item in defaults:
             item = item.strip()
             # sudo -l emits literal colons as escaped separators in
             # secure_path. Only that exact escape is accepted; never accept
             # arbitrary escapes, command-specific defaults or runas overrides.
             if (
-                item not in permitted
-                and re.fullmatch(r'secure_path=[A-Za-z0-9_/:.-]+', item.replace(r'\:', ':')) is None
+                item in permitted
+                or re.fullmatch(r'secure_path=[A-Za-z0-9_/:.-]+', item.replace(r'\:', ':')) is not None
             ):
-                return 'unknown'
+                continue
+            keep = re.fullmatch(r'env_keep(?:\+)?="([A-Z_][A-Z0-9_]*(?: [A-Z_][A-Z0-9_]*)*)"', item)
+            if keep is not None and set(keep.group(1).split()) <= rhel_env:
+                continue
+            return 'unknown'
         return 'eligible'
     except (ValueError, UnicodeError):
         return 'unknown'

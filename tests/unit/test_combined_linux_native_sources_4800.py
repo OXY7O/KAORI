@@ -155,3 +155,80 @@ def test_exact_native_ordered_sudo_policy_for_default_root():
         head.replace(b'\\:', b'\\q') + normal,
     ):
         assert qualify(policy) == 'unknown'
+
+
+@pytest.fixture
+def rhel_sudo_listing():
+    account = b'lab:x:1001:1001:Lab:/home/lab:/bin/bash\n'
+    policy = (
+        b'Matching Defaults entries for lab on labhost:\n'
+        b'    !visiblepw, always_set_home, match_group_by_gid, always_query_group_plugin, env_reset, '
+        b'env_keep="COLORS DISPLAY HOSTNAME HISTSIZE KDEDIR LS_COLORS", '
+        b'env_keep+="MAIL PS1 PS2 QTDIR USERNAME LANG LC_ADDRESS LC_CTYPE", '
+        b'env_keep+="LC_COLLATE LC_IDENTIFICATION LC_MEASUREMENT LC_MESSAGES", '
+        b'env_keep+="LC_MONETARY LC_NAME LC_NUMERIC LC_PAPER LC_TELEPHONE", '
+        b'env_keep+="LC_TIME LC_ALL LANGUAGE LINGUAS _XKB_CHARSET XAUTHORITY", '
+        b'secure_path=/sbin\\:/bin\\:/usr/sbin\\:/usr/bin\n\n'
+        b'User lab may run the following commands on labhost:\n    (ALL) NOPASSWD: ALL\n'
+    )
+    return account, policy
+
+
+def test_rhel_standard_sudo_defaults_preserve_exact_eligible_root_listing(rhel_sudo_listing):
+    account, listing = rhel_sudo_listing
+    assert native.privilege_metadata(account, listing, principal='lab', expected_uid=1001) == 'eligible'
+    for changed in (
+        listing.replace(b'COLORS DISPLAY', b'LD_PRELOAD DISPLAY'),
+        listing.replace(b'!visiblepw', b'requiretty'),
+        listing.replace(b'always_set_home', b'runas_default=other'),
+        listing.replace(b'NOPASSWD', b'PASSWD'),
+        listing + b'    (root) !/usr/bin/bash\n',
+    ):
+        assert native.privilege_metadata(account, changed, principal='lab', expected_uid=1001) == 'unknown'
+
+
+def test_authselect_nsswitch_allows_only_exact_root_controlled_target(tmp_path):
+    import os
+
+    if os.geteuid() != 0:
+        pytest.skip('disposable root-owned path fixture')
+    etc = tmp_path / 'etc'
+    etc.mkdir(mode=0o755)
+    authselect = etc / 'authselect'
+    authselect.mkdir(mode=0o755)
+    expected = authselect / 'nsswitch.conf'
+    expected.write_bytes(b'hosts: files dns\n')
+    expected.chmod(0o644)
+    origin = etc / 'nsswitch.conf'
+    origin.symlink_to(expected)
+    assert native._read_nsswitch_policy(origin, expected) == b'hosts: files dns\n'
+    expected.chmod(0o666)
+    with pytest.raises(native.SourceRefused):
+        native._read_nsswitch_policy(origin, expected)
+    expected.chmod(0o644)
+    other = etc / 'other'
+    other.write_bytes(b'hosts: files dns\n')
+    origin.unlink()
+    origin.symlink_to(other)
+    with pytest.raises(native.SourceRefused):
+        native._read_nsswitch_policy(origin, expected)
+
+
+def test_authselect_refuses_indirect_symlink_even_if_it_resolves_to_expected(tmp_path):
+    import os
+
+    if os.geteuid() != 0:
+        pytest.skip('disposable root-owned path fixture')
+    etc = tmp_path / 'etc'
+    etc.mkdir(mode=0o755)
+    authselect = etc / 'authselect'
+    authselect.mkdir(mode=0o755)
+    expected = authselect / 'nsswitch.conf'
+    expected.write_bytes(b'hosts: files dns\n')
+    expected.chmod(0o644)
+    intermediate = etc / 'intermediate'
+    intermediate.symlink_to(expected)
+    origin = etc / 'nsswitch.conf'
+    origin.symlink_to(intermediate)
+    with pytest.raises(native.SourceRefused):
+        native._read_nsswitch_policy(origin, expected)
