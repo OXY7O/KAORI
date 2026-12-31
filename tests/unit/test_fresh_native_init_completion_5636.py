@@ -21,7 +21,7 @@ from tests.unit.test_fresh_native_executor_5636 import init_output
 from tests.unit.test_fresh_native_executor_5636 import quarantine_directory as quarantine_directory
 
 
-@pytest.mark.parametrize('fault',['none','wrong-seal','foreign-daemon','wrong-signer','same-observer','tampered-receipt'])
+@pytest.mark.parametrize('fault',['none','wrong-seal','foreign-daemon','wrong-signer','same-observer','tampered-receipt','post-publication-drift','future-daemon'])
 def test_signed_native_init_completion_binds_all_existing_evidence(tmp_path,monkeypatch,external_directory,quarantine_directory,fault):
     custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
     now=datetime.now(UTC)
@@ -62,9 +62,16 @@ def test_signed_native_init_completion_binds_all_existing_evidence(tmp_path,monk
             observed=replace(observed,daemon_sha256='3'*64)
         elif fault=='same-observer':
             scope=replace(scope,observer=capture_owner.owner)
-        kwargs=dict(qualify_observer=lambda:scope,qualify_owner=lambda:capture_owner,qualify_capture=lambda:capture,
+        elif fault=='future-daemon':
+            observed=replace(observed,stopped_ns=observed.stopped_ns+60_000_000_000)
+        fail_after_write=[fault=='post-publication-drift']
+        def read_seal():
+            if fail_after_write[0] and (receipt.directory/completion.RECEIPT).exists():
+                return replace(seal,progress=1,nonce='11111111-2222-4333-8444-555555555555')
+            return seal
+        kwargs=dict(clock=lambda:now+timedelta(seconds=4),qualify_observer=lambda:scope,qualify_owner=lambda:capture_owner,qualify_capture=lambda:capture,
             qualify_daemon=lambda:ident,qualify_attempt=lambda:attempt,qualify_dispatch=lambda:dispatch,
-            read_public_digest=plan.__getitem__,read_daemon=lambda:observed,read_seal=lambda:seal)
+            read_public_digest=plan.__getitem__,read_daemon=lambda:observed,read_seal=read_seal)
         args=(state,selected,capture,captured,command,attempt,scope)
         if fault in {'none','tampered-receipt'}:
             result=completion.publish_completion(*args,sign=pin.sign,**kwargs)
@@ -78,6 +85,14 @@ def test_signed_native_init_completion_binds_all_existing_evidence(tmp_path,monk
                 assert completion.read_completion(*args,**kwargs)==result
                 with pytest.raises(ValueError):
                     completion.publish_completion(*args,sign=pin.sign,**kwargs)
+        elif fault=='post-publication-drift':
+            with pytest.raises(ValueError):
+                completion.publish_completion(*args,sign=pin.sign,**kwargs)
+            assert (receipt.directory/completion.REFUSED).is_file()
+            assert not (receipt.directory/completion.COMMITTED).exists()
+            fail_after_write[0]=False
+            with pytest.raises(ValueError):
+                completion.read_completion(*args,**kwargs)
         else:
             with pytest.raises(ValueError):
                 completion.publish_completion(*args,sign=other.sign if fault=='wrong-signer' else pin.sign,**kwargs)

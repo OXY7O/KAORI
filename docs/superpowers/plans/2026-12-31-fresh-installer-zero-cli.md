@@ -597,3 +597,10 @@ before and after. Tests use synthetic provider observations but actual
 Ed25519 signed public records. Real independent observer enrollment,
 supervisor launch, external durable storage and stock activation
 remain gates. No live provider init repeated.
+
+Observer publication correction: a signed native completion record is initially
+provisional. Mandatory independent capture/daemon/seal and observer currentness
+after provisional write must pass before exact external committed marker is
+created. Incomplete or refused publication remains immutable and cannot later
+be promoted by transient evidence recovery. Native stop time is bounded by
+the selected 180-second observation window and independent current UTC clock.

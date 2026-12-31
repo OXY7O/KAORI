@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from scripts.devcontainer import fresh_encrypted_custody as custody
@@ -26,6 +26,8 @@ from scripts.devcontainer import fresh_native_unseal_quorum as quorum
 from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
 
 RECEIPT='native-init-observer.signed.json'
+COMMITTED='native-init-observer.committed.json'
+REFUSED='native-init-observer.refused.json'
 
 
 def _deny():
@@ -96,7 +98,7 @@ def _validate(state,selected,capture,result,command,attempt,scope):
         raise _deny()
 
 
-def _payload(state,selected,capture,result,command,attempt,scope,*,qualify_observer,qualify_owner,
+def _payload(state,selected,capture,result,command,attempt,scope,*,clock,qualify_observer,qualify_owner,
              qualify_capture,qualify_daemon,qualify_attempt,qualify_dispatch,read_public_digest,read_daemon,read_seal):
     _validate(state,selected,capture,result,command,attempt,scope)
     def current():
@@ -132,8 +134,12 @@ def _payload(state,selected,capture,result,command,attempt,scope,*,qualify_obser
         or evidence.returncode!=0 or not re.fullmatch(r'[a-f0-9]{64}',evidence.exec_id)
         or any(type(value) is not int for value in (evidence.created_ns,evidence.started_ns,evidence.stopped_ns))
         or not nanos(dispatched.dispatched_at)<=evidence.created_ns<=evidence.started_ns<nanos(selected.expires)
-        or evidence.stopped_ns<evidence.started_ns or type(seal) is not quorum.SealObservation or seal!=expected or read_daemon()!=evidence or read_seal()!=expected or current()!=dispatched
+        or not evidence.started_ns<=evidence.stopped_ns<=nanos(selected.issued+timedelta(seconds=180))
+        or type(seal) is not quorum.SealObservation or seal!=expected or read_daemon()!=evidence or read_seal()!=expected or current()!=dispatched
     ):
+        raise _deny()
+    observed_at=clock()
+    if type(observed_at) is not datetime or observed_at.utcoffset()!=timedelta(0) or evidence.stopped_ns>nanos(observed_at):
         raise _deny()
     return {'schema':'kaori.native_init_completion_observer.v1','attempt_sha256':sha256(attempt).hexdigest(),
         'project':binding.project,'source':binding.source,'operation_ref':selected.operation_ref,
@@ -142,6 +148,28 @@ def _payload(state,selected,capture,result,command,attempt,scope,*,qualify_obser
         'capture_receipt_sha256':sha256(executor._capture_wire(result)).hexdigest(),
         'output_sha256':result.output_sha256,'ciphertext_sha256':result.ciphertext_sha256,
         'daemon_exec':asdict(evidence),'seal':asdict(expected),**public.FLAGS}
+
+
+def _committed(attempt,wire):
+    return public.canonical({'schema':'kaori.native_init_completion_observer.committed.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),'signed_receipt_sha256':sha256(wire).hexdigest(),**public.FLAGS})
+
+
+def _completion(selected,result,attempt,wire):
+    return executor.NativeInitCompletion(sha256(attempt).hexdigest(),result.output_sha256,
+        quorum.SealObservation(selected.dispatch.binding,True,0,'',None),sha256(wire).hexdigest())
+
+
+def _refuse_publication(state,scope,attempt,wire):
+    raw=public.canonical({'schema':'kaori.native_init_completion_observer.refused.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),'expected_receipt_sha256':sha256(wire).hexdigest(),**public.FLAGS})
+    with custody._locked_external(state,scope.receipt) as fd:
+        if COMMITTED in os.listdir(fd):
+            return
+        if REFUSED not in os.listdir(fd):
+            delivery._create(fd,REFUSED,raw)
+        if delivery._read(fd,REFUSED)!=raw:
+            raise _deny()
 
 
 def publish_completion(state,selected,capture,result,command,attempt,scope,*,sign,**qualifiers):
@@ -156,25 +184,44 @@ def publish_completion(state,selected,capture,result,command,attempt,scope,*,sig
         raise _deny()
     if _payload(state,selected,capture,result,command,attempt,scope,**qualifiers)!=payload or owner.observe_process(os.getpid())!=scope.observer:
         raise _deny()
-    with custody._locked_external(state,scope.receipt) as fd:
-        if os.listdir(fd):
+    started=False
+    try:
+        with custody._locked_external(state,scope.receipt) as fd:
+            if os.listdir(fd):
+                raise _deny()
+            started=True
+            delivery._create(fd,RECEIPT,wire)
+        # Mandatory independent qualification after provisional publication,
+        # outside the receipt lock. Only then may final commitment be made.
+        if _payload(state,selected,capture,result,command,attempt,scope,**qualifiers)!=payload or owner.observe_process(os.getpid())!=scope.observer:
             raise _deny()
-        delivery._create(fd,RECEIPT,wire)
-    return read_completion(state,selected,capture,result,command,attempt,scope,**qualifiers)
+        with custody._locked_external(state,scope.receipt) as fd:
+            if set(os.listdir(fd))!={RECEIPT} or delivery._read(fd,RECEIPT)!=wire:
+                raise _deny()
+            delivery._create(fd,COMMITTED,_committed(attempt,wire))
+        return _completion(selected,result,attempt,wire)
+    except BaseException as exc:
+        if started:
+            _refuse_publication(state,scope,attempt,wire)
+        if not isinstance(exc,Exception):
+            raise
+        raise _deny() from None
 
 
 def read_completion(state,selected,capture,result,command,attempt,scope,**qualifiers):
-    expected=_payload(state,selected,capture,result,command,attempt,scope,**qualifiers)
     with custody._locked_external(state,scope.receipt) as fd:
-        if set(os.listdir(fd))!={RECEIPT}:
+        if set(os.listdir(fd))!={RECEIPT,COMMITTED}:
             raise _deny()
         wire=delivery._read(fd,RECEIPT)
+        if delivery._read(fd,COMMITTED)!=_committed(attempt,wire):
+            raise _deny()
+    expected=_payload(state,selected,capture,result,command,attempt,scope,**qualifiers)
     if public.canonical(_verify_envelope(wire,bytes.fromhex(scope.pin)))!=public.canonical(expected):
         raise _deny()
     if _payload(state,selected,capture,result,command,attempt,scope,**qualifiers)!=expected:
         raise _deny()
     with custody._locked_external(state,scope.receipt) as fd:
-        if set(os.listdir(fd))!={RECEIPT} or delivery._read(fd,RECEIPT)!=wire:
+        if (set(os.listdir(fd))!={RECEIPT,COMMITTED} or delivery._read(fd,RECEIPT)!=wire
+                or delivery._read(fd,COMMITTED)!=_committed(attempt,wire)):
             raise _deny()
-    return executor.NativeInitCompletion(sha256(attempt).hexdigest(),result.output_sha256,
-        quorum.SealObservation(selected.dispatch.binding,True,0,'',None),sha256(wire).hexdigest())
+    return _completion(selected,result,attempt,wire)
