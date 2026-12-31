@@ -1294,7 +1294,19 @@ case "$action" in
         [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort 'partial schema without receipt; operator inspection required'
         [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
           abort 'partial native provisioning; operator inspection required'
-        confirm "Confirm native startup provisioning and virgin schema bootstrap"
+        if [[ -e /run/kaori/fresh-lifecycle-exchange || -L /run/kaori/fresh-lifecycle-exchange ]]; then
+          (cd "$root"; python3 -B -m scripts.devcontainer.fresh_lifecycle_stage_native "$project" "$cluster_id" virgin-schema) ||
+            abort 'managed fresh schema review refused; preserve target'
+          require_clean
+          verify_peer_inactive
+          verify_native_ready
+          verify_storage
+          [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 &&
+             -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+            abort 'fresh schema state changed during owner review'
+        else
+          confirm "Confirm native startup provisioning and virgin schema bootstrap"
+        fi
         printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --proxy-installer-stdin
         rm -- "$state/postgres-runtime.input"
         "${compose[@]}" up -d --no-deps workspace
@@ -1453,7 +1465,21 @@ except Exception:
     verify_registration
     require_native_registration_admission
     prepare_frontend
-    confirm 'Confirm external configuration, job state, source identity and intended worker activation'
+    if [[ -e /run/kaori/fresh-lifecycle-exchange || -L /run/kaori/fresh-lifecycle-exchange ]]; then
+      (cd "$root"; python3 -B -m scripts.devcontainer.fresh_lifecycle_stage_native "$project" "$cluster_id" internal-workers) ||
+        abort 'managed fresh worker review refused; preserve target'
+      require_same_source
+      verify_recovered_publication_boundary
+      verify_peer_inactive
+      verify_native_ready
+      verify_storage
+      verify_local_redis
+      verify_app
+      verify_registration
+      require_native_registration_admission
+    else
+      confirm 'Confirm external configuration, job state, source identity and intended worker activation'
+    fi
     # Beat remains stopped until all ten worker replies have been verified.
     "${compose[@]}" stop beat
     queue_workers=("${workers[@]:0:${#workers[@]}-1}")

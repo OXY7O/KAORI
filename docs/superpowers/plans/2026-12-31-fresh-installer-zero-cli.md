@@ -1,0 +1,39 @@
+# Fresh Installer Zero Manual CLI Implementation Plan
+
+**Authority:** #5636, #4800, #5172; merged #6732 disposable installation and first-login UAT evidence. This plan does not authorize deployment or remote execution.
+
+**Goal:** Complete standard fresh installation through one Violet setup journey without requiring the user to type terminal commands or copy internal tokens. Preserve independent recovery custody and explicit decisions.
+
+**Architecture:** Keep the native installer and lifecycle checks as the sole mutation authority. Distinct public stage approvals use an exact, short-lived signed request bound to the existing deployment signer, target, source, image, cluster and session; protected credential input is a separate native-only surface. Never use the current public-only loopback HTTP wizard to transmit a secret, nor scrape arbitrary terminal prompts.
+
+## Alternatives
+
+- Automate typing every terminal prompt: rejected; invisible consent, fragile prompt matching, secret exposure and replay risk.
+- General-purpose API or app route for installer credentials: rejected; fresh authentication is not initialized and would widen privilege.
+- Extend the existing local setup wizard with purpose-specific public decisions and separately qualified protected input: selected; existing lifecycle and custody controls remain authoritative.
+
+## Global constraints
+
+- Read-only Development scope; no Kubespray Apply, official admission, external provider registration, host access, grants or new runtime execution authority.
+- Actual independent recovery share holders retain custody; no combined plaintext recovery bundle, no persistent application secret collection, no URL/argv/ENV/logging of passwords/shares.
+- Fresh and existing installations remain separate; no silent retry, fallback, enrollment replay or bypass.
+- Browser uses the KAORI Violet style, one clear action per stage, compact status, keyboard and narrow viewport support.
+
+## Tasks
+
+1. Public stage confirmation contract. Add `scripts/devcontainer/fresh_lifecycle_decision.py` with two allowlisted stages: virgin-schema and internal-workers. Request binds existing public Binding, session nonce, one-time request nonce, issued/expires ≤ five minutes and all false capability flags. Approval is signed by existing host signer; validate exact hash, current request, stage, owner pin and time. Test tampering, cross-target/source/stage/session, future/expired and forbidden fields; do not wire authorization until independent readback and persistent one-use consumption are implemented.
+2. Public decision delivery. Extend the host exchange with a separate protected stage channel; independently qualify exact operator and lifecycle marker before showing any stage, then recheck before signing. Native consumer must verify the exact response and create an exclusive durable claim before mutation. No reuse of custody consent or ordinary resume approval. Validate skip/prepare paths and stale/cancelled/replayed stages, failure preserves target.
+3. Protected first-admin and recovery input UX. Qualify local authenticated TLS/pinned endpoint before credential submission; no browser form on current HTTP public wizard. Use bounded typed one-shot input channels, separate operator and each independent custodian, no secret persistence or logs. Preserve original bootstrap/root retirement and 3-of-5 proof ordering. Validate platform and accessibility, independent custody, expiry/cancel, wrong share, no secret output, and no automatic recovery.
+4. Integrate status, completion and first-login handoff. Actual browser QA in Violet light/dark/mobile, fresh disposable cold install with no user terminal, exact public receipts, first-password gate, successful Welcome, worker and storage health; verify existing-target refusal and negative cases. Full Preflight remains separate.
+
+## Reviewed current gaps
+
+The exact #6732 UAT demonstrated genuine bootstrap, approval, 10/10 custody, root retirement, worker startup, and first login. Manual prompts remain for virgin schema, admin password, recovery password, independent custodian proof, and internal worker startup. The public decision protocol is only the first source-only slice; it does not make the installer zero CLI by itself.
+
+## Approved protected transport checkpoint
+
+The maintainer approved a local HTTPS Violet wizard with per-install leaf trust, no external domain, and independent custodian inputs. Source-only implementation now wires the two managed-fresh public stages to the actual guarded shell lifecycle via a distinct native stage mount and owner signer. Both existing native guard sets remain mandatory and are repeated after approval. The legacy existing/native skip path is not implicitly converted.
+
+The protected transport creates a unique owner-only localhost leaf but never changes browser or operating-system trust. Public HTTP performs only a one-use POST pairing to the exact HTTPS origin; no credentials or protected capability in URL. The HTTPS transport handles one input or one generated recovery share at a time, rotates the protected session, supports explicit cancellation and requires acknowledgement of each share. It never intentionally persists or logs values. A Linux-only owner-mode AF_UNIX channel verifies native peer UID/PID/cgroup through an independent host callback and exact signed host identity before collecting material. A real networkless isolated fixture validates both directions with synthetic data and no host PID namespace access. The credential sequence explicitly binds 15 ordered requests (5 deliveries, administrator password, recovery password, two separate 3-share and password proof rounds).
+
+**Remaining integration gate:** connect the protected channel to the actual initial provider consent, generated-share delivery and original bootstrap/recovery consumers. A pre-initialization decision must bind source, operator image, target/session and proven virgin provider state before a cluster UUID exists; never invent a cluster UUID or reuse the existing custody selection as initialization consent. Explicitly qualify browser trust for the exact per-install leaf through a platform-specific user-approved mechanism. The existing app password policy, virgin database guard, original 3-of-5 proof ordering, root retirement and registration must remain authoritative. Verify Linux and Windows/WSL mount and peer semantics separately; refuse unsupported boundaries. No auto fallback to terminal or HTTP credential collection after opting in. The actual stock installer still has private credential prompts; the HTTPS fixture is not product zero-CLI acceptance.
