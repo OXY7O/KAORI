@@ -604,3 +604,21 @@ after provisional write must pass before exact external committed marker is
 created. Incomplete or refused publication remains immutable and cannot later
 be promoted by transient evidence recovery. Native stop time is bounded by
 the selected 180-second observation window and independent current UTC clock.
+
+## Selected signed native-init supervisor and public control handoff
+
+The existing native init executor now has a selected orchestration path for
+the independently qualified capture owner and completion observer. Each
+public request is one-shot and authenticated over a protected AF_UNIX socket
+using exact independent process and signing identities, fresh random server
+challenge, operation/attempt/worker-scope binding and create-only accepted
+marker. There is no material or claimed completion over this socket. Once
+accepted, the selected fixed service runs independently of the connection.
+The supervisor waits only on exact durable capture/observer committed
+records, verifies signed completion and preserves pending HOLD on false
+notification, missing evidence or refusal. Actual cross-process Unix socket
+with Ed25519 synthetic enrolled identities passes; wrong signer refuses.
+Composed source fixture uses synthetic native operations and genuine
+signed receipt, false owner/observer acknowledgement and foreign control
+scope cannot complete. Real selected identities, durable external mounts,
+native provider/controller and stock installer activation remain gated.
