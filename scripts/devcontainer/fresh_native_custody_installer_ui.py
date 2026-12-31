@@ -58,6 +58,9 @@ class InstallerUI:
         self.previous_phase = None
         self.completed_stages = set()
         self.stage_binding = None
+        self.native_authenticator = None
+        self.native_proof = None
+        self.native_proof_approval = None
         self.protected_input = None
         self.protected_previous = None
         self.server = HTTPServer(('127.0.0.1', 0), Handler)
@@ -77,6 +80,34 @@ class InstallerUI:
             raise ValueError('Installer review is not current')
         self.fingerprint = fingerprint
         self.phase = 'approval'
+
+    def await_native_proof(self,summary,now):
+        from scripts.devcontainer.fresh_custodian_identity import PROOF_WINDOW, ROLES
+        from scripts.devcontainer.fresh_native_custody_exchange import _time
+
+        if (self.phase!='selection' or type(summary) is not dict
+                or set(summary)!={'role','slot','purpose','challenge_sha256','expires_at'}
+                or type(summary['slot']) is not int or (summary['role'],summary['slot']) not in ROLES
+                or summary['purpose'] not in {'authorize-protected-input','decrypt-own-envelope'}
+                or re.fullmatch(r'[a-f0-9]{64}',summary['challenge_sha256']) is None
+                or not now<_time(summary['expires_at'])<=now+PROOF_WINDOW):
+            raise ValueError('Native independent approval is not current')
+        self.native_proof=dict(summary)
+        self.phase='native-proof-review'
+
+    def bind_native_enrollment(self,authenticator):
+        from scripts.devcontainer.fresh_local_authenticator import NativeAuthenticator
+
+        if (self.phase!='preparing' or self.native_authenticator is not None
+                or type(authenticator) is not NativeAuthenticator):
+            raise ValueError('Independent native enrollment is not current')
+        authenticator.status()
+        self.native_authenticator=authenticator
+
+    def native_enrollment_status(self):
+        if self.native_authenticator is None:
+            return None
+        return self.native_authenticator.status()
 
     def await_preinit(self, request, now):
         preinit_decision.approval_payload(request, now)
@@ -178,6 +209,17 @@ class InstallerUI:
             detail = 'KAORI can create the protected identities needed for governed infrastructure automation. You can also continue without preparing them.'
             cards = '<div class="details"><div class="detail"><small>Setup scope</small><strong>New installation</strong></div><div class="detail"><small>Credential handling</small><strong>Managed by KAORI</strong></div></div>'
             buttons = '<button name="action" value="skip">Continue Without Automation</button><button class="primary" name="action" value="prepare">Prepare Automation</button>'
+        elif self.phase == 'native-proof-review':
+            hero_title='Independent Custody Approval'
+            hero_detail='Approve only your designated setup role.'
+            value=self.native_proof
+            heading='Confirm Designated Identity'
+            detail='Approve this specific protected setup request using your locally enrolled native authenticator.'
+            role=html.escape(value['role'].replace('-',' ').title())
+            label=(f'{role} {value["slot"]}' if value['role']=='custodian' else role)
+            purpose=('Decrypt My Encrypted Envelope' if value['purpose']=='decrypt-own-envelope' else 'Authorize Protected Input')
+            cards=f'<div class="details"><div class="detail"><small>Designated Role</small><strong>{label}</strong></div><div class="detail"><small>Requested Action</small><strong>{purpose}</strong></div></div><p class="subtitle">Exact request reference</p><code>{html.escape(value["challenge_sha256"])}</code>'
+            buttons=f'<input type="hidden" name="fingerprint" value="{html.escape(value["challenge_sha256"])}"><button name="action" value="refuse-native-proof">Decline</button><button class="primary" name="action" value="approve-native-proof">Approve Request</button>'
         elif self.phase == 'protected-input':
             hero_title = 'Application Setup'
             hero_detail = 'Protected input for this installation'
@@ -214,9 +256,22 @@ class InstallerUI:
                 'skipped': ('Continue Without Automation', 'The installation will continue without managed automation custody.'),
                 'complete': ('Setup Complete', 'The protected custody installation finished. You can close this tab.'),
                 'failed': ('Setup Stopped', 'The installation did not complete. Preserve the target; do not retry automatically.'),
+                'independent-enrollment-required': ('Setup Needs Independent Enrollment', 'Managed setup requires independently enrolled recipients and a qualified installer coordinator. No infrastructure was initialized. Close this tab and contact your deployment administrator.'),
+                'native-proof-approved': ('Request Approved', 'Your independent authenticator is verifying the exact request.'),
+                'native-proof-refused': ('Request Declined', 'Protected input remains locked.'),
             }
             heading, detail = phases[self.phase]
             cards = buttons = ''
+            if self.phase=='preparing' and self.native_authenticator is not None:
+                try:
+                    status=self.native_enrollment_status()
+                    if status=={'principals':7,'recipients':6,'quorum':3,'state':'enrolled'}:
+                        heading='Independent Custody Enrollment'
+                        detail='The separately authorized native identities and public recipient records have been verified. Each protected input still requires its designated authenticator.'
+                        cards='<div class="details"><div class="detail"><small>Independent Identities</small><strong>7 / 7 Enrolled</strong></div><div class="detail"><small>Encrypted Recipients</small><strong>6 / 6 Enrolled</strong></div></div>'
+                except ValueError:
+                    heading='Independent Custody Requires Review'
+                    detail='The selected enrollment is no longer qualified. Protected input remains locked.'
         form = f'<form method="post" action="/"><input type="hidden" name="csrf" value="{csrf}"><div class="actions">{buttons}</div></form>' if buttons else ''
         if self.phase == 'protected-input':
             protected = self.protected_input
@@ -282,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(303, Location='/', Set_Cookie=f'{w.cookie}={w.session}; Path=/; HttpOnly; SameSite=Strict')
         elif self.path == '/' and self.authorized():
             self.reply(200, w.page())
-            if w.phase in {'complete', 'failed', 'skipped'}:
+            if w.phase in {'complete', 'failed', 'skipped','native-proof-approved','native-proof-refused','independent-enrollment-required'}:
                 w.final_seen = True
         else:
             self.reply(403)
@@ -313,6 +368,14 @@ class Handler(BaseHTTPRequestHandler):
         if w.phase == 'selection' and set(data) == {'action'} and action in {'prepare', 'skip'}:
             w.decision = action
             w.phase = 'preparing' if action == 'prepare' else 'skipped'
+        elif w.phase=='native-proof-review' and set(data)=={'action','fingerprint'} and action in {'approve-native-proof','refuse-native-proof'}:
+            from scripts.devcontainer.fresh_native_custody_exchange import _time
+            if (w.native_proof is None or not secrets.compare_digest(data['fingerprint'],w.native_proof['challenge_sha256'])
+                    or not datetime.now(UTC)<_time(w.native_proof['expires_at'])):
+                self.reply(409)
+                return
+            w.native_proof_approval=action=='approve-native-proof'
+            w.phase='native-proof-approved' if w.native_proof_approval else 'native-proof-refused'
         elif w.phase == 'preinit-review' and set(data) == {'action', 'fingerprint'} and action in {'approve-preinit', 'cancel-preinit'}:
             request = w.preinit_request
             try:

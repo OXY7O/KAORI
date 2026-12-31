@@ -215,3 +215,60 @@ def test_host_qualifies_daemon_translated_binds_with_owned_never_started_probe(m
     expected = host._qualify_daemon_binds(docker, 'fixture', checkout, session, image)
     assert expected == (daemon_checkout, daemon_exchange)
     assert [row[0] for row in calls] == ['create', 'inspect', 'rm']
+
+def test_selected_stock_supervisor_shows_hold_without_legacy_child(monkeypatch,tmp_path):
+    import re
+    from http.client import HTTPConnection
+    from threading import Thread
+    from urllib.parse import urlencode, urlsplit
+
+    from scripts.devcontainer import fresh_native_custody_host_exchange as host
+
+    identity, source = 'a'*64,'b'*40
+    calls, pages, errors, workers = [],[],[],[]
+    def preflight():
+        return 'fixture','/var/run/docker.sock',identity,source
+    monkeypatch.setattr(host.os,'getuid',lambda:1000)
+    monkeypatch.setattr(host.os,'getgid',lambda:1000)
+    monkeypatch.setattr(host.subprocess,'run',lambda *args,**kwargs: CompletedProcess(args,0,stdout=b''))
+    monkeypatch.setattr(host.subprocess,'Popen',lambda *_a,**_k:pytest.fail('Legacy child must not launch'))
+    monkeypatch.setattr(host,'start_selection',lambda *_a,**_k:pytest.fail('No selected owner signature while held'))
+    def browser(url):
+        def interact():
+            try:
+                target=urlsplit(url)
+                conn=HTTPConnection(target.hostname,target.port,timeout=3)
+                conn.request('GET',target.path)
+                response=conn.getresponse()
+                cookie=response.getheader('Set-Cookie').split(';')[0]
+                response.read()
+                conn.request('GET','/',headers={'Cookie':cookie})
+                response=conn.getresponse()
+                page=response.read().decode()
+                csrf=re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+                conn.request('POST','/',urlencode({'csrf':csrf,'action':'prepare'}),
+                    {'Origin':f'http://{target.netloc}','Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'})
+                response=conn.getresponse()
+                assert response.status==303
+                response.read()
+                conn.request('GET','/',headers={'Cookie':cookie})
+                response=conn.getresponse()
+                pages.append(response.read().decode())
+            except Exception as exc:
+                errors.append(exc)
+        worker=Thread(target=interact,daemon=True)
+        workers.append(worker)
+        worker.start()
+    monkeypatch.setattr(host,'_open_browser',browser)
+    def docker(_context,args):
+        calls.append(args[-1])
+        assert args[-1]=='observe'
+        return CompletedProcess(args,42)
+    code=host.run_fresh_owner_installer(context='fixture',socket_source='/var/run/docker.sock',identity=identity,
+        source=source,image='fixture',checkout=tmp_path,preflight=preflight,docker=docker,
+        operator_args=lambda *args:['run',args[-1]])
+    for worker in workers:
+        worker.join(3)
+    assert code==1 and calls==['observe','observe'] and not errors
+    assert len(pages)==1 and 'Setup Needs Independent Enrollment' in pages[0]
+    assert 'No infrastructure was initialized' in pages[0]

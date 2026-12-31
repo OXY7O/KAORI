@@ -712,3 +712,96 @@ completion: an independent exact stopped-stage receipt remains mandatory.
 The stock entrypoint is not activated; actual selected runtime completion,
 owner custody integration and final installation receipt still require
 end-to-end qualification on a fresh disposable full KAORI target.
+
+## Stock-entrypoint integrated UAT (holding 268acbf3)
+
+Actual fresh disposable Ubuntu VM, unique ordinary clone and revision-bound
+portable operator image: public Prepare Automation selection, application
+image build, PostgreSQL/Redis and virgin OpenBao preparation passed.
+The stock selected path then reached the legacy terminal INITIALIZE prompt.
+Stopped before any input; provider remained initialized=false, sealed=true.
+All three disposable services stopped, retained for diagnosis. Existing
+Development installation and other guest workloads were not modified.
+
+A separate actual operator prerequisite was missing: the custody packet
+inspector invokes /usr/bin/gpg but the portable image did not contain it.
+Bundle only the public-packet GPG runtime, without importing a private key.
+Red/green dependency regression and 20 focused tests passed; the rebuilt
+disposable operator parsed a real lab-encrypted OpenPGP packet with no
+private key mounted. This is not approval or completion of the selected
+installer. The integrated acceptance gate remains the stock UI path,
+authentic independently enrolled custodian/owner/recovery operator
+identities and external recipient keys, real protected HTTPS interaction,
+signed dispatch/quorum, canonical post-unseal stages, root retirement,
+managed custody publication, worker startup, and first browser login,
+with no CLI fallback. Do not infer a production identity authority from
+the supervised disposable lab roster or publish a partial UI as ready.
+
+## Selected local native authenticator integration and independent approval
+
+The source adapter binds each installer-session owner-signed public enrollment
+record to one distinct pre-existing POSIX account, a distinct Ed25519 pin,
+its exact recipient-owned Unix endpoint identity and (for five custodians
+and the initial-root owner) the six independently admitted public encrypted
+recipient digests and escrow receipt. The owner-signed roster still selects
+only three original custodian slots. The actual protected HTTPS input page
+uses an authenticated native socket proof of the browser-bound challenge
+rather than asking a user to copy a signature. The recipient-side adapter
+requires its own independent affirmative browser decision, exact controller
+OS peer identity and already-enrolled roster, and signs using its existing
+local OpenSSH agent without exporting the private key. The public wizard
+reports enrollment counts only, never account/key paths and never provider
+completion. The same exact adapter qualifies the selected protected wizard,
+recipient metadata and roster; no account or authority is created by setup.
+
+Disposable qualification uses seven distinct real kernel UID/GID processes
+and ephemeral lab signing identities, authentic TLS HTTP requests and AF_UNIX
+signatures; the wrong signer, replaced OS peer, explicit refusal and replay
+cannot release a protected input. Actual existing OpenSSH-agent signing is
+qualified with a disposable test-only key, separate from the real deployment
+signers. Native approval uses a one-time CSRF and exact public reference; no
+secret or signature copying. These are adapter/UI tests, not stock zero-CLI
+provider initialization, root retirement or login completion. Stock requires
+a selected lifecycle coordinator consuming real externally owner-admitted
+enrollment records, authentic platform browser trust and canonical provider
+recipient/escrow mounts; the synthetic fixture is not such an admission.
+
+### Selected recipient confirmation boundary (review correction)
+
+The legacy public loopback bearer confirmation page is not an admitted recipient
+authenticator. Default browser approval is disabled, including Windows/WSL
+browser launch. A real recipient-only protected approval IPC and its independent
+enrollment must be supplied before any stock flow is selected; the fixture
+callback is not production admission. Preserve the recipient-owned append-only
+claim directory across service restarts: the exact native request nonce or
+encrypted dispatch/slot is claimed before approval/signing. The recipient verifies
+the canonical request against the exact roster and displays project, source,
+session, role, request kind and ordinal or encrypted dispatch evidence.
+
+### Independently admitted recipient HTTPS transport and selected stock hold
+
+The concrete recipient confirmation transport reuses the protected installer TLS
+server. A deployment-owner-signed cohort binds all seven separate recipient
+certificate fingerprints and SPKI fingerprints to unique HTTPS origins and the
+exact roster, source, session, and native enrollment. The owner must admit
+existing recipient-owned certificate/key custody independently; importing client
+private keys into a shared Windows CurrentUser profile is not acceptable.
+Certificate-authenticated session plus explicit purpose-bound approval POST is
+not WebAuthn user verification. No credentials are minted or enrolled here.
+
+On a selected protected prompt, certificate pin+SPKI is independently required
+for pairing, existing cookie authorization, native proof initiation, password
+submission, share display/acknowledgement and encrypted handoff. The owner
+certificate is used only for the initial browser trust and owner requests.
+The independent proof request runs asynchronously so the selected recipient can
+open its fixed nonsecret HTTPS approval origin and return to the wizard. No
+shared browser launch, bearer link, or automatic affirmative decision.
+
+The stock selected launch remains held: the canonical lifecycle coordinator
+and independently admitted live recipient certificates have not been composed
+into the stock installer. Choosing Prepare Automation shows Setup Needs
+Independent Enrollment and returns nonzero before signing, starting a child,
+or initializing infrastructure; no legacy terminal fallback. Explicitly
+unselected legacy Development installation remains unchanged. Disposable
+fixture tests verify actual TLS and distinct synthetic certificates; these
+are not stock positive UAT or real authority.
