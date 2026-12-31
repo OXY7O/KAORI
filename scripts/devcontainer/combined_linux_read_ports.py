@@ -12,6 +12,7 @@ from hashlib import sha256
 
 from app.common.credential_version_proof import canonical_statement
 from scripts.devcontainer.combined_linux_native_sources import PURPOSES, ReferenceClockCapture
+from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
 from scripts.devcontainer.combined_linux_provider_port import LinuxProviderReadPorts
 from scripts.devcontainer.combined_linux_read_transport import ReadClient
 from scripts.devcontainer.combined_native_provider_session import NativeProviderRequest
@@ -41,7 +42,7 @@ def read_scope(request, purpose):
     ).hexdigest()
 
 
-def transport_manifest_fingerprint(request, purpose, clients):
+def transport_manifest_fingerprint(request, purpose, clients, *, network_authority=None):
     scope = read_scope(request, purpose)
     assets = tuple(sorted(t.asset_id for t in request.targets))
     expected = {'reference'} if purpose == 'independent_clock_reference' else set(assets)
@@ -74,27 +75,51 @@ def transport_manifest_fingerprint(request, purpose, clients):
         raise _deny()
     if len({c.admission.binding.machine_fingerprint for c in clients.values()}) != len(clients):
         raise _deny()
-    return sha256(
-        canonical_statement(
-            {'schema': 'kaori.linux-native-read-transport-manifest.v1', 'scope': scope, 'endpoints': identities}
-        )
-    ).hexdigest()
+    payload = dict(schema='kaori.linux-native-read-transport-manifest.v1', scope=scope, endpoints=identities)
+    if network_authority is not None:
+        if purpose != 'network_path_policy' or type(network_authority) is not NetworkPolicyAuthority:
+            raise _deny()
+        payload['network_authority'] = network_authority.public_payload()
+    return sha256(canonical_statement(payload)).hexdigest()
 
 
 class BoundReadCohort:
     """Frozen owner-pinned transport manifest and independently current readback."""
 
-    def __init__(self, request, purpose, clients, expected, read_current):
+    def __init__(
+        self,
+        request,
+        purpose,
+        clients,
+        expected,
+        read_current,
+        *,
+        read_network_authority=None,
+        read_network_policy=None,
+    ):
         if not callable(read_current) or type(expected) is not str:
             raise _deny()
         self.request, self.purpose = request, purpose
         self.clients = dict(clients)
         self.expected, self.read_current = expected, read_current
+        supplied = (read_network_authority, read_network_policy)
+        if any(v is not None for v in supplied) and (
+            purpose != 'network_path_policy' or not all(callable(v) for v in supplied)
+        ):
+            raise _deny()
+        self.read_network_authority, self.read_network_policy = supplied
+        self._authority = read_network_authority() if read_network_authority is not None else None
+        if read_network_authority is not None and type(self._authority) is not NetworkPolicyAuthority:
+            raise _deny()
         self.qualify()
 
     def qualify(self):
         if (
-            transport_manifest_fingerprint(self.request, self.purpose, self.clients) != self.expected
+            (self.read_network_authority is not None and self.read_network_authority() != self._authority)
+            or transport_manifest_fingerprint(
+                self.request, self.purpose, self.clients, network_authority=self._authority
+            )
+            != self.expected
             or self.read_current() != self.expected
         ):
             raise _deny()
@@ -122,9 +147,43 @@ class BoundReadCohort:
     def clock(self):
         return self._call('reference', 'clock')
 
+    def network_authority(self):
+        self.qualify()
+        if self._authority is None:
+            raise _deny()
+        return self._authority
 
-def bound_read_ports(request, purpose, clients, qualify_source, expected_manifest, read_transport_manifest):
-    cohort = BoundReadCohort(request, purpose, clients, expected_manifest, read_transport_manifest)
+    def network_policy(self):
+        self.qualify()
+        if self._authority is None:
+            raise _deny()
+        wire = self.read_network_policy()
+        self.qualify()
+        if type(wire) is not bytes:
+            raise _deny()
+        return wire
+
+
+def bound_read_ports(
+    request,
+    purpose,
+    clients,
+    qualify_source,
+    expected_manifest,
+    read_transport_manifest,
+    *,
+    read_network_authority=None,
+    read_network_policy=None,
+):
+    cohort = BoundReadCohort(
+        request,
+        purpose,
+        clients,
+        expected_manifest,
+        read_transport_manifest,
+        read_network_authority=read_network_authority,
+        read_network_policy=read_network_policy,
+    )
 
     def qualified():
         cohort.qualify()
@@ -137,6 +196,8 @@ def bound_read_ports(request, purpose, clients, qualify_source, expected_manifes
         kwargs['dns'] = cohort.dns
     elif purpose == 'network_path_policy':
         kwargs.update(endpoint=cohort.endpoint, external_path=lambda path: None)
+        if read_network_authority is not None:
+            kwargs.update(network_authority=cohort.network_authority, network_policy=cohort.network_policy)
     elif purpose == 'privileged_identity':
         kwargs['privilege'] = cohort.privilege
     elif purpose == 'independent_clock_reference':

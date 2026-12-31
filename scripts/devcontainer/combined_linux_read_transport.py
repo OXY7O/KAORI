@@ -74,6 +74,9 @@ class ReadAdmission:
     server_spki: str
     expires_ms: int
     dns_names: tuple[str, ...] = ()
+    # Owner-signed selected deployment and transport cohort admission only.
+    # This binds an EXISTING local policy-list reader, not a sudo grant.
+    policy_reader_uid: int | None = None
 
     def qualify(self):
         source.qualify_binding_shape(self.binding, self.binding.purpose)
@@ -91,6 +94,14 @@ class ReadAdmission:
                 for name in self.dns_names
             )
             or bool(self.dns_names) != (self.binding.purpose == 'dns_resolution')
+            or (
+                self.policy_reader_uid is not None
+                and (
+                    self.binding.purpose != 'privileged_identity'
+                    or type(self.policy_reader_uid) is not int
+                    or not 0 <= self.policy_reader_uid < 2**31
+                )
+            )
         ):
             raise _deny()
 
@@ -229,6 +240,12 @@ class ReadServer:
         admission.qualify()
         if require_current is not None and not callable(require_current):
             raise _deny()
+        if admission.policy_reader_uid is not None and (
+            not callable(require_current)
+            or os.getuid() != admission.policy_reader_uid
+            or os.geteuid() != admission.policy_reader_uid
+        ):
+            raise _deny()
         self.require_current = require_current or (lambda: None)
         self.admission = admission
         self.context = _context(ca, cert, key, admission.server_pin, admission.server_spki, server=True)
@@ -280,15 +297,27 @@ class ReadServer:
                     )
                 )
         elif binding.purpose == 'privileged_identity':
-            # Not a privileged elevation capability. Actual policy-reader
-            # admission is still required prior to any positive observation.
-            value = asdict(
-                source.PrivilegeObservation(
-                    binding,
-                    'unknown',
-                    _digest(_canonical({'binding': asdict(binding), 'state': 'unadmitted-policy-reader'})),
+            reader = self.admission.policy_reader_uid
+            if reader is None:
+                value = asdict(
+                    source.PrivilegeObservation(
+                        binding,
+                        'unknown',
+                        _digest(_canonical({'binding': asdict(binding), 'state': 'unadmitted-policy-reader'})),
+                    )
                 )
-            )
+            else:
+                # The authenticated, independently selected endpoint binds
+                # the actual reader UID, target principal and target UID. No
+                # client-supplied command or elevation; only fixed sudo -l
+                # and account lookup against an already held reader grant.
+                if os.getuid() != reader or os.geteuid() != reader:
+                    raise _deny()
+                self.require_current()
+                value = asdict(source.observe_privilege_policy(binding, binding.principal, binding.uid))
+                self.require_current()
+                if os.getuid() != reader or os.geteuid() != reader:
+                    raise _deny()
         else:
             value = {'binding': asdict(binding), 'epoch_ms': source.observe_reference_clock(binding)}
         source.qualify_local_binding(binding, binding.purpose)
@@ -403,13 +432,23 @@ class ReadClient:
         value = self.read(make_request(self.admission, None))
         if (
             self.admission.binding.purpose != 'network_path_policy'
-            or set(value) != {'binding', 'ingress', 'egress', 'evidence_ref'}
+            or set(value) != {'binding', 'ingress', 'egress', 'evidence_ref', 'candidate_ingress', 'candidate_egress'}
             or any(value[k] not in ('unknown', 'denied') for k in ('ingress', 'egress'))
+            or any(
+                value['candidate_' + direction] not in (None, 'allowed', 'denied', 'unknown')
+                or (value['candidate_' + direction] == 'denied') != (value[direction] == 'denied')
+                for direction in ('ingress', 'egress')
+            )
             or not _hex(value['evidence_ref'])
         ):
             raise _deny()
         return source.EndpointPolicyObservation(
-            self.admission.binding, value['ingress'], value['egress'], value['evidence_ref']
+            self.admission.binding,
+            value['ingress'],
+            value['egress'],
+            value['evidence_ref'],
+            value['candidate_ingress'],
+            value['candidate_egress'],
         )
 
     def privilege(self):
@@ -417,7 +456,8 @@ class ReadClient:
         if (
             self.admission.binding.purpose != 'privileged_identity'
             or set(value) != {'binding', 'state', 'evidence_ref'}
-            or value['state'] != 'unknown'
+            or value['state'] not in ('unknown', 'eligible')
+            or (value['state'] == 'eligible' and self.admission.policy_reader_uid is None)
             or not _hex(value['evidence_ref'])
         ):
             raise _deny()

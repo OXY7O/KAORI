@@ -26,6 +26,7 @@ from scripts.devcontainer.combined_native_installation_package import (
     NativeInstallationPackage,
     valid_native_package_read_ports,
 )
+from scripts.devcontainer.combined_native_source_active_selection import require_active_package_selection
 from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope
 from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan, decode_combined_plan
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
@@ -174,7 +175,11 @@ def qualify_full_native_preparation(
                 raise _deny()
             return value
 
+        active_generation = require_active_package_selection(package_read_ports)
+
         def package():
+            if require_active_package_selection(package_read_ports) != active_generation:
+                raise _deny()
             value = read_public_package(**package_read_ports)
             if type(value) is not NativeInstallationPackage:
                 raise _deny()
@@ -241,6 +246,8 @@ def qualify_full_native_preparation(
         ):
             raise _deny()
         check_bound()
+        if require_active_package_selection(package_read_ports) != active_generation:
+            raise _deny()
         return QualifiedFullNativePreparation(
             expected_deployment.fingerprint,
             installed.installation.fingerprint,

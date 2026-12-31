@@ -1885,3 +1885,69 @@ def test_managed_issuer_overlay_translates_to_exact_portable_volume_subpaths():
             item['type'] == 'volume' and item['source'] == TRANSPORT['VOLUME_KEY'] and item['read_only']
             for item in mounts
         )
+
+
+def test_native_setup_editor_mount_is_read_only_and_exact_image(model):
+    project_model = TRANSPORT['workspace_model']
+    image = 'sha256:' + 'b' * 64
+    mount = {
+        'type': 'volume', 'source': KEY, 'target': '/run/kaori/combined-native-setup-status',
+        'read_only': True,
+        'volume': {'nocopy': True, 'subpath': PROJECT + '/combined-independent-witness/setup-status/' + 'e' * 64},
+    }
+    result = project_model(
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, native_setup_display={'image': image, 'mount': mount}
+    )
+    workspace = result['services']['workspace']
+    assert workspace['image'] == image and workspace['pull_policy'] == 'never' and 'build' not in workspace
+    assert [m for m in workspace['volumes'] if m['target'] == mount['target']] == [mount]
+    assert set(result['services']) == {'workspace'}
+    assert 'source-active-selection' not in json.dumps(result) and 'owner-job' not in json.dumps(result)
+    for bad in (
+        dict(mount, read_only=False), dict(mount, target='/run/kaori/invalid'),
+        dict(mount, volume={'nocopy': True, 'subpath': PROJECT + '/combined-independent-witness/installation/' + 'e' * 64}),
+        dict(mount, source='other'),
+    ):
+        with pytest.raises(ValueError):
+            project_model(copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, native_setup_display={'image': image, 'mount': bad})
+    injected = copy.deepcopy(model)
+    injected['services']['workspace']['volumes'].append(mount)
+    with pytest.raises(ValueError):
+        project_model(injected, PROJECT, SOURCE, WINDOWS)
+    with pytest.raises(ValueError):
+        project_model(
+            copy.deepcopy(model), PROJECT, SOURCE, WINDOWS,
+            publisher_dispatch={'installed_image': 'sha256:' + 'a' * 64, 'enrollment_sha256': 'c' * 64},
+            native_setup_display={'image': image, 'mount': mount},
+        )
+
+
+def test_native_setup_owner_operator_is_fixed_host_service_pipe_only():
+    cmd = HOST['operator_args']('/var/run/docker.sock', 'a'*64, 'operator:sha', 'native-source-owner-setup')
+    assert cmd[cmd.index('--network')+1] == 'none'
+    assert '--interactive' in cmd and '--tty' not in cmd
+    assert cmd[-3:] == [PROJECT, 'a'*64, 'native-source-owner-setup']
+    assert 'issuer-authority' not in ' '.join(cmd)
+    script = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    assert 'exec python3 -B -m scripts.devcontainer.combined_native_setup_operator "$project"' in script
+    assert 'native-source-owner-setup' in script
+
+
+def test_native_owner_review_mailbox_is_stable_read_only_and_not_provider_mount(model):
+    project_model=TRANSPORT['workspace_model']
+    image='sha256:'+'b'*64
+    mount=dict(type='volume',source=KEY,target='/run/kaori/combined-native-owner-review',read_only=True,
+               volume=dict(nocopy=True,subpath=PROJECT+'/combined-independent-witness/owner-review-public'))
+    display=dict(image=image,mount=mount)
+    result=project_model(copy.deepcopy(model),PROJECT,SOURCE,WINDOWS,native_owner_review_display=display)
+    workspace=result['services']['workspace']
+    assert workspace['image']==image and workspace['pull_policy']=='never' and 'build' not in workspace
+    assert [m for m in workspace['volumes'] if m['target']==mount['target']]==[mount]
+    for bad in (dict(mount,read_only=False),dict(mount,target='/run/kaori/issuer-authority'),
+                dict(mount,volume=dict(nocopy=True,subpath=PROJECT+'/combined-independent-witness/source-owner-job'))):
+        with pytest.raises(ValueError):
+            project_model(copy.deepcopy(model),PROJECT,SOURCE,WINDOWS,native_owner_review_display=dict(image=image,mount=bad))
+    injected=copy.deepcopy(model)
+    injected['services']['workspace']['volumes'].append(mount)
+    with pytest.raises(ValueError):
+        project_model(injected,PROJECT,SOURCE,WINDOWS)

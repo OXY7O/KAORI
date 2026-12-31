@@ -49,7 +49,7 @@ def install_unit_definition(directory: Path, project: str, content: str, *, kind
     if re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None:
         raise _deny()
     _owned_directory(directory)
-    if kind not in ('issuer', 'ssh-evidence'):
+    if kind not in ('issuer', 'ssh-evidence', 'native-source-owner'):
         raise _deny()
     name = 'kaori-managed-' + kind + '-' + project[-16:] + '.service'
     expected = content.encode('utf-8')
@@ -93,7 +93,7 @@ def install_wsl_identity(directory: Path, unit: str, distro: str) -> Path | None
     if not distro:
         return None
     if (
-        re.fullmatch(r'kaori-managed-(?:issuer|ssh-evidence)-[a-f0-9]{16}\.service', unit) is None
+        re.fullmatch(r'kaori-managed-(?:issuer|ssh-evidence|native-source-owner)-[a-f0-9]{16}\.service', unit) is None
         or re.fullmatch(r'[A-Za-z0-9_.-]+', distro) is None
     ):
         raise _deny()
@@ -311,6 +311,48 @@ def main() -> int:
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
         print('MANAGED_ISSUER_INSTALLER_SERVICE=REFUSED; preserve target', file=sys.stderr)
         return 1
+
+
+def prepare_registered_native_owner_sources(host, receipts, *, read_approval, clock):
+    """Installer's single exact source-preparation batch, not service activation."""
+    from scripts.devcontainer.managed_native_owner_registration import prepare_registered_source_batch
+
+    return prepare_registered_source_batch(host, receipts, read_approval=read_approval, clock=clock)
+
+
+def prepare_registered_native_owner_unit(host, *, root, unit_directory, reload, clock):
+    """Installer-only preparation; no registration, service start or runtime authority."""
+    from scripts.devcontainer.managed_issuer_host_service import native_source_service_unit
+    from scripts.devcontainer.managed_native_owner_registration import qualify_readers, read_registered_native_owner
+
+    selected = read_registered_native_owner(host, now=clock())
+    if selected is None:
+        raise _deny()
+    qualify_readers(host, selected, clock=clock)
+    content = native_source_service_unit(str(root), sys.executable)
+    unit = install_unit_definition(unit_directory, host.permit.project, content, kind='native-source-owner')
+    install_wsl_identity(unit_directory, unit, os.getenv('WSL_DISTRO_NAME', ''))
+    reload()
+    if read_registered_native_owner(host, now=clock()) != selected:
+        raise _deny()
+    return unit
+
+
+def activate_registered_native_owner_unit(host, *, root, unit_directory, read_approval, start, active, clock):
+    """Start the fixed independent owner controller only after separate exact approval."""
+    from scripts.devcontainer.managed_issuer_host_service import native_source_service_unit
+    from scripts.devcontainer.managed_native_owner_registration import activate_registered_controller
+
+    content = native_source_service_unit(str(root), sys.executable)
+    unit = 'kaori-managed-native-source-owner-' + host.permit.project[-16:] + '.service'
+    if not (unit_directory / unit).is_file() or (unit_directory / unit).is_symlink():
+        raise _deny()
+    if install_unit_definition(unit_directory, host.permit.project, content, kind='native-source-owner') != unit:
+        raise _deny()
+    activate_registered_controller(
+        host, content, read_approval=read_approval, start=lambda: start(unit), active=lambda: active(unit), clock=clock
+    )
+    return unit
 
 
 if __name__ == '__main__':

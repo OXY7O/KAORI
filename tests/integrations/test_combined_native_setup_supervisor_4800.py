@@ -26,10 +26,12 @@ def supervisor_ports(source_ports, monkeypatch, tmp_path):
     state = {
         'readback': TechnicalCustodyPreflight('qualified', snapshot.prior, snapshot),
         'checkout': CHECKOUT,
+        'full_reads': 0,
     }
     calls = []
 
     def preflight(*args):
+        state['full_reads'] += 1
         calls.append(args)
         assert args == (
             f['scope'].project,
@@ -43,6 +45,14 @@ def supervisor_ports(source_ports, monkeypatch, tmp_path):
 
     monkeypatch.setattr(supervisor, 'PARENT', tmp_path)
     monkeypatch.setattr(supervisor, 'read_technical_custody_preflight', preflight)
+
+    def recheck(*args):
+        calls.append(args[:-1])
+        assert args[-1] == state['readback']
+        return state['readback']
+
+    monkeypatch.setattr(supervisor, 'recheck_qualified_technical_custody', recheck, raising=False)
+
     ports = supervisor.ProtectedNativeSetupPorts(
         read_scope=f['ports']['read_scope'],
         read_checkout=lambda: state['checkout'],
@@ -66,12 +76,12 @@ def prepare(f, supervisor, ports):
 
 
 def test_supervisor_returns_existing_exact_intent_only(supervisor_ports):
-    f, supervisor, ports, _, calls = supervisor_ports
+    f, supervisor, ports, state, calls = supervisor_ports
     result = prepare(f, supervisor, ports)
     assert result.state == 'sources_required'
     assert result.intent == draft(f)
     assert set(result.unavailable) == PURPOSES - {'dns_resolution'}
-    assert len(calls) >= 2
+    assert len(calls) >= 2 and state['full_reads'] == 1
     assert result.execution_authorized is result.mutation_authorized is False
     assert f['signed'] == []
 
@@ -134,7 +144,7 @@ def test_supervisor_refuses_without_signing(supervisor_ports, fault):
     elif fault == 'source-failure':
         ports = replace(ports, read_source_expectation=lambda p: None)
     elif fault == 'custody-drift':
-        current = supervisor.read_technical_custody_preflight
+        current = supervisor.recheck_qualified_technical_custody
 
         def changed(*args):
             result = current(*args)
@@ -143,7 +153,7 @@ def test_supervisor_refuses_without_signing(supervisor_ports, fault):
             return result
 
         # The fixture's captured source never changes; the protected readback must refuse.
-        supervisor.read_technical_custody_preflight = changed
+        supervisor.recheck_qualified_technical_custody = changed
     elif fault == 'expired':
         f['now'] = _END
     with pytest.raises(AutomationPilotDenied):
@@ -583,3 +593,35 @@ def test_reconstructed_catalog_generation_cannot_reuse_previous_owner_approval(
     with pytest.raises(AutomationPilotDenied):
         compose_review(f, supervisor, successor, prior)
     assert f['signed'] == []
+
+
+def test_reviewed_setup_installer_publishes_only_exact_owner_package(supervisor_ports, monkeypatch, tmp_path):
+    import os
+    from hashlib import sha256
+
+    from scripts.devcontainer import combined_native_installation_delivery as delivery
+    from scripts.devcontainer import combined_native_installation_package as package
+
+    f, supervisor, ports, _, _ = supervisor_ports
+    result = review(f, supervisor, ports)
+    f['approved'] = result.approval_fingerprint
+    composed = compose_review(f, supervisor, ports, result)
+    wire = package.public_package_wire(composed)
+    store = tmp_path / 'package-writer'
+    store.mkdir()
+    monkeypatch.setattr(delivery, '_open_directory', lambda *a, **kw: os.open(store, os.O_RDONLY | os.O_DIRECTORY))
+    args = dict(
+        review=result,
+        ports=ports,
+        read_approval=f['ports']['read_approval'],
+        expected_fingerprint=sha256(wire).hexdigest(),
+    )
+    assert supervisor.publish_reviewed_native_setup_package(wire, **args) == 'published'
+    reader = supervisor.reviewed_native_setup_package_read_ports(**args)
+    assert delivery.read_public_package(**reader) == composed
+    assert supervisor.publish_reviewed_native_setup_package(wire, **args) == 'already-recorded'
+    f['approved'] = None
+    with pytest.raises(AutomationPilotDenied):
+        supervisor.publish_reviewed_native_setup_package(wire, **args)
+    assert f['signed'] == ['installation', 'registry']
+    assert (store / 'package.json').read_bytes() == wire

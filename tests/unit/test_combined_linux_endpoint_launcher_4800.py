@@ -38,7 +38,7 @@ class LauncherTest(unittest.TestCase):
         self.owner = Ed25519PrivateKey.generate()
         self.owner_pin = self.owner.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
 
-    def prepare(self, purpose, **fields):
+    def prepare(self, purpose, *, policy_reader_uid=None, **fields):
         binding = source.LocalSourceBinding(
             purpose, 'asset-one', source._machine_fingerprint(), source._implementation_fingerprint(), **fields
         )
@@ -51,6 +51,7 @@ class LauncherTest(unittest.TestCase):
             transport.spki_pin(ssl.PEM_cert_to_DER_cert(self.server_cert.read_text())),
             int(time.time() * 1000) + 60000,
             ('example.com',) if purpose == 'dns_resolution' else (),
+            policy_reader_uid=policy_reader_uid,
         )
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))

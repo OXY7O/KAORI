@@ -184,6 +184,35 @@ def _ready(state, target, viewer, maker, previous=None):
     )
 
 
+def _pre_access_setup(source, connection_id, now):
+    # The installer status is separate from short-lived access evidence.
+    # This locked Development connection correlates display only, never
+    # a target, approval, review guard or operation admission.
+    from app.infrastructure_automation.remote_combined_setup_pre_access import read_pre_access_setup_status
+    from app.infrastructure_automation.remote_combined_technical_source import CombinedTechnicalSourceReview
+    from app.models.integration import IntegrationInstance
+
+    if type(source) is not CombinedTechnicalSourceReview:
+        return pre_access_setup_guidance()
+    try:
+        connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
+        if (
+            connection is None
+            or connection.id != connection_id
+            or connection.environment != 'development'
+            or not is_source_only_inventory_preparation(connection)
+        ):
+            return pre_access_setup_guidance()
+        return read_pre_access_setup_status(
+            source=source,
+            connection_id=connection.id,
+            ee_digest=connection.metadata_json.get('execution_environment_digest'),
+            now=now,
+        )
+    except Exception:
+        return pre_access_setup_guidance()
+
+
 def review_combined_request(*, source, connection_id, viewer_id, now, include_setup=False):
     """Read exact current request under existing target/resource lock order.
 
@@ -210,11 +239,10 @@ def review_combined_request(*, source, connection_id, viewer_id, now, include_se
         if target is not None and target.context.connection_id != connection_id:
             return unavailable()
         if target is None or target.expires_at <= now:
-            # Installer preparation is independent of expiring access. Show
-            # generic guidance only to an eligible reviewer; never read or
-            # claim an installed package without a qualified current target.
+            # A scope-matched public installer record may describe setup
+            # without a current access target. It cannot qualify the target.
             if include_setup is True and (viewer_id == maker or ledger._eligible_checker(viewer_id)):
-                return replace(unavailable(), source_setup=pre_access_setup_guidance())
+                return replace(unavailable(), source_setup=_pre_access_setup(source, connection_id, now))
             return unavailable()
 
         def present(posture):

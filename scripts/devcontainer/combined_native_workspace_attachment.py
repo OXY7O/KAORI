@@ -33,6 +33,10 @@ from scripts.devcontainer.combined_native_setup_status_delivery import (
     read_installed_setup_status,
     setup_status_workspace_fragment,
 )
+from scripts.devcontainer.combined_native_source_active_selection import (
+    active_catalog_reader_mounts,
+    require_active_package_selection,
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -62,13 +66,18 @@ def prepare_native_workspace_attachment(
         args = dict(package_read_ports=package_read_ports, read_role_mounts=read_role_mounts)
         raw = read_installed_setup_status(**args)
         recorded = parse_setup_status(raw)
+        active_generation = require_active_package_selection(package_read_ports, status_wire=raw)
         fragment = setup_status_workspace_fragment(**args)
         if set(fragment['services']) != {'workspace'} or len(fragment['services']['workspace']['volumes']) != 1:
             raise _deny()
         if set(recorded['registered']) != set(PURPOSES):
             # Only explicitly recorded missing sources may yield setup-only.
             # A selected full configuration error is not classified as partial.
-            if not recorded['unavailable'] or read_installed_setup_status(**args) != raw:
+            if (
+                not recorded['unavailable']
+                or read_installed_setup_status(**args) != raw
+                or require_active_package_selection(package_read_ports, status_wire=raw) != active_generation
+            ):
                 raise _deny()
             return NativeWorkspaceAttachment('setup_required', fragment, ())
         if recorded['unavailable']:
@@ -144,6 +153,7 @@ def prepare_native_workspace_attachment(
             package_mount(intent, 'reader'),
             full_selection_mount(intent, 'reader'),
             *dict(installed.topology.roles)['coordinator'],
+            *(active_catalog_reader_mounts(active_generation) if active_generation is not None else ()),
         )
         if not all('readonly' in m.split(',') for m in controller_mounts) or len(
             {v.split('=', 1)[1] for m in controller_mounts for v in m.split(',') if v.startswith('target=')}
@@ -156,6 +166,7 @@ def prepare_native_workspace_attachment(
             or current_policy() != policy
             or read_deployment() != expected_deployment
             or read_installed_setup_status(**args) != raw
+            or require_active_package_selection(package_read_ports, status_wire=raw) != active_generation
         ):
             raise _deny()
         return NativeWorkspaceAttachment(

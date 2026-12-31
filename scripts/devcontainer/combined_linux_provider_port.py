@@ -8,9 +8,10 @@ All synchronous native reads must be bounded and complete before returning.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import wraps
 from hashlib import sha256
 from threading import Lock
@@ -26,6 +27,7 @@ from app.infrastructure_automation.remote_technical_clock_witness import _window
 from app.infrastructure_automation.remote_technical_stream import RemoteTechnicalReview
 from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.combined_linux_native_sources import ReferenceClockCapture, qualify_binding_shape
+from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
 from scripts.devcontainer.combined_linux_provider_rows import dns_rows, expected_bindings, network_rows, privilege_rows
 from scripts.devcontainer.combined_native_provider_registration import current_native_provider_registry
 from scripts.devcontainer.combined_native_provider_session import (
@@ -47,7 +49,7 @@ def _deny():
     return AutomationPilotDenied('Native Linux provider capture refused')
 
 
-def source_manifest_fingerprint(purpose, assets, read_binding):
+def source_manifest_fingerprint(purpose, assets, read_binding, *, network_authority=None):
     """Exact owner-enrolled native reader cohort; never bootstraps its trust."""
     assets = tuple(sorted(assets))
     if len(assets) != 3 or len(set(assets)) != 3:
@@ -58,16 +60,17 @@ def source_manifest_fingerprint(purpose, assets, read_binding):
         identities = {'reference': asdict(reference)}
     else:
         identities = {asset: asdict(value) for asset, value in expected_bindings(purpose, assets, read_binding).items()}
-    return sha256(
-        canonical_statement(
-            {
-                'schema': 'kaori.linux-native-provider-source.v1',
-                'purpose': purpose,
-                'assets': list(assets),
-                'native_identities': identities,
-            }
-        )
-    ).hexdigest()
+    payload = dict(
+        schema='kaori.linux-native-provider-source.v1',
+        purpose=purpose,
+        assets=list(assets),
+        native_identities=identities,
+    )
+    if network_authority is not None:
+        if purpose != 'network_path_policy' or type(network_authority) is not NetworkPolicyAuthority:
+            raise _deny()
+        payload['network_authority'] = network_authority.public_payload()
+    return sha256(canonical_statement(payload)).hexdigest()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -80,6 +83,8 @@ class LinuxProviderReadPorts:
     external_path: Callable | None = None
     privilege: Callable | None = None
     reference: ReferenceClockCapture | None = None
+    network_authority: Callable | None = None
+    network_policy: Callable | None = None
 
 
 def serialized(method):
@@ -107,6 +112,11 @@ class LinuxNativeProviderPort:
             'privileged_identity': ('privilege',),
             'independent_clock_reference': ('reference',),
         }[purpose]
+        supplied = (read_ports.network_authority, read_ports.network_policy)
+        if any(v is not None for v in supplied) and (
+            purpose != 'network_path_policy' or not all(callable(v) for v in supplied)
+        ):
+            raise _deny()
         for field in ('dns', 'endpoint', 'external_path', 'privilege', 'reference'):
             value = getattr(read_ports, field)
             if field not in selected and value is not None:
@@ -141,6 +151,7 @@ class LinuxNativeProviderPort:
         self.request = None
         self.registration = None
         self._source_bindings = None
+        self._network_authority = None
         self.start_wire = self.final_wire = self.close_wire = None
         self.start_sign_attempted = self.final_attempted = self.close_attempted = False
 
@@ -151,10 +162,20 @@ class LinuxNativeProviderPort:
             qualify_binding_shape(current['reference'], self.purpose)
         else:
             current = expected_bindings(self.purpose, assets, self.read_ports.read_binding)
-        ref = source_manifest_fingerprint(self.purpose, assets, current.__getitem__)
-        if self._source_bindings is not None and self._source_bindings != current:
+        authority = self.read_ports.network_authority() if self.read_ports.network_authority is not None else None
+        if self.read_ports.network_authority is not None and type(authority) is not NetworkPolicyAuthority:
             raise _deny()
-        return ref, current
+        ref = source_manifest_fingerprint(self.purpose, assets, current.__getitem__, network_authority=authority)
+        if self._source_bindings is not None and (
+            self._source_bindings != current or self._network_authority != authority
+        ):
+            raise _deny()
+        return ref, current, authority
+
+    def _read_network_authority(self):
+        if self._network_authority is None or self.read_ports.network_authority() != self._network_authority:
+            raise _deny()
+        return self._network_authority
 
     def _read_bound(self, asset):
         if self._source_bindings is None or asset not in self._source_bindings:
@@ -206,7 +227,12 @@ class LinuxNativeProviderPort:
         )
         registered = [r for r in registry.registrations if r.purpose == self.purpose]
         pin = pins.get('provider:' + self.purpose)
-        source_ref, source_bindings = self._admitted_bindings(request)
+        source_ref, source_bindings, authority = self._admitted_bindings(request)
+        if authority is not None and (
+            authority.public_key in {*excluded, *(p.public_key for p in pins.values())}
+            or authority.authority_ref in {p.authority_ref for p in pins.values()}
+        ):
+            raise _deny()
         if (
             len(registered) != 1
             or pin is None
@@ -219,6 +245,7 @@ class LinuxNativeProviderPort:
             raise _deny()
         self.registration = registered[0]
         self._source_bindings = source_bindings
+        self._network_authority = authority
         return pin, appointment, now
 
     @serialized
@@ -301,10 +328,53 @@ class LinuxNativeProviderPort:
             )
             review = RemoteTechnicalReview(tuple(item.technical for item in signed.review.hosts))
             ports = self.read_ports
+
+            def network_guard():
+                return None
+
             if self.purpose == 'dns_resolution':
                 observations = dns_rows(request.context, ports.dns, self._read_bound)
             elif self.purpose == 'network_path_policy':
-                observations = network_rows(request.context, ports.endpoint, ports.external_path, self._read_bound)
+                if self._network_authority is None:
+                    observations = network_rows(request.context, ports.endpoint, ports.external_path, self._read_bound)
+                else:
+                    from scripts.devcontainer.combined_linux_read_ports import read_scope
+
+                    policy_wire = ports.network_policy()
+
+                    def network_guard():
+                        # The native rows verifier independently validates the
+                        # signature, exact endpoints and policy window. Retain
+                        # only that exact wire for this synchronous attempt,
+                        # re-read the authority and wire before/after signing.
+                        if (
+                            self._read_network_authority() != self._network_authority
+                            or ports.network_policy() != policy_wire
+                        ):
+                            raise _deny()
+                        payload = json.loads(policy_wire)['payload']
+                        if (
+                            not request.not_before
+                            <= datetime.fromisoformat(payload['issued_at'])
+                            <= self.clock()
+                            < datetime.fromisoformat(payload['expires_at'])
+                            <= request.not_after
+                        ):
+                            raise _deny()
+                        return policy_wire
+
+                    observations = network_rows(
+                        request.context,
+                        ports.endpoint,
+                        ports.external_path,
+                        self._read_bound,
+                        read_authority=self._read_network_authority,
+                        read_policy=network_guard,
+                        scope=read_scope(request, self.purpose),
+                        clock=self.clock,
+                        not_before=request.not_before,
+                        not_after=request.not_after,
+                    )
             elif self.purpose == 'privileged_identity':
                 observations = privilege_rows(review, ports.privilege, self._read_bound)
             else:
@@ -328,8 +398,10 @@ class LinuxNativeProviderPort:
                 'expires_at': appointment.expires_at.isoformat(),
                 'observations': observations,
             }
+            network_guard()
             wire = _sign(payload, self.sign, pin.public_key, now)
             self._qualify(request)
+            network_guard()
             _provider_observations(
                 wire,
                 self.purpose,
@@ -363,10 +435,7 @@ class LinuxNativeProviderPort:
                 and self.start_wire is None
                 or self.read_installation() != request.installation
                 or self.read_ports.qualify_source() != self.registration
-                or source_manifest_fingerprint(
-                    self.purpose, tuple(t.asset_id for t in request.targets), self.read_ports.read_binding
-                )
-                != self.registration.source_fingerprint
+                or self._admitted_bindings(request)[0] != self.registration.source_fingerprint
             ):
                 raise _deny()
             pin = self.registration.pin
@@ -388,6 +457,7 @@ class LinuxNativeProviderPort:
             if (
                 self.read_installation() != request.installation
                 or self.read_ports.qualify_source() != self.registration
+                or self._admitted_bindings(request)[0] != self.registration.source_fingerprint
             ):
                 raise _deny()
             self.close_wire = wire

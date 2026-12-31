@@ -1,4 +1,5 @@
 import hashlib
+import os
 import socket
 import ssl
 import subprocess
@@ -221,6 +222,61 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(result.name, 'example.com')
         self.assertEqual(result.state, 'resolved')
         self.assertTrue(result.answers)
+
+    def test_privilege_reader_requires_current_exact_admission(self):
+        admit, server = self.session('privileged_identity', principal='root', uid=0)
+        admitted = replace(admit, policy_reader_uid=os.getuid())
+        admitted.qualify()
+        with self.assertRaises(transport.ReadRefused):
+            transport.ReadServer(
+                admitted, self.ca, self.server_cert, self.server_key, server.directory, server.identity
+            )
+        with self.assertRaises(transport.ReadRefused):
+            transport.ReadServer(
+                replace(admitted, policy_reader_uid=os.getuid() + 1),
+                self.ca,
+                self.server_cert,
+                self.server_key,
+                server.directory,
+                server.identity,
+                require_current=lambda: None,
+            )
+        selected = transport.ReadServer(
+            admitted,
+            self.ca,
+            self.server_cert,
+            self.server_key,
+            server.directory,
+            server.identity,
+            require_current=lambda: None,
+        )
+        from unittest.mock import patch
+
+        with patch.object(
+            sources,
+            'observe_privilege_policy',
+            return_value=sources.PrivilegeObservation(admitted.binding, 'eligible', 'e' * 64),
+        ) as reader:
+            self.assertEqual(self.exchange(admitted, selected, lambda c: c.privilege()).state, 'eligible')
+            reader.assert_called_once_with(admitted.binding, admitted.binding.principal, admitted.binding.uid)
+        wrong = replace(admitted, policy_reader_uid=None)
+        # An eligible response may never be promoted by a legacy unadmitted client.
+        client = object.__new__(transport.ReadClient)
+        client.admission = wrong
+        with patch.object(
+            transport.ReadClient,
+            'read',
+            return_value={
+                'binding': {},
+                'state': 'eligible',
+                'evidence_ref': 'e' * 64,
+            },
+        ):
+            with self.assertRaises(transport.ReadRefused):
+                client.privilege()
+        nonprivilege, _ = self.session('independent_clock_reference')
+        with self.assertRaises(transport.ReadRefused):
+            replace(nonprivilege, policy_reader_uid=os.getuid()).qualify()
 
     def test_network_and_privilege_not_promoted(self):
         admit, server = self.session(

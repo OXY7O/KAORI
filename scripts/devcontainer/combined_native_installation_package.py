@@ -29,7 +29,7 @@ from scripts.devcontainer.combined_native_provider_registration import (
 from scripts.devcontainer.combined_native_witness_custody import _ROLE_PURPOSES
 from scripts.devcontainer.combined_native_witness_installer import (
     NativeWitnessTopology,
-    prepare_native_witness_topology,
+    _native_witness_topology_projection,
 )
 from scripts.devcontainer.combined_native_witness_producer import (
     INSTALL_SCHEMA,
@@ -219,28 +219,55 @@ def _window(issued, expires, now):
     )
 
 
-def _intention(scope, root, excluded, origin, custody, prior_custody, pins, sources, policy, issued, expires, catalog):
-    return sha256(
-        canonical_statement(
-            {
-                'schema': INTENT_SCHEMA,
-                'scope': asdict(scope),
-                'deployment_root': root.hex(),
-                'excluded_keys': [k.hex() for k in excluded],
-                'custody_origin': origin,
-                'custody_fingerprint': custody,
-                'prior_custody_fingerprint': prior_custody,
-                'pins': {role: _row(pin) for role, pin in pins},
-                'sources': _source_rows(sources),
-                'policy_generation': policy,
-                **({'source_catalog_fingerprint': catalog} if catalog is not None else {}),
-                'issued_at': issued.isoformat(),
-                'expires_at': expires.isoformat(),
-                'execution_authorized': False,
-                'mutation_authorized': False,
-            }
-        )
-    ).hexdigest()
+def _intention_wire(
+    scope, root, excluded, origin, custody, prior_custody, pins, sources, policy, issued, expires, catalog
+):
+    return canonical_statement(
+        {
+            'schema': INTENT_SCHEMA,
+            'scope': asdict(scope),
+            'deployment_root': root.hex(),
+            'excluded_keys': [k.hex() for k in excluded],
+            'custody_origin': origin,
+            'custody_fingerprint': custody,
+            'prior_custody_fingerprint': prior_custody,
+            'pins': {role: _row(pin) for role, pin in pins},
+            'sources': _source_rows(sources),
+            'policy_generation': policy,
+            **({'source_catalog_fingerprint': catalog} if catalog is not None else {}),
+            'issued_at': issued.isoformat(),
+            'expires_at': expires.isoformat(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
+    )
+
+
+def _intention(*args):
+    return sha256(_intention_wire(*args)).hexdigest()
+
+
+def public_installation_intent_wire(intent):
+    """Canonical exact approved intent for the existing isolated host signer."""
+    if type(intent) is not NativeInstallationIntent:
+        raise _deny()
+    raw = _intention_wire(
+        intent.scope,
+        intent.deployment_root,
+        intent.excluded_keys,
+        intent.custody_origin,
+        intent.custody_fingerprint,
+        intent.prior_custody_fingerprint,
+        intent.pins,
+        intent.sources,
+        intent.policy_generation,
+        intent.issued_at,
+        intent.expires_at,
+        intent.source_catalog_fingerprint,
+    )
+    if sha256(raw).hexdigest() != intent.fingerprint:
+        raise _deny()
+    return raw
 
 
 def prepare_installation_intent(
@@ -586,8 +613,19 @@ def _read_installation(intent, wire, check, ports):
 
 
 def _read_package(intent, installation_wire, registry_wire, check, ports):
+    # Each boundary rederives the complete approved intent against the
+    # independently read custody, provider receipts, native metadata and
+    # expiry. Inside this read-only computation verify both signatures and
+    # topology using that exact immutable, already-qualified intent. Never
+    # make a recursive native metadata call for each nested parse. There is
+    # no memoization between boundaries or between package reads.
+    check()
+    pins = dict(intent.pins)
+    sources = {source.purpose: source for source in intent.sources}
+    snapshot = {**ports, 'read_native_pin': pins.get, 'read_provider_source': sources.get}
+
     def read_installation():
-        return _read_installation(intent, installation_wire, check, ports)
+        return _read_installation(intent, installation_wire, lambda: None, snapshot)
 
     installation = read_installation()
     body, _ = _envelope(registry_wire, 16384)
@@ -595,7 +633,7 @@ def _read_package(intent, installation_wire, registry_wire, check, ports):
         raise _deny()
 
     def read_registration(purpose):
-        source = ports['read_provider_source'](purpose)
+        source = sources.get(purpose)
         if source is None:
             return None
         return NativeProviderRegistration(
@@ -613,12 +651,14 @@ def _read_package(intent, installation_wire, registry_wire, check, ports):
         )
 
     registry = read_registry()
-    topology = prepare_native_witness_topology(
+    # Registry has just independently verified live sources and the actual
+    # installation before and after reading them. Topology is data derived
+    # from those exact signed objects; the final full intent currentness
+    # check below revalidates pins, sources, policy and freshness. Repeating
+    # recursive registry qualification merely multiplied native audit I/O.
+    topology = _native_witness_topology_projection(
         installation,
         registry,
-        read_installation=read_installation,
-        read_registry=read_registry,
-        clock=ports['clock'],
         policy_generation=intent.policy_generation,
     )
     check()
@@ -703,7 +743,6 @@ def qualify_public_package(wire, *, expected_fingerprint, intent, read_approval,
         def check():
             _check_intent(intent, read_approval, ports)
 
-        check()
         return _read_package(
             intent, bytes.fromhex(payload['installation']), bytes.fromhex(payload['registry']), check, ports
         )

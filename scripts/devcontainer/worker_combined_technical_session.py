@@ -50,6 +50,7 @@ def collect_combined_worker_result(
     read_current_worker: Callable[[], CombinedWorkerAuthority | None],
     current_authorization: Callable[[str], CombinedMaterialReadProof | None],
     clock: Callable[[], datetime],
+    clock_boundary: Callable[[str, str], bool] | None = None,
 ) -> bytes | None:
     """Collect only the pinned v4 batch in an already admitted disposable worker."""
     try:
@@ -95,6 +96,7 @@ def collect_combined_worker_result(
                     targets=targets,
                     current=current,
                     deadline_current=lambda: clock() < receipt.expires_at,
+                    **({'clock_boundary': clock_boundary} if clock_boundary is not None else {}),
                 )
             del material
         if not current():

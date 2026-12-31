@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.infrastructure_automation.source import AutomationPilotDenied
+from scripts.devcontainer.combined_linux_provider_group import ProtectedLinuxProviderFactory
 from scripts.devcontainer.combined_native_full_preparation import qualify_full_native_preparation
 from scripts.devcontainer.combined_native_full_selection_install import (
     full_selection_record,
@@ -23,6 +24,10 @@ from scripts.devcontainer.combined_native_policy_review_install import (
     qualify_native_policy_reader_scope,
 )
 from scripts.devcontainer.combined_native_provider_session import NativeProviderObservationGroup
+from scripts.devcontainer.combined_native_source_active_selection import (
+    bind_active_source_package_read_ports,
+    require_active_package_selection,
+)
 from scripts.devcontainer.combined_native_witness_coordinator import NativeWitnessCoordinator
 
 
@@ -38,7 +43,8 @@ class ProtectedFullNativeControllerPorts:
     sign_witness: Callable
     publish_evidence: Callable
     publish_authority: Callable
-    provider_group: NativeProviderObservationGroup
+    provider_group: NativeProviderObservationGroup | None = None
+    provider_factory: ProtectedLinuxProviderFactory | None = None
 
 
 def _deny():
@@ -56,7 +62,10 @@ def prepare_protected_full_coordinator(*, bound, deployment, request_fingerprint
         if (
             type(ports) is not ProtectedFullNativeControllerPorts
             or type(ports.package_read_ports) is not dict
-            or type(ports.provider_group) is not NativeProviderObservationGroup
+            or not (
+                (type(ports.provider_group) is NativeProviderObservationGroup and ports.provider_factory is None)
+                or (ports.provider_group is None and type(ports.provider_factory) is ProtectedLinuxProviderFactory)
+            )
             or any(
                 not callable(getattr(ports, name))
                 for name in (
@@ -77,6 +86,7 @@ def prepare_protected_full_coordinator(*, bound, deployment, request_fingerprint
         intent = package_ports.get('intent')
         if type(intent) is not NativeInstallationIntent or package_ports.get('clock') is not clock:
             raise _deny()
+        package_ports = bind_active_source_package_read_ports(package_ports)
         bound.require_current()
         if read_deployment() != deployment:
             raise _deny()
@@ -84,11 +94,14 @@ def prepare_protected_full_coordinator(*, bound, deployment, request_fingerprint
             package_read_ports=package_ports, read_role_mounts=ports.read_role_mounts
         )
         expected = full_selection_record(deployment, policy_scope, clock=clock)
+        active_generation = require_active_package_selection(package_ports)
 
         def selected(*, verify_deployment=True):
             bound.require_current()
-            if read_protected_full_selection(expected, clock=clock) != expected or (
-                verify_deployment and read_deployment() != deployment
+            if (
+                read_protected_full_selection(expected, clock=clock) != expected
+                or require_active_package_selection(package_ports) != active_generation
+                or (verify_deployment and read_deployment() != deployment)
             ):
                 raise _deny()
 
@@ -126,6 +139,15 @@ def prepare_protected_full_coordinator(*, bound, deployment, request_fingerprint
             selected(verify_deployment=False)
             return ports.read_installation()
 
+        provider_group = ports.provider_group
+        if ports.provider_factory is not None:
+            provider_group = ports.provider_factory.build(
+                expected_installation=preparation.installation_fingerprint,
+                expected_registry=preparation.registry_fingerprint,
+                read_installation=read_installation,
+                clock=clock,
+            )
+
         coordinator = NativeWitnessCoordinator(
             read_installation=read_installation,
             read_context=ports.read_context,
@@ -134,7 +156,7 @@ def prepare_protected_full_coordinator(*, bound, deployment, request_fingerprint
             publish_evidence=ports.publish_evidence,
             publish_authority=ports.publish_authority,
             clock=clock,
-            provider_group=ports.provider_group,
+            provider_group=provider_group,
             read_topology=ports.read_topology,
             read_role_mounts=ports.read_role_mounts,
             full_preparation=preparation,

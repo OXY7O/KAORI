@@ -71,11 +71,16 @@ class NativeProviderPorts:
 class NativeProviderObservationGroup:
     """One protected appointment, exact source registration and bounded lifecycle."""
 
-    def __init__(self, *, ports, read_registrations, read_installation, clock):
+    def __init__(self, *, ports, read_registrations, read_installation, clock, clock_boundary=None):
         self.ports = dict(ports)
         self.read_registrations = read_registrations
         self.read_installation = read_installation
         self.clock = clock
+        if clock_boundary is not None and (
+            'independent_clock_reference' not in self.ports or not callable(clock_boundary)
+        ):
+            raise _deny()
+        self._clock_boundary = clock_boundary
         self.request = None
         self.registrations = None
         self.registry = None
@@ -183,6 +188,17 @@ class NativeProviderObservationGroup:
         except Exception:
             self.abort()
             raise _deny() from None
+
+    def clock_boundary(self, request, alias, phase):
+        if (
+            self._clock_boundary is None
+            or request is not self.request
+            or self._finished
+            or set(self.starts) != set(self.ports)
+            or 'independent_clock_reference' not in self.starts
+        ):
+            raise _deny()
+        return self._clock_boundary(request, alias, phase) is True
 
     def _close_one(self, purpose):
         if purpose in self.closed:

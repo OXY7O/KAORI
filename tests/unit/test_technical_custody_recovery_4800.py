@@ -384,3 +384,44 @@ def test_technical_custody_preflight_unreadable_is_not_absent(monkeypatch, tmp_p
     monkeypatch.setattr(Path, 'lstat', refused_path)
     with pytest.raises(PermissionError):
         host.read_technical_custody_preflight(PROJECT, CLUSTER, SOURCE, IMAGE, '/fixture/KAORI', state)
+
+
+def test_native_pin_session_reuses_only_same_exact_workload_and_refreshes_before_expiry():
+    from scripts.devcontainer.technical_witness_authority_install import NativeTechnicalMetadataSession
+
+    now = [0.0]
+    calls = []
+
+    def acquire(**kwargs):
+        calls.append(kwargs)
+        return object(), 'fixture-token'
+
+    session = NativeTechnicalMetadataSession(acquire=acquire, monotonic=lambda: now[0])
+    scope = dict(project=PROJECT, purpose=PURPOSES[0], cluster_id=CLUSTER, expected_public_sha256='a' * 64)
+    first = session.acquire(**scope)
+    now[0] = 25
+    assert session.acquire(**scope) == first
+    assert len(calls) == 1
+    with pytest.raises(ValueError):
+        session.acquire(**dict(scope, purpose=PURPOSES[1]))
+    now[0] = 181
+    assert session.acquire(**scope) != first
+    assert len(calls) == 2
+
+
+def test_native_pin_session_command_is_interactive_and_exact_role_only():
+    from scripts.devcontainer.portable_technical_witness_install import technical_readback_command
+
+    args = technical_readback_command(
+        project=PROJECT,
+        cluster=CLUSTER,
+        source=SOURCE,
+        image=IMAGE,
+        checkout='/home/fixture/KAORI',
+        purpose=PURPOSES[2],
+        session=True,
+    )
+    assert '--interactive' in args and '--tty' not in args
+    assert args[-1] == '--public-pin-session'
+    private = [args[i + 1] for i, a in enumerate(args) if a == '--mount' and '.pem' in args[i + 1]]
+    assert len(private) == 1 and '/' + PURPOSES[2] + '.pem' in private[0] and private[0].endswith('readonly')

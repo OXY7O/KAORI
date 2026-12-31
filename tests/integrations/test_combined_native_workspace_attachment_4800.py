@@ -99,3 +99,63 @@ def test_selected_full_attachment_never_falls_back_to_partial(full_preparation, 
             **args,
         )
     assert tuple(f['signed']) == f['prequal_signed']
+
+
+@pytest.mark.parametrize('full_preparation', ['catalog-bound'], indirect=True)
+@pytest.mark.parametrize('fault', [None, 'missing', 'old', 'status', 'drift'])
+def test_catalog_bound_attachment_requires_current_selected_generation(full_preparation, monkeypatch, fault):
+    from hashlib import sha256
+
+    from scripts.devcontainer import combined_native_setup_status_delivery as status
+    from scripts.devcontainer import combined_native_source_active_selection as active
+    from scripts.devcontainer import combined_native_workspace_attachment as attach
+
+    f = full_preparation
+    args = dict(package_read_ports=f['package_args'], read_role_mounts=lambda: f['roles'])
+    raw = status.prepare_native_setup_status(**args)
+    monkeypatch.setattr(status, 'read_installed_setup_status', lambda **kw: raw)
+    monkeypatch.setattr(attach, 'read_installed_setup_status', lambda **kw: raw)
+    monkeypatch.setattr(attach, 'read_protected_full_selection', lambda expected, **kw: expected)
+    intent = args['package_read_ports']['intent']
+    catalog = intent.source_catalog_fingerprint
+    assert catalog is not None
+    record = active.NativeActiveSourceSelection(
+        intent.scope,
+        catalog,
+        None,
+        active.initial_enrollment_job_fingerprint(intent.scope, catalog),
+        intent.fingerprint,
+        args['package_read_ports']['expected_fingerprint'],
+        sha256(raw).hexdigest(),
+    )
+    reads = []
+
+    def selected(**kwargs):
+        reads.append(True)
+        if fault == 'missing':
+            return None
+        if fault == 'old' or (fault == 'drift' and len(reads) > 1):
+            return replace(record, catalog_fingerprint='e' * 64)
+        if fault == 'status':
+            return replace(record, status_fingerprint='f' * 64)
+        return record
+
+    monkeypatch.setattr(active, 'read_active_source_selection', selected)
+    call = dict(
+        expected_deployment=f['plan'],
+        read_deployment=lambda: f['plan'],
+        read_target=lambda: f['projection'].target,
+        **args,
+    )
+    if fault:
+        with pytest.raises(AutomationPilotDenied):
+            attach.prepare_native_workspace_attachment(**call)
+    else:
+        result = attach.prepare_native_workspace_attachment(**call)
+        assert result.mode == 'full_preparation'
+        assert active.active_source_selection_mount(intent.scope, 'reader') in result.controller_public_mounts
+        assert set(active.active_catalog_reader_mounts(record)) <= set(result.controller_public_mounts)
+        assert all(
+            m['target'] != str(active.READER) for m in result.workspace_fragment['services']['workspace']['volumes']
+        )
+        assert len(reads) >= 2

@@ -1880,11 +1880,23 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
                 action_label='Open Technical Review',
             )
         return redirect(modal_url)
+    # The managed setup review is independent of the expiring access target.
+    # Never attach its decision to the existing Full Preflight review guard.
+    from app.infrastructure_automation.managed_native_setup_review import owner_review_view
+
+    owner_review = None
+    if local_actor:
+        setup_source = ui.read_combined_review_source()
+        if setup_source is not None:
+            owner_review = owner_review_view(
+                source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
+            )
     return (
         render_template(
             'infrastructure_automation/_combined_technical_review_content.html',
             connection_id=connection_id,
             posture=posture.presentation(),
+            owner_review=owner_review,
             fresh=fresh,
             feedback=feedback,
             confirm_ref=confirm_ref if not fresh and local_actor else None,
@@ -1893,3 +1905,95 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
         200,
         {'Cache-Control': 'no-store'},
     )
+
+
+@bp.post('/<int:connection_id>/native-source-setup-approval')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('secrets_pki.request_credential_issuer')
+@permission_required('jobs.execute')
+@permission_required('jobs.view')
+def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
+    """One explicit owner approval of public setup; never dispatch a host job."""
+    from app.infrastructure_automation import managed_native_setup_review as owner
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+
+    if not review_enabled() or not local_security_review_enabled():
+        abort(404)
+    if (
+        set(request.form) != {'csrf_token', 'guard'}
+        or any(len(request.form.getlist(key)) != 1 for key in request.form)
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['guard']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if (
+        connection is None
+        or connection.id != connection_id
+        or connection.environment != 'development'
+        or not is_source_only_inventory_preparation(connection)
+    ):
+        db.session.rollback()
+        abort(404)
+    if not current_user.is_active or current_user.auth_source != 'database':
+        db.session.rollback()
+        abort(403)
+    now = datetime.now(UTC)
+    actor_id = int(current_user.id)
+    generation = current_user.auth_session_version
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=now)
+    db.session.rollback()
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        technical_review='1',
+    )
+    fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
+    if not fresh:
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Confirm your identity without signing out, then approve the current setup. Nothing was changed.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+    try:
+        source = ui.read_combined_review_source()
+        if source is None:
+            raise ValueError('Current source unavailable')
+        owner.approve_owner_review(
+            source=source,
+            connection_id=connection_id,
+            actor_id=actor_id,
+            guard=request.form['guard'],
+            auth_generation=generation,
+            now=now,
+        )
+    except Exception:
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Setup Review Needs Attention',
+            message='Check the current setup before choosing another action. Nothing is retried automatically.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+    if fragment:
+        # The committed owner decision is independently read by this GET.
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation_hosts.combined_technical_review',
+                connection_id=connection_id,
+            ),
+            code=303,
+        )
+    return redirect(modal_url, code=303)

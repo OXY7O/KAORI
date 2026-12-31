@@ -30,16 +30,16 @@ def _deny():
 
 
 def prepare_native_setup_status(*, package_read_ports, read_role_mounts):
-    """Qualify actual protected package twice, not source lists supplied by UI."""
+    """Bracket one independently double-qualified package with current mount reads."""
     try:
         if not valid_native_package_read_ports(package_read_ports):
             raise _deny()
+        before = dict(read_role_mounts())
         package = read_public_package(**package_read_ports)
         registry, installation = package.registry, package.installation
         if (
             len({r.source_fingerprint for r in registry.registrations}) != len(registry.registrations)
-            or read_role_mounts() != dict(package.topology.roles)
-            or read_public_package(**package_read_ports) != package
+            or before != dict(package.topology.roles)
             or read_role_mounts() != dict(package.topology.roles)
         ):
             raise _deny()

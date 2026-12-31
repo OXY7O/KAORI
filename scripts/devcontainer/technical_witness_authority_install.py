@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
     worker_custody_contract,
 )
 from scripts.devcontainer.combined_native_witness_producer import NativePublicPin
+from scripts.devcontainer.native_metadata_session import NativeMetadataSession
 from scripts.devcontainer.technical_custody_public import qualify_public_handoff, require
 from scripts.worker_custody_recovery import parse_intake
 
@@ -107,14 +109,23 @@ def derive_native_pin(parsed, public, purpose):
     return NativePublicPin(public_key, ref)
 
 
-def verify_native_technical_pin(purpose, *, project, cluster, source, image, read=_read):
+class NativeTechnicalMetadataSession(NativeMetadataSession):
+    """Technical workload adapter over the credential-agnostic warm session."""
+
+    def __init__(self, *, acquire=acquire_worker_custody_token, monotonic=time.monotonic):
+        super().__init__(acquire=acquire, monotonic=monotonic)
+
+
+def verify_native_technical_pin(
+    purpose, *, project, cluster, source, image, read=_read, acquire=acquire_worker_custody_token
+):
     require(purpose in TECHNICAL_WITNESS_CUSTODY_PURPOSES)
     raw, proof = read('intake.json'), read('public-pins.json')
     parsed, public = qualify_technical_handoff(raw, proof, project=project, cluster=cluster, source=source, image=image)
     roles = {p.purpose: p for p in parsed.plan.purposes}
     roots = dict(zip(TECHNICAL_WITNESS_CUSTODY_PURPOSES, public.roots, strict=True))
     root = bytes.fromhex(roots[purpose])
-    transport, token = acquire_worker_custody_token(
+    transport, token = acquire(
         project=project, purpose=purpose, cluster_id=cluster, expected_public_sha256=roles[purpose].public_sha256
     )
     _require_current_cluster(transport, cluster_id=cluster)
@@ -145,12 +156,44 @@ def verify_native_technical(purpose, *, project, cluster, source, image, read=_r
     ).custody_fingerprint
 
 
+def serve_public_pin(purpose, *, project, cluster, source, image):
+    require(not sys.stdin.isatty() and not sys.stdout.isatty())
+    session = NativeTechnicalMetadataSession()
+    deadline = time.monotonic() + 1200
+    for _ in range(4096):
+        raw = sys.stdin.buffer.readline(129)
+        if not raw:
+            return
+        require(raw == b'{"op":"read"}\n' and time.monotonic() < deadline)
+        value = verify_native_technical_pin(
+            purpose, project=project, cluster=cluster, source=source, image=image, acquire=session.acquire
+        )
+        print(
+            canonical_statement(
+                {
+                    'value': {
+                        'public_key': value.pin.public_key.hex(),
+                        'authority_ref': value.pin.authority_ref,
+                        'custody_fingerprint': value.custody_fingerprint,
+                    }
+                }
+            ).decode('ascii'),
+            flush=True,
+        )
+    raise ValueError('Bounded technical metadata session exhausted')
+
+
 def main():
     try:
         require(
-            os.geteuid() == 1000 and (len(sys.argv) == 6 or (len(sys.argv) == 7 and sys.argv[-1] == '--public-pin'))
+            os.geteuid() == 1000
+            and (
+                len(sys.argv) == 6 or (len(sys.argv) == 7 and sys.argv[-1] in ('--public-pin', '--public-pin-session'))
+            )
         )
         purpose, project, cluster, source, image = sys.argv[1:6]
+        if len(sys.argv) == 7 and sys.argv[-1] == '--public-pin-session':
+            return serve_public_pin(purpose, project=project, cluster=cluster, source=source, image=image)
         record = verify_native_technical_pin(purpose, project=project, cluster=cluster, source=source, image=image)
         print('TECHNICAL_CUSTODY_NATIVE_READBACK=' + record.custody_fingerprint)
         if len(sys.argv) == 7:

@@ -281,6 +281,18 @@ def technical_sign_fixture(native_purpose):
         and native.custody_fingerprint == hashlib.sha256(Path(MATERIAL + '/public-pins.json').read_bytes()).hexdigest(),
         'TECHNICAL_NATIVE_PUBLIC_HANDOFF_READBACK',
     )
+    session = installed_readback.NativeTechnicalMetadataSession()
+    for _ in range(2):
+        warm = installed_readback.verify_native_technical_pin(
+            native_purpose,
+            project=m['project'],
+            cluster=m['cluster'],
+            source=m['source'],
+            image=m['image'],
+            acquire=session.acquire,
+        )
+        require(warm == native, 'TECHNICAL_WARM_NATIVE_READBACK')
+    print('TECHNICAL_CUSTODY_WARM_READBACK=PASS; actual same-purpose workload, current metadata twice')
     print('TECHNICAL_CUSTODY_NATIVE_READBACK=PASS; purpose-only native key, cross-purpose reads denied')
     roles = {role: key for role, key in _ROLE_PURPOSES.items()}
     role = next(r for r, k in roles.items() if k == native_purpose)

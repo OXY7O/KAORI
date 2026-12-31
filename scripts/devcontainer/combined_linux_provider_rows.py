@@ -20,6 +20,7 @@ from scripts.devcontainer.combined_linux_native_sources import (
     qualify_binding_shape,
     qualify_path,
 )
+from scripts.devcontainer.combined_linux_network_authority import verify_network_policy
 
 
 def _deny():
@@ -70,7 +71,19 @@ def dns_rows(context, read, read_binding):
         raise _deny() from None
 
 
-def network_rows(context, read_endpoint, read_external_path, read_binding):
+def network_rows(
+    context,
+    read_endpoint,
+    read_external_path,
+    read_binding,
+    *,
+    read_authority=None,
+    read_policy=None,
+    scope=None,
+    clock=None,
+    not_before=None,
+    not_after=None,
+):
     """Prospective end-to-end policy requires independent path and both endpoints."""
     try:
         inventory = context.inventory()
@@ -84,6 +97,24 @@ def network_rows(context, read_endpoint, read_external_path, read_binding):
         ):
             raise _deny()
         paths = assess_technical_topology(inventory, context.topology()).peer_paths
+        configured = (read_authority, read_policy, scope, clock, not_before, not_after)
+        if any(v is not None for v in configured):
+            if any(v is None for v in configured) or not all(callable(v) for v in (read_authority, read_policy, clock)):
+                raise _deny()
+            owner = read_authority()
+            wire = read_policy()
+            authority_ports = dict(
+                authority=owner,
+                scope=scope,
+                endpoints=first,
+                paths=paths,
+                not_before=not_before,
+                not_after=not_after,
+            )
+            effective, signed_external = verify_network_policy(wire, now=clock(), **authority_ports)
+        else:
+            owner = wire = None
+            effective, signed_external = first, {}
         result = []
         external = {}
         for path in paths:
@@ -95,7 +126,9 @@ def network_rows(context, read_endpoint, read_external_path, read_binding):
                 # has no such admitted source identity; never promote its read.
                 raise _deny()
             external[key] = policy
-            state, ref = qualify_path(first[path.source_asset], first[path.destination_asset], policy, key)
+            state, ref = qualify_path(
+                effective[path.source_asset], effective[path.destination_asset], signed_external.get(key), key
+            )
             result.append(
                 {
                     'kind': path.kind,
@@ -115,6 +148,12 @@ def network_rows(context, read_endpoint, read_external_path, read_binding):
             if read_external_path(path) != external[key]:
                 raise _deny()
         if expected_bindings('network_path_policy', inventory, read_binding) != admitted:
+            raise _deny()
+        if owner is not None and (
+            read_authority() != owner
+            or read_policy() != wire
+            or verify_network_policy(wire, now=clock(), **authority_ports) != (effective, signed_external)
+        ):
             raise _deny()
         _network(result, context)
         return result
