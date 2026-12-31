@@ -1021,9 +1021,9 @@ Provenance: ST-D01–D04, AC freeze, IDP freeze, AS-D04–D10 accepted; #1168, #
 
 Limitations: original numbered Settings register unrecovered; historical identity context builder and current merged PR contents not independently reread; exact current runtime policy, session concurrency, authorization and six-viewport human UAT not qualified. Historical missing-policy projection fallback recorded without approving new enforcement behavior. No code, runtime tests, merge, deployment, release, metadata or #5172 change. Next ST-D06 — Personal Authentication Activity & Evidence.
 
-### ST-D06 — Personal Authentication Activity & Evidence (proposal, pending acceptance)
+### ST-D06 — Personal Authentication Activity & Evidence (accepted)
 
-Option A Unified Personal Security Monitoring & Investigation; recommended Option B Bounded Personal Authentication History & Source-Owned Evidence.
+Option B Bounded Personal Authentication History & Source-Owned Evidence explicitly accepted by maintainer on 2026-12-31; Option A Unified Personal Security Monitoring & Investigation not selected.
 
 Provenance: ST-D01–D05, AC/IDP/AS freezes (especially AS-D08/D10/D11), #5490/#5323/#5284/#2880 issue bodies reread; #2880 records historical holding merge #2882 and human acceptance without exact executable evidence. #5490 references #1162/#3019, not independently reread. Historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_SETTINGS_LOCK_V1.md, app/settings/account/queries.py, app/settings/routes.py and app/templates/settings/account/partials/_recent_login_activity.html reviewed. Later #5490 history and registry refinements supersede five-event-only preview and narrowly supersede #2225 visible loading prohibition. Preserve four Account tabs.
 
