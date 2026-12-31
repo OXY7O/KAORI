@@ -520,3 +520,66 @@ def test_installer_binds_approved_catalog_generation_directly_to_existing_setup(
         else:
             assert result.state == 'sources_required' and result.intent.sources == (source,)
         assert f['signed'] == []
+
+
+@pytest.mark.parametrize('all_unavailable', [False, True])
+def test_reconstructed_catalog_generation_cannot_reuse_previous_owner_approval(
+    supervisor_ports, source_ports, all_unavailable
+):
+    from dataclasses import asdict
+    from datetime import timedelta
+    from hashlib import sha256
+
+    from test_remote_technical_signed_handoff_4800 import _envelope
+
+    f, supervisor, ports, _, _ = supervisor_ports
+    _, reader, dirs, expected, payload, _ = source_ports
+    purpose = 'dns_resolution'
+    source = expected[purpose].source
+    rows = {p: {'state': 'unavailable'} for p in PURPOSES}
+    if all_unavailable:
+        (dirs[purpose] / reader.FILE).unlink()
+        (dirs[purpose] / reader.COMMIT).unlink()
+        f['native'].pop('provider:' + purpose)
+        f['provider_sources'].pop(purpose)
+        f['dns'] = None
+    else:
+        rows[purpose] = {
+            'state': 'registered',
+            'public_key': source.pin.public_key.hex(),
+            'authority_ref': source.pin.authority_ref,
+            'source_fingerprint': source.source_fingerprint,
+        }
+
+    def reconstruct(expires):
+        body = {
+            'schema': reader.CATALOG_SCHEMA,
+            'scope': asdict(f['scope']),
+            'sources': rows,
+            'issued_at': _NOW.isoformat(),
+            'expires_at': expires.isoformat(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
+        catalog = _envelope(body, f['deployment'])
+        digest = sha256(catalog).hexdigest()
+        if not all_unavailable:
+            receipt = _envelope(dict(payload, catalog_fingerprint=digest), f['keys']['provider:' + purpose])
+            (dirs[purpose] / reader.FILE).write_bytes(receipt)
+            (dirs[purpose] / reader.COMMIT).write_bytes(reader._commit_bytes(receipt))
+        return supervisor.bind_catalog_native_setup_ports(
+            scope=f['scope'], ports=ports, read_catalog=lambda: catalog, read_catalog_fingerprint=lambda: digest
+        ), digest
+
+    first, prior_digest = reconstruct(_END)
+    prior = review(f, supervisor, first)
+    assert prior.approval_fingerprint is not None
+    f['approved'] = prior.approval_fingerprint
+    successor, next_digest = reconstruct(_END + timedelta(minutes=15))
+    assert next_digest != prior_digest
+    current = review(f, supervisor, successor)
+    assert current.approval_fingerprint is not None
+    assert current.approval_fingerprint != prior.approval_fingerprint
+    with pytest.raises(AutomationPilotDenied):
+        compose_review(f, supervisor, successor, prior)
+    assert f['signed'] == []

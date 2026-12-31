@@ -22,7 +22,10 @@ from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.remote_technical_result_binding import technical_targets_fingerprint
 from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.combined_native_installation_delivery import read_public_package
-from scripts.devcontainer.combined_native_installation_package import NativeInstallationPackage
+from scripts.devcontainer.combined_native_installation_package import (
+    NativeInstallationPackage,
+    valid_native_package_read_ports,
+)
 from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope
 from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan, decode_combined_plan
 from scripts.devcontainer.worker_authority_ledger_launcher import BoundLedger
@@ -136,20 +139,7 @@ def qualify_full_native_preparation(
         ):
             raise _deny()
         # The allowed ports are read-only and fixed by the installation reader.
-        if set(package_read_ports) != {
-            'intent',
-            'expected_fingerprint',
-            'read_approval',
-            'read_scope',
-            'read_custody',
-            'read_custody_origin',
-            'qualify_custody_origin',
-            'read_owner_authorities',
-            'read_native_pin',
-            'read_provider_source',
-            'read_policy_generation',
-            'clock',
-        }:
+        if not valid_native_package_read_ports(package_read_ports):
             raise _deny()
         plan = expected_deployment.artifact
         appointment = parse_appointment(bound.appointment)

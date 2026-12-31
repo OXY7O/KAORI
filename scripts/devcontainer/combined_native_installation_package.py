@@ -77,6 +77,7 @@ class NativeInstallationIntent:
     issued_at: datetime
     expires_at: datetime
     fingerprint: str
+    source_catalog_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -218,7 +219,7 @@ def _window(issued, expires, now):
     )
 
 
-def _intention(scope, root, excluded, origin, custody, prior_custody, pins, sources, policy, issued, expires):
+def _intention(scope, root, excluded, origin, custody, prior_custody, pins, sources, policy, issued, expires, catalog):
     return sha256(
         canonical_statement(
             {
@@ -232,6 +233,7 @@ def _intention(scope, root, excluded, origin, custody, prior_custody, pins, sour
                 'pins': {role: _row(pin) for role, pin in pins},
                 'sources': _source_rows(sources),
                 'policy_generation': policy,
+                **({'source_catalog_fingerprint': catalog} if catalog is not None else {}),
                 'issued_at': issued.isoformat(),
                 'expires_at': expires.isoformat(),
                 'execution_authorized': False,
@@ -257,6 +259,7 @@ def prepare_installation_intent(
     read_provider_source,
     read_policy_generation,
     clock,
+    read_source_catalog_fingerprint=None,
 ):
     """Read-only exact intent, with no signer or mount access."""
     try:
@@ -270,6 +273,7 @@ def prepare_installation_intent(
             or any(type(key) is not bytes or len(key) != 32 for key in excluded_keys)
             or len(set(excluded_keys)) != len(excluded_keys)
             or deployment_root in excluded_keys
+            or (read_source_catalog_fingerprint is not None and not callable(read_source_catalog_fingerprint))
         ):
             raise _deny()
         excluded = tuple(sorted(excluded_keys))
@@ -293,6 +297,9 @@ def prepare_installation_intent(
         record = read_custody()
         qualified = qualify_completed_custody(scope, record, qualify_origin=qualify_custody_origin)
         if qualified.origin != origin or not set(qualified.prior_roots) <= set(excluded):
+            raise _deny()
+        catalog = read_source_catalog_fingerprint() if read_source_catalog_fingerprint is not None else None
+        if read_source_catalog_fingerprint is not None and not _digest(catalog):
             raise _deny()
         pin_rows = dict(qualified.pins)
         custody = qualified.custody_fingerprint
@@ -332,6 +339,7 @@ def prepare_installation_intent(
             or read_policy_generation() != policy
             or any(read_provider_source(p) != {s.purpose: s for s in source_rows}.get(p) for p in sorted(PURPOSES))
             or any(read_native_pin(role) != pin_rows.get(role) for role in sorted(roles))
+            or (read_source_catalog_fingerprint is not None and read_source_catalog_fingerprint() != catalog)
             or not _window(issued_at, expires_at, clock())
         ):
             raise _deny()
@@ -347,6 +355,7 @@ def prepare_installation_intent(
             policy,
             issued_at,
             expires_at,
+            catalog,
         )
         return NativeInstallationIntent(
             scope,
@@ -361,6 +370,7 @@ def prepare_installation_intent(
             issued_at,
             expires_at,
             fingerprint,
+            catalog,
         )
     except Exception:
         raise _deny() from None
@@ -409,6 +419,7 @@ def _prepare_protected_setup(
     read_provider_source,
     read_policy_generation,
     clock,
+    read_source_catalog_fingerprint=None,
 ):
     """Compose existing host readback and exact intent, never enroll or sign.
 
@@ -454,6 +465,8 @@ def _prepare_protected_setup(
             read_policy_generation=read_policy_generation,
             clock=clock,
         )
+        if read_source_catalog_fingerprint is not None:
+            read_ports['read_source_catalog_fingerprint'] = read_source_catalog_fingerprint
         intent = prepare_installation_intent(
             scope=scope,
             issued_at=issued_at,
@@ -488,6 +501,7 @@ def prepare_protected_setup(
     read_provider_source,
     read_policy_generation,
     clock,
+    read_source_catalog_fingerprint=None,
 ):
     """Read-only preparation; the bound continuation is installer-private."""
     preparation, _ = _prepare_protected_setup(
@@ -504,6 +518,7 @@ def prepare_protected_setup(
         read_provider_source=read_provider_source,
         read_policy_generation=read_policy_generation,
         clock=clock,
+        read_source_catalog_fingerprint=read_source_catalog_fingerprint,
     )
     return preparation
 
@@ -694,3 +709,29 @@ def qualify_public_package(wire, *, expected_fingerprint, intent, read_approval,
         )
     except Exception:
         raise _deny() from None
+
+
+def valid_native_package_read_ports(ports):
+    """One exact read-only package contract, with mandatory catalog when bound."""
+    if type(ports) is not dict or type(ports.get('intent')) is not NativeInstallationIntent:
+        return False
+    required = {
+        'intent',
+        'expected_fingerprint',
+        'read_approval',
+        'read_scope',
+        'read_custody',
+        'read_custody_origin',
+        'qualify_custody_origin',
+        'read_owner_authorities',
+        'read_native_pin',
+        'read_provider_source',
+        'read_policy_generation',
+        'clock',
+    }
+    generation = ports['intent'].source_catalog_fingerprint
+    if generation is not None:
+        if not _digest(generation) or not callable(ports.get('read_source_catalog_fingerprint')):
+            return False
+        required.add('read_source_catalog_fingerprint')
+    return set(ports) == required

@@ -16,7 +16,10 @@ from app.infrastructure_automation import remote_combined_setup_status as status
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.combined_native_installation_delivery import read_public_package
-from scripts.devcontainer.combined_native_installation_package import NativeInstallationIntent
+from scripts.devcontainer.combined_native_installation_package import (
+    NativeInstallationIntent,
+    valid_native_package_read_ports,
+)
 from scripts.devcontainer.combined_native_witness_producer import _scope_valid
 from scripts.devcontainer.issuer_receipt import _read_public_install_file, _write_once_public_receipt
 from scripts.devcontainer.portable_docker import VOLUME, VOLUME_KEY, private_subpath
@@ -29,20 +32,7 @@ def _deny():
 def prepare_native_setup_status(*, package_read_ports, read_role_mounts):
     """Qualify actual protected package twice, not source lists supplied by UI."""
     try:
-        if type(package_read_ports) is not dict or set(package_read_ports) != {
-            'intent',
-            'expected_fingerprint',
-            'read_approval',
-            'read_scope',
-            'read_custody',
-            'read_custody_origin',
-            'qualify_custody_origin',
-            'read_owner_authorities',
-            'read_native_pin',
-            'read_provider_source',
-            'read_policy_generation',
-            'clock',
-        }:
+        if not valid_native_package_read_ports(package_read_ports):
             raise _deny()
         package = read_public_package(**package_read_ports)
         registry, installation = package.registry, package.installation

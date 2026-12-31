@@ -53,6 +53,7 @@ class ProtectedNativeSetupPorts:
     read_source_expectation: Callable
     read_policy_generation: Callable
     clock: Callable
+    read_source_catalog_fingerprint: Callable | None = None
 
 
 def _deny():
@@ -122,7 +123,10 @@ def bind_catalog_native_setup_ports(*, scope, ports, read_catalog, read_catalog_
         except Exception:
             raise _deny() from None
 
-    return replace(ports, read_source_expectation=read)
+    def generation():
+        return read(sorted(PURPOSES)[0]).catalog_fingerprint
+
+    return replace(ports, read_source_expectation=read, read_source_catalog_fingerprint=generation)
 
 
 def _prepare_native_setup_from_host(*, scope, issued_at, expires_at, ports):
@@ -135,7 +139,15 @@ def _prepare_native_setup_from_host(*, scope, issued_at, expires_at, ports):
         if (
             not _scope_valid(scope)
             or type(ports) is not ProtectedNativeSetupPorts
-            or any(not callable(getattr(ports, field.name)) for field in fields(ports))
+            or any(
+                not callable(getattr(ports, field.name))
+                for field in fields(ports)
+                if field.name != 'read_source_catalog_fingerprint'
+            )
+            or (
+                ports.read_source_catalog_fingerprint is not None
+                and not callable(ports.read_source_catalog_fingerprint)
+            )
             or ports.read_scope() != scope
             or not _window(issued_at, expires_at, ports.clock())
         ):
@@ -245,6 +257,7 @@ def _prepare_native_setup_from_host(*, scope, issued_at, expires_at, ports):
             read_provider_source=read_provider_source,
             read_policy_generation=ports.read_policy_generation,
             clock=ports.clock,
+            read_source_catalog_fingerprint=ports.read_source_catalog_fingerprint,
         )
         bind()
         return result
@@ -324,6 +337,7 @@ class NativeSetupReview:
             type(intent) is not NativeInstallationIntent
             or not _scope_valid(intent.scope)
             or not _digest(intent.fingerprint)
+            or (intent.source_catalog_fingerprint is not None and not _digest(intent.source_catalog_fingerprint))
             or type(intent.sources) is not tuple
             or any(
                 type(source) is not NativeProviderSource
