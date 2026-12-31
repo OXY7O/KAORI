@@ -182,13 +182,59 @@ class VerifiedCommitSource:
         return self._commit
 
 
+class SelectedCommitSource:
+    """One active immutable signed commit source for a sequential native quorum."""
+    def __init__(self,scope):
+        from scripts.devcontainer import fresh_native_unseal_quorum as quorum
+
+        if type(scope) is not quorum.UnsealScope:
+            raise _deny()
+        self.scope=scope
+        self._source=None
+        self._completed=[]
+        self._failed=False
+
+    def select(self,source):
+        if (self._failed or self._source is not None or type(source) is not VerifiedCommitSource
+                or len(self._completed)>=len(self.scope.quorum)
+                or source.peer.request.slot!=self.scope.quorum[len(self._completed)]
+                or source.peer.scope_sha256!=sha256(public.canonical(asdict(self.scope))).hexdigest()):
+            raise _deny()
+        self._source=source
+
+    def current(self,source):
+        if self._failed or self._source is not source:
+            raise _deny()
+        return source
+
+    def read(self,req):
+        if self._failed or self._source is None:
+            raise _deny()
+        return self._source.read(req)
+
+    def finish(self,source):
+        self.current(source)
+        self.read(source.peer.request)
+        self._completed.append(source.peer.request.slot)
+        self._source=None
+
+    def abort(self):
+        self._failed=True
+        self._source=None
+
+
 class SinkServer:
-    def __init__(self,directory,binding,peer,protected,controller,source,*,clock,qualify_binding,qualify_transport_peer,sign):
+    def __init__(self,directory,binding,peer,protected,controller,source,*,clock,qualify_binding,qualify_transport_peer,sign,selected_source=None):
         from scripts.devcontainer import fresh_native_root_sink as root
         from scripts.devcontainer import fresh_native_unseal_quorum as quorum
 
+        exact_source=protected.qualify_commit==source.read
+        if selected_source is not None:
+            exact_source=(binding.purpose=="unseal-share" and type(selected_source) is SelectedCommitSource
+                and selected_source.scope==controller.scope and selected_source.current(source) is source
+                and protected.qualify_commit==selected_source.read)
         if (
-            protected.qualify_commit!=source.read or source.binding!=binding or source.peer!=peer
+            not exact_source or source.binding!=binding or source.peer!=peer
             or (binding.purpose=="unseal-share" and (type(protected) is not sink.ProtectedUnsealSink or type(controller) is not quorum.NativeUnsealQuorum))
             or (binding.purpose=="initial-root" and (type(protected) is not root.ProtectedRootSink or type(controller) is not RootConsumer
                 or protected.qualify_accepted_commit!=source.qualify_commit))
@@ -398,6 +444,11 @@ class SinkClient:
             self._current()
             self._finished=True
             native._send_frame(self.conn,proof,PUBLIC_LIMIT)
+            if self.binding.purpose=='unseal-share':
+                remaining=(self.binding.expires-self.clock()).total_seconds()
+                if remaining<=0:
+                    raise _deny()
+                self.conn.settimeout(min(remaining,decrypt.WINDOW.total_seconds()))
             value=_verify_envelope(bytes(native._read_frame(self.conn,PUBLIC_LIMIT)),bytes.fromhex(self.binding.server_pin))
             self._current()
             return value,digest

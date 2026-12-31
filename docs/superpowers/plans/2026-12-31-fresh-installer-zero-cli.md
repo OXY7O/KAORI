@@ -669,3 +669,13 @@ use synthetic native observations and real Ed25519 signing. Selected
 custodian transport and supervisor wiring, actual disposable selected
 unseal qualification and real post-unseal root retirement remain separate
 gates; no stock installation, X300 or Apply is authorized.
+
+Selected sequential transport integration keeps one protected sink, native
+quorum, and independently qualified roster across the three original
+custodian slots. The exact active signed commit source is routed per slot
+without replacing the sink or accepting a different client identity.
+Actual authenticated AF_UNIX and Ed25519 transport for all three slots,
+exact external committed decrypt receipts and sequential quorum result are
+tested together with synthetic provider observations; no live unseal or
+root retirement is claimed. Native client completion waits within the
+existing per-share TTL, not an arbitrary ten-second UI timeout.
