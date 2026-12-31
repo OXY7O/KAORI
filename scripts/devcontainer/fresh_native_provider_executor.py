@@ -420,6 +420,13 @@ def parse_encrypted_init_output(raw,target):
         raise _deny() from None
 
 
+def init_attempt(selected,command):
+    return public.canonical({'schema':'kaori.native_init_executor.pending.v1',
+        'dispatch_sha256':sha256(selected.dispatch.raw).hexdigest(),'operation_ref':selected.operation_ref,
+        'command_sha256':sha256(public.canonical(command)).hexdigest(),
+        'issued_at':selected.issued.isoformat(),'expires_at':selected.expires.isoformat(),**public.FLAGS})
+
+
 def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,qualify_dispatch,read_public_digest,qualify_completion,
                            capture,qualify_capture,run_captured):
     """Exactly one fixed native command and ciphertext custody; never retry."""
@@ -459,10 +466,7 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
         custody._external_current(state,target)
         command=admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=read_public_digest,
             qualify_dispatch=qualify_dispatch)
-        attempt=public.canonical({'schema':'kaori.native_init_executor.pending.v1',
-            'dispatch_sha256':sha256(dispatch.raw).hexdigest(),'operation_ref':selected.operation_ref,
-            'command_sha256':sha256(public.canonical(command)).hexdigest(),
-            'issued_at':selected.issued.isoformat(),'expires_at':selected.expires.isoformat(),**public.FLAGS})
+        attempt=init_attempt(selected,command)
         attempt_sha=sha256(attempt).hexdigest()
         with delivery._locked(state) as fd, custody._locked_external(state,target) as external:
             if os.listdir(external) or delivery._read(fd,admission.DISPATCH)!=dispatch.raw or {PENDING,COMPLETE,custody.PENDING,custody.COMPLETE}.intersection(os.listdir(fd)):

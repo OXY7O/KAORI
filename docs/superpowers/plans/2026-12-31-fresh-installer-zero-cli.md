@@ -508,3 +508,24 @@ capture attempt in external quarantine. No later valid-looking output may
 promote that same attempt. Preserve qualified packet files; empty or
 uncertain capture does not imply native cessation. The normal incomplete
 prefix while the selected stream remains active can extend monotonically.
+
+## Selected independent native capture command owner
+
+The native owner independently reconstructs the exact encrypted-init command
+and selected pending attempt. It binds current owner/dispatcher process
+identity (PID, start ticks, UID, executable and mount namespace), a separately
+qualified Docker executable and local daemon, and exact external claim,
+capture and custody directory identities. The owner process must differ
+from the dispatcher. A create-only external claim blocks replay, including
+after ambiguous command launch. The owner reads exact dispatcher state
+without taking the already-owned state flock, rechecks the selected scope,
+capture readiness and fresh approval before fixed Popen, and uses a
+restricted local-Docker environment and dedicated output pipe. The capture
+owner can continue after dispatcher exit; a CLI return does not qualify
+actual daemon cessation. Failures preserve quarantine and pending state,
+never retry or infer native authority.
+
+The fixture uses a real synthetic subprocess and pipe, not provider init.
+Wrong owner, command, expired approval, existing/aliased claim refuse.
+Stock supervisor/daemon enrollment and real external durable custody
+remain unqualified; no X300 or repeat provider mutation.

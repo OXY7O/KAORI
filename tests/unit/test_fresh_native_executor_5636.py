@@ -265,6 +265,7 @@ def test_partial_native_capture_keeps_original_when_prefix_conflicts(tmp_path,mo
 
 def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,external_directory,quarantine_directory):
     import os
+    import select
     import time
 
     executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
@@ -272,22 +273,31 @@ def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,ex
     final=base64.b64encode(values[5])
     prefix=raw[:raw.index(final)+len(final)//2]
     reader,writer=os.pipe()
+    done_read,done_write=os.pipe()
     launcher=os.fork()
     if launcher==0:
         os.close(writer)
+        os.close(done_read)
         capture_owner=os.fork()
         if capture_owner==0:
+            result=b'0'
             try:
                 executor.capture_owned_stream(state,capture,attempt,reader,
                     qualify_capture=lambda:capture,read_returncode=lambda:None,timeout=2)
             except ValueError:
+                result=b'1'
+            except BaseException:
+                pass
+            finally:
                 os.close(reader)
-                os._exit(0)
-            os.close(reader)
-            os._exit(1)
+                os.write(done_write,result)
+                os.close(done_write)
+                os._exit(0 if result==b'1' else 1)
         os.close(reader)
+        os.close(done_write)
         os._exit(0)
     os.close(reader)
+    os.close(done_write)
     _,status=os.waitpid(launcher,0)
     assert os.WEXITSTATUS(status)==0
     # Actual pipe stream is delivered after its dispatcher has exited.
@@ -296,6 +306,10 @@ def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,ex
             os.write(writer,prefix[offset:offset+73])
     finally:
         os.close(writer)
+    try:
+        assert select.select([done_read],[],[],4)[0] and os.read(done_read,1)==b'1'
+    finally:
+        os.close(done_read)
     deadline=time.monotonic()+3
     while not (quarantine_directory/executor.CAPTURE_REFUSED).exists() and time.monotonic()<deadline:
         time.sleep(0.025)
