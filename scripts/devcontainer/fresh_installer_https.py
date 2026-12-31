@@ -44,6 +44,7 @@ KINDS = {
     'recovery-password': ('Create Recovery Password', 'Choose the separate recovery operator password.', True),
     'recovery-proof-password': ('Confirm Recovery Password', 'Enter the recovery operator password to verify custody.', False),
     'custodian-share': ('Verify Recovery Share', 'The designated custodian enters their own original share.', False),
+    'encrypted-recipient': ('Confirm Recovery Material', 'Verify your identity to hand off your encrypted recovery material.', False),
     'custodian-delivery': ('Receive Your Recovery Share', 'Only the designated custodian should view and retain this share.', False),
 }
 
@@ -181,6 +182,7 @@ class ProtectedInstallerUI:
         self._browser_expires = 0.0
         self._pending_browser_session = None
         self._bound_request = self._identity_gate = self.identity_challenge = None
+        self._encrypted_gate = self._encrypted_deliver = self._encrypted_qualify = self._encrypted_result = None
         self._auth_clock=lambda:datetime.now(UTC)
         self.lock = threading.RLock()
         self.kind = None
@@ -215,9 +217,12 @@ class ProtectedInstallerUI:
             if self._identity_gate is not None:
                 self._identity_gate.abort()
             self._bound_request = self._identity_gate = self.identity_challenge = None
+            if self._encrypted_gate is not None:
+                self._encrypted_gate.abort()
+            self._encrypted_gate = self._encrypted_deliver = self._encrypted_qualify = self._encrypted_result = None
 
     def prepare(self, kind, ordinal):
-        if kind in {'custodian-delivery','browser-trust'}:
+        if kind in {'custodian-delivery','browser-trust','encrypted-recipient'}:
             raise _deny()
         self._prepare(kind, ordinal)
 
@@ -228,7 +233,8 @@ class ProtectedInstallerUI:
                 or kind not in KINDS or type(ordinal) is not int
                 or (kind == 'custodian-share' and ordinal not in (1, 2, 3))
                 or (kind == 'custodian-delivery' and ordinal not in (1, 2, 3, 4, 5))
-                or (kind not in {'custodian-share', 'custodian-delivery'} and ordinal != 0)
+                or (kind == 'encrypted-recipient' and ordinal not in (1,2,3,4,5,6))
+                or (kind not in {'custodian-share', 'custodian-delivery','encrypted-recipient'} and ordinal != 0)
             ):
                 raise _deny()
             self.kind, self.ordinal = kind, ordinal
@@ -300,8 +306,66 @@ class ProtectedInstallerUI:
                 self.abort()
                 raise _deny() from None
 
+    def prepare_encrypted_recipient(self,slot,gate,*,deliver,qualify_handoff):
+        from scripts.devcontainer.fresh_encrypted_recipient import RecipientGate
+
+        with self.lock:
+            if type(gate) is not RecipientGate or not callable(deliver) or not callable(qualify_handoff):
+                raise _deny()
+            self.require_browser_trust(gate.roster.session_nonce)
+            self._prepare('encrypted-recipient',slot)
+            try:
+                self._encrypted_gate,self._encrypted_deliver,self._encrypted_qualify=gate,deliver,qualify_handoff
+                self.identity_challenge=gate.begin(slot,origin=self.origin,
+                    browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),prompt_nonce=self.prompt_nonce)
+            except Exception:
+                self.abort()
+                raise _deny() from None
+
+    def _authorize_encrypted(self,wire):
+        gate=self._encrypted_gate
+        challenge=self.identity_challenge
+        self.require_browser_trust(gate.roster.session_nonce)
+        def browser_current(bound):
+            if (
+                self._encrypted_gate is not gate or self.identity_challenge!=bound
+                or self.phase not in {'identity-review','encrypted-handed-off'} or self.session is None
+                or bound.origin!=self.origin or bound.prompt_nonce!=self.prompt_nonce
+                or bound.browser_session_sha256!=hashlib.sha256(self.session.encode()).hexdigest()
+                or time.monotonic()>=self.deadline
+            ):
+                raise _deny()
+            self.require_browser_trust(gate.roster.session_nonce)
+
+        result=gate.handoff(challenge,wire,origin=self.origin,
+            browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),prompt_nonce=self.prompt_nonce,
+            deliver=self._encrypted_deliver,qualify_handoff=self._encrypted_qualify,require_browser_current=browser_current)
+        self.require_browser_trust(gate.roster.session_nonce)
+        self._encrypted_result=result
+        self.phase='encrypted-handed-off'
+        if not self.current():
+            raise _deny()
+
+    def take_encrypted_handoff(self,slot):
+        with self.lock:
+            if not self.current() or self.phase!='encrypted-handed-off' or self.ordinal!=slot:
+                raise _deny()
+            try:
+                value=self._encrypted_gate.require_handoff_current(self.identity_challenge,self._encrypted_result,finish=True)
+            except Exception:
+                self.abort()
+                raise _deny() from None
+            self.claim=self.session=self.csrf=self.prompt_nonce=self.identity_challenge=None
+            self._encrypted_gate=self._encrypted_deliver=self._encrypted_qualify=self._encrypted_result=None
+            self.phase='consumed'
+            return value
+
     def _authorize_identity(self,wire):
         with self.lock:
+            if self._encrypted_gate is not None:
+                if self.phase!='identity-review' or not self.current():
+                    raise _deny()
+                return self._authorize_encrypted(wire)
             if (
                 self.phase!='identity-review' or not self.current()
                 or self._identity_gate is None or self.identity_challenge is None or self._bound_request is None
@@ -353,6 +417,18 @@ class ProtectedInstallerUI:
             return True
 
     def current(self):
+        if self._encrypted_gate is not None:
+            try:
+                self.require_browser_trust(self._encrypted_gate.roster.session_nonce)
+                if self.phase in {'pair','identity-review'}:
+                    self._encrypted_gate.proof_payload(self.identity_challenge)
+                elif self.phase=='encrypted-handed-off':
+                    self._encrypted_gate.require_handoff_current(self.identity_challenge,self._encrypted_result)
+                else:
+                    raise _deny()
+            except Exception:
+                self.abort()
+                return False
         if self._bound_request is not None and (
             self._browser_session!=self._bound_request.session_nonce or time.monotonic()>=self._browser_expires
         ):
@@ -402,6 +478,9 @@ class ProtectedInstallerUI:
             boundary='Protected input remains locked until identity verification succeeds.'
             encoded=base64.b64encode(self.identity_challenge.raw).decode('ascii')
             form=f'<div id="identity-verification" data-challenge="{html.escape(encoded)}" data-csrf="{html.escape(self.csrf)}" data-prompt="{html.escape(self.prompt_nonce)}"></div>'
+        elif self.kind == 'encrypted-recipient' and self.phase=='encrypted-handed-off':
+            heading,detail='Encrypted Material Handed Off','The designated recovery provider received the encrypted envelope.'
+            boundary='Decryption Not Yet Verified. No recovery share or root token has been displayed.'
         elif self.kind == 'browser-trust':
             boundary='This check confirms the local HTTPS connection only. No credential or recovery share is collected.'
             if self.phase=='trust-review':
@@ -491,7 +570,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         w = self.wizard
         with w.lock:
-            if not self.host_ok() or not w.current() or not self.authorized() or self.path != '/' or w.phase not in {'input', 'submitted', 'share', 'share-displayed', 'acknowledged','trust-review','trust-acknowledged','identity-review'}:
+            if not self.host_ok() or not w.current() or not self.authorized() or self.path != '/' or w.phase not in {'input', 'submitted', 'share', 'share-displayed', 'acknowledged','trust-review','trust-acknowledged','identity-review','encrypted-handed-off'}:
                 self.reply(403)
             else:
                 body = w.page()
@@ -514,7 +593,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                     self.reply(403)
                     return
                 w.claim = None
-                w.phase = ('identity-review' if w._bound_request is not None
+                w.phase = ('identity-review' if w._bound_request is not None or w._encrypted_gate is not None
                            else 'trust-review' if w.kind=='browser-trust'
                            else 'share' if w.kind=='custodian-delivery' else 'input')
                 self.reply(303, Location='/', Set_Cookie=f'{w.cookie}={w.session}; Path=/; HttpOnly; Secure; SameSite=Strict')

@@ -235,3 +235,24 @@ under it; check actual opened identity before locking and before writes.
 External storage must be independently qualified for durability and
 recipient access; the separate temporary test filesystem proves isolation
 only, not durable production custody.
+
+## Authenticated recipient handoff inside protected wizard
+
+A separate purpose-bound recipient challenge uses the owner-signed roster,
+original custodian slot (or designated owner for initial root), independently
+qualified encryption enrollment, browser session, prompt nonce and the
+exact external custody completion. It reads only that recipient's envelope
+after the corresponding fresh signed identity assertion. A public one-use
+release record is written before returning ciphertext; the independent
+decrypt transport receives only that envelope. The protected HTTPS wizard
+keeps both ciphertext and plaintext out of rendered content and never asks
+for manual share, token or signature entry. It reports "Decryption Not Yet
+Verified" until later independent proof, and requalifies receipt, mount,
+recipient and ciphertext after handoff and before leaving the step.
+
+Actual enrollment, independent decrypt transport and successful decryption
+receipts, quorum unseal (three original shares), native encrypted init
+execution, and stock installer activation remain separate gates. Synthetic
+signed assertions and a synthetic HTTPS decrypt transport are not proof of
+live decryption or provider state. No real provider initialization or
+credential operations have occurred.
