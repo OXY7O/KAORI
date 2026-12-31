@@ -238,7 +238,9 @@ def test_review_all_sources_ready_still_needs_owner_approval(supervisor_ports, s
             public_key=source.pin.public_key.hex(),
             authority_ref=source.pin.authority_ref,
         )
-        (dirs[purpose] / reader.FILE).write_bytes(_envelope(body, f['keys']['provider:' + purpose]))
+        wire = _envelope(body, f['keys']['provider:' + purpose])
+        (dirs[purpose] / reader.FILE).write_bytes(wire)
+        (dirs[purpose] / reader.COMMIT).write_bytes(reader._commit_bytes(wire))
     result = review(f, supervisor, ports)
     display = result.presentation()
     assert display['state'] == 'approval_required'
@@ -433,7 +435,9 @@ def test_reviewed_complete_sources_compose_but_do_not_install(supervisor_ports, 
             public_key=source.pin.public_key.hex(),
             authority_ref=source.pin.authority_ref,
         )
-        (dirs[purpose] / reader.FILE).write_bytes(_envelope(body, f['keys']['provider:' + purpose]))
+        wire = _envelope(body, f['keys']['provider:' + purpose])
+        (dirs[purpose] / reader.FILE).write_bytes(wire)
+        (dirs[purpose] / reader.COMMIT).write_bytes(reader._commit_bytes(wire))
     result = review(f, supervisor, ports)
     f['approved'] = result.approval_fingerprint
     composed = compose_review(f, supervisor, ports, result)
