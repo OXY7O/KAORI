@@ -22,6 +22,7 @@ from tests.unit.test_fresh_encrypted_recipient_5636 import setup
 @pytest.mark.parametrize('fault',['none','foreign-client','wrong-slot'])
 def test_selected_three_custodians_share_one_quorum_and_sink(tmp_path,monkeypatch,external_directory,fault):
     _,gate,keys,encrypted,state,target,clock=setup(tmp_path,monkeypatch,external_directory)
+    clock[0]=gate.roster.issued+timedelta(seconds=1)
     scope=quorum.UnsealScope(gate.dispatch.binding,gate.saved.dispatch_sha256,
         sha256((state/custody.COMPLETE).read_bytes()).hexdigest(),gate.roster.fingerprint,gate.roster.quorum,target.readiness)
     observed=[quorum.SealObservation(scope.binding,True,0,'',None)]

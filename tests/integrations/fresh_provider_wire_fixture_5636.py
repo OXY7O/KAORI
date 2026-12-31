@@ -194,7 +194,9 @@ def wait_ready(callback,deadline):
     raise _deny()
 
 
-def fixture(*,supervised=False):
+def fixture(*,supervised=False,unseal=False):
+    if unseal and not supervised:
+        raise _deny()
     image_ready()
     nonce=secrets.token_hex(16)
     name="kaori-wire-fixture-"+nonce
@@ -274,10 +276,10 @@ def fixture(*,supervised=False):
             if supervised:
                 from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
                 operator=run([*common,"--name",name+"-operator","--network-alias","operator-witness","--read-only","--cap-drop","ALL",
-                    "--entrypoint","sleep",supervised_lab.OPERATOR_IMAGE,"240"])[0].decode().strip()
+                    "--entrypoint","sleep",supervised_lab.OPERATOR_IMAGE,"600" if unseal else "240"])[0].decode().strip()
                 supervised_lab.run_lab(folder=folder,nonce=nonce,provider=bao,provider_image=BAO.rsplit("@",1)[1],
                     database=pg,database_image=PG,operator=operator,operator_image=supervised_lab.OPERATOR_IMAGE,
-                    fingerprints=fingerprints,recipient_dir=recipient_dir,ca=tls/"ca.crt")
+                    fingerprints=fingerprints,recipient_dir=recipient_dir,ca=tls/"ca.crt",unseal_homes=homes if unseal else None)
                 return
             # Fixture-only provider wire inspection. No production capture
             # durability or external native authority is asserted.
@@ -335,9 +337,14 @@ def main():
     modes.add_argument("--execute-disposable-provider",action="store_true")
     modes.add_argument("--prepare-supervised-provider",action="store_true")
     modes.add_argument("--execute-supervised-provider",action="store_true")
+    modes.add_argument("--execute-supervised-unseal",action="store_true")
     args=parser.parse_args()
     if args.execute_disposable_provider:
         fixture()
+    elif args.execute_supervised_unseal:
+        from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
+        supervised_lab.prepare_only()
+        fixture(supervised=True,unseal=True)
     elif args.execute_supervised_provider:
         from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
         supervised_lab.prepare_only()
