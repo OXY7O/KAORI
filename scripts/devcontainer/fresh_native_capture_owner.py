@@ -77,22 +77,51 @@ def observe_process(pid):
     return first
 
 
+def _executable_identity(fd,path):
+    before=os.fstat(fd)
+    if not stat.S_ISREG(before.st_mode) or before.st_uid!=0 or before.st_mode&0o022:
+        raise _deny()
+    digest=sha256()
+    os.lseek(fd,0,os.SEEK_SET)
+    while True:
+        chunk=os.read(fd,65536)
+        if not chunk:
+            break
+        digest.update(chunk)
+    after=os.fstat(fd)
+    observed=Path(path).lstat()
+    if ((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(
+            after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+            or (observed.st_dev,observed.st_ino,observed.st_size,observed.st_mtime_ns,observed.st_ctime_ns)!=(
+                after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)):
+        raise _deny()
+    return ExecutableIdentity(str(path),before.st_dev,before.st_ino,digest.hexdigest())
+
+
 def observe_docker():
     found=shutil.which('docker',path='/usr/bin:/bin')
     if found is None:
         raise _deny()
     path=Path(found).resolve(strict=True)
-    with path.open('rb') as stream:
-        before=os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_uid!=0 or before.st_mode&0o022:
-            raise _deny()
-        digest=sha256()
-        for chunk in iter(lambda:stream.read(65536),b''):
-            digest.update(chunk)
-        after=os.fstat(stream.fileno())
-    if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns) or path.stat()!=after:
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        return _executable_identity(fd,path)
+    finally:
+        os.close(fd)
+
+
+def open_pinned_docker(expected):
+    path=Path(expected.path)
+    if path.resolve(strict=True)!=path:
         raise _deny()
-    return ExecutableIdentity(str(path),before.st_dev,before.st_ino,digest.hexdigest())
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        if _executable_identity(fd,path)!=expected:
+            raise _deny()
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def claim_wire(owner):
@@ -116,6 +145,7 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
     """Fixed command in selected external owner; caller must not run this inline."""
     proc=None
     fd=None
+    docker_fd=None
     claimed=False
     try:
         if (
@@ -191,16 +221,32 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
             claimed=True
         before()
         owner_current()
+        # All potentially blocking external qualification callbacks precede
+        # exact executable pinning and final process/state/lease checks.
+        if observe_docker()!=owner.docker:
+            raise _deny()
+        docker_fd=open_pinned_docker(owner.docker)
+        config=os.lstat('/dev/null')
+        if not stat.S_ISCHR(config.st_mode) or config.st_uid!=0 or (os.major(config.st_rdev),os.minor(config.st_rdev))!=(1,3):
+            raise _deny()
+        now=clock()
+        if (not selected.issued<=now<selected.expires
+                or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher):
+            raise _deny()
+        delivery._same_directory(state,fd)
+        if delivery._read(fd,executor.PENDING)!=attempt or delivery._read(fd,admission.DISPATCH)!=selected.dispatch.raw:
+            raise _deny()
         executor.require_capture_ready(state,capture,attempt)
         now=clock()
-        if not selected.issued<=now<selected.expires:
+        if (type(now) is not datetime or now.utcoffset()!=timedelta(0) or not selected.issued<=now<selected.expires
+                or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher):
             raise _deny()
         # Executable, local daemon, and exact command are independently bound.
         # No inherited Docker context, user config, shell, stdin, or retries.
-        proc=subprocess.Popen(command,executable=owner.docker.path,stdin=subprocess.DEVNULL,
+        proc=subprocess.Popen(command,executable=f'/proc/self/fd/{docker_fd}',pass_fds=(docker_fd,),stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,shell=False,start_new_session=True,
             env={'PATH':'/usr/bin:/bin','LC_ALL':'C','DOCKER_HOST':'unix:///var/run/docker.sock',
-                 'DOCKER_CONFIG':str(owner.claim.directory)})
+                 'DOCKER_CONFIG':'/dev/null'})
         if proc.stdout is None:
             raise _deny()
 
@@ -226,5 +272,7 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
         # automatically retry/kill a potentially accepted initialization.
         if proc is not None and proc.stdout is not None:
             proc.stdout.close()
+        if docker_fd is not None:
+            os.close(docker_fd)
         if fd is not None:
             os.close(fd)

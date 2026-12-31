@@ -529,3 +529,13 @@ The fixture uses a real synthetic subprocess and pipe, not provider init.
 Wrong owner, command, expired approval, existing/aliased claim refuse.
 Stock supervisor/daemon enrollment and real external durable custody
 remain unqualified; no X300 or repeat provider mutation.
+
+Final dispatch correction: pin the root-owned non-writable executable
+with O_NOFOLLOW and exact descriptor inode/hash readback after all external
+qualifiers, execute the actual descriptor through /proc/self/fd, disable
+Docker config entirely with the verified null device and restrict local
+daemon environment. Recheck owner/dispatcher identity and current
+approval at the final boundary. Deterministic later-callback executable
+and dispatcher drift refuse before Popen. Actual read-only Docker server
+version through the pinned executable and null config passed, with no
+provider operation.

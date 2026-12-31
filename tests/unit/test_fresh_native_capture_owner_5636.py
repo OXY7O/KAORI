@@ -19,7 +19,7 @@ from tests.unit.test_fresh_native_executor_5636 import init_output
 from tests.unit.test_fresh_native_executor_5636 import quarantine_directory as quarantine_directory
 
 
-@pytest.mark.parametrize('fault',['none','wrong-owner','wrong-command','expired','existing-claim','aliased-claim'])
+@pytest.mark.parametrize('fault',['none','wrong-owner','wrong-command','expired','existing-claim','aliased-claim','docker-drift','dispatcher-drift'])
 def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_directory,quarantine_directory,fault):
     custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
     now=datetime.now(UTC)
@@ -40,12 +40,16 @@ def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_
         assert args==command and kwargs['shell'] is False and kwargs['start_new_session'] is True
         assert kwargs['env']['DOCKER_HOST']=='unix:///var/run/docker.sock'
         assert kwargs['stdin']==subprocess.DEVNULL and kwargs['stderr']==subprocess.DEVNULL
+        assert kwargs['env']['DOCKER_CONFIG']=='/dev/null'
+        assert kwargs['executable']==f"/proc/self/fd/{kwargs['pass_fds'][0]}"
         calls.append(1)
         return real_popen([sys.executable,'-c','import sys;sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))',
             init_output(values).hex()],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
     monkeypatch.setattr(owner_module.subprocess,'Popen',launch)
     docker=owner_module.ExecutableIdentity('/usr/bin/docker',1,2,'c'*64)
-    monkeypatch.setattr(owner_module,'observe_docker',lambda:docker)
+    drift=[False]
+    monkeypatch.setattr(owner_module,'observe_docker',lambda:replace(docker,inode=99) if fault=='docker-drift' and drift[0] else docker)
+    monkeypatch.setattr(owner_module,'open_pinned_docker',lambda _:os.open('/bin/true',os.O_RDONLY))
     with TemporaryDirectory(prefix='kaori-capture-owner-claim-',dir='/dev/shm') as folder:
         claim=replace(target,directory=Path(folder),directory_identity=custody.observe_directory(Path(folder)))
         actual=owner_module.observe_process(os.getpid())
@@ -64,8 +68,18 @@ def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_
             path.write_bytes(owner_module.claim_wire(owner))
         def clock():
             return selected.expires if fault=='expired' else now
+        observe=owner_module.observe_process
+        def observe_drift(pid):
+            if fault=='dispatcher-drift' and drift[0] and pid==dispatcher.pid:
+                return replace(dispatcher,start_ticks=dispatcher.start_ticks+1)
+            return observe(pid)
+        monkeypatch.setattr(owner_module,'observe_process',observe_drift)
+        def read_public_digest(path):
+            if (claim.directory/owner_module.CLAIM).exists():
+                drift[0]=True
+            return plan[path]
         kwargs=dict(clock=clock,qualify_owner=lambda:owner,qualify_selected=lambda:selected,qualify_capture=lambda:capture,
-            qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__)
+            qualify_dispatch=lambda:dispatch,read_public_digest=read_public_digest)
         if fault=='none':
             from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
             # Original dispatcher owns the state flock; capture owner reads exact state without recursively taking it.
