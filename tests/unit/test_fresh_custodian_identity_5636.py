@@ -172,3 +172,82 @@ def test_nonzero_bridge_refuses_missing_custodian_gate_before_native_request(mon
             bridge.serve_protected_input(ui,secure,channel,request,qualify=lambda *_:pytest.fail('native request read'),
                                          live=lambda:None,deadline=time.monotonic()+1,authenticate=lambda *_:b'fixture')
         assert ui.phase=='failed' and secure.phase=='aborted'
+
+
+@pytest.mark.parametrize('stale',['expired','revoked','expired-submit','revoked-ack'])
+def test_authorized_share_never_disclosed_after_identity_becomes_stale(tmp_path,stale):
+    import base64
+    import ssl
+    from http.client import HTTPSConnection
+    from threading import Thread
+    from urllib.parse import urlencode, urlsplit
+
+    from scripts.devcontainer import fresh_installer_https as https
+    from scripts.devcontainer import fresh_installer_trust as trust
+
+    identity,keys,_,request,_,_,now,_,roster=fixture()
+    revoked=[False]
+    roster=replace(roster,qualify_principal=lambda p:None if revoked[0] else p)
+    if stale=='expired-submit':
+        request=replace(request,kind='admin-password',ordinal=0,sequence=6)
+    else:
+        request=replace(request,kind='custodian-delivery',ordinal=1,sequence=1)
+    gate=identity.CustodianGate(roster)
+    tls=https.create_local_certificate(tmp_path/'tls')
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile=str(tls.certificate))
+    synthetic=bytearray(b'VEVTVC1PTkxZLVNIQVJF')
+    with https.ProtectedInstallerUI(tls,tls.fingerprint,'http://127.0.0.1:54321') as ui:
+        ui.prepare_browser_trust(trust.WindowsTLSReadback(ui.origin,tls.fingerprint,'Root',now),request.session_nonce,now)
+        thread=Thread(target=ui.server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            url=urlsplit(ui.origin)
+            c=HTTPSConnection(url.hostname,url.port,context=ctx,timeout=3)
+            def pair():
+                c.request('POST','/pair',urlencode({'claim':ui.claim}),
+                          {'Origin':ui.public_origin,'Content-Type':'application/x-www-form-urlencoded'})
+                r=c.getresponse()
+                cookie=r.getheader('Set-Cookie').split(';')[0]
+                r.read()
+                return cookie
+            def post(path,cookie,data):
+                c.request('POST',path,urlencode(data),{'Origin':ui.origin,'Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'})
+                r=c.getresponse()
+                return r.status,r.read()
+            cookie=pair()
+            assert post('/trust-ack',cookie,{'csrf':ui.csrf,'prompt':ui.prompt_nonce,'action':'verify'})[0]==303
+            ui.take_browser_trust(request.session_nonce)
+            ui.prepare_bound(request,gate,share=None if stale=='expired-submit' else synthetic)
+            cookie=pair()
+            payload=gate.proof_payload(ui.identity_challenge,datetime.now(UTC))
+            wire=public.canonical({'payload':payload,'signature':keys[0 if stale=='expired-submit' else 2].sign(public.canonical(payload)).hex()})
+            assert post('/identity-proof',cookie,{'csrf':ui.csrf,'prompt':ui.prompt_nonce,
+                    'proof':base64.b64encode(wire).decode()})[0]==303
+            if stale in {'expired-submit','revoked-ack'}:
+                c.request('GET','/',headers={'Cookie':cookie})
+                response=c.getresponse()
+                assert response.status==200
+                response.read()
+            if stale.startswith('expired'):
+                expired_at=ui.identity_challenge.issued+timedelta(seconds=90)
+                ui._auth_clock=lambda:expired_at
+            else:
+                revoked[0]=True
+            if stale=='expired-submit':
+                status,body=post('/submit',cookie,{'csrf':ui.csrf,'prompt':ui.prompt_nonce,
+                    'value':'Synthetic-password-only-7!','confirmation':'Synthetic-password-only-7!'})
+                assert status==403 and b'Synthetic-password-only-7!' not in body
+                assert ui.value is None
+            elif stale=='revoked-ack':
+                status,_=post('/ack',cookie,{'csrf':ui.csrf,'prompt':ui.prompt_nonce,'action':'ack'})
+                assert status==403 and not any(synthetic)
+            else:
+                c.request('GET','/',headers={'Cookie':cookie})
+                r=c.getresponse()
+                assert r.status==403 and bytes(synthetic) not in r.read()
+                assert not any(synthetic)
+            assert ui.phase=='aborted'
+        finally:
+            ui.server.shutdown()
+            thread.join(timeout=3)

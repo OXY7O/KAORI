@@ -181,6 +181,7 @@ class ProtectedInstallerUI:
         self._browser_expires = 0.0
         self._pending_browser_session = None
         self._bound_request = self._identity_gate = self.identity_challenge = None
+        self._auth_clock=lambda:datetime.now(UTC)
         self.lock = threading.RLock()
         self.kind = None
         self.ordinal = None
@@ -211,6 +212,8 @@ class ProtectedInstallerUI:
             self.phase = 'aborted'
             self._browser_session = self._pending_browser_session = None
             self._browser_expires = 0.0
+            if self._identity_gate is not None:
+                self._identity_gate.abort()
             self._bound_request = self._identity_gate = self.identity_challenge = None
 
     def prepare(self, kind, ordinal):
@@ -292,7 +295,7 @@ class ProtectedInstallerUI:
                 self._identity_gate=gate
                 self.identity_challenge=gate.begin(request,origin=self.origin,
                     browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
-                    prompt_nonce=self.prompt_nonce,now=datetime.now(UTC))
+                    prompt_nonce=self.prompt_nonce,now=self._auth_clock())
             except Exception:
                 self.abort()
                 raise _deny() from None
@@ -306,14 +309,26 @@ class ProtectedInstallerUI:
                 raise _deny()
             request=self._bound_request
             self.require_browser_trust(request.session_nonce)
-            self._identity_gate.authorize(self.identity_challenge,wire,now=datetime.now(UTC))
+            self._identity_gate.authorize(self.identity_challenge,wire,now=self._auth_clock())
             self._identity_gate.consume_authorization(request,origin=self.origin,
                 browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
-                prompt_nonce=self.prompt_nonce,now=datetime.now(UTC))
+                prompt_nonce=self.prompt_nonce,now=self._auth_clock())
             if not self.current():
                 raise _deny()
             self.require_browser_trust(request.session_nonce)
             self.phase='share' if self.kind=='custodian-delivery' else 'input'
+            if not self.current():
+                raise _deny()
+
+    def _identity_current(self,*,finish=False):
+        if self._bound_request is None:
+            return
+        if self._identity_gate is None:
+            raise _deny()
+        operation=self._identity_gate.finish_prompt if finish else self._identity_gate.require_prompt_current
+        operation(self._bound_request,origin=self.origin,
+                  browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
+                  prompt_nonce=self.prompt_nonce,clock=self._auth_clock)
 
     def prepare_share_delivery(self, ordinal, share):
         with self.lock:
@@ -326,6 +341,11 @@ class ProtectedInstallerUI:
         with self.lock:
             if not self.current() or self.phase != 'acknowledged' or (self.kind, self.ordinal) != ('custodian-delivery', ordinal):
                 raise _deny()
+            try:
+                self._identity_current(finish=True)
+            except Exception:
+                self.abort()
+                raise _deny() from None
             self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'consumed'
             self._bound_request = self._identity_gate = self.identity_challenge = None
@@ -338,6 +358,17 @@ class ProtectedInstallerUI:
         ):
             self.abort()
             return False
+        if self._bound_request is not None:
+            try:
+                if self.phase in {'pair','identity-review'}:
+                    from scripts.devcontainer.fresh_custodian_identity import PROOF_WINDOW
+                    if self.identity_challenge is None or not self._auth_clock()<self.identity_challenge.issued+PROOF_WINDOW:
+                        raise _deny()
+                else:
+                    self._identity_current()
+            except Exception:
+                self.abort()
+                return False
         if self.phase not in {'idle', 'aborted', 'consumed'} and time.monotonic() >= self.deadline:
             self.abort()
             return False
@@ -347,6 +378,11 @@ class ProtectedInstallerUI:
         with self.lock:
             if not self.current() or self.phase != 'submitted' or (kind, ordinal) != (self.kind, self.ordinal):
                 raise _deny()
+            try:
+                self._identity_current(finish=True)
+            except Exception:
+                self.abort()
+                raise _deny() from None
             result = self.value
             self.value = self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'consumed'

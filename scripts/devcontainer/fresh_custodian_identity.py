@@ -122,6 +122,8 @@ class CustodianGate:
         self._inflight=None
         self._seen=set()
         self._authorized=None
+        self._active=None
+        self._failed=False
 
     def _principal(self,request):
         roster=self._roster
@@ -146,7 +148,7 @@ class CustodianGate:
         self._current(now)
         principal=self._principal(request)
         if (
-            self._inflight is not None or self._authorized is not None or request.request_nonce in self._seen
+            self._failed or self._inflight is not None or self._authorized is not None or self._active is not None or request.request_nonce in self._seen
             or not re.fullmatch(r'https://127\.0\.0\.1:[1-9][0-9]{3,4}',origin)
             or not 1024<=int(origin.rsplit(':',1)[1])<=65535
             or not re.fullmatch(r'[a-f0-9]{64}',browser_session_sha256)
@@ -168,7 +170,7 @@ class CustodianGate:
     def proof_payload(self,challenge,now):
         self._current(now)
         if (
-            self._inflight!=challenge or not challenge.issued<=now<challenge.issued+PROOF_WINDOW
+            self._failed or self._inflight!=challenge or not challenge.issued<=now<challenge.issued+PROOF_WINDOW
             or self._principal(challenge.request)!=challenge.principal
         ):
             raise _deny()
@@ -200,11 +202,38 @@ class CustodianGate:
         self._current(now)
         value=self._authorized
         if (
-            value is None or value.request!=request or value.origin!=origin
+            self._failed or value is None or value.request!=request or value.origin!=origin
             or value.browser_session_sha256!=browser_session_sha256 or value.prompt_nonce!=prompt_nonce
             or not value.issued<=now<value.issued+PROOF_WINDOW
             or self._roster.qualify_principal(value.principal)!=value.principal
         ):
             raise _deny()
         self._authorized=None
+        self._active=value
         return value.fingerprint
+
+    def require_prompt_current(self,request,*,origin,browser_session_sha256,prompt_nonce,clock):
+        value=self._active
+        now=clock()
+        self._current(now)
+        if (
+            self._failed or value is None or value.request!=request or value.origin!=origin
+            or value.browser_session_sha256!=browser_session_sha256 or value.prompt_nonce!=prompt_nonce
+            or not value.issued<=now<value.issued+PROOF_WINDOW
+        ):
+            raise _deny()
+        observed=self._roster.qualify_principal(value.principal)
+        now=clock()
+        self._current(now)
+        if type(observed) is not Principal or observed!=value.principal or not value.issued<=now<value.issued+PROOF_WINDOW:
+            raise _deny()
+        return value.fingerprint
+
+    def finish_prompt(self,request,*,origin,browser_session_sha256,prompt_nonce,clock):
+        self.require_prompt_current(request,origin=origin,browser_session_sha256=browser_session_sha256,
+                                    prompt_nonce=prompt_nonce,clock=clock)
+        self._active=None
+
+    def abort(self):
+        self._failed=True
+        self._active=self._authorized=self._inflight=None
