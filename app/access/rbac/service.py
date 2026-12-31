@@ -38,7 +38,7 @@ def assignable_roles_for_actor(actor: User) -> list[Role]:
     return [role for role in roles if role_is_delegable_by_actor(actor, role)]
 
 
-def seed_default_rbac() -> dict[str, int]:
+def seed_default_rbac(*, commit: bool = True) -> dict[str, int]:
     permission_by_key: dict[str, Permission] = {}
 
     for key, module, action, description in DEFAULT_PERMISSIONS:
@@ -92,7 +92,10 @@ def seed_default_rbac() -> dict[str, int]:
             role_permission.role_id = role.id
             role_permission.permission_id = permission.id
             db.session.add(role_permission)
-    db.session.commit()
+    if commit:
+        db.session.commit()
+    else:
+        db.session.flush()
 
     return {
         'permissions': len(permission_by_key),

@@ -37,3 +37,28 @@ The maintainer approved a local HTTPS Violet wizard with per-install leaf trust,
 The protected transport creates a unique owner-only localhost leaf but never changes browser or operating-system trust. Public HTTP performs only a one-use POST pairing to the exact HTTPS origin; no credentials or protected capability in URL. The HTTPS transport handles one input or one generated recovery share at a time, rotates the protected session, supports explicit cancellation and requires acknowledgement of each share. It never intentionally persists or logs values. A Linux-only owner-mode AF_UNIX channel verifies native peer UID/PID/cgroup through an independent host callback and exact signed host identity before collecting material. A real networkless isolated fixture validates both directions with synthetic data and no host PID namespace access. The credential sequence explicitly binds 15 ordered requests (5 deliveries, administrator password, recovery password, two separate 3-share and password proof rounds).
 
 **Remaining integration gate:** connect the protected channel to the actual initial provider consent, generated-share delivery and original bootstrap/recovery consumers. A pre-initialization decision must bind source, operator image, target/session and proven virgin provider state before a cluster UUID exists; never invent a cluster UUID or reuse the existing custody selection as initialization consent. Explicitly qualify browser trust for the exact per-install leaf through a platform-specific user-approved mechanism. The existing app password policy, virgin database guard, original 3-of-5 proof ordering, root retirement and registration must remain authoritative. Verify Linux and Windows/WSL mount and peer semantics separately; refuse unsupported boundaries. No auto fallback to terminal or HTTP credential collection after opting in. The actual stock installer still has private credential prompts; the HTTPS fixture is not product zero-CLI acceptance.
+
+## Native credential consumer checkpoint (source-only)
+
+The new native-side consumer drives the typed 15-request sequence with mandatory
+independent phase qualification and signed host verification at the channel.
+It announces only the public request and sends credential bytes to fixed native
+commands over a bounded pipe; inherited locks and exact virgin schema readback
+are required. First-admin mode refuses non-virgin, non-PostgreSQL, non-Development
+or legacy ENV credential paths before reading input. RBAC baseline, administrator
+and Local storage selectors commit together inside the paired lock. Recovery
+proof accepts only an exact portable fresh target/cluster and three distinct
+original shares with the independent password; malformed input is refused before
+provider readback/login and the existing quorum verification and token retirement
+remain in force. No new provider / root authority is issued by the consumer itself.
+Failure permanently stops the selected consumer instead of silently requesting
+another credential or falling back to a terminal.
+
+The new consumer is deliberately not wired into stock installer activation yet:
+the independently authenticated custodian handoff, explicit pre-initialization
+permit, exact leaf/browser trust, actual native phase qualification and launcher
+integration must be demonstrated before enabling it. In particular, the two
+proof rounds require independent native state observations before/after original
+root retirement, not just advancing a sequence. The source tests exercise
+synthetic pipe frames, fixed command dispatch and refusal, not real credentials
+or a new cold installation. The existing legacy installer route is unchanged.

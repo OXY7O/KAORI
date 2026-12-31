@@ -128,7 +128,27 @@ if [[ "$1" = publisher-workspace-plan ]]; then
   export KAORI_PORTABLE_PUBLISHER_PLAN="$2"
   set -- config --no-env-resolution --format json
 fi
-# Recovery operator overlay is selected only for the two bootstrap actions.
+# Guard the two new pipe-only consumers against use on an existing target.
+# The controller supplies inherited global and target locks, never a terminal.
+require_native_installer_pipe() {
+  [[ "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ &&
+     "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     -p /dev/stdin && ! -t 0 ]] || abort 'bound protected installer pipe required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required'
+  [[ ! -e "$state/installed-source" && ! -L "$state/installed-source" &&
+     -f "$state/native-schema-ready" && ! -L "$state/native-schema-ready" &&
+     "$(cat "$state/native-schema-ready")" = "$(git -C "$root" rev-parse HEAD) $1" ]] ||
+    abort 'exact virgin native schema required'
+}
+if [[ "$1" = native-admin-bootstrap ]]; then
+  [[ $# = 2 ]] || abort 'exact native administrator cluster required'
+  require_native_installer_pipe "$2"
+  set -- exec -T -u vscode -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 workspace flask --app run:app bootstrap-admin --protected-installer-stdin
+fi
+# Recovery operator overlay is selected only for exact bootstrap actions.
 # Ordinary editor projections, lifecycle starts and service builds never load it.
 recovery_overlay=()
 if [[ "$1" = local-recovery-bootstrap ]]; then
@@ -141,6 +161,7 @@ if [[ "$1" = local-recovery-bootstrap ]]; then
   tty_args=()
   case "$2" in
     enroll-installer-stdin) tty_args=(-T) ;;
+    verify-install-recovery-stdin) require_native_installer_pipe "$3"; tty_args=(-T) ;;
     verify-install-recovery) [[ -t 0 && -t 1 ]] || abort 'private recovery terminal required' ;;
     *) abort 'unsupported local recovery action' ;;
   esac
