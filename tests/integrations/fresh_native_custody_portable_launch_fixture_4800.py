@@ -68,6 +68,18 @@ def main():
         return args
 
     launch.job_command = command
+    original_invoke = launch._invoke
+
+    def invoke(value, checkout, phase, data):
+        try:
+            result = original_invoke(value, checkout, phase, data)
+        except Exception:
+            print('FRESH_FIXTURE_STOCK_PHASE=' + phase + '; refused', file=sys.stderr, flush=True)
+            raise
+        print('FRESH_FIXTURE_STOCK_PHASE=' + phase + '; pass', file=sys.stderr, flush=True)
+        return result
+
+    launch._invoke = invoke
     root = sys.stdin.buffer.read(4098).decode('ascii').removesuffix(chr(10))
     receipt = (state / 'fixture-owner-approval.json').read_bytes()
     result = launch.launch_and_store(value, receipt, root)

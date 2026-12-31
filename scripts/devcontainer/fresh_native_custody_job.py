@@ -19,6 +19,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
@@ -34,7 +35,7 @@ from scripts.devcontainer.portable_worker_custody_setup import _job, _mount, _re
 
 STATE = Path('/run/kaori/fresh-custody-state')
 RECEIPTS = ('prepared-source', 'native-schema-ready', records.PREPARATION_CLAIM)
-PHASES = ('create', 'write', 'read', 'provision')
+PHASES = ('create', 'write', 'read', 'provision', 'inspect')
 OUTPUT_LIMIT = 4096
 CA = '/run/kaori/operator-ca.crt'
 ROOT_LIMIT = 4096
@@ -193,7 +194,7 @@ def job_command(value, *, checkout, phase, lease_nonce=None):
     if phase in ('create', 'write'):
         args[args.index('--user') + 1] = '0:0'
         args.extend(['--cap-add', 'DAC_OVERRIDE'])
-    if phase != 'read':
+    if phase not in ('read', 'inspect'):
         args.append('--interactive')
     mounts = [
         *(_mount(binding.project, name, str(STATE / name)) for name in (*RECEIPTS, 'native-preinit')),
@@ -204,7 +205,7 @@ def job_command(value, *, checkout, phase, lease_nonce=None):
         mounts.append(delivery.fresh_approval_parent_mount(binding))
     elif phase == 'write':
         mounts.append(delivery.fresh_approval_writer_mount(value))
-    else:
+    elif phase != 'inspect':
         mounts.append(ports.fresh_approval_mount(value))
     if phase == 'provision':
         mounts.extend(
@@ -308,22 +309,28 @@ def _docker_owned_child(name, nonce):
             raise _deny()
         return result.stdout.decode('ascii').strip()
 
-    rows = capture(['ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).splitlines()
+    lookup = ['ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']
+    rows = capture(lookup).splitlines()
     if not rows:
         return None
     if len(rows) != 1 or re.fullmatch(r'[a-f0-9]{64}', rows[0]) is None:
         raise _deny()
     cid = rows[0]
-    found = capture(
-        [
-            'inspect',
-            '--type',
-            'container',
-            '--format',
-            '{{.Id}}|{{.Name}}|{{index .Config.Labels "' + LEASE_LABEL + '"}}|{{.State.Running}}',
-            cid,
-        ]
+    inspected = subprocess.run(
+        ['docker', 'inspect', '--type', 'container', '--format',
+         '{{.Id}}|{{.Name}}|{{index .Config.Labels "' + LEASE_LABEL + '"}}|{{.State.Running}}', cid],
+        capture_output=True, check=False, timeout=15,
     )
+    if inspected.returncode:
+        # An auto-removed child can disappear between listing and inspect.
+        # Never trust the inspect error itself: independently confirm exact
+        # name absence. Any present/replaced identity or lookup error refuses.
+        if not capture(lookup).splitlines():
+            return None
+        raise _deny()
+    if len(inspected.stdout) > 1024:
+        raise _deny()
+    found = inspected.stdout.decode('ascii').strip()
     fields = found.split('|')
     if len(fields) != 4 or fields[:3] != [cid, '/' + name, nonce] or fields[3] not in ('true', 'false'):
         raise _deny()
@@ -455,6 +462,34 @@ def _native_transport():
     )
 
 
+def inspection_wire(value, raw_intakes, pin):
+    """A bounded native readback, independently derived; never an approval."""
+    if (
+        type(value) is not cohort.FreshCustodyCohort
+        or not cohort._binding_valid(value.binding)
+        or type(raw_intakes) is not tuple
+        or len(raw_intakes) != 3
+        or type(pin) is not bytes
+        or len(pin) != 32
+    ):
+        raise _deny()
+    digests = [sha256(raw).hexdigest() for raw in raw_intakes]
+    if digests != [row.intake_sha256 for row in value.intakes]:
+        raise _deny()
+    return canonical_statement(
+        {
+            'schema': 'kaori.native_fresh_custody.independent_inspection.v1',
+            'binding': asdict(value.binding),
+            'cohort_fingerprint': value.fingerprint,
+            'intake_sha256': digests,
+            'owner_pin_sha256': sha256(pin).hexdigest(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+            'provider_registration_authorized': False,
+        }
+    )
+
+
 def main():
     try:
         if (
@@ -487,6 +522,27 @@ def main():
             action = delivery.prepare_approval_generation if phase == 'create' else delivery.publish_owner_approval
             result = action(binding, _bounded_input(ports.APPROVAL_LIMIT), read_binding=read_binding, clock=clock)
             print(result)
+            return
+        if phase == 'inspect':
+            if sys.stdin.buffer.read(1):
+                raise _deny()
+            raw = delivery._read_intakes(binding)
+            value = cohort.prepare_fresh_custody_cohort(
+                binding=binding,
+                ports=cohort.FreshCustodyReadPorts(
+                    read_binding, lambda: delivery._read_intakes(binding), clock, lambda: None
+                ),
+            )
+            key = delivery.read_installed_owner_pin(binding)
+            wire = inspection_wire(value, raw, key)
+            if (
+                read_binding() != binding
+                or delivery._read_intakes(binding) != raw
+                or delivery.read_installed_owner_pin(binding) != key
+                or clock() >= min(row.expires_at for row in value.intakes)
+            ):
+                raise _deny()
+            sys.stdout.buffer.write(wire)
             return
         if phase == 'read':
             if sys.stdin.buffer.read(1):

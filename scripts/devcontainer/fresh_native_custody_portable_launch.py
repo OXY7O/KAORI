@@ -33,7 +33,7 @@ LEASE_SECONDS = 150
 OUTPUT_LIMIT = 4096
 APPROVAL_LIMIT = 4096
 CA = '/run/kaori/operator-ca.crt'
-PHASES = ('create', 'write', 'read', 'provision')
+PHASES = ('create', 'write', 'read', 'provision', 'inspect')
 RECEIPTS = ('prepared-source', 'native-schema-ready', records.PREPARATION_CLAIM, 'native-preinit')
 
 
@@ -101,7 +101,7 @@ def job_command(value, *, checkout, phase, lease_nonce=None):
     if phase in ('create', 'write'):
         args[args.index('--user') + 1] = '0:0'
         args.extend(['--cap-add', 'DAC_OVERRIDE'])
-    if phase != 'read':
+    if phase not in ('read', 'inspect'):
         args.append('--interactive')
     mounts = [*(_mount(project, name, STATE + '/' + name) for name in RECEIPTS)]
     for group, relative in zip(('worker', 'runtime', 'technical'), records.GROUPS, strict=True):
@@ -119,7 +119,7 @@ def job_command(value, *, checkout, phase, lease_nonce=None):
         mounts.append(_public_mount(project, parent, '/run/kaori/fresh-custody-approval-parent', False))
     elif phase == 'write':
         mounts.append(_public_mount(project, generation, '/run/kaori/fresh-custody-approval-writer', False))
-    else:
+    elif phase != 'inspect':
         mounts.append(_public_mount(project, generation, '/run/kaori/fresh-custody-approval'))
     if phase == 'provision':
         mounts.extend(
@@ -171,22 +171,28 @@ def _docker_owned_child(name, nonce):
             raise _deny()
         return result.stdout.decode('ascii').strip()
 
-    rows = capture(['ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).splitlines()
+    lookup = ['ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']
+    rows = capture(lookup).splitlines()
     if not rows:
         return None
     if len(rows) != 1 or re.fullmatch(r'[a-f0-9]{64}', rows[0]) is None:
         raise _deny()
     cid = rows[0]
-    found = capture(
-        [
-            'inspect',
-            '--type',
-            'container',
-            '--format',
-            '{{.Id}}|{{.Name}}|{{index .Config.Labels "' + LEASE_LABEL + '"}}|{{.State.Running}}',
-            cid,
-        ]
+    inspected = subprocess.run(
+        ['docker', 'inspect', '--type', 'container', '--format',
+         '{{.Id}}|{{.Name}}|{{index .Config.Labels "' + LEASE_LABEL + '"}}|{{.State.Running}}', cid],
+        capture_output=True, check=False, timeout=15,
     )
+    if inspected.returncode:
+        # An auto-removed child can disappear between listing and inspect.
+        # Never trust the inspect error itself: independently confirm exact
+        # name absence. Any present/replaced identity or lookup error refuses.
+        if not capture(lookup).splitlines():
+            return None
+        raise _deny()
+    if len(inspected.stdout) > 1024:
+        raise _deny()
+    found = inspected.stdout.decode('ascii').strip()
     fields = found.split('|')
     if len(fields) != 4 or fields[:3] != [cid, '/' + name, nonce] or fields[3] not in ('true', 'false'):
         raise _deny()

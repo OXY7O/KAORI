@@ -15,6 +15,8 @@ import re
 import select
 import subprocess
 import sys
+import tempfile
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -30,12 +32,14 @@ def require(ok, label):
         raise RuntimeError('Disposable native job fixture: ' + label)
 
 
-def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root_token, bao, stock_parent=False):
+def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root_token, bao, stock_parent=False, host_owner=False):
     suffix = project.removeprefix('kaori-dev-fresh-vscode-')
     require(re.fullmatch(r'[a-f0-9]{16}', suffix) is not None, 'project')
     require(net == project + '_default', 'disposable network')
     state, pin = ('kaori-fresh-job-qa-' + role + '-' + suffix for role in ('state', 'pin'))
     owned = []
+    owner_temp = tempfile.TemporaryDirectory(prefix="kaori-fresh-fixture-owner-") if host_owner else None
+    owner_ui = owner_server = None
     common = [
         'docker',
         'run',
@@ -57,7 +61,12 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
 
     def call(args, data=b'', *, refuse=False, timeout=120):
         result = subprocess.run(args, input=data, capture_output=True, timeout=timeout)
-        # Never expose child stderr or temporary root on failures.
+        # Only allowlisted phase status from the disposable stock harness,
+        # never token material or raw native stderr.
+        if result.returncode and not refuse:
+            for row in result.stderr.decode('ascii', errors='ignore').splitlines():
+                if re.fullmatch(r'FRESH_FIXTURE_STOCK_PHASE=(?:create|write|read|provision); (?:pass|refused)', row):
+                    print(row, flush=True)
         require(result.returncode != 0 if refuse else result.returncode == 0, 'child exit')
         return result.stdout
 
@@ -85,10 +94,60 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
         for volume in (state, pin):
             call(['docker', 'volume', 'create', '--label', 'kaori.qa.disposable=' + suffix, volume])
             owned.append(volume)
+        owner = None
+        if host_owner:
+            from scripts.devcontainer import fresh_native_custody_host_exchange as host_exchange
+
+            owner_home = Path(owner_temp.name).resolve()
+            identity = suffix + 'a' * 48
+            custody = owner_home / '.kaori-deployment-signers' / identity
+            custody.mkdir(parents=True, mode=0o700)
+            custody.parent.chmod(0o700)
+            key = custody / 'root.key'
+            call(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(key)])
+            key.chmod(0o600)
+            public_der = call(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'])
+            require(public_der.startswith(bytes.fromhex('302a300506032b6570032100')) and len(public_der) == 44,
+                    'disposable host key')
+            pin_raw = public_der[-32:]
+            pin_file = custody / 'root.pub'
+            pin_file.write_bytes(pin_raw.hex().encode() + bytes([10]))
+            pin_file.chmod(0o600)
+            from http.client import HTTPConnection
+            from threading import Thread
+            from unittest.mock import patch
+            from urllib.parse import urlencode, urlsplit
+
+            from scripts.devcontainer import fresh_native_custody_installer_ui as installer_ui
+
+            owner_ui = installer_ui.InstallerUI()
+            owner_server = Thread(target=owner_ui.server.serve_forever, daemon=True)
+            owner_server.start()
+            address = urlsplit(owner_ui.url)
+            connection = HTTPConnection(address.hostname, address.port, timeout=5)
+            connection.request('GET', address.path)
+            response = connection.getresponse()
+            require(response.status == 303, 'owner UI entry')
+            cookie = response.getheader('Set-Cookie').split(';')[0]
+            response.read()
+
+            def owner_action(name, fields):
+                connection.request('POST', '/', urlencode({'csrf': owner_ui.csrf, 'action': name, **fields}),
+                    {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': cookie, 'Origin': owner_ui.origin})
+                result = connection.getresponse()
+                require(result.status == 303, 'owner UI decision')
+                result.read()
+
+            owner_action('prepare', {})
+            require(owner_ui.decision == 'prepare', 'owner explicit setup selection')
+            with patch.object(Path, 'home', return_value=owner_home):
+                owner = host_exchange.start_selection(identity, revision, uuid4().hex,
+                    check=lambda: (identity, revision), now=datetime.now(UTC))
         packet = json.loads(
             fixture(
                 'prepare',
                 [state_mount, pin_mount, f'type=bind,source={tls / "server.crt"},target=/fixture-ca.crt,readonly'],
+                data=owner.pin.hex().encode() if owner else b'',
                 extra=(str(source),),
             )
         )
@@ -106,6 +165,36 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
             if wrong:
                 args[-2] = 'f' * 40
             return call(args, data, refuse=refuse, timeout=timeout)
+
+        # Inspect the exact mounted native state before an approval generation
+        # or root-bearing job exists. Independently compare the seeded public
+        # digests and installed public pin, never a private provider secret.
+        invoke('inspect', b'', wrong=True, refuse=True)
+        inspected = invoke('inspect', b'')
+        require(inspected == packet['inspection'].encode('ascii'), 'exact native owner inspection')
+        print('FRESH_INSTALLER_JOB_OWNER_INSPECTION=PASS; offline exact binding and pin', flush=True)
+
+        if owner is not None:
+            from scripts.devcontainer import fresh_native_custody_exchange as exchange
+            from scripts.devcontainer import fresh_native_custody_public as public_protocol
+            binding = public_protocol.Binding(project, cluster, revision, image)
+            value = public_protocol.qualify_cohort(binding, tuple(raw.encode('ascii') for raw in packet['intakes']), datetime.now(UTC))
+            path = owner.directory / exchange.REQUEST
+            path.write_bytes(exchange.request_wire(value, owner.nonce))
+            path.chmod(0o600)
+
+            def approve(selected):
+                owner_ui.await_exact(selected.fingerprint)
+                owner_action('approve', {'fingerprint': selected.fingerprint})
+                return owner_ui.approved
+
+            with patch.object(Path, 'home', return_value=owner_home):
+                wire = host_exchange.respond(owner, check=lambda: (identity, revision),
+                    inspect=lambda selected: invoke('inspect', b''), approve=approve, clock=lambda: datetime.now(UTC))
+            require(exchange.verify_approval(wire, value, owner.pin, datetime.now(UTC))['cohort_fingerprint'] == value.fingerprint,
+                    'actual host signature')
+            fixture('owner-approval', [state_mount, pin_mount], data=wire)
+            print('FRESH_INSTALLER_UI_HOST_APPROVAL=PASS; local UI decision, actual offline native inspection, disposable host signer', flush=True)
 
         if stock_parent:
             # Cached stock operator runtime only. No live project mounts,
@@ -277,6 +366,12 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
             flush=True,
         )
     finally:
+        if owner_server is not None:
+            owner_ui.server.shutdown()
+            owner_server.join(timeout=5)
+            owner_ui.server.server_close()
+        if owner_temp is not None:
+            owner_temp.cleanup()
         for volume in owned:
             label = subprocess.check_output(
                 ['docker', 'volume', 'inspect', '--format', '{{index .Labels "kaori.qa.disposable"}}', volume],
@@ -284,6 +379,11 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
                 timeout=15,
             ).strip()
             require(label == suffix, 'owned cleanup')
+            deadline = time.monotonic() + 20
+            while subprocess.check_output(['docker', 'ps', '-aq', '--filter', 'volume=' + volume],
+                                          timeout=15).strip():
+                require(time.monotonic() < deadline, 'disposable transient volume still in use')
+                time.sleep(0.5)
             subprocess.run(['docker', 'volume', 'rm', volume], check=True, stdout=subprocess.DEVNULL, timeout=15)
         print('FRESH_INSTALLER_JOB_DISPOSABLE_CLEANUP=PASS', flush=True)
 
@@ -423,10 +523,11 @@ def _child():
         parent = state / 'combined-independent-witness/fresh-custody-approval'
         parent.mkdir(parents=True, mode=0o700)
         os.chown(parent, 1000, 1000)
-        owner = Ed25519PrivateKey.generate()
-        _save(
-            Path('/pin-fixture/root.pub'), owner.public_key().public_bytes_raw().hex().encode() + bytes([10]), 0o444, 0
-        )
+        owner_input = sys.stdin.buffer.read(65)
+        require(not owner_input or re.fullmatch(rb'[a-f0-9]{64}', owner_input) is not None, 'fixture owner public pin')
+        owner = None if owner_input else Ed25519PrivateKey.generate()
+        owner_pin = bytes.fromhex(owner_input.decode()) if owner_input else owner.public_key().public_bytes_raw()
+        _save(Path('/pin-fixture/root.pub'), owner_pin.hex().encode() + bytes([10]), 0o444, 0)
         payload = {
             'schema': ports.SCHEMA,
             'binding': asdict(binding),
@@ -439,8 +540,10 @@ def _child():
             'mutation_authorized': False,
             'provider_registration_authorized': False,
         }
-        wire = canonical_statement({'payload': payload, 'signature': owner.sign(canonical_statement(payload)).hex()})
-        _save(state / 'fixture-owner-approval.json', wire)
+        wire = b''
+        if owner is not None:
+            wire = canonical_statement({'payload': payload, 'signature': owner.sign(canonical_statement(payload)).hex()})
+            _save(state / 'fixture-owner-approval.json', wire)
         nonce = uuid4().hex
         commands = {
             phase: job.job_command(
@@ -448,9 +551,29 @@ def _child():
             )
             for phase in job.PHASES
         }
-        print(
-            json.dumps({'wire': wire.decode(), 'fingerprint': value.fingerprint, 'commands': commands, 'nonce': nonce})
+        inspection = canonical_statement(
+            {
+                'schema': 'kaori.native_fresh_custody.independent_inspection.v1',
+                'binding': asdict(binding),
+                'cohort_fingerprint': value.fingerprint,
+                'intake_sha256': [sha256((state / relative / 'intake.json').read_bytes()).hexdigest()
+                                  for relative in records.GROUPS],
+                'owner_pin_sha256': sha256(owner_pin).hexdigest(),
+                'execution_authorized': False,
+                'mutation_authorized': False,
+                'provider_registration_authorized': False,
+            }
         )
+        print(json.dumps({'wire': wire.decode(), 'fingerprint': value.fingerprint, 'commands': commands,
+                          'nonce': nonce, 'inspection': inspection.decode(), 'intakes': [raw.decode('ascii') for raw in value.raw_intakes]}))
+    elif mode == 'owner-approval':
+        from scripts.devcontainer import fresh_native_custody_exchange as exchange
+        value = public_value()
+        host_value = public.qualify_cohort(public.Binding(**asdict(binding)), value.raw_intakes, datetime.now(UTC))
+        raw = sys.stdin.buffer.read(4097)
+        pin = bytes.fromhex(Path('/pin-fixture/root.pub').read_text().strip())
+        exchange.verify_approval(raw, host_value, pin, datetime.now(UTC))
+        _save(state / 'fixture-owner-approval.json', raw)
     elif mode == 'claim':
         value = public_value()
         require(value.fingerprint == sys.argv[8], 'exact test reservation')

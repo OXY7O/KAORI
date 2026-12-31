@@ -154,7 +154,7 @@ def child(project, cluster, source, image):
     print('FRESH_NATIVE_COHORT_HANDOFF=PASS; public receipts only; registration/recovery fixture simulated', flush=True)
 
 
-def host(*, concrete_job=False, stock_parent=False):
+def host(*, concrete_job=False, stock_parent=False, host_owner=False):
     tag = uuid4().hex[:16]
     project = 'kaori-dev-fresh-vscode-' + tag
     net = project + '_default' if concrete_job else 'kaori-fresh-custody-qa-' + tag
@@ -288,6 +288,7 @@ def host(*, concrete_job=False, stock_parent=False):
                     source=source,
                     tls=tls,
                     stock_parent=stock_parent,
+                    host_owner=host_owner,
                     net=net,
                     root_token=init['root_token'],
                     bao=bao,
@@ -372,6 +373,8 @@ if __name__ == '__main__':
         host(concrete_job=True)
     elif sys.argv[1:] == ['host-stock']:
         host(concrete_job=True, stock_parent=True)
+    elif sys.argv[1:] == ['host-owner-ui']:
+        host(concrete_job=True, stock_parent=True, host_owner=True)
     elif len(sys.argv) == 6 and sys.argv[1] == 'child':
         child(*sys.argv[2:])
     else:
