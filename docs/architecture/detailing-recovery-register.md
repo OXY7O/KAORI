@@ -968,9 +968,9 @@ Provenance: Settings Final Lock v1 and app/settings/README.md, app/settings/rout
 
 Limitations: current merged PR contents and deployed behavior not independently verified; concurrency, browser timezone database differences, complete cross-domain formatter coverage, report/export behavior, audit failure after preference commit and exact-candidate UAT remain unqualified. Original numbered Settings register unrecovered. No new runtime behavior, thresholds, application change, merge, deployment or #5172 change. Next after acceptance ST-D03.
 
-### ST-D03 — System Information & Release Reference (proposal, pending acceptance)
+### ST-D03 — System Information & Release Reference (accepted)
 
-Option A Unified System Administration & Release Management; recommended Option B Release-Led Read-Only Product Reference & Evidence-Bounded Identity.
+Option B Release-Led Read-Only Product Reference & Evidence-Bounded Identity explicitly accepted by maintainer on 2026-12-31; Option A Unified System Administration & Release Management not selected.
 
 Provenance: ST-D01/D02 accepted; Settings Final Lock v1, app/settings/README.md, app/settings/routes.py, app/settings/system_information.py, app/templates/settings/general/partials/_system_information.html and docs/deployment/RELEASE_GOVERNANCE.md reviewed at historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080; issue bodies #478/#2026/#3040/#2475/#2880 reviewed in this or preceding review. Historical source and closed issues are not current deployed qualification.
 
