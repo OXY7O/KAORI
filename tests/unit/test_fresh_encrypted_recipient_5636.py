@@ -80,7 +80,8 @@ def test_recipient_drift_refuses_before_ciphertext_release(tmp_path,monkeypatch,
     assert not (state/recipient.release_name(6)).exists()
 
 
-def test_wizard_handoffs_ciphertext_without_rendering_or_manual_input(tmp_path,monkeypatch,external_directory):
+@pytest.mark.parametrize("expire_browser",[False,True])
+def test_wizard_handoffs_ciphertext_without_rendering_or_manual_input(tmp_path,monkeypatch,external_directory,expire_browser):
     import base64
     import ssl
     from http.client import HTTPSConnection
@@ -136,6 +137,17 @@ def test_wizard_handoffs_ciphertext_without_rendering_or_manual_input(tmp_path,m
                 return post('/identity-proof',cookie,{'csrf':ui.csrf,'prompt':ui.prompt_nonce,
                     'proof':base64.b64encode(proof(gate,challenge,key)).decode()})
             assert prove(keys[2])[0]==403 and not delivered
+            if expire_browser:
+                original=gate._records
+                def delayed(fd):
+                    result=original(fd)
+                    if gate._last_release is not None:
+                        ui._browser_expires=0
+                    return result
+                monkeypatch.setattr(gate,'_records',delayed)
+                assert prove(keys[3])[0]==403
+                assert not delivered
+                return
             assert prove(keys[3])[0]==303 and len(delivered)==1
             conn.request('GET','/',headers={'Cookie':cookie})
             response=conn.getresponse()
@@ -162,7 +174,27 @@ def test_handoff_never_reports_success_if_external_adapter_drifted(tmp_path,monk
         return replace(expected,ciphertext_sha256='f'*64) if fault=='wrong-receipt' else expected
     with pytest.raises(ValueError):
         gate.handoff(challenge,wire,origin=challenge.origin,browser_session_sha256=challenge.browser_session_sha256,
-            prompt_nonce=challenge.prompt_nonce,deliver=deliver,qualify_handoff=lambda _:expected)
+            prompt_nonce=challenge.prompt_nonce,deliver=deliver,qualify_handoff=lambda _:expected,require_browser_current=lambda _:None)
     assert (state/recipient.release_name(2)).is_file()
     with pytest.raises(ValueError):
         begin(gate,2)
+
+
+def test_expiry_during_handoff_readback_prevents_delivery(tmp_path,monkeypatch,external_directory):
+    recipient,gate,keys,_,state,_,clock=setup(tmp_path,monkeypatch,external_directory)
+    challenge=begin(gate,2)
+    wire=proof(gate,challenge,keys[3])
+    original=gate._records
+    def delayed(fd):
+        result=original(fd)
+        if gate._last_release is not None:
+            clock[0]+=timedelta(seconds=91)
+        return result
+    monkeypatch.setattr(gate,'_records',delayed)
+    expected=recipient.RecipientHandoff(challenge.fingerprint,gate.saved.ciphertext_sha256[1])
+    called=[]
+    with pytest.raises(ValueError):
+        gate.handoff(challenge,wire,origin=challenge.origin,browser_session_sha256=challenge.browser_session_sha256,
+            prompt_nonce=challenge.prompt_nonce,deliver=lambda *_:called.append(1) or expected,qualify_handoff=lambda _:expected,require_browser_current=lambda _:None)
+    assert not called
+    assert (state/recipient.release_name(2)).is_file()

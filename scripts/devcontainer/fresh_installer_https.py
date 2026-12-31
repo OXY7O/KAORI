@@ -326,9 +326,20 @@ class ProtectedInstallerUI:
         gate=self._encrypted_gate
         challenge=self.identity_challenge
         self.require_browser_trust(gate.roster.session_nonce)
+        def browser_current(bound):
+            if (
+                self._encrypted_gate is not gate or self.identity_challenge!=bound
+                or self.phase not in {'identity-review','encrypted-handed-off'} or self.session is None
+                or bound.origin!=self.origin or bound.prompt_nonce!=self.prompt_nonce
+                or bound.browser_session_sha256!=hashlib.sha256(self.session.encode()).hexdigest()
+                or time.monotonic()>=self.deadline
+            ):
+                raise _deny()
+            self.require_browser_trust(gate.roster.session_nonce)
+
         result=gate.handoff(challenge,wire,origin=self.origin,
             browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),prompt_nonce=self.prompt_nonce,
-            deliver=self._encrypted_deliver,qualify_handoff=self._encrypted_qualify)
+            deliver=self._encrypted_deliver,qualify_handoff=self._encrypted_qualify,require_browser_current=browser_current)
         self.require_browser_trust(gate.roster.session_nonce)
         self._encrypted_result=result
         self.phase='encrypted-handed-off'

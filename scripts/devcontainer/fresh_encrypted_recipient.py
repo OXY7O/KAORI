@@ -256,18 +256,33 @@ class RecipientGate:
             ):
                 raise _deny()
             custody._external_current(self.state,self.target,external)
+        # The filesystem locks/readbacks above can block until after expiry.
+        self._handoff_identity_current(challenge)
 
-    def handoff(self,challenge,wire,*,origin,browser_session_sha256,prompt_nonce,deliver,qualify_handoff):
+    def _handoff_identity_current(self,challenge):
+        if self._enrollment(challenge.slot)!=challenge.enrollment or not challenge.issued<=self._now()<challenge.issued+identity.PROOF_WINDOW:
+            raise _deny()
+
+    def _handoff_browser_current(self,challenge,require_browser_current):
+        self._handoff_identity_current(challenge)
+        require_browser_current(challenge)
+        # No additional I/O between the browser and final short-lived clock.
+        if not challenge.issued<=self._now()<challenge.issued+identity.PROOF_WINDOW:
+            raise _deny()
+
+    def handoff(self,challenge,wire,*,origin,browser_session_sha256,prompt_nonce,deliver,qualify_handoff,require_browser_current):
         with self._lock:
             raw=self.release(challenge,wire,origin=origin,browser_session_sha256=browser_session_sha256,
                 prompt_nonce=prompt_nonce)
             try:
                 self._handoff_current(challenge)
                 expected=RecipientHandoff(challenge.fingerprint,self.saved.ciphertext_sha256[challenge.slot-1])
+                self._handoff_browser_current(challenge,require_browser_current)
                 if deliver(challenge,raw)!=expected or qualify_handoff(challenge)!=expected:
                     raise _deny()
                 self._handoff_current(challenge)
-                self._handoff=(challenge,expected,qualify_handoff)
+                self._handoff_browser_current(challenge,require_browser_current)
+                self._handoff=(challenge,expected,qualify_handoff,require_browser_current)
                 return expected
             except Exception:
                 self.abort()
@@ -281,6 +296,7 @@ class RecipientGate:
             if self._handoff[2](challenge)!=expected:
                 raise _deny()
             self._handoff_current(challenge)
+            self._handoff_browser_current(challenge,self._handoff[3])
             if finish:
                 self._handoff=None
             return expected
