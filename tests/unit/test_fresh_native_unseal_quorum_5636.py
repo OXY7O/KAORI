@@ -17,7 +17,7 @@ def context(tmp_path,monkeypatch,external_directory):
     _,gate,_,_,state,_,_=setup(tmp_path,monkeypatch,external_directory)
     binding=gate.dispatch.binding
     complete=sha256((state/'fresh-encrypted-custody.complete.json').read_bytes()).hexdigest()
-    scope=quorum.UnsealScope(binding,gate.saved.dispatch_sha256,complete,gate.roster.fingerprint,gate.roster.quorum)
+    scope=quorum.UnsealScope(binding,gate.saved.dispatch_sha256,complete,gate.roster.fingerprint,gate.roster.quorum,gate.target.readiness)
     starts=quorum.SealObservation(binding,True,0,'',None)
     values=[starts]
     calls=[]

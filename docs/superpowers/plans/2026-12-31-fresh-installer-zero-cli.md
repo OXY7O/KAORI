@@ -326,3 +326,20 @@ protected transport, actual native readback of exact command ownership,
 native encrypted-output fixture, recipient mount and durability, and stock
 installer activation remain gates. No X300 deployment, host access or
 Kubespray Apply performed.
+
+Independent native init review tightened two boundaries. The native executor
+cannot directly launch a subprocess with volatile stdout; it requires an
+independently qualified external daemon capture lease, separate from
+normal recipient custody, with a durable pre-dispatch quarantine marker.
+The capture owner persists only six independently qualified ciphertext
+packets before reporting output, even when the command outcome is nonzero
+or uncertain; promotion requires exact independent native cessation and
+provider state. If complete valid ciphertext is not available, refuse
+rather than write unqualified plaintext. Actual daemon-owned recovery of
+partial output and crash durability must be proven before live activation;
+the source fixture demonstrates quarantine retention on timeout/refused
+completion with synthetic output only. No fallback direct dispatch exists.
+Native unseal scope now additionally carries the exact escrow readiness
+that is bound by dispatch digest, including the original signed roster
+session; the sink refuses a different session even if a peer callback
+echoes the foreign request and independently verifies custody prefix.

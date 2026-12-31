@@ -24,7 +24,7 @@ def setup(tmp_path,monkeypatch,external_directory):
     now=datetime.now(UTC)
     controller.clock=lambda:now
     scope=controller.scope
-    req=decrypt.DecryptRequest(scope.binding.project,scope.binding.source,'c'*32,2,scope.quorum,'d'*64,json.loads((state/'fresh-encrypted-custody.complete.json').read_bytes())['ciphertext_sha256'][1],
+    req=decrypt.DecryptRequest(scope.binding.project,scope.binding.source,scope.readiness.session_nonce,2,scope.quorum,'d'*64,json.loads((state/'fresh-encrypted-custody.complete.json').read_bytes())['ciphertext_sha256'][1],
         'A'*40,'A'*40,'f'*64,home,custody.observe_directory(home),claims,custody.observe_directory(claims),now,now+timedelta(seconds=90))
     peer=sink.SinkPeer(req,controller.scope_sha256,'9'*64)
     result=decrypt.DecryptDelivery(req.challenge_sha256,req.sink_ref,req.slot)
@@ -96,3 +96,14 @@ def test_three_independent_sink_commits_required_for_cluster(tmp_path,monkeypatc
         incoming.consume(controller)
     assert incoming.cluster(controller).cluster_id=='11111111-2222-4333-8444-555555555555'
     assert all((state/sink.verified_name(slot)).is_file() for slot in (2,4,5))
+
+
+def test_sink_rejects_wrong_session_even_if_peer_callback_echoes_it(tmp_path,monkeypatch,external_directory):
+    from dataclasses import replace
+
+    sink,_,req,peer,_,incoming,_,state=setup(tmp_path,monkeypatch,external_directory)
+    foreign=replace(peer,request=replace(req,session_nonce='0'*32))
+    incoming.qualify_peer=lambda _:foreign
+    with pytest.raises(ValueError):
+        incoming.stage(foreign,bytearray(b'dummy'))
+    assert not (state/sink.PENDING).exists()

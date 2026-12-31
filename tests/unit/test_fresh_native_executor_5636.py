@@ -1,14 +1,23 @@
 """Exact command and output boundary; native provider invocation simulated."""
 import base64
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 
 from tests.unit.test_fresh_encrypted_custody_5636 import context
 from tests.unit.test_fresh_encrypted_custody_5636 import external_directory as external_directory
+
+
+@pytest.fixture
+def quarantine_directory():
+    with TemporaryDirectory(prefix="kaori-quarantine-fixture-",dir="/dev/shm") as path:
+        yield Path(path)
 
 
 def init_output(values):
@@ -18,7 +27,7 @@ def init_output(values):
         'root_token':base64.b64encode(values[5]).decode()}).encode()
 
 
-def test_native_init_executor_custodies_exact_ciphertext_once(tmp_path,monkeypatch,external_directory):
+def test_native_init_executor_custodies_exact_ciphertext_once(tmp_path,monkeypatch,external_directory,quarantine_directory):
     from scripts.devcontainer import fresh_native_provider_executor as executor
     from scripts.devcontainer import fresh_native_unseal_quorum as quorum
 
@@ -28,19 +37,20 @@ def test_native_init_executor_custodies_exact_ciphertext_once(tmp_path,monkeypat
     calls=[]
     raw=init_output(values)
     expected=quorum.SealObservation(dispatch.binding,True,0,'',None)
-    def run(args,**kwargs):
+    capture=executor.CaptureLease(replace(target,directory=quarantine_directory,directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,"c"*64)
+    def run(args,attempt):
         assert args[:3]==['docker','exec',dispatch.binding.provider_container]
         assert 'BAO_MAX_RETRIES=0' in args and 'VAULT_MAX_RETRIES=0' in args
         calls.append(args)
-        return SimpleNamespace(returncode=0,stdout=raw)
+        return executor.capture_output(state,capture,attempt,raw,returncode=0)
     def completion(attempt,digest):
         assert digest==sha256(raw).hexdigest()
         return executor.NativeInitCompletion(attempt,digest,expected,'b'*64)
-    monkeypatch.setattr(executor.subprocess,'run',run)
     plan=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
         target.readiness.root_recipient_sha256),strict=True))
     kwargs=dict(clock=lambda:now,qualify_before=lambda:selected,qualify_target=lambda:target,
-        qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,qualify_completion=completion)
+        qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,qualify_completion=completion,
+        capture=capture,qualify_capture=lambda:capture,run_captured=run)
     result=executor.execute_encrypted_init(state,selected,**kwargs)
     assert result.ciphertext_sha256==tuple(sha256(x).hexdigest() for x in values)
     assert (state/executor.COMPLETE).is_file() and len(calls)==1
@@ -115,19 +125,52 @@ def test_native_unseal_command_uses_stdin_and_exact_pending(tmp_path,monkeypatch
     assert called==[1]
 
 
-def test_native_init_refuses_occupied_external_custody_before_dispatch(tmp_path,monkeypatch,external_directory):
+def test_native_init_refuses_occupied_external_custody_before_dispatch(tmp_path,monkeypatch,external_directory,quarantine_directory):
     from scripts.devcontainer import fresh_native_provider_executor as executor
 
-    _,dispatch,state,target,_=context(tmp_path,monkeypatch,external_directory)
+    custody,dispatch,state,target,_=context(tmp_path,monkeypatch,external_directory)
     (target.directory/'existing').write_bytes(b'other custody')
     now=datetime.now(UTC)
     selected=executor.InitAdmission(dispatch,target,'a'*64,now,now+timedelta(seconds=90))
     calls=[]
-    monkeypatch.setattr(executor.subprocess,'run',lambda *_args,**_kwargs:calls.append(1))
+    capture=executor.CaptureLease(replace(target,directory=quarantine_directory,directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,"c"*64)
     plan=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
         target.readiness.root_recipient_sha256),strict=True))
     with pytest.raises(ValueError):
         executor.execute_encrypted_init(state,selected,clock=lambda:now,qualify_before=lambda:selected,
             qualify_target=lambda:target,qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,
-            qualify_completion=lambda *_:None)
+            qualify_completion=lambda *_:None,capture=capture,qualify_capture=lambda:capture,run_captured=lambda *_:calls.append(1))
     assert not calls and not (state/executor.PENDING).exists()
+
+
+@pytest.mark.parametrize('fault',['timeout','failed-completion'])
+def test_valid_ciphertext_quarantined_even_if_native_completion_uncertain(tmp_path,monkeypatch,external_directory,quarantine_directory,fault):
+    from scripts.devcontainer import fresh_native_provider_executor as executor
+
+    custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
+    now=datetime.now(UTC)
+    selected=executor.InitAdmission(dispatch,target,'a'*64,now,now+timedelta(seconds=90))
+    capture=executor.CaptureLease(replace(target,directory=quarantine_directory,
+        directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,'c'*64)
+    calls=[]
+    raw=init_output(values)
+    def run(args,attempt):
+        calls.append(1)
+        result=executor.capture_output(state,capture,attempt,raw,returncode=None if fault=='timeout' else 0)
+        if fault=='timeout':
+            raise TimeoutError()
+        return result
+    plan=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
+        target.readiness.root_recipient_sha256),strict=True))
+    kwargs=dict(clock=lambda:now,qualify_before=lambda:selected,qualify_target=lambda:target,
+        qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,qualify_completion=lambda *_:None,
+        capture=capture,qualify_capture=lambda:capture,run_captured=run)
+    with pytest.raises(ValueError):
+        executor.execute_encrypted_init(state,selected,**kwargs)
+    assert (state/executor.PENDING).exists() and not (state/executor.COMPLETE).exists()
+    assert (capture.target.directory/executor.CAPTURE_COMPLETE).is_file()
+    assert len(list(capture.target.directory.glob('quarantine-*.pgp.json')))==6
+    assert not list(target.directory.iterdir())
+    with pytest.raises(ValueError):
+        executor.execute_encrypted_init(state,selected,**kwargs)
+    assert calls==[1]

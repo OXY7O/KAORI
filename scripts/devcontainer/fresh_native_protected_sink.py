@@ -112,7 +112,7 @@ class ProtectedUnsealSink:
             raise _deny()
         req=peer.request
         if (
-            (req.project,req.source,req.quorum)!=(self.scope.binding.project,self.scope.binding.source,self.scope.quorum)
+            (req.project,req.source,req.quorum,req.session_nonce)!=(self.scope.binding.project,self.scope.binding.source,self.scope.quorum,self.scope.readiness.session_nonce)
             or type(req.slot) is not int or req.slot not in self.scope.quorum
             or any(not re.fullmatch(r'[a-f0-9]{64}',value) for value in (req.challenge_sha256,req.ciphertext_sha256,req.sink_ref))
             or self.qualify_peer(req)!=peer
@@ -127,8 +127,25 @@ class ProtectedUnsealSink:
             or sha256(delivery._read(fd,custody.COMPLETE)).hexdigest()!=self.scope.custody_complete_sha256
         ):
             raise _deny()
-        data=json.loads(delivery._read(fd,custody.COMPLETE))
-        if data['ciphertext_sha256'][req.slot-1]!=req.ciphertext_sha256:
+        dispatch=delivery._read(fd,admission.DISPATCH)
+        pending=delivery._read(fd,custody.PENDING)
+        complete=delivery._read(fd,custody.COMPLETE)
+        data=json.loads(complete)
+        pending_data=json.loads(pending)
+        dispatch_data=json.loads(dispatch)
+        if (
+            public.canonical(dispatch_data)!=dispatch
+            or dispatch_data.get('escrow_readiness_sha256')!=sha256(public.canonical(asdict(self.scope.readiness))).hexdigest()
+            or public.canonical(data)!=complete or public.canonical(pending_data)!=pending
+            or data.get('schema')!='kaori.native_encrypted_custody.complete.v1'
+            or pending_data.get('schema')!='kaori.native_encrypted_custody.pending.v1'
+            or data.get('pending_sha256')!=sha256(pending).hexdigest()
+            or data.get('dispatch_sha256')!=self.scope.dispatch_sha256
+            or pending_data.get('dispatch_sha256')!=self.scope.dispatch_sha256
+            or data.get('ciphertext_sha256')!=pending_data.get('ciphertext_sha256')
+            or data['ciphertext_sha256'][req.slot-1]!=req.ciphertext_sha256
+            or any(data.get(key) is not value or pending_data.get(key) is not value for key,value in public.FLAGS.items())
+        ):
             raise _deny()
         names=set(os.listdir(fd))
         if {name for name in names if name.startswith('fresh-native-sink-') and name.endswith('.verified')}!=set(self._completed):

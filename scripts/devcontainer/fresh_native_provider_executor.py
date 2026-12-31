@@ -23,6 +23,8 @@ from scripts.devcontainer import fresh_native_unseal_quorum as quorum
 
 PENDING='fresh-init-executor.pending.json'
 COMPLETE='fresh-init-executor.complete.json'
+CAPTURE_PENDING='quarantine.pending.json'
+CAPTURE_COMPLETE='quarantine.complete.json'
 MAX_OUTPUT=32768
 WINDOW=timedelta(seconds=90)
 
@@ -46,6 +48,93 @@ class NativeInitCompletion:
     ciphertext_output_sha256: str
     observation: quorum.SealObservation
     daemon_receipt_sha256: str
+
+
+@dataclass(frozen=True,slots=True)
+class CaptureLease:
+    target: custody.CustodyTarget
+    operation_ref: str
+    independent_durability_receipt_sha256: str
+
+
+@dataclass(frozen=True,slots=True)
+class CapturedOutput:
+    attempt_sha256: str
+    output_sha256: str
+    returncode: int|None
+    ciphertext_sha256: tuple[str,...]
+
+
+def _capture_marker(capture,attempt):
+    return public.canonical({'schema':'kaori.native_init_quarantine.pending.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),'operation_ref':capture.operation_ref,
+        'durability_receipt_sha256':capture.independent_durability_receipt_sha256,
+        'directory_identity':asdict(capture.target.directory_identity),**public.FLAGS})
+
+
+def _capture_wire(result):
+    return public.canonical({'schema':'kaori.native_init_quarantine.complete.v1',
+        **asdict(result),**public.FLAGS})
+
+
+def capture_output(state,capture,attempt,raw,*,returncode):
+    """External daemon-owned capture callback: persist qualified packets before return.
+
+    Capture must outlive the dispatch caller; the qualified external owner
+    supplies the independent durability proof. Even nonzero/ambiguous command
+    outcome may preserve complete native-encrypted output, without authority.
+    Unqualified raw bytes are never written. The actual independent transport
+    must qualify its crash/partial-output recovery before live dispatch.
+    """
+    try:
+        if type(capture) is not CaptureLease or (returncode is not None and type(returncode) is not int):
+            raise _deny()
+        values=parse_encrypted_init_output(raw,capture.target)
+        result=CapturedOutput(sha256(attempt).hexdigest(),sha256(raw).hexdigest(),returncode,
+            tuple(sha256(value).hexdigest() for value in values))
+        with custody._locked_external(state,capture.target) as fd:
+            if set(os.listdir(fd))!={CAPTURE_PENDING} or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt):
+                raise _deny()
+            for index,(value,key,digest) in enumerate(zip(values,capture.target.recipient_fingerprints,result.ciphertext_sha256,strict=True),1):
+                wire=public.canonical({'schema':'kaori.native_init_quarantine.recipient.v1',
+                    'attempt_sha256':result.attempt_sha256,'recipient_fingerprint':key,
+                    'ciphertext_sha256':digest,'ciphertext_base64':base64.b64encode(value).decode('ascii')})
+                custody._external_current(state,capture.target,fd)
+                delivery._create(fd,f'quarantine-{index}.pgp.json',wire)
+            delivery._create(fd,CAPTURE_COMPLETE,_capture_wire(result))
+        return result
+    except Exception:
+        raise _deny() from None
+
+
+def _read_capture(state,capture,attempt,result):
+    if (
+        type(result) is not CapturedOutput or result.attempt_sha256!=sha256(attempt).hexdigest()
+        or not re.fullmatch(r'[a-f0-9]{64}',result.output_sha256)
+        or type(result.ciphertext_sha256) is not tuple or len(result.ciphertext_sha256)!=6
+        or len(set(result.ciphertext_sha256))!=6
+    ):
+        raise _deny()
+    values=[]
+    with custody._locked_external(state,capture.target) as fd:
+        if (
+            set(os.listdir(fd))!={CAPTURE_PENDING,CAPTURE_COMPLETE,*(f'quarantine-{n}.pgp.json' for n in range(1,7))}
+            or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt)
+            or delivery._read(fd,CAPTURE_COMPLETE)!=_capture_wire(result)
+        ):
+            raise _deny()
+        for index,(key,digest) in enumerate(zip(capture.target.recipient_fingerprints,result.ciphertext_sha256,strict=True),1):
+            wire=delivery._read(fd,f'quarantine-{index}.pgp.json')
+            data=json.loads(wire,object_pairs_hook=_unique)
+            raw=_b64(data['ciphertext_base64'])
+            expected=public.canonical({'schema':'kaori.native_init_quarantine.recipient.v1',
+                'attempt_sha256':result.attempt_sha256,'recipient_fingerprint':key,
+                'ciphertext_sha256':digest,'ciphertext_base64':base64.b64encode(raw).decode('ascii')})
+            if wire!=expected or sha256(raw).hexdigest()!=digest:
+                raise _deny()
+            custody.inspect_ciphertext(raw,key)
+            values.append(raw)
+    return tuple(values)
 
 
 def _unique(pairs):
@@ -101,7 +190,8 @@ def parse_encrypted_init_output(raw,target):
         raise _deny() from None
 
 
-def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,qualify_dispatch,read_public_digest,qualify_completion):
+def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,qualify_dispatch,read_public_digest,qualify_completion,
+                           capture,qualify_capture,run_captured):
     """Exactly one fixed native command and ciphertext custody; never retry."""
     try:
         if (
@@ -115,9 +205,21 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
         ):
             raise _deny()
         dispatch,target=selected.dispatch,selected.target
+        if (
+            type(capture) is not CaptureLease or type(capture.target) is not custody.CustodyTarget
+            or capture.target.readiness!=target.readiness or capture.target.recipient_fingerprints!=target.recipient_fingerprints
+            or capture.operation_ref!=selected.operation_ref
+            or not re.fullmatch(r'[a-f0-9]{64}',capture.independent_durability_receipt_sha256)
+            or capture.target.directory==target.directory
+            or capture.target.directory in target.directory.parents or target.directory in capture.target.directory.parents
+            or (capture.target.directory_identity.device,capture.target.directory_identity.inode)==(
+                target.directory_identity.device,target.directory_identity.inode)
+            or not callable(run_captured) or qualify_capture()!=capture
+        ):
+            raise _deny()
 
         def before():
-            if qualify_before()!=selected or qualify_dispatch()!=dispatch or qualify_target()!=target:
+            if qualify_before()!=selected or qualify_dispatch()!=dispatch or qualify_target()!=target or qualify_capture()!=capture:
                 raise _deny()
             now=clock()
             if type(now) is not datetime or now.utcoffset()!=timedelta(0) or not selected.issued<=now<selected.expires:
@@ -136,6 +238,10 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
             if os.listdir(external) or delivery._read(fd,admission.DISPATCH)!=dispatch.raw or {PENDING,COMPLETE,custody.PENDING,custody.COMPLETE}.intersection(os.listdir(fd)):
                 raise _deny()
             before()
+            with custody._locked_external(state,capture.target) as quarantine:
+                if os.listdir(quarantine) or qualify_capture()!=capture:
+                    raise _deny()
+                delivery._create(quarantine,CAPTURE_PENDING,_capture_marker(capture,attempt))
             delivery._create(fd,PENDING,attempt)
             if admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=read_public_digest,
                     qualify_dispatch=qualify_dispatch)!=command:
@@ -146,12 +252,16 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
                 raise _deny()
             if not selected.issued<=clock()<selected.expires:
                 raise _deny()
-            result=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                timeout=30,check=False,shell=False)
+            # No direct subprocess stdout fallback: only the independently
+            # qualified capture owner may dispatch, and must escrow output
+            # before reporting back, including uncertain command outcomes.
+            result=run_captured(command,attempt)
+            if qualify_capture()!=capture:
+                raise _deny()
+            ciphertexts=_read_capture(state,capture,attempt,result)
             if result.returncode!=0:
                 raise _deny()
-            ciphertexts=parse_encrypted_init_output(result.stdout,target)
-            output_sha=sha256(result.stdout).hexdigest()
+            output_sha=result.output_sha256
             observed=qualify_completion(attempt_sha,output_sha)
             expected=quorum.SealObservation(dispatch.binding,True,0,'',None)
             if (
@@ -165,7 +275,9 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
         def after():
             # The launch approval's clock controls mutation, not preservation.
             # Once started, never discard valid ciphertext merely due to clock expiry.
-            if qualify_completion(attempt_sha,output_sha)!=observed or qualify_dispatch()!=dispatch or qualify_target()!=target:
+            if qualify_completion(attempt_sha,output_sha)!=observed or qualify_dispatch()!=dispatch or qualify_target()!=target or qualify_capture()!=capture:
+                raise _deny()
+            if _read_capture(state,capture,attempt,result)!=ciphertexts:
                 raise _deny()
             fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             try:
@@ -183,7 +295,7 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
             recovered=delivery._read(fd,custody.COMPLETE)
             completed=public.canonical({'schema':'kaori.native_init_executor.complete.v1',
                 'attempt_sha256':attempt_sha,'custody_complete_sha256':sha256(recovered).hexdigest(),
-                'native_completion':asdict(observed),**public.FLAGS})
+                'native_completion':asdict(observed),'quarantine_sha256':sha256(_capture_wire(result)).hexdigest(),**public.FLAGS})
             if delivery._read(fd,PENDING)!=attempt:
                 raise _deny()
             delivery._create(fd,COMPLETE,completed)
