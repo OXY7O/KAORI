@@ -267,8 +267,10 @@ class ProtectedRootSink:
                     self._peer=peer
                     self._material=bytearray(material)
                 return result
-            except Exception:
+            except BaseException as exc:
                 self.abort()
+                if not isinstance(exc,Exception):
+                    raise
                 raise _deny() from None
 
     def qualify_delivery(self,req):
@@ -325,8 +327,10 @@ class ProtectedRootSink:
                         raise _deny()
                     self._fresh(req)
                 return _digest(accepted)
-            except Exception:
+            except BaseException as exc:
                 self.abort()
+                if not isinstance(exc,Exception):
+                    raise
                 raise _deny() from None
 
     def consume_accepted(self,*,perform,qualify_completion):
@@ -362,9 +366,14 @@ class ProtectedRootSink:
                     os.unlink(PENDING,dir_fd=fd)
                     os.fsync(fd)
                 return result
-        except Exception:
+        except BaseException as exc:
             self.abort()
+            if not isinstance(exc,Exception):
+                raise
             raise _deny() from None
+        finally:
+            with self._lock:
+                self._wipe()
 
     def consume(self,*,perform,qualify_completion):
         self.accept()

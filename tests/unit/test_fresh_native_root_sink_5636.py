@@ -223,3 +223,20 @@ def test_accepted_root_refuses_changed_durable_receipt(tmp_path,monkeypatch,exte
     with pytest.raises(ValueError):
         protected.consume_accepted(perform=lambda *_:invoked.append(1),qualify_completion=lambda _:None)
     assert not invoked and (state/root.PENDING).exists() and not (state/root.COMPLETE).exists()
+
+
+@pytest.mark.parametrize('interruption',[KeyboardInterrupt,SystemExit])
+def test_interrupted_root_lifecycle_wipes_protected_material(tmp_path,monkeypatch,external_directory,interruption):
+    root,protected,peer,scope,state=context(tmp_path,monkeypatch,external_directory)
+    protected.stage(peer,bytearray(b'synthetic-root'))
+    protected.accept()
+    held=protected._material
+    def interrupted(*_):
+        raise interruption()
+    with pytest.raises(interruption):
+        protected.consume_accepted(perform=interrupted,qualify_completion=lambda _:None)
+    assert not any(held) and protected._material is None and protected._failed
+    assert (state/root.PENDING).exists() and (state/root.ACCEPTED).exists()
+    assert not (state/root.COMPLETE).exists()
+    with pytest.raises(ValueError):
+        protected.consume_accepted(perform=interrupted,qualify_completion=lambda _:None)

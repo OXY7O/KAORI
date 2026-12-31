@@ -280,8 +280,10 @@ class SinkServer:
                 # Transport is closed before the interactive native lifecycle.
                 # Acceptance is not retirement evidence; observe durable completion separately.
                 self.protected.consume_accepted(perform=self.controller.perform,qualify_completion=self.controller.qualify_completion)
-        except Exception:
+        except BaseException as exc:
             self.protected.abort()
+            if not isinstance(exc,Exception):
+                raise
             raise _deny() from None
         finally:
             if type(value) is bytearray:
