@@ -25,6 +25,7 @@ PENDING='fresh-init-executor.pending.json'
 COMPLETE='fresh-init-executor.complete.json'
 CAPTURE_PENDING='quarantine.pending.json'
 CAPTURE_COMPLETE='quarantine.complete.json'
+CAPTURE_REFUSED='quarantine.refused.json'
 MAX_OUTPUT=32768
 WINDOW=timedelta(seconds=90)
 
@@ -97,6 +98,30 @@ def _capture_open(fd,capture,attempt):
     if (CAPTURE_PENDING not in names or not names<={CAPTURE_PENDING,*_packet_names()}
             or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt)):
         raise _deny()
+
+
+def _terminal_locked(state,capture,attempt,fd):
+    """Denial only: latch exact interrupted attempt without claiming cessation."""
+    if delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt):
+        raise _deny()
+    custody._external_current(state,capture.target,fd)
+    if CAPTURE_COMPLETE in os.listdir(fd):
+        return
+    raw=public.canonical({'schema':'kaori.native_init_quarantine.refused.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),
+        'pending_sha256':sha256(_capture_marker(capture,attempt)).hexdigest(),
+        'native_cessation_verified':False,**public.FLAGS})
+    if CAPTURE_REFUSED not in os.listdir(fd):
+        delivery._create(fd,CAPTURE_REFUSED,raw)
+    if delivery._read(fd,CAPTURE_REFUSED)!=raw:
+        raise _deny()
+
+
+def refuse_capture(state,capture,attempt):
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    with custody._locked_external(state,capture.target) as fd:
+        _terminal_locked(state,capture,attempt,fd)
 
 
 def _preserve_packet(state,capture,attempt,fd,index,value):
@@ -220,46 +245,47 @@ def capture_partial_output(state,capture,attempt,raw):
     Called with a cumulative bounded output prefix by the independently
     selected capture owner. Existing packets are immutable and must match.
     """
-    try:
-        if type(capture) is not CaptureLease:
-            raise _deny()
-        preserved=[]
-        with custody._locked_external(state,capture.target) as fd:
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    preserved=[]
+    with custody._locked_external(state,capture.target) as fd:
+        try:
             _capture_open(fd,capture,attempt)
             for index,value in _partial_packets(raw):
                 _preserve_packet(state,capture,attempt,fd,index,value)
                 preserved.append(index)
-        return tuple(preserved)
-    except Exception:
-        raise _deny() from None
+        except BaseException as exc:
+            _terminal_locked(state,capture,attempt,fd)
+            if not isinstance(exc,Exception):
+                raise
+            raise _deny() from None
+    return tuple(preserved)
 
 
 def capture_output(state,capture,attempt,raw,*,returncode):
-    """External daemon-owned capture callback: persist qualified packets before return.
-
-    Capture must outlive the dispatch caller; the qualified external owner
-    supplies the independent durability proof. Even nonzero/ambiguous command
-    outcome may preserve complete native-encrypted output, without authority.
-    Unqualified raw bytes are never written. The actual independent transport
-    must qualify its crash/partial-output recovery before live dispatch.
-    """
-    try:
-        if type(capture) is not CaptureLease or (returncode is not None and type(returncode) is not int):
-            raise _deny()
-        values=parse_encrypted_init_output(raw,capture.target)
-        result=CapturedOutput(sha256(attempt).hexdigest(),sha256(raw).hexdigest(),returncode,
-            tuple(sha256(value).hexdigest() for value in values))
-        with custody._locked_external(state,capture.target) as fd:
+    """External capture callback; complete output is still not native authority."""
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    with custody._locked_external(state,capture.target) as fd:
+        try:
             _capture_open(fd,capture,attempt)
+            if returncode is not None and type(returncode) is not int:
+                raise _deny()
+            values=parse_encrypted_init_output(raw,capture.target)
+            result=CapturedOutput(sha256(attempt).hexdigest(),sha256(raw).hexdigest(),returncode,
+                tuple(sha256(value).hexdigest() for value in values))
             for index,value in enumerate(values,1):
                 _preserve_packet(state,capture,attempt,fd,index,value)
             custody._external_current(state,capture.target,fd)
             if set(os.listdir(fd))!={CAPTURE_PENDING,*_packet_names()}:
                 raise _deny()
             delivery._create(fd,CAPTURE_COMPLETE,_capture_wire(result))
-        return result
-    except Exception:
-        raise _deny() from None
+        except BaseException as exc:
+            _terminal_locked(state,capture,attempt,fd)
+            if not isinstance(exc,Exception):
+                raise
+            raise _deny() from None
+    return result
 
 
 def capture_owned_stream(state,capture,attempt,read_fd,*,qualify_capture,read_returncode,timeout=90):
@@ -302,7 +328,10 @@ def capture_owned_stream(state,capture,attempt,read_fd,*,qualify_capture,read_re
                     raise _deny()
                 capture_partial_output(state,capture,attempt,bytes(buffer))
         raise _deny()
-    except Exception:
+    except BaseException as exc:
+        refuse_capture(state,capture,attempt)
+        if not isinstance(exc,Exception):
+            raise
         raise _deny() from None
     finally:
         buffer[:]=b'\0'*len(buffer)

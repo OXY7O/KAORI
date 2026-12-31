@@ -257,6 +257,10 @@ def test_partial_native_capture_keeps_original_when_prefix_conflicts(tmp_path,mo
     with pytest.raises(ValueError):
         executor.capture_partial_output(state,capture,attempt,foreign)
     assert marker.read_bytes()==original and not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,raw,returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
 
 
 def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,external_directory,quarantine_directory):
@@ -293,10 +297,11 @@ def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,ex
     finally:
         os.close(writer)
     deadline=time.monotonic()+3
-    while not (quarantine_directory/'quarantine-5.pgp.json').exists() and time.monotonic()<deadline:
+    while not (quarantine_directory/executor.CAPTURE_REFUSED).exists() and time.monotonic()<deadline:
         time.sleep(0.025)
     assert all((quarantine_directory/f'quarantine-{n}.pgp.json').exists() for n in range(1,6))
     assert not (quarantine_directory/'quarantine-6.pgp.json').exists()
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
     assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
 
 
@@ -335,3 +340,44 @@ def test_partial_capture_never_persists_unqualified_root_or_unknown_json(tmp_pat
     assert not (quarantine_directory/'quarantine-6.pgp.json').exists()
     assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
     assert all(b'plaintext-fixture-only' not in path.read_bytes() for path in quarantine_directory.iterdir())
+
+
+def test_incomplete_eof_latches_hold_and_no_later_promotion(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    root=base64.b64encode(values[5])
+    reader,writer=os.pipe()
+    try:
+        os.write(writer,raw[:raw.index(root)+3])
+    finally:
+        os.close(writer)
+    try:
+        with pytest.raises(ValueError):
+            executor.capture_owned_stream(state,capture,attempt,reader,
+                qualify_capture=lambda:capture,read_returncode=lambda:None,timeout=2)
+    finally:
+        os.close(reader)
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
+    assert all((quarantine_directory/f'quarantine-{n}.pgp.json').exists() for n in range(1,6))
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,raw,returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+
+
+def test_capture_timeout_is_terminal(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    reader,writer=os.pipe()
+    try:
+        with pytest.raises(ValueError):
+            executor.capture_owned_stream(state,capture,attempt,reader,
+                qualify_capture=lambda:capture,read_returncode=lambda:0,timeout=1)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).exists()
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,init_output(values),returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
