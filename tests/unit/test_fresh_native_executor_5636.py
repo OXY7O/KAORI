@@ -120,9 +120,10 @@ def test_native_unseal_command_uses_stdin_and_exact_pending(tmp_path,monkeypatch
     command=executor.NativeUnsealCommand(state,controller.scope,clock=controller.clock,qualify_scope=lambda:controller.scope,
         qualify_share=admit,qualify_init=lambda:init,observe=lambda:observations[0],
         qualify_stopped=lambda digest:executor.NativeUnsealCompletion(digest,status,'d'*64))
-    assert command(2,bytearray(b'x'*33))==status and called==[1]
+    # Real pinned OpenBao PGP output is canonical lowercase hex, not raw bytes.
+    assert command(2,bytearray(b'78'*33))==status and called==[1]
     with pytest.raises(ValueError):
-        command(2,bytearray(b'x'*33))
+        command(2,bytearray(b'78'*33))
     assert called==[1]
 
 
@@ -198,3 +199,19 @@ def test_dispatch_refuses_quarantine_marker_drift_after_preparation(tmp_path,mon
             qualify_target=lambda:target,qualify_dispatch=lambda:dispatch,read_public_digest=plan.__getitem__,
             qualify_completion=lambda *_:None,capture=capture,qualify_capture=lambda:capture,run_captured=lambda *_:calls.append(1))
     assert not calls
+
+
+@pytest.mark.parametrize("raw",[b"x"*33,b"78"*32,b"AB"*33,b"78"*33+b"\n",b"g0"*33,b"eHh4"*11])
+def test_native_unseal_frame_rejects_noncanonical_provider_representation(raw):
+    from scripts.devcontainer import fresh_native_provider_executor as executor
+    with pytest.raises(ValueError):
+        executor.native_unseal_frame(bytearray(raw))
+
+
+def test_native_unseal_frame_normalizes_only_qualified_lower_hex():
+    from scripts.devcontainer import fresh_native_provider_executor as executor
+    material=bytearray(b"78"*33)
+    frame=executor.native_unseal_frame(material)
+    assert type(frame) is bytearray
+    assert json.loads(frame)=={"key":base64.b64encode(b"x"*33).decode()}
+    assert material==b"78"*33

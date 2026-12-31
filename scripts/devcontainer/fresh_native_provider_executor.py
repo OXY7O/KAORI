@@ -329,6 +329,25 @@ class NativeUnsealCompletion:
     daemon_receipt_sha256: str
 
 
+def native_unseal_frame(material):
+    """Pinned OpenBao PGP decrypt emits lowercase hex of the original 33-byte share.
+
+    Reject all other representations, including raw or pre-encoded base64.
+    Normalize only in the protected native command; no argv or persisted material.
+    """
+    if type(material) is not bytearray or re.fullmatch(rb"[0-9a-f]{66}",material) is None:
+        raise _deny()
+    decoded=bytearray(33)
+    def nibble(value):
+        return value-48 if value<=57 else value-87
+    try:
+        for index in range(33):
+            decoded[index]=(nibble(material[index*2]) << 4) | nibble(material[index*2+1])
+        return bytearray(public.canonical({'key':base64.b64encode(decoded).decode('ascii')}))
+    finally:
+        decoded[:]=b'\0'*len(decoded)
+
+
 class NativeUnsealCommand:
     """Fixed provider-local unseal via protected JSON stdin; no token or argv key.
 
@@ -349,7 +368,7 @@ class NativeUnsealCommand:
         frame=None
         fd=None
         try:
-            if type(slot) is not int or slot not in self.scope.quorum or type(material) is not bytearray or len(material)!=33:
+            if type(slot) is not int or slot not in self.scope.quorum or type(material) is not bytearray or re.fullmatch(rb"[0-9a-f]{66}",material) is None:
                 raise _deny()
             offered=self.qualify_share(slot)
             scope_sha=sha256(public.canonical(asdict(self.scope))).hexdigest()
@@ -399,9 +418,8 @@ class NativeUnsealCommand:
             current(before,False)
             delivery._create(fd,name,marker)
             current(before,True)
-            # A Shamir 32-byte root key uses 33-byte original shares; the
-            # pinned emitted/decrypted representation still needs real UAT.
-            frame=bytearray(public.canonical({'key':base64.b64encode(material).decode('ascii')}))
+            # Exact native representation qualified in a disposable provider fixture.
+            frame=native_unseal_frame(material)
             command=['docker','exec','-i',self.scope.binding.provider_container,'env',
                 *sum((['-u',key] for key in ('BAO_TOKEN','VAULT_TOKEN','BAO_SKIP_VERIFY','VAULT_SKIP_VERIFY',
                     'BAO_CAPATH','VAULT_CAPATH','BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','BAO_ADDR','VAULT_ADDR',

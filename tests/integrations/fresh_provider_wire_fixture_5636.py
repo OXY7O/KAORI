@@ -199,14 +199,16 @@ def fixture():
             target=custody.CustodyTarget(None,public,tuple(fingerprints),custody.observe_directory(public))  # fixture parser only
             packets=executor.parse_encrypted_init_output(raw,target)
             print("DISPOSABLE_PROVIDER_ENCRYPTED_OUTPUT=PASS; six qualified ciphertext packets; no plaintext displayed")
+            quorum_nonce=None
             for ordinal,slot in enumerate((2,4,5),1):
                 material=bytearray(gpg(homes[slot-1],"--decrypt",raw=packets[slot-1]))
                 try:
-                    if len(material)!=33:
-                        print("DISPOSABLE_PROVIDER_SHARE_REPRESENTATION=UNQUALIFIED; encrypted output preserved only in temporary fixture")
+                    if re.fullmatch(rb"[0-9a-f]{66}",material) is None:
+                        print("DISPOSABLE_PROVIDER_SHARE_REPRESENTATION=UNQUALIFIED")
                         raise _deny()
-                    import base64
-                    frame=bytearray(json.dumps({"key":base64.b64encode(material).decode("ascii")}).encode())
+                    frame=executor.native_unseal_frame(material)
+                    if ordinal==1:
+                        print("DISPOSABLE_PROVIDER_SHARE_REPRESENTATION=PASS; lower-hex-66 normalized in protected memory")
                     try:
                         run(["docker","exec","-i",bao,"env","BAO_ADDR=https://secret-store:8200","BAO_CACERT="+CA,
                             "BAO_MAX_RETRIES=0","bao","write","-format=json","sys/unseal","-"],data=frame)
@@ -215,9 +217,18 @@ def fixture():
                 finally:
                     material[:]=b"\0"*len(material)
                 observed,rc=status(bao)
-                if ordinal<3 and (rc!=2 or observed.get("progress")!=ordinal or observed.get("sealed") is not True):
+                if (observed.get("initialized") is not True or observed.get("t")!=3 or observed.get("n")!=5
+                        or observed.get("type")!="shamir" or observed.get("storage_type")!="postgresql"):
                     raise _deny()
-                if ordinal==3 and (rc!=0 or observed.get("sealed") is not False or observed.get("progress")!=0):
+                from uuid import UUID
+                if ordinal<3:
+                    candidate=observed.get("nonce")
+                    if (rc!=2 or observed.get("progress")!=ordinal or observed.get("sealed") is not True
+                            or str(UUID(candidate))!=candidate or (quorum_nonce is not None and quorum_nonce!=candidate)):
+                        raise _deny()
+                    quorum_nonce=candidate
+                elif (rc!=0 or observed.get("sealed") is not False or observed.get("progress")!=0
+                      or observed.get("nonce")!="" or str(UUID(observed.get("cluster_id")))!=observed.get("cluster_id")):
                     raise _deny()
             print("DISPOSABLE_PROVIDER_WIRE_UNSEAL=PASS; three original share slots; no live KAORI installation")
         finally:
