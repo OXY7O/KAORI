@@ -207,6 +207,7 @@ class NativeUnsealQuorum:
                     self._current(self._status)
                     if self.qualify_share(slot)!=offered:
                         raise _deny()
+                    self._records(fd,pending=attempt)
                     self._fresh(offered)
                     result=_valid_observation(self.submit(slot,material),self.scope.binding)
                     material[:]=b'\0'*len(material)
@@ -230,20 +231,33 @@ class NativeUnsealQuorum:
                     self._completed[name]=verified
                     self._records(fd,pending=attempt)
                     self._current(result)
+                    if self.qualify_share(slot)!=offered:
+                        raise _deny()
+                    self._fresh(offered)
+                    self._records(fd,pending=attempt)
+                    complete=None
+                    if index==2:
+                        complete=public.canonical({'schema':'kaori.native_unseal.complete.v1',
+                            'scope_sha256':self.scope_sha256,'cluster_id':result.cluster_id,
+                            'steps':[sha256(x).hexdigest() for x in self._completed.values()],**public.FLAGS})
+                        # Keep the active attempt until every final admission
+                        # check succeeds, including independent provider readback.
+                        self._current(result)
+                        if self.qualify_share(slot)!=offered:
+                            raise _deny()
+                        self._records(fd,pending=attempt)
+                        self._fresh(offered)
+                        delivery._create(fd,COMPLETE,complete)
+                        self._records(fd,pending=attempt,complete=complete)
                     self._fresh(offered)
                     os.unlink(PENDING,dir_fd=fd)
                     os.fsync(fd)
-                    self._records(fd)
+                    self._records(fd,complete=complete)
                     self._status=result
                     self._challenges.add(offered.delivery.challenge_sha256)
                     self._sinks.add(offered.delivery.sink_ref)
-                    if index==2:
-                        self._complete=public.canonical({'schema':'kaori.native_unseal.complete.v1',
-                            'scope_sha256':self.scope_sha256,'cluster_id':result.cluster_id,
-                            'steps':[sha256(x).hexdigest() for x in self._completed.values()],**public.FLAGS})
-                        self._current(result)
-                        delivery._create(fd,COMPLETE,self._complete)
-                        self._records(fd,complete=self._complete)
+                    if complete is not None:
+                        self._complete=complete
                 return result
             except Exception:
                 self._failed=True

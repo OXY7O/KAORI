@@ -121,3 +121,29 @@ def test_expired_share_before_native_dispatch_is_not_submitted(tmp_path,monkeypa
     with pytest.raises(ValueError):
         controller.apply(admission,bytearray(b'dummy'))
     assert not calls and (state/quorum.PENDING).is_file()
+
+
+@pytest.mark.parametrize('fault',['expiry','revocation'])
+def test_third_final_observation_cannot_commit_stale_share(tmp_path,monkeypatch,external_directory,fault):
+    quorum,controller,admit,calls,state,_=context(tmp_path,monkeypatch,external_directory)
+    controller.apply(admit(2),bytearray(b'dummy'))
+    controller.apply(admit(4),bytearray(b'dummy'))
+    original=controller.observe
+    last=admit(5)
+    seen=[]
+    def observe():
+        value=original()
+        if (state/'fresh-native-unseal-5.verified').exists():
+            seen.append(1)
+            if len(seen)>=2:
+                if fault=='expiry':
+                    controller.clock=lambda:last.expires
+                else:
+                    controller.qualify_share=lambda _:None
+        return value
+    controller.observe=observe
+    with pytest.raises(ValueError):
+        controller.apply(last,bytearray(b'dummy'))
+    assert calls==[2,4,5]
+    assert not (state/quorum.COMPLETE).exists()
+    assert (state/quorum.PENDING).exists()

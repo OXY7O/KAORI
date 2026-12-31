@@ -139,6 +139,7 @@ def decrypt_to_sink(req,raw,*,clock,qualify,deliver,qualify_delivery):
         current()
         custody.inspect_ciphertext(raw,req.encryption_fingerprint)
         name=f'fresh-decrypt-{req.session_nonce}-{req.slot}.claim'
+        provisional=name+'.delivery-pending'
         finish=name+'.delivered'
         marker=public.canonical({'schema':'kaori.external_decrypt.claim.v1','project':req.project,'source':req.source,
             'session_nonce':req.session_nonce,'slot':req.slot,'quorum':req.quorum,'challenge_sha256':req.challenge_sha256,
@@ -159,17 +160,30 @@ def decrypt_to_sink(req,raw,*,clock,qualify,deliver,qualify_delivery):
                 raise _deny()
             expected=DecryptDelivery(req.challenge_sha256,req.sink_ref,req.slot)
             current()
+            if delivery._read(fd,name)!=marker:
+                raise _deny()
+            _request(req,raw,clock())
             if deliver(req,value)!=expected or qualify_delivery(req)!=expected:
                 raise _deny()
             current()
             if delivery._read(fd,name)!=marker:
                 raise _deny()
-            receipt=public.canonical({'schema':'kaori.external_decrypt.delivered.v1',
+            prepared=public.canonical({'schema':'kaori.external_decrypt.delivery_pending.v1',
                 'claim_sha256':sha256(marker).hexdigest(),'delivery':asdict(expected),**public.FLAGS})
-            delivery._create(fd,finish,receipt)
+            delivery._create(fd,provisional,prepared)
+            # A delivered marker is a commit, not a provisional transport response.
+            # Every fallible external qualification must precede that commit.
             current()
-            if delivery._read(fd,finish)!=receipt or delivery._read(fd,name)!=marker:
+            if qualify_delivery(req)!=expected:
                 raise _deny()
+            current()
+            if delivery._read(fd,provisional)!=prepared or delivery._read(fd,name)!=marker:
+                raise _deny()
+            _request(req,raw,clock())
+            receipt=public.canonical({'schema':'kaori.external_decrypt.delivered.v2',
+                'claim_sha256':sha256(marker).hexdigest(),'pending_sha256':sha256(prepared).hexdigest(),
+                'delivery':asdict(expected),**public.FLAGS})
+            delivery._create(fd,finish,receipt)
             return expected
     except Exception:
         raise _deny() from None
