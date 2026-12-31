@@ -851,9 +851,9 @@ Provenance: owner-approved AL-00 #4015 (2026-10-31), #5324/#5325/#5326/#5416/#54
 
 Limitations: issue bodies and historical canonical design reviewed; runtime files, merged PR contents, deployed settings and exact hosted recovery not independently qualified. Original numbered AS register unrecovered. No implementation planning, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next AS-D08 Session Security & Remember Me.
 
-### AS-D08 — Session Security & Remember Me (proposal, pending acceptance)
+### AS-D08 — Session Security & Remember Me (accepted)
 
-Option A Centralized Multi-Device Session Management; recommended Option B Exact-Generation Session Admission & Bounded Session Lifecycle.
+Option B Exact-Generation Session Admission & Bounded Session Lifecycle explicitly accepted by maintainer on 2026-12-31; Option A Centralized Multi-Device Session Management not selected.
 
 Provenance: #5280 approved lifecycle, #5282/#5283/#5284/#5320/#5323/#5492 issue bodies reread, #3121/#2982/#562/#641/#640, AS-D01–D07, IDP-D05/D09/D10, AC-D02/D05/D06/D07. Historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_ACCESS_LOCK_V1.md and docs/authentication/AUTHENTICATION_SECURITY.md reread. #5280/#5282/#5283 supersede older #3305/#3380 read-only Not Qualified timeout design, not runtime qualification; #5320 references merged holding #5287/#5288, not independently reread.
 
