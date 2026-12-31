@@ -58,6 +58,9 @@ def test_combined_batch_modal(page, ready, width, height, theme):
     assert box['x'] >= 0 and box['x'] + box['width'] <= width + 1
     assert box['y'] >= 0 and box['y'] + box['height'] <= height + 1
     assert dialog.locator('input[name=token],input[name=signature]').count() == 0
+    footer = dialog.locator('footer')
+    assert footer.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    assert footer.get_by_role('button', name='Close', exact=True).evaluate('(el)=>el.getBoundingClientRect().height>=40')
     if ready:
         expect(dialog.get_by_role('button', name='Request Six Drafts')).to_be_visible()
         expect(dialog.locator('input[name=guard]')).to_have_value('a' * 64)

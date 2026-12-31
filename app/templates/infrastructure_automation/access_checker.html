@@ -29,27 +29,6 @@
                 'Back to Plans', url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id), action_icon='arrow-left') }}
             </div>
         </section>
-        <section data-kaori-independent-review-guide aria-label="Independent Access Review" class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-4 py-3">
-                <div class="flex items-center gap-2">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
-                    <h2 class="text-sm font-semibold text-content-primary">Independent Access Review</h2>
-                </div>
-                {{ integration_status('info', 'No Execution Authority', display='indicator') }}
-            </div>
-            <div class="grid gap-3 p-4 md:grid-cols-3">
-                {% for icon, title, description in [('database', 'Metadata Visibility', 'Review access to provider references.'), ('key-round', 'Local Credentials', 'Review another principal’s credential draft.'), ('shield-check', 'SSH Trust', 'Verify the independently observed host key.')] %}
-                    <div class="flex min-w-0 items-center gap-3 rounded-lg border border-outline-subtle bg-surface-page p-3">
-                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
-                        <div class="min-w-0">
-                            <p class="text-sm font-semibold text-content-primary">{{ title }}</p>
-                            <p class="text-xs leading-5 text-content-secondary">{{ description }}</p>
-                        </div>
-                    </div>
-                {% endfor %}
-            </div>
-            <p class="flex items-center gap-2 border-t border-outline-subtle px-4 py-2.5 text-xs text-content-muted"><i data-lucide="lock-keyhole" class="h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>Approval does not authorize SSH access or execution.</p>
-        </section>
         {% if not fresh and confirmation_needed|default(true) %}
             <div role="status">
                 {% if confirm_ref %}
@@ -79,19 +58,31 @@
                                             <span class="text-xs text-content-muted">Confirm Identity Required</span>
                                         {% endif %}
         {% endmacro %}
-        <div class="space-y-3">
-        {{ section_intro.render('Metadata Visibility', 'Review requests for provider reference visibility.') }}
-        <section id="checker-metadata-registry" class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
+        <section data-kaori-independent-review-guide aria-label="Independent Access Review" class="{{ table_ui.block_classes() }}">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-4 py-4 sm:px-5">
+                <div class="flex min-w-0 flex-1 basis-56 items-start gap-3">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
+                    <div class="min-w-0">
+                        <h2 class="text-sm font-semibold text-content-primary">Independent Access Review</h2>
+                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Review metadata visibility, local credentials and independently observed SSH host keys. Approval does not authorize SSH access or execution.</p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    {{ integration_status('info', 'No Execution Authority', display='indicator') }}
+                    <a href="#checker-credential-registry" class="{{ table_ui.action_classes() }}"><i data-lucide="arrow-down" class="h-3.5 w-3.5" aria-hidden="true"></i>Credential &amp; SSH Trust Review</a>
+                </div>
+            </div>
+            <section id="checker-metadata-registry" aria-label="OpenBao metadata visibility">
             {% set compact_metadata = metadata_registry.total_count <= 5 and not metadata_registry.query and not metadata_registry.filter_value %}
             {% if compact_metadata and not metadata_registry.rows %}
                     <div data-kaori-metadata-empty class="flex items-center gap-3 px-4 py-3">
                         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true"><i data-lucide="inbox" class="h-5 w-5"></i></span>
                         <div class="min-w-0 flex-1">
                             <div class="flex flex-wrap items-center gap-2">
-                                <p class="text-sm font-semibold text-content-primary">No Metadata Requests</p>
+                                <h3 class="text-sm font-semibold text-content-primary">No Metadata Requests</h3>
                                 {{ info_tip.render('checker-metadata-guide', 'OpenBao Metadata Review', 'Review reference visibility only.', ['Approval starts a new 15-minute metadata-only visibility window.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide') }}
                             </div>
-                            <p class="text-xs leading-5 text-content-secondary">New provider visibility requests appear here.</p>
+                            <p class="text-xs leading-5 text-content-secondary">Metadata Visibility · New provider visibility requests appear here.</p>
                         </div>
                     </div>
             {% else %}
@@ -103,7 +94,7 @@
                 {% endif %}
                 {{ integration_status('warning' if metadata_rows else 'unknown', 'Pending Review' if metadata_rows else 'No Requests', display='text') }}
             {% endset %}
-            {{ table_ui.inventory_block_header('database', 'Metadata Review Requests', 'Review requests within 15 minutes.',
+            {{ table_ui.inventory_block_header('database', 'Metadata Visibility', 'Review requests within 15 minutes.',
                 'access-metadata-loading', 'Loading metadata review', none, result_count=metadata_registry.pagination.total_items, header_actions=metadata_actions,
                 guide=info_tip.render('checker-metadata-guide', 'OpenBao Metadata Review', 'Review reference visibility only.',
                 ['Approval starts a new 15-minute metadata-only visibility window.', 'Metadata visibility does not grant key access, SSH trust or execution.'], placement='right', variant='guide')) }}
@@ -184,8 +175,8 @@
             {{ registry_ui.footer(checker_endpoint, 'checker-metadata-registry', 'access-metadata-loading', metadata_registry.pagination, metadata_params, metadata_registry.pagination.allowed_per_page, resource_label='Requests', rows_aria_label='Metadata requests per page', control_name='checker-metadata', page_param='metadata_page', per_page_param='metadata_per_page', path_params=path_params) }}
             {% endif %}
             {% endif %}
+            </section>
         </section>
-        </div>
         <div class="space-y-3">
         {{ section_intro.render('Local Credential & SSH Trust', 'Review host credential drafts and independently verified console trust.') }}
         {% set console_actions %}
