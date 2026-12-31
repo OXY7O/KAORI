@@ -363,7 +363,7 @@ def main():
         phase, project, cluster = sys.argv[1:]
         if phase == 'verify-pending':
             read_pending_state(project, cluster, retired=False)
-            print('FRESH_CUSTODY_PENDING_VERIFIED=PASS; signed native result, no execution authority')
+            print('FRESH_CUSTODY_PENDING_VERIFIED=PASS; qualified native pending result, no execution authority')
         else:
             finalize(project, cluster)
             print('FRESH_CUSTODY_FINAL_PUBLICATION=PASS; independently verified native pins only')

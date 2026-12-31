@@ -1338,9 +1338,15 @@ except Exception:
         *) abort 'unexpected administrator state' ;;
       esac
       fresh_managed_custody=false
-      if [[ -e "$state/fresh-custody-preparation.json" || -L "$state/fresh-custody-preparation.json" ||
-            -e "$state/fresh-custody-native-pending.json" || -L "$state/fresh-custody-native-pending.json" ||
-            -e "$state/fresh-custody-provision.json" || -L "$state/fresh-custody-provision.json" ]]; then
+      fresh_custody_attempt_present() {
+        local marker
+        for marker in fresh-custody-preparation.json fresh-custody-native-pending.json fresh-custody-provision.json \
+          fresh-custody-native-lease.json fresh-custody-publication.pending fresh-custody-publication.verified; do
+          [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || return 0
+        done
+        return 1
+      }
+      if fresh_custody_attempt_present; then
         fresh_managed_custody=true
         (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_retirement verify-pending "$project" "$cluster_id") ||
           abort 'managed fresh custody pending result unqualified; preserve initial root custody for independent reconciliation'
@@ -1362,7 +1368,7 @@ except Exception:
       prove_local_install_recovery
       (set -C; printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-local-recovery-verified") ||
         abort 'recovery proof receipt unavailable; preserve target'
-      if [[ "$fresh_managed_custody" = true || -e "$state/fresh-custody-preparation.json" || -L "$state/fresh-custody-preparation.json" ]]; then
+      if [[ "$fresh_managed_custody" = true ]] || fresh_custody_attempt_present; then
         (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_retirement finalize "$project" "$cluster_id") ||
           abort 'fresh custody independent retirement readback incomplete; preserve target'
       fi

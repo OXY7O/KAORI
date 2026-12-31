@@ -71,8 +71,17 @@ def test_lifecycle_hooks_are_at_exact_retirement_boundaries():
     final = source.index('fresh_native_custody_retirement finalize')
     installed = source.index('> "$state/installed-source"', recovery)
     assert pre < retire < recovery < final < installed
-    assert 'fresh-custody-preparation.json' in source[pre - 550 : pre]
-    assert 'fresh-custody-preparation.json' in source[final - 280 : final]
+    guard = source[source.index('fresh_managed_custody=false') : pre]
+    for marker in (
+        'fresh-custody-preparation.json',
+        'fresh-custody-native-pending.json',
+        'fresh-custody-provision.json',
+        'fresh-custody-native-lease.json',
+        'fresh-custody-publication.pending',
+        'fresh-custody-publication.verified',
+    ):
+        assert marker in guard
+    assert 'fresh_managed_custody' in source[final - 280 : final]
 
 
 @pytest.mark.parametrize('wrong_pin', [False, True])
@@ -124,3 +133,18 @@ def test_finalizer_publishes_only_after_all_independent_pins(prepared, tmp_path,
         records.require_completed_fresh_custody(state, bind.project, bind.cluster, bind.source, bind.image)
         with pytest.raises(ValueError):
             finish.finalize(bind.project, bind.cluster)
+
+
+@pytest.mark.parametrize('marker', ['fresh-custody-native-pending.json', 'fresh-custody-native-lease.json'])
+def test_orphan_pending_and_lease_never_qualify_legacy(tmp_path, marker):
+    from scripts.devcontainer import fresh_native_custody_records as records
+
+    (tmp_path / marker).write_text('uncertain')
+    with pytest.raises(ValueError):
+        records.require_completed_fresh_custody(
+            tmp_path,
+            'kaori-dev-fresh-vscode-' + 'a' * 16,
+            '11111111-1111-4111-8111-111111111111',
+            'b' * 40,
+            'sha256:' + 'c' * 64,
+        )
