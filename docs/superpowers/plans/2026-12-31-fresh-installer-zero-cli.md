@@ -343,3 +343,31 @@ Native unseal scope now additionally carries the exact escrow readiness
 that is bound by dispatch digest, including the original signed roster
 session; the sink refuses a different session even if a peer callback
 echoes the foreign request and independently verifies custody prefix.
+
+## Authenticated recipient transport and selected quorum launcher
+
+The native sink now has a one-shot local AF_UNIX transport with exact
+filesystem/socket identity and independently qualified peer credentials.
+Both sides verify signatures from distinct enrolled pins over the exact
+scope, installer session, recipient slot, challenge, ciphertext digest and
+sink reference. A fresh server nonce requires a second client signature
+before material is permitted. Stage acknowledgement is signed transport
+evidence only. The external v2 committed receipt and both predecessors
+are transmitted as signed public records, verified by the separate
+commit source, and independently reread before native consumption. An
+interruption aborts and wipes the sink buffer while retaining pending hold.
+
+The selected encrypted quorum launcher reuses the KAORI protected HTTPS
+wizard: each of the three designated recipient handoffs must be followed
+by an independently read exact native sink/quorum completion and matching
+provider progress/nonce before another holder is requested. After all
+three, independently read the actual provider cluster identity. A
+ciphertext handoff alone never advances native completion. No standard
+user CLI or plaintext browser field is introduced.
+
+The local AF_UNIX fixture uses actual signatures and socket traffic with
+synthetic material, including wrong client refusal. Actual cross-host
+authenticator/transport binding, daemon capture durability, provider
+runtime command ownership, root recipient protected handoff, versioned
+post-unseal credential continuation and stock activation remain gates.
+No real provider operation or deployment occurred.
