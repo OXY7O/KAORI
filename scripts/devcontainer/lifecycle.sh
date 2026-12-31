@@ -82,7 +82,7 @@ require_native_target
 command -v flock >/dev/null || abort 'flock required for exclusive lifecycle command'
 # Serialize reviewed installed/recovery actions across this host's targets.
 # Raw Docker and older checkout scripts are not covered by this local lock.
-if [[ "$action" = native-transition-step ]]; then
+if [[ "$action" = native-transition-step || "$action" = native-selected-post-unseal-step ]]; then
   # Only the already-locked, verified native transition driver invokes this
   # internal action; never take a second lock or open a replacement lock file.
   [[ "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
@@ -101,7 +101,7 @@ if [[ "$action" = doctor ]]; then
 else
   flock -n 9 || abort 'another lifecycle command is active'
 fi
-[[ "$action" = doctor ]] || require_no_fresh_credential_hold
+[[ "$action" = doctor || "$action" = native-selected-post-unseal-step ]] || require_no_fresh_credential_hold
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 source "$root/scripts/devcontainer/local-recovery-bootstrap.sh"
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
@@ -1239,6 +1239,49 @@ except Exception:
     abort 'native checkpoint Proxy comparison failed'
 }
 
+# Keep stock and selected continuations on the same native provisioning and
+# registration commands. Selected callers independently bind their phase.
+provision_native_startup_schema() {
+  [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort 'partial schema without receipt; operator inspection required'
+  [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+    abort 'partial native provisioning; operator inspection required'
+  if [[ -e /run/kaori/fresh-lifecycle-exchange || -L /run/kaori/fresh-lifecycle-exchange ]]; then
+    (cd "$root"; python3 -B -m scripts.devcontainer.fresh_lifecycle_stage_native "$project" "$cluster_id" virgin-schema) ||
+      abort 'managed fresh schema review refused; preserve target'
+    require_clean
+    verify_peer_inactive
+    verify_native_ready
+    verify_storage
+    [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 &&
+       -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      abort 'fresh schema state changed during owner review'
+  else
+    confirm "Confirm native startup provisioning and virgin schema bootstrap"
+  fi
+  printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --proxy-installer-stdin
+  rm -- "$state/postgres-runtime.input"
+  "${compose[@]}" up -d --no-deps workspace
+  prepare_frontend
+  "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 -e KAORI_NATIVE_SCHEMA_ONLY=1 db-first-run
+  printf "%s %s\n" "$source_sha" "$cluster_id" > "$state/native-schema-ready.tmp"
+  mv -- "$state/native-schema-ready.tmp" "$state/native-schema-ready"
+}
+
+retire_native_bootstrap_root() {
+  qualify_native_checkpoint_material native_proxy
+  start_native_proxy native-registration-proxy
+  printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --enroll-native-proxy
+  wait_registration_proxy
+  retirement_result=$(printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy)
+  unset bootstrap_root
+  grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result" &&
+    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result" ||
+    abort 'initial root retirement not confirmed; preserve installation and recovery custody'
+  stop_native_proxy native-registration-proxy
+  verify_registration
+}
+
+
 case "$action" in
   inspect)
     [[ $# -eq 0 ]] || abort 'inspect takes no additional arguments'
@@ -1271,6 +1314,65 @@ case "$action" in
     cli_evidence 'Application HTTP readiness verified' 'HTTP_READINESS=PASS'
     printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
     ;;
+  native-selected-post-unseal-step)
+    # No ordinary lifecycle caller can bypass a held selected session.
+    # This narrow internal continuation inherits both lifecycle locks and
+    # must prove the exact accepted encrypted root scope/ordered phase.
+    [[ $# = 3 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       ( "$1" = startup-schema || "$1" = root-retirement ) &&
+       "$2" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$3" =~ ^[a-f0-9]+$ && ${#3} -le 16384 &&
+       -p /dev/stdin && ! -t 0 ]] || abort 'bound selected native continuation pipe required'
+    selected_phase="$1"
+    cluster_id="$2"
+    selected_scope="$3"
+    [[ "$(cat "$state/install-mode")" = native &&
+       ! -e "$state/installed-source" && ! -L "$state/installed-source" &&
+       ! -e "$state/cluster-id" && ! -L "$state/cluster-id" &&
+       -f "$state/native-preinit" && ! -L "$state/native-preinit" &&
+       "$(cat "$state/prepared-source")" = "$source_sha" ]] ||
+      abort 'selected fresh native source required'
+    require_clean
+    selected_phase_guard() {
+      (cd "$root"; python3 -B -m scripts.devcontainer.fresh_selected_post_unseal_native guard "$project" "$selected_phase" "$cluster_id" "$selected_scope") ||
+        abort 'selected encrypted root phase not qualified; preserve target'
+    }
+    selected_phase_guard
+    verify_peer_inactive
+    verify_native_ready
+    verify_storage
+    # Never fall back to a manual schema confirmation or root token prompt.
+    if [[ "$selected_phase" = startup-schema ]]; then
+      [[ ! -e "$state/native-schema-ready" && ! -L "$state/native-schema-ready" &&
+         -d /run/kaori/fresh-lifecycle-exchange && ! -L /run/kaori/fresh-lifecycle-exchange ]] ||
+        abort 'selected virgin schema UI review exchange required'
+    else
+      [[ -f "$state/native-schema-ready" && ! -L "$state/native-schema-ready" &&
+         "$(cat "$state/native-schema-ready")" = "$source_sha $cluster_id" &&
+         ! -e "$state/postgres-runtime.input" ]] || abort 'selected native schema receipt mismatch'
+      # Managed technical custody is a separate prerequisite before root
+      # retirement. Do not retire initial authority around a missing receipt.
+      (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_retirement verify-pending "$project" "$cluster_id") ||
+        abort 'managed custody pending proof required before selected root retirement'
+      verify_app
+    fi
+    unset bootstrap_root extra
+    IFS= read -r bootstrap_root || abort 'protected selected root input unavailable'
+    [[ "$bootstrap_root" =~ ^[!-~]{1,1024}$ ]] || abort 'invalid protected selected root input'
+    if IFS= read -r extra || [[ -n "${extra:-}" ]]; then
+      unset bootstrap_root extra
+      abort 'unexpected additional root input'
+    fi
+    selected_phase_guard
+    case "$selected_phase" in
+      startup-schema) provision_native_startup_schema; unset bootstrap_root ;;
+      root-retirement) retire_native_bootstrap_root ;;
+    esac
+    selected_phase_guard
+    verify_native_ready
+    printf '%s\n' 'SELECTED_NATIVE_POST_UNSEAL_STEP=PASS; independent completion qualification required'
+    ;;
+
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
       [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ) &&
@@ -1292,29 +1394,7 @@ case "$action" in
       verify_native_ready
       verify_storage
       if [[ ! -e "$state/native-schema-ready" ]]; then
-        [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort 'partial schema without receipt; operator inspection required'
-        [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
-          abort 'partial native provisioning; operator inspection required'
-        if [[ -e /run/kaori/fresh-lifecycle-exchange || -L /run/kaori/fresh-lifecycle-exchange ]]; then
-          (cd "$root"; python3 -B -m scripts.devcontainer.fresh_lifecycle_stage_native "$project" "$cluster_id" virgin-schema) ||
-            abort 'managed fresh schema review refused; preserve target'
-          require_clean
-          verify_peer_inactive
-          verify_native_ready
-          verify_storage
-          [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 &&
-             -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
-            abort 'fresh schema state changed during owner review'
-        else
-          confirm "Confirm native startup provisioning and virgin schema bootstrap"
-        fi
-        printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --proxy-installer-stdin
-        rm -- "$state/postgres-runtime.input"
-        "${compose[@]}" up -d --no-deps workspace
-        prepare_frontend
-        "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 -e KAORI_NATIVE_SCHEMA_ONLY=1 db-first-run
-        printf "%s %s\n" "$source_sha" "$cluster_id" > "$state/native-schema-ready.tmp"
-        mv -- "$state/native-schema-ready.tmp" "$state/native-schema-ready"
+        provision_native_startup_schema
       fi
       [[ ! -L "$state/native-schema-ready" && "$(cat "$state/native-schema-ready")" = "$source_sha $cluster_id" &&
          ! -e "$state/postgres-runtime.input" ]] || abort 'native schema receipt or custody mismatch'
@@ -1372,17 +1452,7 @@ except Exception:
       verify_app
       enroll_local_recovery_operator
       prove_local_install_recovery
-      qualify_native_checkpoint_material native_proxy
-      start_native_proxy native-registration-proxy
-      printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --enroll-native-proxy
-      wait_registration_proxy
-      retirement_result=$(printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy)
-      unset bootstrap_root
-      grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result" &&
-        grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result" ||
-        abort 'initial root retirement not confirmed; preserve installation and recovery custody'
-      stop_native_proxy native-registration-proxy
-      verify_registration
+      retire_native_bootstrap_root
       prove_local_install_recovery
       (set -C; printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-local-recovery-verified") ||
         abort 'recovery proof receipt unavailable; preserve target'
