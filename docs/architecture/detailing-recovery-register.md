@@ -939,9 +939,9 @@ Original numbered Settings detailing register not recovered by the targeted repo
 
 Working supplemental queue, subject to recovered authority: ST-D01 Product Positioning & Settings Ownership; ST-D02 Personal Preferences, Time Zone & Regional Format; ST-D03 System Information & Release Reference; ST-D04 Integration Compatibility & Qualification Reference; ST-D05 Account Profile, Identity & Access Posture; ST-D06 Personal Authentication Activity & Evidence; ST-D07 Credential Management; ST-D08 Personal MFA & Recovery Experience; ST-D09 Settings Interaction, Feedback & Cross-Domain Boundaries; ST-D10 Consolidated Domain Design Freeze.
 
-### ST-D01 — Product Positioning & Settings Ownership (proposal, pending acceptance)
+### ST-D01 — Product Positioning & Settings Ownership (accepted)
 
-Option A Centralized Application Configuration & Security Administration; recommended Option B Personal Settings & Governed Product Reference.
+Option B Personal Settings & Governed Product Reference explicitly accepted by maintainer on 2026-12-31; Option A Centralized Application Configuration & Security Administration not selected.
 
 - Preserve two independently owned Settings workspaces: General Settings and Account & Authentication. /settings/ remains General entry. No dedicated Settings Overview while only two workspaces exist; existing Final Lock permits reconsideration only with at least three independently owned workspaces or real cross-settings posture. No new workspace, global configuration console or duplicated domain controls.
 - General: Time Zone (existing Time & Locale terminology where applicable), Regional Format, System Information, Compatibility Versions. Personal presentation preferences scoped to current user, never mutate canonical UTC, schedules, provider clocks, Kubernetes, Prometheus or Alertmanager. Browser detection separate from explicit Save, silent background convergence and explicit Detect Again transient feedback without persistence/audit/notification. Detailed preference semantics deferred ST-D02.
