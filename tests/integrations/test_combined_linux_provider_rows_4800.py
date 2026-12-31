@@ -117,7 +117,8 @@ def test_native_dns_and_privilege_use_exact_context_and_uid(prepared):
 
 
 @pytest.mark.parametrize(
-    'purpose', ['dns_resolution', 'network_path_policy', 'privileged_identity', 'independent_clock_reference']
+    'purpose',
+    ['dns_resolution', 'network_path_policy', 'privileged_identity', 'independent_clock_reference', 'transport_dns'],
 )
 def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch, purpose):
     from test_combined_native_provider_registration_4800 import registry
@@ -128,6 +129,9 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
     from scripts.devcontainer import combined_native_provider_session as session
     from scripts.devcontainer.combined_native_provider_registration import NativeProviderRegistration
 
+    use_transport = purpose == 'transport_dns'
+    if use_transport:
+        purpose = 'dns_resolution'
     f = prepared
     request = session.NativeProviderRequest(
         f['installation'],
@@ -185,6 +189,45 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
             return native.DnsObservation(bindings(req.asset_id), req.name, 'resolved', ('192.0.2.10',), 'a' * 64)
 
         ports = local.LinuxProviderReadPorts(qualify_source=lambda: registered, read_binding=bindings, dns=dns)
+        if use_transport:
+            from scripts.devcontainer import combined_linux_read_transport as transport
+            from scripts.devcontainer.combined_linux_read_ports import (
+                bound_read_ports,
+                read_scope,
+                transport_manifest_fingerprint,
+            )
+
+            monkeypatch.setattr(transport, '_now', lambda: int(clock().timestamp() * 1000))
+            clients = {}
+            for i, target in enumerate(_TARGETS):
+                asset = target.asset_id
+                names = tuple(sorted(r.name for r in request.context.dns_requirements if r.asset_id == asset))
+                client = object.__new__(transport.ReadClient)
+                client.address = ('127.0.0.1', 12000 + i)
+                client.admission = transport.ReadAdmission(
+                    read_scope(request, purpose),
+                    bindings(asset),
+                    'a' * 64,
+                    str(i + 1) * 64,
+                    'b' * 64,
+                    str(i + 4) * 64,
+                    int(request.not_after.timestamp() * 1000),
+                    names,
+                )
+                clients[asset] = client
+
+            def fixture_tls_read(client, name):
+                required = next(
+                    r
+                    for r in request.context.dns_requirements
+                    if (r.asset_id, r.name) == (client.admission.binding.asset_id, name)
+                )
+                return dns(required)
+
+            monkeypatch.setattr(transport.ReadClient, 'dns', fixture_tls_read)
+            manifest = transport_manifest_fingerprint(request, purpose, clients)
+            ports = bound_read_ports(request, purpose, clients, lambda: registered, manifest, lambda: manifest)
+
     elif purpose == 'network_path_policy':
         ports = local.LinuxProviderReadPorts(
             qualify_source=lambda: registered,

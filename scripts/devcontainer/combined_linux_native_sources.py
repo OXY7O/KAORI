@@ -506,7 +506,7 @@ class ReferenceClockCapture:
     native observation boundary. No caller-supplied epoch or worker clock.
     """
 
-    def __init__(self, binding: LocalSourceBinding, assets: tuple[str, ...]):
+    def __init__(self, binding: LocalSourceBinding, assets: tuple[str, ...], *, remote_cohort=None):
         if (
             type(assets) is not tuple
             or len(assets) != 3
@@ -514,6 +514,12 @@ class ReferenceClockCapture:
             or any(type(x) is not str or re.fullmatch(r'[A-Za-z0-9_-]{1,96}', x) is None for x in assets)
         ):
             raise _deny()
+        if remote_cohort is not None:
+            from scripts.devcontainer.combined_linux_read_ports import BoundReadCohort
+
+            if type(remote_cohort) is not BoundReadCohort or remote_cohort.binding('reference') != binding:
+                raise _deny()
+        self._remote_cohort = remote_cohort
         self._lock = Lock()
         self._binding = binding
         self._assets = frozenset(assets)
@@ -523,6 +529,13 @@ class ReferenceClockCapture:
         self._consumed = False
         self._capture_ref: str | None = None
         self._not_before_ms: int | None = None
+
+    def _sample(self):
+        if self._remote_cohort is not None:
+            if self._remote_cohort.binding('reference') != self._binding:
+                raise _deny()
+            return self._remote_cohort.clock()
+        return observe_reference_clock(self._binding)
 
     def matches(self, binding: LocalSourceBinding, assets: tuple[str, ...]) -> bool:
         return self._binding == binding and self._assets == frozenset(assets)
@@ -547,7 +560,7 @@ class ReferenceClockCapture:
         ):
             raise _deny()
         try:
-            sampled = observe_reference_clock(self._binding)
+            sampled = self._sample()
             if sampled < self._not_before_ms:
                 raise _deny()
             self._started[asset] = sampled
@@ -560,7 +573,7 @@ class ReferenceClockCapture:
         if self._invalid or self._consumed or asset not in self._started or asset in self._finished:
             raise _deny()
         try:
-            end = observe_reference_clock(self._binding)
+            end = self._sample()
             if not 0 <= end - self._started[asset] <= 5000:
                 raise _deny()
             self._finished[asset] = end
