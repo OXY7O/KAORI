@@ -35,7 +35,7 @@ def run(image, *, delivery=False):
     assert subprocess.check_output(['docker','image','inspect','--format','{{.Id}}',image],text=True).strip()==image
     nonce=secrets.token_hex(6)
     name='kaori-uat-https-native-'+nonce
-    req=transport.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'custodian-delivery' if delivery else 'admin-password',1 if delivery else 0)
+    req=transport.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'custodian-delivery' if delivery else 'admin-password',1 if delivery else 0,1 if delivery else 6)
     key=Ed25519PrivateKey.generate()
     pin=key.public_key().public_bytes_raw()
     with tempfile.TemporaryDirectory(prefix='kaori-uat-https-native-') as tmp:
@@ -48,9 +48,9 @@ def run(image, *, delivery=False):
         with ui.InstallerUI() as wizard, https.ProtectedInstallerUI(tls,tls.fingerprint,wizard.origin) as protected:
             wizard.phase='preparing'
             with transport.NativeInputServer(folder) as server, ThreadPoolExecutor(max_workers=1) as pool:
-                test="""from pathlib import Path; from datetime import datetime,UTC; import sys,time; from scripts.devcontainer import fresh_installer_native_input as t; r=t.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'admin-password',0); p=bytes.fromhex(sys.argv[1]); v=t.native_input(Path('/run/kaori/credential-fixture'),r,verify_server=lambda r,w:t.verify_server_proof(w,p,r,datetime.now(UTC))); assert v==bytearray(b'UAT-synthetic-https-native-only!'); v[:]=b'\\0'*len(v); print('ACTUAL_TLS_NATIVE_FIXTURE_INPUT=PASS',flush=True);time.sleep(2)"""
+                test="""from pathlib import Path; from datetime import datetime,UTC; import sys,time; from scripts.devcontainer import fresh_installer_native_input as t; r=t.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'admin-password',0,6); p=bytes.fromhex(sys.argv[1]); v=t.native_input(Path('/run/kaori/credential-fixture'),r,verify_server=lambda r,w:t.verify_server_proof(w,p,r,datetime.now(UTC))); assert v==bytearray(b'UAT-synthetic-https-native-only!'); v[:]=b'\\0'*len(v); print('ACTUAL_TLS_NATIVE_FIXTURE_INPUT=PASS',flush=True);time.sleep(2)"""
                 if delivery:
-                    test="""from pathlib import Path; from datetime import datetime,UTC; import sys,time; from scripts.devcontainer import fresh_installer_native_input as t; r=t.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'custodian-delivery',1); p=bytes.fromhex(sys.argv[1]); v=bytearray(b'VEVTVC1PTkxZLVNIQVJF'); assert t.native_deliver(Path('/run/kaori/credential-fixture'),r,v,verify_server=lambda r,w:t.verify_server_proof(w,p,r,datetime.now(UTC))); v[:]=b'\\0'*len(v); print('ACTUAL_TLS_NATIVE_FIXTURE_SHARE=PASS',flush=True);time.sleep(2)"""
+                    test="""from pathlib import Path; from datetime import datetime,UTC; import sys,time; from scripts.devcontainer import fresh_installer_native_input as t; r=t.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'custodian-delivery',1,1); p=bytes.fromhex(sys.argv[1]); v=bytearray(b'VEVTVC1PTkxZLVNIQVJF'); assert t.native_deliver(Path('/run/kaori/credential-fixture'),r,v,verify_server=lambda r,w:t.verify_server_proof(w,p,r,datetime.now(UTC))); v[:]=b'\\0'*len(v); print('ACTUAL_TLS_NATIVE_FIXTURE_SHARE=PASS',flush=True);time.sleep(2)"""
                 cmd=['docker','run','--rm','--pull','never','--name',name,'--label','org.kaori.fixture='+nonce,
                      '--network','none','--read-only','--user','1000:1000','--cap-drop','ALL',
                      '--security-opt','no-new-privileges:true','--tmpfs','/tmp:rw,nosuid,nodev',

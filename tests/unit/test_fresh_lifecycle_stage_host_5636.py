@@ -128,3 +128,23 @@ def test_independent_stage_native_readback_requires_exact_mounts_and_nonroot_tra
     with pytest.raises(ValueError):
         host._inspect_stage_live(docker,'fixture',session,request,image,[],expected)
     assert len(commands)==before+1
+
+
+def test_worker_stage_cancel_is_not_masked_by_prior_cohort_response(tmp_path,monkeypatch):
+    from scripts.devcontainer import fresh_native_custody_host_exchange as host
+    from scripts.devcontainer.fresh_native_custody_exchange import RESPONSE
+
+    identity,nonce='a'*64,'d'*32
+    owner=tmp_path/('kaori-fresh-owner-'+nonce)
+    stages=tmp_path/('kaori-fresh-lifecycle-'+nonce)
+    owner.mkdir(mode=0o700)
+    stages.mkdir(mode=0o700)
+    (owner/RESPONSE).write_bytes(b'previous-cohort-approval')
+    session=host.Session(identity,'b'*40,nonce,owner,tmp_path/'private',bytes(32),b'public',stages)
+    def failed(*args,**kwargs):
+        raise ValueError('cancelled')
+    monkeypatch.setattr(host,'_service_stage_review',failed)
+    with pytest.raises(ValueError):
+        host._service_stage(None,None,session,'internal-workers',0,check=None,inspect=None,clock=None,operator_image=None)
+    assert (stages/'internal-workers.refused').read_bytes()==b'refused'
+    assert (owner/RESPONSE).read_bytes()==b'previous-cohort-approval'

@@ -19,6 +19,7 @@ def read_stage(folder, *, project, source, image, session_nonce, stage, now):
     if stage not in decision.STAGES:
         raise _deny()
     with delivery._locked(folder) as fd:
+        delivery._not_refused(fd, stage)
         if os.path.lexists(folder / (stage + '.approval.json')):
             raise _deny()
         raw = delivery._read(fd, stage + '.request.json')

@@ -233,3 +233,19 @@ def test_native_to_https_custodian_delivery_end_to_end(tmp_path):
             assert native.result(timeout=5) is True
             task.result(timeout=5)
             assert wizard.phase=='preparing' and protected.phase=='consumed'
+
+
+def test_real_sequence_refuses_unsigned_transport_even_in_same_namespace(tmp_path, monkeypatch):
+    from scripts.devcontainer import fresh_installer_native_input as transport
+
+    folder=tmp_path/'channel'
+    folder.mkdir(mode=0o700)
+    request=transport.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'admin-password',0,6)
+    with transport.NativeInputServer(folder) as server:
+        server.listener.settimeout(0.1)
+        with pytest.raises(ValueError):
+            server.serve(request,lambda *_:pytest.fail('no peer'),lambda *_:pytest.fail('no input'))
+        assert not server.seen
+        monkeypatch.setattr(transport.socket,'socket',lambda *_:pytest.fail('must refuse before connect'))
+        with pytest.raises(ValueError):
+            transport.native_input(folder,request)

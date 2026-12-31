@@ -411,6 +411,20 @@ def _inspect_stage_live(docker, context, session, value, operator_image, seen, e
 
 
 def _service_stage(ui, child, session, stage, deadline, *, check, inspect, clock, operator_image):
+    from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
+
+    try:
+        _service_stage_review(ui,child,session,stage,deadline,check=check,inspect=inspect,
+                              clock=clock,operator_image=operator_image)
+    except Exception:
+        if session.stage_directory is not None:
+            # Refusal is independent of the earlier custody response. If an
+            # approval was already delivered, preserve its uncertain outcome.
+            delivery.refuse_stage(session.stage_directory,stage)
+        raise
+
+
+def _service_stage_review(ui, child, session, stage, deadline, *, check, inspect, clock, operator_image):
     from scripts.devcontainer import fresh_lifecycle_stage_host as stage_host
     from scripts.devcontainer.fresh_lifecycle_decision import WINDOW
 

@@ -174,6 +174,7 @@ def _current(project, cluster, stage, *, independent=False):
 def _request(current, stage, now):
     _,binding,nonce,_,_,_=current
     with delivery._locked(STAGES) as fd:
+        delivery._not_refused(fd,stage)
         raw=delivery._read(fd,stage+'.request.json')
     data=json.loads(raw)
     return decision.read_request(raw,binding=binding,session_nonce=nonce,request_nonce=data['request_nonce'],stage=stage,now=now)

@@ -108,3 +108,27 @@ def test_insecure_directory_cannot_publish(stage):
     with pytest.raises(ValueError):
         delivery.consume_approval(exchange,state,request,pin,now=now)
     assert not list(state.iterdir())
+
+
+def test_stage_refusal_prevents_publication_and_consumption(stage):
+    from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
+
+    request, now, pin, exchange, state, wire = stage
+    delivery.issue_request(exchange,request,now=now)
+    assert delivery.refuse_stage(exchange,request.stage) is True
+    assert delivery.refuse_stage(exchange,request.stage) is True
+    with pytest.raises(ValueError):
+        delivery.publish_approval(exchange,request,pin,wire,now=now)
+    with pytest.raises(ValueError):
+        delivery.consume_approval(exchange,state,request,pin,now=now)
+    assert not list(state.iterdir())
+
+
+def test_late_refusal_does_not_revoke_delivered_approval(stage):
+    from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
+
+    request, now, pin, exchange, state, wire = stage
+    delivery.issue_request(exchange,request,now=now)
+    delivery.publish_approval(exchange,request,pin,wire,now=now)
+    assert delivery.refuse_stage(exchange,request.stage) is False
+    assert delivery.consume_approval(exchange,state,request,pin,now=now)==request.fingerprint

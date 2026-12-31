@@ -196,7 +196,7 @@ class NativeInputServer:
             raise _deny()
 
     def serve(self, expected, qualify, collect, *, authenticate=None):
-        if expected.kind == 'custodian-delivery':
+        if expected.kind == 'custodian-delivery' or (expected.sequence != 0 and authenticate is None):
             raise _deny()
         self._serve(expected,qualify,collect,authenticate=authenticate,delivery=False)
 
@@ -283,7 +283,7 @@ def _connect(folder: Path, request: Request, *, verify_server):
 
 
 def native_input(folder: Path, request: Request, *, verify_server=None) -> bytearray:
-    if request.kind == 'custodian-delivery':
+    if request.kind == 'custodian-delivery' or (request.sequence != 0 and verify_server is None):
         raise _deny()
     with _connect(folder,request,verify_server=verify_server) as conn:
         return _read_frame(conn,MAX_VALUE)

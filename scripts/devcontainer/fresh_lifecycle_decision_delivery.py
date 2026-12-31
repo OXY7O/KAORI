@@ -99,10 +99,35 @@ def _names(request, now):
     )
 
 
+def refuse_stage(exchange: Path, stage: str) -> bool:
+    """Refuse a pending stage, never revoke an already-delivered decision."""
+    if stage not in decision.STAGES:
+        raise _deny()
+    try:
+        with _locked(exchange) as fd:
+            refused = stage + '.refused'
+            if stage + '.approval.json' in os.listdir(fd):
+                return False
+            if refused in os.listdir(fd):
+                if _read(fd, refused) != b'refused':
+                    raise _deny()
+            else:
+                _create(fd, refused, b'refused')
+            return True
+    except Exception:
+        raise _deny() from None
+
+
+def _not_refused(fd, stage):
+    if stage + '.refused' in os.listdir(fd):
+        raise _deny()
+
+
 def issue_request(exchange: Path, request: decision.StageRequest, *, now: datetime):
     try:
         req, approval, _ = _names(request, now)
         with _locked(exchange) as fd:
+            _not_refused(fd, request.stage)
             if req in os.listdir(fd) or approval in os.listdir(fd):
                 raise _deny()
             _create(fd, req, request.raw)
@@ -115,6 +140,7 @@ def publish_approval(exchange: Path, request: decision.StageRequest, pin: bytes,
         req, approval, _ = _names(request, now)
         decision.verify_approval(wire, pin, request=request, now=now)
         with _locked(exchange) as fd:
+            _not_refused(fd, request.stage)
             if _read(fd, req) != request.raw:
                 raise _deny()
             _create(fd, approval, wire)
@@ -131,6 +157,7 @@ def consume_approval(exchange: Path, state: Path, request: decision.StageRequest
         if exchange == state:
             raise _deny()
         with _locked(exchange) as fd, _locked(state) as protected:
+            _not_refused(fd, request.stage)
             a, b = os.fstat(fd), os.fstat(protected)
             if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
                 raise _deny()
