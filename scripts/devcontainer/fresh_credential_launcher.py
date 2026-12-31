@@ -56,9 +56,12 @@ def wait_announced(public,directory,index,*,deadline,live):
 
 
 def service_sequence(public,secure,channel,directory,*,project,source,session_nonce,custodian_gate,
-                     qualify,live,authenticate,deadline,wait_for,refresh_trust):
+                     qualify,live,authenticate,deadline,wait_for,refresh_trust,prefix=None,qualify_prefix=None):
     """Run all exact announced slots; never infer credential or command success."""
-    for index in range(1,len(native.STEPS)+1):
+    first=6 if prefix is not None else 1
+    if prefix is not None and (not callable(qualify_prefix) or qualify_prefix()!=prefix):
+        raise _deny()
+    for index in range(first,len(native.STEPS)+1):
         live()
         if time.monotonic()>=deadline:
             raise _deny()
@@ -73,9 +76,9 @@ def service_sequence(public,secure,channel,directory,*,project,source,session_no
         live()
         if time.monotonic()>=deadline:
             raise _deny()
-        request=mailbox.read_next(directory,project=project,source=source,session_nonce=session_nonce,index=index)
+        request=mailbox.read_next(directory,project=project,source=source,session_nonce=session_nonce,index=index,prefix=prefix,qualify_prefix=qualify_prefix)
         serve=bridge.serve_protected_share if request.kind=='custodian-delivery' else bridge.serve_protected_input
         serve(public,secure,channel,request,qualify=qualify,live=live,deadline=deadline,
               authenticate=authenticate,custodian_gate=custodian_gate)
         live()
-        mailbox.mark_delivered(directory,request)
+        mailbox.mark_delivered(directory,request,prefix=prefix,qualify_prefix=qualify_prefix)

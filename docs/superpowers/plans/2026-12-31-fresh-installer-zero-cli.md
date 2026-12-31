@@ -371,3 +371,36 @@ authenticator/transport binding, daemon capture durability, provider
 runtime command ownership, root recipient protected handoff, versioned
 post-unseal credential continuation and stock activation remain gates.
 No real provider operation or deployment occurred.
+
+## Protected initial-root recipient and selected post-unseal continuation
+
+The owner-only slot 6 is purpose-separated from the original unseal
+custodian slots. Its scope includes the exact unsealed cluster UUID,
+external ciphertext digest/recipient fingerprint, exact native init and
+three sink/quorum completions, signed roster owner and same installer
+session. Independently authenticated root transport signs a distinct
+root-retired acknowledgement, not a share-progress response. The one-use
+native root sink stages only a bounded in-memory buffer; requires the
+external v2 committed decrypt record and independent owner/custody scope;
+then calls the selected protected native lifecycle and verifies distinct
+startup, administrator, recovery enrollment, pre-retirement proof, root
+retirement and post-retirement proof receipts. Pending hold remains on
+uncertainty. No root token displayed, persisted or put in command args.
+
+A distinct encrypted post-unseal public prefix anchors the original
+session, actual cluster, init/custody/quorum and root transaction receipts.
+It begins the existing protected credential sequence at slot 6
+(administrator) rather than inventing the earlier plaintext delivery
+acknowledgements; the ordinary mailbox refuses cross-mode or cross-session
+records. The selected root lifecycle preserves exact order: provision
+virgin schema; protected admin; recovery enrollment; independent
+pre-retirement proof; retire bootstrap root and wipe its buffer; then
+separate post-retirement proof. Exact independent native phase receipts
+and durable pending markers are required, with no replay fallback.
+
+This remains source-only. The actual AF_UNIX root fixture uses disposable
+synthetic material and signed identities, and the selected lifecycle uses
+synthetic native command/readback callbacks. Genuine native provisioning,
+retirement, signed owner/recipient enrollment, daemon capture and actual
+stock launcher admission still require real isolated qualification and
+explicit authorization. No X300 provider initialization or Apply occurred.

@@ -8,7 +8,10 @@ completed. There is no credential material in any mailbox record.
 from __future__ import annotations
 
 import os
+import re
+from dataclasses import asdict, dataclass
 from hashlib import sha256
+from uuid import UUID
 
 from scripts.devcontainer import fresh_installer_native_input as native
 from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
@@ -17,6 +20,53 @@ from scripts.devcontainer import fresh_native_custody_public as public
 
 def _deny():
     return ValueError('Fresh credential announcement unavailable; preserve target without retry')
+
+
+PREFIX='credential-encrypted-bootstrap.json'
+
+
+@dataclass(frozen=True,slots=True)
+class EncryptedPrefix:
+    project: str
+    source: str
+    session_nonce: str
+    cluster_id: str
+    scope_sha256: str
+    custody_complete_sha256: str
+    quorum_complete_sha256: str
+    root_pending_sha256: str
+    root_accepted_sha256: str
+
+
+def prefix_wire(prefix):
+    if (
+        type(prefix) is not EncryptedPrefix
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}',prefix.project)
+        or not re.fullmatch(r'[a-f0-9]{40}',prefix.source)
+        or not re.fullmatch(r'[a-f0-9]{32}',prefix.session_nonce)
+        or str(UUID(prefix.cluster_id))!=prefix.cluster_id
+        or any(not re.fullmatch(r'[a-f0-9]{64}',value) for value in (
+            prefix.scope_sha256,prefix.custody_complete_sha256,prefix.quorum_complete_sha256,
+            prefix.root_pending_sha256,prefix.root_accepted_sha256))
+    ):
+        raise _deny()
+    return public.canonical({'schema':'kaori.fresh_credential.encrypted_prefix.v1',**asdict(prefix),
+        'first_protected_sequence':6,'plaintext_share_delivery':False,**public.FLAGS})
+
+
+def authorize_encrypted_prefix(directory,prefix,*,qualify):
+    try:
+        wire=prefix_wire(prefix)
+        if qualify()!=prefix:
+            raise _deny()
+        with delivery._locked(directory) as fd:
+            if PREFIX in os.listdir(fd) or any(name.startswith('credential-') for name in os.listdir(fd)):
+                raise _deny()
+            delivery._create(fd,PREFIX,wire)
+            if qualify()!=prefix or delivery._read(fd,PREFIX)!=wire:
+                raise _deny()
+    except Exception:
+        raise _deny() from None
 
 
 def _names(index):
@@ -44,20 +94,32 @@ def _receipt(request):
     })
 
 
-def _previous(fd,index,project,source,session_nonce):
-    for previous in range(1,index):
+def _previous(fd,index,project,source,session_nonce,prefix=None,qualify_prefix=None):
+    start=1
+    if prefix is not None:
+        if (
+            (prefix.project,prefix.source,prefix.session_nonce)!=(project,source,session_nonce)
+            or index<6 or not callable(qualify_prefix) or qualify_prefix()!=prefix
+            or delivery._read(fd,PREFIX)!=prefix_wire(prefix)
+            or any(name in os.listdir(fd) for n in range(1,6) for name in _names(n))
+        ):
+            raise _deny()
+        start=6
+    elif PREFIX in os.listdir(fd):
+        raise _deny()
+    for previous in range(start,index):
         _,receipt=_names(previous)
         request=_read(fd,previous,project,source,session_nonce)
         if delivery._read(fd,receipt)!=_receipt(request):
             raise _deny()
 
 
-def announce(directory,request):
+def announce(directory,request,*,prefix=None,qualify_prefix=None):
     try:
         raw=native._wire(request)
         req,receipt=_names(request.sequence)
         with delivery._locked(directory) as fd:
-            _previous(fd,request.sequence,request.project,request.source,request.session_nonce)
+            _previous(fd,request.sequence,request.project,request.source,request.session_nonce,prefix,qualify_prefix)
             if req in os.listdir(fd) or receipt in os.listdir(fd):
                 raise _deny()
             delivery._create(fd,req,raw)
@@ -65,11 +127,11 @@ def announce(directory,request):
         raise _deny() from None
 
 
-def read_next(directory,*,project,source,session_nonce,index):
+def read_next(directory,*,project,source,session_nonce,index,prefix=None,qualify_prefix=None):
     try:
         _,receipt=_names(index)
         with delivery._locked(directory) as fd:
-            _previous(fd,index,project,source,session_nonce)
+            _previous(fd,index,project,source,session_nonce,prefix,qualify_prefix)
             if receipt in os.listdir(fd):
                 raise _deny()
             return _read(fd,index,project,source,session_nonce)
@@ -77,11 +139,11 @@ def read_next(directory,*,project,source,session_nonce,index):
         raise _deny() from None
 
 
-def mark_delivered(directory,request):
+def mark_delivered(directory,request,*,prefix=None,qualify_prefix=None):
     try:
         _,receipt=_names(request.sequence)
         with delivery._locked(directory) as fd:
-            _previous(fd,request.sequence,request.project,request.source,request.session_nonce)
+            _previous(fd,request.sequence,request.project,request.source,request.session_nonce,prefix,qualify_prefix)
             if _read(fd,request.sequence,request.project,request.source,request.session_nonce)!=request:
                 raise _deny()
             delivery._create(fd,receipt,_receipt(request))
