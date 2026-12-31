@@ -182,6 +182,25 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
         )
         require(result.strip() == b'FRESH_INSTALLER_JOB_ROLE_READBACK=PASS', 'role readback')
         print(result.decode().strip(), flush=True)
+        # The canonical registration/recovery completion is deliberately
+        # fixture-simulated; root retirement above is actual.
+        commands = json.loads(fixture('retirement-fixture', [state_mount], pending, extra=(str(source),)))
+        for group in parsed['pins']:
+            for purpose, expected_pin in group:
+                args = ['docker', *commands[purpose]]
+                idx = args.index(image)
+                args[idx:idx] = [
+                    '--mount',
+                    f'type=bind,source={source / "tests"},target=/workspace/kaori/tests,readonly',
+                ]
+                mid = args.index('-m', idx)
+                assert args[mid + 1] == 'scripts.devcontainer.fresh_native_custody_pin_job'
+                args[mid + 1 : mid + 2] = [MODULE, 'pin-job', state, pin]
+                require(call(args, timeout=60).strip() == expected_pin.encode(), 'actual single-purpose pin child')
+        print(
+            'FRESH_INSTALLER_JOB_RETIREMENT_PIN_CHILDREN=PASS; ten exact roles; registration/recovery marker simulated',
+            flush=True,
+        )
     finally:
         for volume in owned:
             label = subprocess.check_output(
@@ -219,7 +238,9 @@ def _child():
     from scripts.devcontainer import fresh_native_custody_delivery as delivery
     from scripts.devcontainer import fresh_native_custody_job as job
     from scripts.devcontainer import fresh_native_custody_ports as ports
+    from scripts.devcontainer import fresh_native_custody_public as public
     from scripts.devcontainer import fresh_native_custody_records as records
+    from scripts.devcontainer import fresh_native_custody_retirement as finish
     from scripts.devcontainer import portable_worker_custody_setup as worker_setup
 
     mode, state_volume, pin_volume = sys.argv[1:4]
@@ -249,6 +270,32 @@ def _child():
     if mode == 'job':
         sys.argv = [MODULE, phase, project, cluster, revision, image, *extra]
         job.main()
+        return
+    if mode == 'pin-job':
+        from scripts.devcontainer import fresh_native_custody_pin_job as pin_job
+
+        sys.argv = [MODULE, project, cluster, revision, image, sys.argv[8]]
+        pin_job.main()
+        return
+    if mode == 'retirement-fixture':
+        value = public_value()
+        binding_public = public.Binding(**asdict(binding))
+        host_value = public.qualify_cohort(binding_public, value.raw_intakes, value.preparation_time)
+        raw = public.pending_record(host_value, sys.stdin.buffer.read(4097))
+        # Synthetic surrounding registration/recovery marker, written only
+        # after actual fixture root retirement; not acceptance of live setup.
+        _save(state / public.PENDING_FILE, raw)
+        _save(state / finish.MARKER, (revision + ' ' + cluster + chr(10)).encode())
+        record = public.read_pending_record(binding_public, value.raw_intakes, raw)
+        print(
+            json.dumps(
+                {
+                    purpose: finish.pin_command(record, purpose, checkout=sys.argv[8])
+                    for group in record.pins
+                    for purpose, _ in group
+                }
+            )
+        )
         return
     if mode == 'prepare':
         for index, relative in enumerate(records.GROUPS):
