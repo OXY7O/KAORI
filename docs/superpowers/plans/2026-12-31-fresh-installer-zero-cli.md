@@ -418,3 +418,31 @@ commit and native acceptance; it does not renew or extend the decrypt
 transport TTL. Root retirement remains separately verified and durable.
 Qualification tests use synthetic bytes and real local AF_UNIX; actual
 external roster and provider lifecycle remain unqualified.
+
+## Selected root wizard continuation
+
+Join the existing encrypted recipient wizard for slot 6 with the existing
+protected credential launcher beginning at slot 6. The selected root
+scope must match the qualified roster owner, exact prior custody/quorum,
+native unsealed cluster, and ciphertext binding. No credential prompts
+before independently verified root acceptance. Each post-unseal prompt
+rechecks the accepted prefix, and exact public request/delivery records
+are audited without reauthorizing native operations. Only a separately
+qualified native root completion and exact durable retirement record
+can finish this selected launcher path. Tests still use synthetic root
+material and native lifecycle evidence; stock provider activation and
+actual external identity/capture qualification remain gated.
+
+### Host/native completion ordering correction
+
+Encrypted native credential consumption now independently reads each exact
+durable host request/delivery receipt before dispatching the relevant native
+command. This bounded receipt wait never repeats the protected input. The
+last host acknowledgement must precede post-retirement proof and closure.
+A create-only selected host launch record prevents duplicate launches. A
+host failure latches the separate credential gate and exact scope-bound
+native refusal; the native root and credential paths recheck the refusal
+before subsequent operations. Existing accepted/pending/complete evidence
+is retained. A refusal is explicitly not evidence of actual daemon
+cessation; an already dispatched operation remains uncertain pending
+independent reconciliation. The real provider runtime remains held.

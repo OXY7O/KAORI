@@ -50,7 +50,7 @@ class ClusterObservation:
 
 
 class NativeCredentialConsumer:
-    def __init__(self, folder, project, source, session_nonce, cluster, *, preinit_binding, state, verify_server, qualify, announce, confirm_done, encrypted_prefix=None, qualify_prefix=None):
+    def __init__(self, folder, project, source, session_nonce, cluster, *, preinit_binding, state, verify_server, qualify, announce, confirm_done, encrypted_prefix=None, qualify_prefix=None, announcement_directory=None):
         if (
             not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
             or not re.fullmatch(r'[a-f0-9]{40}', source)
@@ -71,6 +71,8 @@ class NativeCredentialConsumer:
             raise _deny()
         self._encrypted_prefix=encrypted_prefix
         self._qualify_prefix=qualify_prefix
+        self._announcement_directory=None
+        self._accepted_transport=[]
         if encrypted_prefix is not None:
             from scripts.devcontainer import fresh_credential_announcement as mailbox
 
@@ -78,9 +80,13 @@ class NativeCredentialConsumer:
                 type(encrypted_prefix) is not mailbox.EncryptedPrefix
                 or (encrypted_prefix.project,encrypted_prefix.source,encrypted_prefix.session_nonce)!=(project,source,session_nonce)
                 or not callable(qualify_prefix) or qualify_prefix()!=encrypted_prefix
+                or announcement_directory is None
             ):
                 raise _deny()
             mailbox.prefix_wire(encrypted_prefix)
+            self._announcement_directory=Path(announcement_directory)
+            if self._announcement_directory.resolve(strict=True)!=self._announcement_directory or self._announcement_directory==self._state:
+                raise _deny()
         self._sequence = CredentialSequence(project, source, session_nonce)
         self._cluster = None
         self._preinit_binding = preinit_binding
@@ -128,6 +134,8 @@ class NativeCredentialConsumer:
         prefix=self._encrypted_prefix
         if prefix is None:
             return
+        if 'fresh-native-root.refused.json' in os.listdir(fd):
+            raise _deny()
         if any(sha256(delivery._read(fd,name)).hexdigest()!=digest for name,digest in (
             ('fresh-native-root.pending.json',prefix.root_pending_sha256),
             ('fresh-native-root.accepted.json',prefix.root_accepted_sha256),
@@ -152,6 +160,8 @@ class NativeCredentialConsumer:
             attempt=self._begin(phase)
             self._active_attempt=attempt
             yield
+            if self._encrypted_prefix is not None:
+                self._recheck_active()
             self._finish(phase,attempt)
             self._active_attempt=None
         except BaseException:
@@ -184,6 +194,9 @@ class NativeCredentialConsumer:
             raise _deny()
         with delivery._locked(self._state) as fd:
             self._check_records(fd,pending=self._active_attempt,cluster=self._cluster_record)
+        if self._encrypted_prefix is not None:
+            from scripts.devcontainer import fresh_credential_announcement as mailbox
+            mailbox.verify_current_deliveries(self._announcement_directory,self._encrypted_prefix,tuple(self._accepted_transport))
 
     def _begin(self, phase):
         record=public.canonical({'schema':'kaori.fresh_consumer.attempt.v1',
@@ -275,6 +288,11 @@ class NativeCredentialConsumer:
             self._recheck_active()
             if type(value) is not bytearray or not value or b'\n' in value or b'\r' in value or b'\0' in value:
                 raise _deny()
+            if self._encrypted_prefix is not None:
+                from scripts.devcontainer import fresh_credential_announcement as mailbox
+                receipt=mailbox.wait_encrypted_delivery(self._announcement_directory,request,self._encrypted_prefix,live=self._recheck_active)
+                self._accepted_transport.append((request,receipt))
+                self._recheck_active()
             self._sequence.complete(request)
             return value
         except BaseException:

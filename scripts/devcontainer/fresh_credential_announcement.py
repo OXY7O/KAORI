@@ -149,3 +149,74 @@ def mark_delivered(directory,request,*,prefix=None,qualify_prefix=None):
             delivery._create(fd,receipt,_receipt(request))
     except Exception:
         raise _deny() from None
+
+
+def verify_encrypted_delivery_records(directory,prefix):
+    """Historical transport readback, never authority for a native command."""
+    try:
+        wire=prefix_wire(prefix)
+        with delivery._locked(directory) as fd:
+            expected={PREFIX,*(name for index in range(6,len(native.STEPS)+1) for name in _names(index))}
+            if {name for name in os.listdir(fd) if name.startswith('credential-')}!=expected or delivery._read(fd,PREFIX)!=wire:
+                raise _deny()
+            seen=set()
+            for index in range(6,len(native.STEPS)+1):
+                request=_read(fd,index,prefix.project,prefix.source,prefix.session_nonce)
+                if request.request_nonce in seen or delivery._read(fd,_names(index)[1])!=_receipt(request):
+                    raise _deny()
+                seen.add(request.request_nonce)
+        return True
+    except Exception:
+        raise _deny() from None
+
+
+def wait_encrypted_delivery(directory,request,prefix,*,live,timeout=30):
+    """Wait only for exact host acknowledgement; never repeat protected input."""
+    import time
+
+    if type(timeout) is not int or not 1<=timeout<=30 or not callable(live):
+        raise _deny()
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        live()
+        with delivery._locked(directory) as fd:
+            # No callback under the mailbox lock. Live prefix is independently
+            # checked immediately before and after exact durable readback.
+            _previous(fd,request.sequence,request.project,request.source,request.session_nonce,prefix,lambda:prefix)
+            if _read(fd,request.sequence,request.project,request.source,request.session_nonce)!=request:
+                raise _deny()
+            name=_names(request.sequence)[1]
+            present=name in os.listdir(fd)
+            if present and delivery._read(fd,name)!=_receipt(request):
+                raise _deny()
+        live()
+        if present and time.monotonic()<deadline:
+            return read_encrypted_delivery(directory,request,prefix)
+        time.sleep(0.025)
+    raise _deny()
+
+
+def read_encrypted_delivery(directory,request,prefix):
+    """Exact read of the current accepted request and its durable receipt."""
+    with delivery._locked(directory) as fd:
+        _previous(fd,request.sequence,request.project,request.source,request.session_nonce,prefix,lambda:prefix)
+        if _read(fd,request.sequence,request.project,request.source,request.session_nonce)!=request:
+            raise _deny()
+        raw=delivery._read(fd,_names(request.sequence)[1])
+        if raw!=_receipt(request):
+            raise _deny()
+        return raw
+
+
+def verify_current_deliveries(directory,prefix,accepted):
+    """Audit the exact previously accepted requests, not substituted valid rows."""
+    if type(accepted) is not tuple:
+        raise _deny()
+    with delivery._locked(directory) as fd:
+        if delivery._read(fd,PREFIX)!=prefix_wire(prefix):
+            raise _deny()
+        for index,(request,raw) in enumerate(accepted,6):
+            if (request.sequence!=index or _read(fd,index,prefix.project,prefix.source,prefix.session_nonce)!=request
+                    or raw!=_receipt(request) or delivery._read(fd,_names(index)[1])!=raw):
+                raise _deny()
+    return True

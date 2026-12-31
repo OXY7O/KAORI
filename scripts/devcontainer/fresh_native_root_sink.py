@@ -31,6 +31,8 @@ from scripts.devcontainer.fresh_installer_consumer import ClusterObservation
 PENDING='fresh-native-root.pending.json'
 ACCEPTED='fresh-native-root.accepted.json'
 COMPLETE='fresh-native-root.complete.json'
+REFUSED='fresh-native-root.refused.json'
+LAUNCH='fresh-native-root.launch.json'
 
 
 def _deny():
@@ -159,6 +161,48 @@ def verify_bootstrap_records(fd,scope):
     return ClusterObservation(unseal.binding,scope.cluster_id,True,False)
 
 
+def launcher_wire(scope):
+    _valid(scope)
+    return public.canonical({'schema':'kaori.native_root.launch.v1',
+        'scope_sha256':_digest(public.canonical(asdict(scope))),
+        'cluster_id':scope.cluster_id,**public.FLAGS})
+
+
+def refusal_wire(scope):
+    _valid(scope)
+    return public.canonical({'schema':'kaori.native_root.refused.v1',
+        'scope_sha256':_digest(public.canonical(asdict(scope))),
+        'cluster_id':scope.cluster_id,'reason':'selected-host-continuation-failed',
+        'launcher_sha256':_digest(launcher_wire(scope)),
+        'native_cessation_verified':False,**public.FLAGS})
+
+
+def refuse_continuation(state,scope):
+    """One-shot host fault latch. Does not claim any in-flight command stopped."""
+    if state!=admission.PARENT/scope.unseal.binding.project or state.resolve(strict=True)!=state:
+        raise _deny()
+    raw=refusal_wire(scope)
+    with delivery._locked(state) as fd:
+        # Denial-only: do not require positive bootstrap currentness.
+        if delivery._read(fd,LAUNCH)!=launcher_wire(scope):
+            raise _deny()
+        if REFUSED not in os.listdir(fd):
+            delivery._create(fd,REFUSED,raw)
+        if delivery._read(fd,REFUSED)!=raw:
+            raise _deny()
+    return read_refusal(state,scope)
+
+
+def read_refusal(state,scope):
+    if state!=admission.PARENT/scope.unseal.binding.project or state.resolve(strict=True)!=state:
+        raise _deny()
+    with delivery._locked(state) as fd:
+        raw=delivery._read(fd,REFUSED)
+        if raw!=refusal_wire(scope) or delivery._read(fd,LAUNCH)!=launcher_wire(scope):
+            raise _deny()
+    return _digest(raw)
+
+
 class ProtectedRootSink:
     def __init__(self,state,scope,*,clock,qualify_scope,qualify_owner,qualify_commit,observe_cluster,qualify_roster,qualify_accepted_commit):
         _valid(scope)
@@ -208,10 +252,12 @@ class ProtectedRootSink:
 
     def _cluster(self,fd):
         self._roster()
+        if REFUSED in os.listdir(fd):
+            raise _deny()
         expected=verify_bootstrap_records(fd,self.scope)
         if self.qualify_scope()!=self.scope or self.observe_cluster()!=expected:
             raise _deny()
-        if verify_bootstrap_records(fd,self.scope)!=expected:
+        if REFUSED in os.listdir(fd) or verify_bootstrap_records(fd,self.scope)!=expected:
             raise _deny()
 
     def _fresh(self,req):
