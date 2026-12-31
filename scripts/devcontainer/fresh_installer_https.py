@@ -184,6 +184,7 @@ class ProtectedInstallerUI:
         self._bound_request = self._identity_gate = self.identity_challenge = None
         self._encrypted_gate = self._encrypted_deliver = self._encrypted_qualify = self._encrypted_result = None
         self._auth_clock=lambda:datetime.now(UTC)
+        self._native_authenticator=None
         self.lock = threading.RLock()
         self.kind = None
         self.ordinal = None
@@ -280,6 +281,39 @@ class ProtectedInstallerUI:
         with self.lock:
             if self._browser_session!=session_nonce or not time.monotonic()<self._browser_expires:
                 raise _deny()
+
+    def bind_native_authenticator(self,authenticator):
+        from scripts.devcontainer.fresh_local_authenticator import NativeAuthenticator
+
+        with self.lock:
+            if (type(authenticator) is not NativeAuthenticator or self.phase not in {'idle','consumed'}
+                    or self._native_authenticator is not None
+                    or authenticator.qualify_roster()!=authenticator.roster):
+                raise _deny()
+            self._native_authenticator=authenticator
+
+    def _authorize_native_identity(self):
+        with self.lock:
+            adapter=self._native_authenticator
+            challenge=self.identity_challenge
+            if self.phase!='identity-review' or not self.current() or adapter is None:
+                raise _deny()
+            if self._encrypted_gate is not None:
+                gate=self._encrypted_gate
+                roster=gate.roster
+                proof=gate.proof_payload(challenge)
+            else:
+                gate=self._identity_gate
+                if gate is None:
+                    raise _deny()
+                roster=gate._roster
+                proof=gate.proof_payload(challenge,self._auth_clock())
+            if adapter.qualify_roster()!=roster or adapter.roster!=roster:
+                raise _deny()
+            wire=adapter.proof(challenge,proof)
+            if not self.current() or adapter.qualify_roster()!=roster or self.identity_challenge!=challenge:
+                raise _deny()
+            self._authorize_identity(wire)
 
     def prepare_bound(self,request,gate,*,share=None):
         from scripts.devcontainer.fresh_custodian_identity import CustodianGate
@@ -476,8 +510,13 @@ class ProtectedInstallerUI:
             heading='Verify Designated Identity'
             detail='Confirm the designated identity with its own authenticated credential before continuing.'
             boundary='Protected input remains locked until identity verification succeeds.'
-            encoded=base64.b64encode(self.identity_challenge.raw).decode('ascii')
-            form=f'<div id="identity-verification" data-challenge="{html.escape(encoded)}" data-csrf="{html.escape(self.csrf)}" data-prompt="{html.escape(self.prompt_nonce)}"></div>'
+            if self._native_authenticator is not None:
+                detail='Continue using the designated independent native authenticator. Its approval is required before protected input opens.'
+                form=f'<form id="credential-entry" method="post" action="/native-identity">{hidden}<input type="hidden" name="action" value="verify"></form>'
+                action='Confirm Designated Identity'
+            else:
+                encoded=base64.b64encode(self.identity_challenge.raw).decode('ascii')
+                form=f'<div id="identity-verification" data-challenge="{html.escape(encoded)}" data-csrf="{html.escape(self.csrf)}" data-prompt="{html.escape(self.prompt_nonce)}"></div>'
         elif self.kind == 'encrypted-recipient' and self.phase=='encrypted-handed-off':
             heading,detail='Encrypted Material Handed Off','The designated recovery provider received the encrypted envelope.'
             boundary='Decryption Not Yet Verified. No recovery share or root token has been displayed.'
@@ -512,7 +551,7 @@ class ProtectedInstallerUI:
         else:
             raise _deny()
         footer = ''
-        if self.phase=='identity-review':
+        if self.phase=='identity-review' and self._native_authenticator is None:
             footer=f'<form method="post" action="/cancel">{hidden}<div class="actions"><button type="submit">Cancel Setup</button></div></form>'
         elif action:
             footer = f'<form id="cancel-setup" method="post" action="/cancel">{hidden}</form><div class="actions"><button type="submit" form="cancel-setup">Cancel Setup</button><button class="primary" type="submit" form="credential-entry">{html.escape(action)}</button></div>'
@@ -614,8 +653,25 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                 body=f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Stopped</title><style>{PROTECTED_CSS}</style><main><section class="card"><h2>Setup Stopped</h2><p>The protected step was cancelled. Preserve this installation for inspection.</p></section></main></html>'.encode()
                 self.reply(200,body)
                 return
+            if self.path=='/native-identity' and self.headers.get_all('Origin')==[w.origin] and self.authorized():
+                if w.phase!='identity-review' or w._native_authenticator is None:
+                    self.reply(409)
+                    return
+                try:
+                    data=self.fields()
+                    if (set(data)!={'csrf','prompt','action'} or data['action']!='verify'
+                            or not secrets.compare_digest(data['csrf'],w.csrf)
+                            or not secrets.compare_digest(data['prompt'],w.prompt_nonce)):
+                        raise _deny()
+                    w._authorize_native_identity()
+                except (ValueError,UnicodeError,OSError,TypeError):
+                    w.abort()
+                    self.reply(403)
+                    return
+                self.reply(303,Location='/')
+                return
             if self.path=='/identity-proof' and self.headers.get_all('Origin')==[w.origin] and self.authorized():
-                if w.phase!='identity-review':
+                if w.phase!='identity-review' or w._native_authenticator is not None:
                     self.reply(409)
                     return
                 try:

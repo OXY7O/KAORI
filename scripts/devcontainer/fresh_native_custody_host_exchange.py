@@ -448,6 +448,53 @@ def _inspect_preinit_live(docker,context,session,value,operator_image,seen,expec
     return value.fingerprint if request else binding
 
 
+def bind_selected_native_enrollment(ui,secure,session,*,clock,check):
+    """Exact owner-admitted public enrollment before any selected provider dispatch.
+
+    The independently approved authentication provider deposits public
+    enrollment records in the session-bound directory. No private signer or
+    GPG key is opened; missing authority is a HOLD, not the legacy CLI.
+    This adapter is invoked by the selected lifecycle coordinator, never by
+    the unselected installation path.
+    """
+    from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
+    from scripts.devcontainer.fresh_local_authenticator import NativeAuthenticator
+    from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
+
+    if (type(session) is not Session or type(ui) is not InstallerUI
+            or type(secure) is not ProtectedInstallerUI or secure.public_origin!=ui.origin):
+        raise _deny()
+    def qualify_authority():
+        home=Path.home().resolve(strict=True)
+        if (session.custody!=home/'.kaori-deployment-signers'/session.identity
+                or session.directory!=home/'.kaori-fresh-owner-exchanges'/('kaori-fresh-owner-'+session.nonce)
+                or check()!=(session.identity,session.source)):
+            raise _deny()
+        fd=_directory(session.directory)
+        custody_fd=None
+        try:
+            custody_fd=_directory(session.custody)
+            if (signer._pin(custody_fd)!=session.pin
+                    or signer._read(fd,exchange.SELECTION,4096)!=session.selection):
+                raise _deny()
+            exchange.verify_selection(session.selection,session.pin,identity=session.identity,
+                source=session.source,nonce=session.nonce,now=clock())
+            return session.pin
+        finally:
+            os.close(fd)
+            if custody_fd is not None:
+                os.close(custody_fd)
+    qualify_authority()
+    directory=session.custody/('fresh-native-enrollment-'+session.nonce)
+    adapter=NativeAuthenticator(directory,session.pin,project='kaori-dev-fresh-vscode-'+session.identity[:16],
+        source=session.source,session_nonce=session.nonce,clock=clock,qualify_authority=qualify_authority)
+    if adapter.status()!={'principals':7,'recipients':6,'quorum':3,'state':'enrolled'}:
+        raise _deny()
+    ui.bind_native_enrollment(adapter)
+    secure.bind_native_authenticator(adapter)
+    return adapter
+
+
 def _service_preinit(ui,child,session,deadline,*,check,inspect,qualify,clock,operator_image):
     """Dormant host-side pre-init review; selected launcher wiring is separate."""
     from scripts.devcontainer import fresh_preinit_bridge as bridge

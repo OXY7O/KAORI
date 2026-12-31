@@ -3,7 +3,7 @@
 FROM docker:29.7.2-cli AS docker-cli
 FROM python:3.12-slim-bookworm
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash git openssl util-linux coreutils curl ca-certificates grep sed findutils \
+    && apt-get install -y --no-install-recommends bash git openssl gpg util-linux coreutils curl ca-certificates grep sed findutils \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 vscode \
     && useradd --create-home --uid 1000 --gid 1000 vscode \
