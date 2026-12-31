@@ -97,8 +97,8 @@ def _mount(nonce):
     return info.st_dev,info.st_ino
 
 
-def _current(project,*,independent,consumed_claim=None):
-    value=native.current(project,independent=independent,consumed_claim=consumed_claim)
+def _current(project,*,independent,consumed_claim=None,dispatch_claim=None):
+    value=native.current(project,independent=independent,consumed_claim=consumed_claim,dispatch_claim=dispatch_claim)
     state=finish._state(project)
     binding,nonce,pin,selection,owner_mount=value
     return binding,nonce,pin,selection,owner_mount,_mount(nonce),state
@@ -119,6 +119,37 @@ def wait_native(project):
     # Caller receives only the decision consumed during this invocation.
     # It must not treat an old claim as authority to resume initialization.
     return result
+
+
+def claim_native_dispatch(project,request_fingerprint,readiness,qualify_escrow):
+    """Exact native dispatch claim under the already held wizard/lifecycle locks.
+
+    Returns public decision metadata only. A future native encrypted-output
+    initializer must be selected after the external escrow/custodian path is
+    qualified. No provider command is executed here.
+    """
+    from scripts.devcontainer import fresh_native_bootstrap_admission as admission
+    from scripts.devcontainer.portable_worker_custody_setup import _read_private
+
+    state=finish._state(project)
+    consumed=_read_private(state/decision.CLAIM,4096)
+    expected=_current(project,independent=False,consumed_claim=consumed)
+    binding,nonce,pin,_,_,_,bound_state=expected
+    if bound_state!=state:
+        raise _deny()
+    raw=_read(stage.STAGES)
+    value=decision.read_request(raw,binding=binding,session_nonce=nonce,
+        request_nonce=json.loads(raw)['request_nonce'],now=datetime.now(UTC))
+    if value.fingerprint!=request_fingerprint:
+        raise _deny()
+
+    def qualify(claim,dispatch=None):
+        if claim!=consumed or _current(project,independent=False,consumed_claim=claim,dispatch_claim=dispatch)!=expected:
+            raise _deny()
+        return binding
+
+    return admission.claim_dispatch(stage.STAGES,state,value,pin,readiness,clock=lambda:datetime.now(UTC),
+        qualify_consumed=qualify,qualify_dispatched=qualify,qualify_escrow=qualify_escrow)
 
 
 def inspect_native(project,*,request):

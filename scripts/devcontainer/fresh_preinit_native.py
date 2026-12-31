@@ -214,8 +214,8 @@ def _pinned_provider(image):
         raise _deny()
 
 
-def current(project, *, independent=False, consumed_claim=None):
-    """Observe independently; returns binding and existing signed session only."""
+def _target_identity(project, *, independent=False):
+    """Exact public identity and native lock readback shared across init phases."""
     try:
         if (
             os.geteuid()!=1000 or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}',project)
@@ -241,7 +241,7 @@ def current(project, *, independent=False, consumed_claim=None):
             raise _deny()
         services=stage._run('docker','ps','--filter','label=com.docker.compose.project='+project,
                             '--format','{{.Label "com.docker.compose.service"}}').splitlines()
-        if len(services)!=len(set(services)):
+        if len(services)!=3 or set(services)!={'db','redis','secret-store'}:
             raise _deny()
         provider,provider_image=_service(project,'secret-store')
         database,database_image=_service(project,'db')
@@ -253,18 +253,62 @@ def current(project, *, independent=False, consumed_claim=None):
         binding=decision.PreInitBinding(project,identity,source,cid,image,provider,provider_image,database,database_image,ca)
         if not decision._valid(binding):
             raise _deny()
+        selection,nonce,pin,mount=exchange._read_selection(binding)
+        if os.path.lexists(exchange.EXCHANGE/exchange.REFUSED):
+            raise _deny()
+        _locks(state,project,independent=independent)
+        return binding,nonce,pin,selection,mount,state
+    except Exception:
+        raise _deny() from None
+
+
+def current(project, *, independent=False, consumed_claim=None, dispatch_claim=None):
+    """Observe the exact virgin native target; no provider initialization."""
+    try:
+        identity=_target_identity(project,independent=independent)
+        binding,nonce,pin,selection,mount,state=identity
+        provider,database,source=binding.provider_container,binding.database_container,binding.source
         status,rc=_provider_status(provider)
-        decision.virgin_status(status,rc,set(services))
+        decision.virgin_status(status,rc,{'db','redis','secret-store'})
         query=['docker','exec',database,'psql','-X','-w','-U','postgres','-At','-v','ON_ERROR_STOP=1']
         provider_count=stage._run(*query,'-d','kaori_secret_store','-c','SELECT count(*) FROM public.openbao_kv_store')
         app_count=stage._run(*query,'-d','kaori','-c',
                              "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
                              "ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")
-        decision.virgin_markers(state,source,provider_count=provider_count,app_count=app_count,consumed_claim=consumed_claim)
-        selection,nonce,pin,mount=exchange._read_selection(binding)
-        if os.path.lexists(exchange.EXCHANGE/exchange.REFUSED):
+        decision.virgin_markers(state,source,provider_count=provider_count,app_count=app_count,
+                                consumed_claim=consumed_claim,dispatch_claim=dispatch_claim)
+        if _target_identity(project,independent=independent)!=identity:
             raise _deny()
-        _locks(state,project,independent=independent)
         return binding,nonce,pin,selection,mount
+    except Exception:
+        raise _deny() from None
+
+
+def observe_unsealed(expected,*,consumed_claim,dispatch_claim):
+    """Read actual cluster identity only after exact guarded dispatch/unseal."""
+    from scripts.devcontainer.fresh_native_bootstrap_admission import unsealed_observation
+
+    try:
+        if not decision._valid(expected):
+            raise _deny()
+        identity=_target_identity(expected.project)
+        binding,_,_,_,_,state=identity
+        if (
+            binding!=expected or type(consumed_claim) is not bytes or type(dispatch_claim) is not bytes
+            or _read_private(state/decision.CLAIM,4096)!=consumed_claim
+            or _read_private(state/decision.DISPATCH,4096)!=dispatch_claim
+            or _read_private(state/'prepared-source',128)!=(binding.source+'\n').encode('ascii')
+            or any(os.path.lexists(state/name) for name in ('installed-source','cluster-id','native-schema-ready'))
+        ):
+            raise _deny()
+        stage._file(state/'native-preinit',0)
+        status,rc=_provider_status(binding.provider_container)
+        value=unsealed_observation(binding,status,rc)
+        if _target_identity(expected.project)!=identity:
+            raise _deny()
+        confirmed,code=_provider_status(binding.provider_container)
+        if unsealed_observation(binding,confirmed,code)!=value:
+            raise _deny()
+        return value
     except Exception:
         raise _deny() from None

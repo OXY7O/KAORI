@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
@@ -19,12 +20,14 @@ from uuid import UUID
 from scripts.devcontainer import fresh_installer_native_input as native
 from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
 from scripts.devcontainer import fresh_native_custody_public as public
+from scripts.devcontainer import fresh_preinit_decision as preinit
 from scripts.devcontainer.fresh_installer_credential_sequence import CredentialSequence
 from scripts.devcontainer.portable_docker import PARENT
 
 _ROOT = Path(__file__).resolve().parents[2]
 PENDING = 'fresh-credential-consumer.pending'
 SESSION = 'fresh-credential-consumer.session'
+CLUSTER_BINDING = 'fresh-credential-consumer.cluster.json'
 _PHASES = ('initial-custody','administrator','recovery-enrollment','pre-retirement-proof','post-retirement-proof')
 
 
@@ -38,13 +41,23 @@ def _wipe(value):
         value[:] = b'\0' * len(value)
 
 
+@dataclass(frozen=True,slots=True)
+class ClusterObservation:
+    binding: preinit.PreInitBinding
+    cluster_id: str
+    initialized: bool
+    sealed: bool
+
+
 class NativeCredentialConsumer:
-    def __init__(self, folder, project, source, session_nonce, cluster, *, state, verify_server, qualify, announce, confirm_done):
+    def __init__(self, folder, project, source, session_nonce, cluster, *, preinit_binding, state, verify_server, qualify, announce, confirm_done):
         if (
             not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
             or not re.fullmatch(r'[a-f0-9]{40}', source)
             or not re.fullmatch(r'[a-f0-9]{32}', session_nonce)
-            or str(UUID(cluster)) != cluster
+            or cluster is not None
+            or not preinit._valid(preinit_binding)
+            or (preinit_binding.project,preinit_binding.source)!=(project,source)
             or not all(callable(callback) for callback in (verify_server, qualify, announce, confirm_done))
         ):
             raise _deny()
@@ -57,7 +70,9 @@ class NativeCredentialConsumer:
         ):
             raise _deny()
         self._sequence = CredentialSequence(project, source, session_nonce)
-        self._cluster = cluster
+        self._cluster = None
+        self._preinit_binding = preinit_binding
+        self._cluster_record = None
         self._verify_server = verify_server
         self._qualify = qualify
         self._announce = announce
@@ -66,10 +81,11 @@ class NativeCredentialConsumer:
         self._active_attempt = None
         # Public-only durable session claim blocks restart even between phases.
         self._session_record=public.canonical({'schema':'kaori.fresh_consumer.session.v1',
-            'project':project,'source':source,'cluster':cluster,'session_nonce':session_nonce,**public.FLAGS})
+            'project':project,'source':source,'preinit_binding_sha256':sha256(public.canonical(asdict(preinit_binding))).hexdigest(),
+            'session_nonce':session_nonce,**public.FLAGS})
         with delivery._locked(self._state) as fd:
             names=os.listdir(fd)
-            if PENDING in names or SESSION in names or any(
+            if PENDING in names or SESSION in names or CLUSTER_BINDING in names or any(
                 name.startswith('fresh-credential-consumer-') and name.endswith('.verified') for name in names
             ):
                 raise _deny()
@@ -85,6 +101,8 @@ class NativeCredentialConsumer:
             index = self._sequence.index
             if self._failed or index >= len(native.STEPS) or native.STEPS[index][0] != phase:
                 raise _deny()
+            if phase!='initial-custody' and (self._cluster is None or self._cluster_record is None):
+                raise _deny()
             self._qualify(phase)
             attempt=self._begin(phase)
             self._active_attempt=attempt
@@ -98,9 +116,13 @@ class NativeCredentialConsumer:
     def _begin(self, phase):
         record=public.canonical({'schema':'kaori.fresh_consumer.attempt.v1',
             'session_sha256':sha256(self._session_record).hexdigest(),'phase':phase,
-            'first_sequence':self._sequence.index+1,**public.FLAGS})
+            'first_sequence':self._sequence.index+1,
+            **({'cluster_binding_sha256':sha256(self._cluster_record).hexdigest()} if self._cluster_record else {}),
+            **public.FLAGS})
         with delivery._locked(self._state) as fd:
             if delivery._read(fd,SESSION)!=self._session_record:
+                raise _deny()
+            if phase!='initial-custody' and delivery._read(fd,CLUSTER_BINDING)!=self._cluster_record:
                 raise _deny()
             delivery._create(fd,PENDING,record)
         return record
@@ -121,6 +143,49 @@ class NativeCredentialConsumer:
                     raise _deny()
                 os.unlink(SESSION,dir_fd=fd)
                 os.fsync(fd)
+
+    def bind_cluster(self,observe):
+        """Bind only the actual initialized, unsealed provider after five acknowledgements."""
+        try:
+            if (
+                self._failed or self._cluster is not None or self._cluster_record is not None
+                or self._active_attempt is not None or self._sequence.index!=5
+                or self._sequence.inflight is not None or not callable(observe)
+            ):
+                raise _deny()
+            def read():
+                self._qualify('cluster-binding')
+                value=observe()
+                if (
+                    type(value) is not ClusterObservation or value.binding!=self._preinit_binding
+                    or value.initialized is not True or value.sealed is not False
+                    or str(UUID(value.cluster_id))!=value.cluster_id
+                ):
+                    raise _deny()
+                return value
+            value=read()
+            record=public.canonical({
+                'schema':'kaori.fresh_consumer.cluster_binding.v1',
+                'session_sha256':sha256(self._session_record).hexdigest(),'cluster':value.cluster_id,
+                'provider_container':value.binding.provider_container,'provider_image':value.binding.provider_image,
+                **public.FLAGS,
+            })
+            with delivery._locked(self._state) as fd:
+                if (
+                    PENDING in os.listdir(fd) or delivery._read(fd,SESSION)!=self._session_record
+                    or 'fresh-credential-consumer-initial-custody.verified' not in os.listdir(fd)
+                    or read()!=value
+                ):
+                    raise _deny()
+                delivery._create(fd,CLUSTER_BINDING,record)
+                if delivery._read(fd,CLUSTER_BINDING)!=record or read()!=value:
+                    raise _deny()
+            self._cluster=value.cluster_id
+            self._cluster_record=record
+            return value.cluster_id
+        except BaseException:
+            self._failed=True
+            raise _deny() from None
 
     def _request(self, phase):
         self._qualify(phase)
