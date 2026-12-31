@@ -50,7 +50,7 @@ class ClusterObservation:
 
 
 class NativeCredentialConsumer:
-    def __init__(self, folder, project, source, session_nonce, cluster, *, preinit_binding, state, verify_server, qualify, announce, confirm_done):
+    def __init__(self, folder, project, source, session_nonce, cluster, *, preinit_binding, state, verify_server, qualify, announce, confirm_done, encrypted_prefix=None, qualify_prefix=None):
         if (
             not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
             or not re.fullmatch(r'[a-f0-9]{40}', source)
@@ -69,6 +69,18 @@ class NativeCredentialConsumer:
             or expected == self._folder.resolve(strict=True)
         ):
             raise _deny()
+        self._encrypted_prefix=encrypted_prefix
+        self._qualify_prefix=qualify_prefix
+        if encrypted_prefix is not None:
+            from scripts.devcontainer import fresh_credential_announcement as mailbox
+
+            if (
+                type(encrypted_prefix) is not mailbox.EncryptedPrefix
+                or (encrypted_prefix.project,encrypted_prefix.source,encrypted_prefix.session_nonce)!=(project,source,session_nonce)
+                or not callable(qualify_prefix) or qualify_prefix()!=encrypted_prefix
+            ):
+                raise _deny()
+            mailbox.prefix_wire(encrypted_prefix)
         self._sequence = CredentialSequence(project, source, session_nonce)
         self._cluster = None
         self._preinit_binding = preinit_binding
@@ -83,14 +95,46 @@ class NativeCredentialConsumer:
         # Public-only durable session claim blocks restart even between phases.
         self._session_record=public.canonical({'schema':'kaori.fresh_consumer.session.v1',
             'project':project,'source':source,'preinit_binding_sha256':sha256(public.canonical(asdict(preinit_binding))).hexdigest(),
-            'session_nonce':session_nonce,**public.FLAGS})
+            'session_nonce':session_nonce,**({'encrypted_prefix_sha256':sha256(mailbox.prefix_wire(encrypted_prefix)).hexdigest()} if encrypted_prefix is not None else {}),**public.FLAGS})
         with delivery._locked(self._state) as fd:
             names=os.listdir(fd)
             if PENDING in names or SESSION in names or CLUSTER_BINDING in names or any(
                 name.startswith('fresh-credential-consumer-') and name.endswith('.verified') for name in names
             ):
                 raise _deny()
+            if encrypted_prefix is not None:
+                self._check_encrypted_prefix(fd)
+            elif {'fresh-native-root.accepted.json','fresh-preinit.dispatch.json'}.intersection(names):
+                raise _deny()
             delivery._create(fd,SESSION,self._session_record)
+            if encrypted_prefix is not None:
+                receipt='fresh-credential-consumer-initial-custody.verified'
+                raw=public.canonical({'schema':'kaori.fresh_consumer.encrypted_custody.v2',
+                    'encrypted_prefix_sha256':sha256(mailbox.prefix_wire(encrypted_prefix)).hexdigest(),
+                    'plaintext_share_delivery':False,**public.FLAGS})
+                delivery._create(fd,receipt,raw)
+                self._completed[receipt]=raw
+                self._cluster=encrypted_prefix.cluster_id
+                self._cluster_record=public.canonical({
+                    'schema':'kaori.fresh_consumer.cluster_binding.v1',
+                    'session_sha256':sha256(self._session_record).hexdigest(),'cluster':self._cluster,
+                    'provider_container':preinit_binding.provider_container,'provider_image':preinit_binding.provider_image,
+                    **public.FLAGS})
+                delivery._create(fd,CLUSTER_BINDING,self._cluster_record)
+                self._sequence.index=5
+                self._check_records(fd,cluster=self._cluster_record)
+
+    def _check_encrypted_prefix(self,fd):
+        prefix=self._encrypted_prefix
+        if prefix is None:
+            return
+        if any(sha256(delivery._read(fd,name)).hexdigest()!=digest for name,digest in (
+            ('fresh-native-root.pending.json',prefix.root_pending_sha256),
+            ('fresh-native-root.accepted.json',prefix.root_accepted_sha256),
+            ('fresh-encrypted-custody.complete.json',prefix.custody_complete_sha256),
+            ('fresh-native-unseal.complete.json',prefix.quorum_complete_sha256),
+        )):
+            raise _deny()
 
     @property
     def complete_all(self):
@@ -115,6 +159,7 @@ class NativeCredentialConsumer:
             raise _deny() from None
 
     def _check_records(self, fd, *, pending=None, cluster=None):
+        self._check_encrypted_prefix(fd)
         names = set(os.listdir(fd))
         if delivery._read(fd,SESSION)!=self._session_record:
             raise _deny()
@@ -133,6 +178,8 @@ class NativeCredentialConsumer:
             raise _deny()
 
     def _recheck_active(self):
+        if self._encrypted_prefix is not None and self._qualify_prefix()!=self._encrypted_prefix:
+            raise _deny()
         if self._active_attempt is None:
             raise _deny()
         with delivery._locked(self._state) as fd:

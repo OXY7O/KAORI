@@ -46,12 +46,24 @@ class TransportBinding:
     client_pin: str
     issued: datetime
     expires: datetime
+    purpose: str="unseal-share"
+
+
+@dataclass(frozen=True,slots=True)
+class RootConsumer:
+    perform: object
+    qualify_completion: object
 
 
 def _binding(value,peer,clock,qualify_binding):
+    from scripts.devcontainer import fresh_native_root_sink as root
+
     req=peer.request
     if (
-        type(value) is not TransportBinding or type(peer) is not sink.SinkPeer
+        type(value) is not TransportBinding
+        or value.purpose not in {"unseal-share","initial-root"}
+        or (value.purpose=="unseal-share" and type(peer) is not sink.SinkPeer)
+        or (value.purpose=="initial-root" and type(peer) is not root.RootPeer)
         or (value.scope_sha256,value.peer_receipt_sha256,value.session_nonce,value.slot,value.challenge_sha256,
             value.ciphertext_sha256,value.sink_ref,value.issued,value.expires)!=(
             peer.scope_sha256,peer.peer_receipt_sha256,req.session_nonce,req.slot,req.challenge_sha256,
@@ -62,7 +74,9 @@ def _binding(value,peer,clock,qualify_binding):
             value.scope_sha256,value.peer_receipt_sha256,value.challenge_sha256,value.ciphertext_sha256,
             value.sink_ref,value.server_pin,value.client_pin))
         or not re.fullmatch(r'[a-f0-9]{32}',value.session_nonce)
-        or type(value.slot) is not int or value.slot not in req.quorum
+        or type(value.slot) is not int
+        or (value.purpose=="unseal-share" and value.slot not in req.quorum)
+        or (value.purpose=="initial-root" and (value.slot!=6 or value.client_pin!=peer.owner.key_pin))
         or type(value.issued) is not datetime or value.issued.utcoffset()!=timedelta(0)
         or value.expires!=value.issued+decrypt.WINDOW
         or qualify_binding()!=value
@@ -170,7 +184,15 @@ class VerifiedCommitSource:
 
 class SinkServer:
     def __init__(self,directory,binding,peer,protected,controller,source,*,clock,qualify_binding,qualify_transport_peer,sign):
-        if protected.qualify_commit!=source.read or source.binding!=binding or source.peer!=peer:
+        from scripts.devcontainer import fresh_native_root_sink as root
+        from scripts.devcontainer import fresh_native_unseal_quorum as quorum
+
+        if (
+            protected.qualify_commit!=source.read or source.binding!=binding or source.peer!=peer
+            or (binding.purpose=="unseal-share" and (type(protected) is not sink.ProtectedUnsealSink or type(controller) is not quorum.NativeUnsealQuorum))
+            or (binding.purpose=="initial-root" and (type(protected) is not root.ProtectedRootSink or type(controller) is not RootConsumer
+                or protected.qualify_accepted_commit!=source.qualify_commit))
+        ):
             raise _deny()
         self.folder,self.path=directory,directory/SOCKET
         self.binding,self.peer,self.protected,self.controller,self.source=binding,peer,protected,controller,source
@@ -244,14 +266,24 @@ class SinkServer:
                 self._current(conn,actual)
                 self.source.accept(commit)
                 self._current(conn,actual)
-                observed=self.protected.consume(self.controller)
-                result=_payload('native-observed',digest,observation=asdict(observed))
+                if self.binding.purpose=='initial-root':
+                    accepted=self.protected.accept()
+                    result=_payload('root-accepted',digest,accepted_sha256=accepted)
+                else:
+                    observed=self.protected.consume(self.controller)
+                    result=_payload('native-observed',digest,observation=asdict(observed))
                 self._current(conn,actual)
                 proof=_signed(result,self.sign,self.binding.server_pin)
                 self._current(conn,actual)
                 native._send_frame(conn,proof,PUBLIC_LIMIT)
-        except Exception:
+            if self.binding.purpose=='initial-root':
+                # Transport is closed before the interactive native lifecycle.
+                # Acceptance is not retirement evidence; observe durable completion separately.
+                self.protected.consume_accepted(perform=self.controller.perform,qualify_completion=self.controller.qualify_completion)
+        except BaseException as exc:
             self.protected.abort()
+            if not isinstance(exc,Exception):
+                raise
             raise _deny() from None
         finally:
             if type(value) is bytearray:
@@ -332,6 +364,27 @@ class SinkClient:
         return result
 
     def commit(self,commit):
+        if self.binding.purpose!='unseal-share':
+            raise _deny()
+        value,digest=self._commit(commit)
+        if value!=_payload('native-observed',digest,observation=value['observation']):
+            raise _deny()
+        observation=value['observation']
+        # Final signed response is readback, not cluster admission.
+        if type(observation) is not dict or type(observation.get('sealed')) is not bool or type(observation.get('progress')) is not int:
+            raise _deny()
+        return observation
+
+    def commit_root(self,commit):
+        if self.binding.purpose!='initial-root':
+            raise _deny()
+        value,digest=self._commit(commit)
+        accepted=value.get('accepted_sha256')
+        if not isinstance(accepted,str) or not re.fullmatch(r'[a-f0-9]{64}',accepted) or value!=_payload('root-accepted',digest,accepted_sha256=accepted):
+            raise _deny()
+        return {'accepted_sha256':accepted}
+
+    def _commit(self,commit):
         try:
             self.qualify_delivery(self.peer.request)
             digest=self._current()
@@ -346,14 +399,8 @@ class SinkClient:
             self._finished=True
             native._send_frame(self.conn,proof,PUBLIC_LIMIT)
             value=_verify_envelope(bytes(native._read_frame(self.conn,PUBLIC_LIMIT)),bytes.fromhex(self.binding.server_pin))
-            if value!=_payload('native-observed',digest,observation=value['observation']):
-                raise _deny()
-            observation=value['observation']
-            # Final signed response is readback, not cluster admission.
-            if type(observation) is not dict or type(observation.get('sealed')) is not bool or type(observation.get('progress')) is not int:
-                raise _deny()
             self._current()
-            return observation
+            return value,digest
         except Exception:
             self._finished=True
             raise _deny() from None
