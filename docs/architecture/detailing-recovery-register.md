@@ -1072,9 +1072,9 @@ Provenance: ST-D01–D07, AS-D04/D05/D08/D09/D10/D11 and IDP freeze; #3228/#5340
 
 Limitations: original numbered Settings register unrecovered; historical source excerpts and service inventory only, current merged PRs, full service internals, cryptographic/provider TLS/subject qualification, PostgreSQL concurrency, shared Redis, browser cache/delivery and exact-candidate functional/visual UAT not independently verified. No code, runtime tests, merge, deployment, release, metadata or #5172 change. Next ST-D09 — Settings Interaction, Feedback & Cross-Domain Boundaries.
 
-### ST-D09 — Settings Interaction, Feedback & Cross-Domain Boundaries (proposal, pending acceptance)
+### ST-D09 — Settings Interaction, Feedback & Cross-Domain Boundaries (accepted)
 
-Option A Unified Settings Interaction & Security Control Center; recommended Option B Shared Violet Interaction & Authority-Bound Operational Feedback.
+Option B Shared Violet Interaction & Authority-Bound Operational Feedback explicitly accepted by maintainer on 2026-12-31; Option A Unified Settings Interaction & Security Control Center not selected.
 
 Provenance: ST-D01–D08 accepted, AC-D10/IDP-D12/AS-D12 and AS-D09/D10/D11; historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 Settings Final Lock, app/settings/README.md and app/settings/routes.py relevant excerpts reviewed; #2225/#3261/#5490/#5521/#2880/#6463 issue bodies reread. #2880 records historical holding merge #2882, not independently verified current merged behavior. Preserve later amendments over superseded earlier UI requirements; no replacement Final Lock.
 
