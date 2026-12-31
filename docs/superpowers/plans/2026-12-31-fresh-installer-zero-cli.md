@@ -632,3 +632,21 @@ pipe send/readback. The control enrollment digest is bound to the exact
 selected worker enrollment; observer control signing pin is the same
 independently enrolled observer pin. Malformed, tampered, expired and
 foreign control acceptance are refused without service invocation.
+
+## Disposable selected-supervisor provider qualification (prepared only)
+
+Extend the already verified disposable provider fixture with an explicitly
+separate supervised execution mode. It uses random label-bound OpenBao,
+PostgreSQL TLS and harmless operator witness containers; separate actual
+forked owner and observer worker identities, separately generated signing
+keys, real public Unix control and exact daemon readback; dispatcher key
+is generated after workers fork. Selected supervisor invokes actual fixed
+provider command/capture and independent signed completion. State directory
+is fixture-only and separate from the external tmpfs quarantine/control/
+receipt targets. Test-only synthetic enrollment and authorization records
+must never be interpreted as real KAORI authority, durable production
+storage or actual custodian enrollment. Default and explicit preparation
+only verify pinned images/host toolchain and canonical daemon; no resources
+created. Real supervised execution requires separate authorization, only
+on the isolated random target; no X300 data or provider repeat in this
+preparation. Wire-level init/unseal PASS already inherited, not repeated.

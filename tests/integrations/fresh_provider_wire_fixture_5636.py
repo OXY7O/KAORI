@@ -109,7 +109,7 @@ def wait_ready(callback,deadline):
     raise _deny()
 
 
-def fixture():
+def fixture(*,supervised=False):
     image_ready()
     nonce=secrets.token_hex(16)
     name="kaori-wire-fixture-"+nonce
@@ -190,6 +190,19 @@ def fixture():
                     raise _deny()
                 return True
             wait_ready(virgin,time.monotonic()+60)
+            if supervised:
+                from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
+                operator=run([*common,"--name",name+"-operator","--network-alias","operator-witness","--read-only","--cap-drop","ALL",
+                    "--entrypoint","sleep",supervised_lab.OPERATOR_IMAGE,"240"])[0].decode().strip()
+                containers.append(operator)
+                def check_runtime():
+                    check_container(pg,nonce,PG,name)
+                    check_container(bao,nonce,BAO.rsplit("@",1)[1],name)
+                    check_container(operator,nonce,supervised_lab.OPERATOR_IMAGE,name)
+                supervised_lab.run_lab(folder=folder,nonce=nonce,provider=bao,provider_image=BAO.rsplit("@",1)[1],
+                    database=pg,database_image=PG,operator=operator,operator_image=supervised_lab.OPERATOR_IMAGE,
+                    fingerprints=fingerprints,recipient_dir=recipient_dir,ca=tls/"ca.crt",virgin=virgin,check_runtime=check_runtime,run=run)
+                return
             # Fixture-only provider wire inspection. No production capture
             # durability or external native authority is asserted.
             raw,_=run(["docker","exec",bao,"env","BAO_ADDR=https://secret-store:8200","BAO_CACERT="+CA,
@@ -245,10 +258,21 @@ def fixture():
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--execute-disposable-provider",action="store_true")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--execute-disposable-provider",action="store_true")
+    modes.add_argument("--prepare-supervised-provider",action="store_true")
+    modes.add_argument("--execute-supervised-provider",action="store_true")
     args=parser.parse_args()
     if args.execute_disposable_provider:
         fixture()
+    elif args.execute_supervised_provider:
+        from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
+        supervised_lab.prepare_only()
+        fixture(supervised=True)
+    elif args.prepare_supervised_provider:
+        from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised_lab
+        supervised_lab.prepare_only()
+        print("DISPOSABLE_SUPERVISED_PREPARE=PASS; pinned images, host cryptography and canonical daemon; no resources created")
     else:
         image_ready()
         print("DISPOSABLE_PROVIDER_PREPARE=PASS; pinned local images and tools; no resources created")
