@@ -1054,9 +1054,9 @@ Provenance: ST-D01–D06, IDP freeze, AS-D03/D07/D08/D09/D10/D11; #5491/#5477/#5
 
 Limitations: original numbered Settings register unrecovered; historical source only, exact password policy constants, model hashing implementation, complete initial-password route, limiter storage/runtime, browser delivery race, producer/delivery services, merged PR contents and current executable/visual UAT not independently qualified. No code, runtime tests, merge, deployment, release, metadata or #5172 change. Next ST-D08 — Personal MFA & Recovery Experience.
 
-### ST-D08 — Personal MFA & Recovery Experience (proposal, pending acceptance)
+### ST-D08 — Personal MFA & Recovery Experience (accepted)
 
-Option A Unified Self-Service Factor & Account Recovery Center; recommended Option B Authority-Bound Personal MFA Lifecycle & Governed Recovery Guidance.
+Option B Authority-Bound Personal MFA Lifecycle & Governed Recovery Guidance explicitly accepted by maintainer on 2026-12-31; Option A Unified Self-Service Factor & Account Recovery Center not selected.
 
 Provenance: ST-D01–D07, AS-D04/D05/D08/D09/D10/D11 and IDP freeze; #3228/#5340/#5351/#5357/#5374/#5376/#5488 issue bodies reread; historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 Settings Final Lock MFA amendments, app/settings/routes.py _process_account_mfa_action and account limiter excerpts, app/templates/settings/account/partials/_mfa.html excerpt, app/access/authentication/mfa/service.py function/transaction inventory reviewed. Later Final Lock guide-first amendment supersedes earlier enrollment 7/5; enrolled recovery 7/5 remains authoritative. Historical source is not deployed qualification.
 
