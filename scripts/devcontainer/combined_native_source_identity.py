@@ -40,7 +40,7 @@ from scripts.devcontainer.combined_native_witness_producer import (
 from scripts.devcontainer.issuer_receipt import _read_public_install_file, _write_once_public_receipt
 from scripts.devcontainer.portable_docker import VOLUME, private_subpath
 
-SCHEMA = 'kaori.automation.combined_native_provider_source_identity.v1'
+SCHEMA = 'kaori.automation.combined_native_provider_source_identity.v2'
 CATALOG_SCHEMA = 'kaori.automation.combined_native_source_catalog.v1'
 FILE = 'source-identity.json'
 COMMIT = 'source-identity.commit'
@@ -61,39 +61,42 @@ class NativeProviderExpectation:
     purpose: str
     state: str
     source: NativeProviderSource | None
+    catalog_fingerprint: str
 
 
 def _deny():
     return AutomationPilotDenied('Independent native provider source identity unavailable or unqualified')
 
 
-def _subpath(scope, purpose):
-    if not _scope_valid(scope) or purpose not in PURPOSES:
+def _subpath(scope, purpose, catalog_fingerprint):
+    if not _scope_valid(scope) or purpose not in PURPOSES or not _digest(catalog_fingerprint):
         raise _deny()
     generation = sha256(canonical_statement(asdict(scope))).hexdigest()
-    return private_subpath(scope.project, f'combined-independent-witness/source-identity/{generation}/{purpose}')
+    return private_subpath(
+        scope.project, f'combined-independent-witness/source-identity/{generation}/{catalog_fingerprint}/{purpose}'
+    )
 
 
-def source_identity_mounts(scope):
+def source_identity_mounts(scope, catalog_fingerprint):
     """Protected installer reads only; no worker or application mount."""
     return tuple(
-        f'type=volume,source={VOLUME},volume-subpath={_subpath(scope, purpose)},volume-nocopy,target={path},readonly'
+        f'type=volume,source={VOLUME},volume-subpath={_subpath(scope, purpose, catalog_fingerprint)},volume-nocopy,target={path},readonly'
         for purpose, path in sorted(IDENTITY_PATHS.items())
     )
 
 
-def source_identity_writer_mount(scope, purpose):
+def source_identity_writer_mount(scope, purpose, catalog_fingerprint):
     """One exact purpose; never mount the entire enrollment cohort writable."""
-    return f'type=volume,source={VOLUME},volume-subpath={_subpath(scope, purpose)},volume-nocopy,target={_WRITER_PATH}'
+    return f'type=volume,source={VOLUME},volume-subpath={_subpath(scope, purpose, catalog_fingerprint)},volume-nocopy,target={_WRITER_PATH}'
 
 
-def _require_mount(scope, purpose):
-    _require_identity_mount(scope, purpose, IDENTITY_PATHS[purpose], readonly=True)
+def _require_mount(scope, purpose, catalog_fingerprint):
+    _require_identity_mount(scope, purpose, catalog_fingerprint, IDENTITY_PATHS[purpose], readonly=True)
 
 
-def _require_identity_mount(scope, purpose, target, *, readonly):
+def _require_identity_mount(scope, purpose, catalog_fingerprint, target, *, readonly):
     required, forbidden = ('ro', 'rw') if readonly else ('rw', 'ro')
-    suffix = '/volumes/' + VOLUME + '/_data/' + _subpath(scope, purpose)
+    suffix = '/volumes/' + VOLUME + '/_data/' + _subpath(scope, purpose, catalog_fingerprint)
     rows = [
         row
         for line in Path('/proc/self/mountinfo').read_text(encoding='ascii').splitlines()
@@ -121,6 +124,7 @@ def _qualified_expectation(expectation, scope, purpose, excluded_keys):
         type(expectation) is not NativeProviderExpectation
         or expectation.scope != scope
         or expectation.purpose != purpose
+        or not _digest(expectation.catalog_fingerprint)
     ):
         raise _deny()
     source = expectation.source
@@ -138,7 +142,7 @@ def _qualified_expectation(expectation, scope, purpose, excluded_keys):
     return source
 
 
-def _qualify_wire(wire, scope, source, now):
+def _qualify_wire(wire, scope, source, now, catalog_fingerprint):
     payload, signature = _envelope(wire, 16384)
     if (
         set(payload)
@@ -147,6 +151,7 @@ def _qualify_wire(wire, scope, source, now):
             'scope',
             'purpose',
             'source_fingerprint',
+            'catalog_fingerprint',
             'public_key',
             'authority_ref',
             'issued_at',
@@ -158,6 +163,8 @@ def _qualify_wire(wire, scope, source, now):
         or canonical_statement({'scope': payload['scope']}) != canonical_statement({'scope': asdict(scope)})
         or payload['purpose'] != source.purpose
         or payload['source_fingerprint'] != source.source_fingerprint
+        or not _digest(catalog_fingerprint)
+        or payload['catalog_fingerprint'] != catalog_fingerprint
         or payload['public_key'] != source.pin.public_key.hex()
         or payload['authority_ref'] != source.pin.authority_ref
         or payload['execution_authorized'] is not False
@@ -202,16 +209,16 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
                 raise _deny()
             target = IDENTITY_PATHS[purpose]
             expected_files = _RECORD_FILES if source else []
-            _require_mount(scope, purpose)
+            _require_mount(scope, purpose, expectation.catalog_fingerprint)
             if sorted(os.listdir(target)) != expected_files:
                 raise _deny()
             wire = None
             if source is not None:
                 wire = read_authority_file(target, FILE)
-                _qualify_wire(wire, scope, source, clock())
+                _qualify_wire(wire, scope, source, clock(), expectation.catalog_fingerprint)
                 if read_authority_file(target, COMMIT) != _commit_bytes(wire):
                     raise _deny()
-            _require_mount(scope, purpose)
+            _require_mount(scope, purpose, expectation.catalog_fingerprint)
             if (
                 sorted(os.listdir(target)) != expected_files
                 or (
@@ -227,8 +234,8 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
             ):
                 raise _deny()
             if source is not None:
-                _qualify_wire(wire, scope, source, clock())
-            _require_mount(scope, purpose)
+                _qualify_wire(wire, scope, source, clock(), expectation.catalog_fingerprint)
+            _require_mount(scope, purpose, expectation.catalog_fingerprint)
             return source
         except Exception:
             raise _deny() from None
@@ -236,8 +243,8 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
     return read
 
 
-def _require_writer_fd(scope, purpose, fd):
-    _require_identity_mount(scope, purpose, _WRITER_PATH, readonly=False)
+def _require_writer_fd(scope, purpose, catalog_fingerprint, fd):
+    _require_identity_mount(scope, purpose, catalog_fingerprint, _WRITER_PATH, readonly=False)
     info = os.fstat(fd)
     current = _WRITER_PATH.lstat()
     if (
@@ -250,13 +257,13 @@ def _require_writer_fd(scope, purpose, fd):
         raise _deny()
 
 
-def _open_identity_writer(scope, purpose):
+def _open_identity_writer(scope, purpose, catalog_fingerprint):
     if os.geteuid() != 0:
         raise _deny()
-    _require_identity_mount(scope, purpose, _WRITER_PATH, readonly=False)
+    _require_identity_mount(scope, purpose, catalog_fingerprint, _WRITER_PATH, readonly=False)
     fd = os.open(_WRITER_PATH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        _require_writer_fd(scope, purpose, fd)
+        _require_writer_fd(scope, purpose, catalog_fingerprint, fd)
         return fd
     except BaseException:
         os.close(fd)
@@ -290,12 +297,12 @@ def publish_native_source_identity(
                 or read_scope() != scope
             ):
                 raise _deny()
-            _qualify_wire(wire, scope, source, clock())
+            _qualify_wire(wire, scope, source, clock(), expectation.catalog_fingerprint)
             if fd is not None:
-                _require_writer_fd(scope, purpose, fd)
+                _require_writer_fd(scope, purpose, expectation.catalog_fingerprint, fd)
 
         check()
-        fd = _open_identity_writer(scope, purpose)
+        fd = _open_identity_writer(scope, purpose, expectation.catalog_fingerprint)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check()
 
@@ -310,7 +317,7 @@ def publish_native_source_identity(
         def exact_record():
             if sorted(os.listdir(fd)) != _RECORD_FILES or read(FILE) != wire or read(COMMIT) != commit:
                 raise _deny()
-            _require_writer_fd(scope, purpose, fd)
+            _require_writer_fd(scope, purpose, expectation.catalog_fingerprint, fd)
 
         names = os.listdir(fd)
         if names:
@@ -413,6 +420,7 @@ def issue_native_source_identity(
             'scope': asdict(scope),
             'purpose': purpose,
             'source_fingerprint': source.source_fingerprint,
+            'catalog_fingerprint': expectation.catalog_fingerprint,
             'public_key': source.pin.public_key.hex(),
             'authority_ref': source.pin.authority_ref,
             'issued_at': issued_at.isoformat(),
@@ -436,7 +444,7 @@ def issue_native_source_identity(
 
         wire = _sign(payload, authorized_sign, source.pin.public_key, clock())
         current()
-        _qualify_wire(wire, scope, source, clock())
+        _qualify_wire(wire, scope, source, clock(), expectation.catalog_fingerprint)
         return wire
     except Exception:
         raise _deny() from None
@@ -503,7 +511,7 @@ def bind_native_source_expectation_catalog(
             expectations = {}
             for name, row in sorted(payload['sources'].items()):
                 if row == {'state': 'unavailable'}:
-                    expectations[name] = NativeProviderExpectation(scope, name, 'unavailable', None)
+                    expectations[name] = NativeProviderExpectation(scope, name, 'unavailable', None, fingerprint)
                     continue
                 if (
                     type(row) is not dict
@@ -514,7 +522,7 @@ def bind_native_source_expectation_catalog(
                     raise _deny()
                 pin = NativePublicPin(bytes.fromhex(row['public_key']), row['authority_ref'])
                 source = NativeProviderSource(name, pin, row['source_fingerprint'])
-                expectation = NativeProviderExpectation(scope, name, 'registered', source)
+                expectation = NativeProviderExpectation(scope, name, 'registered', source, fingerprint)
                 _qualified_expectation(expectation, scope, name, tuple(keys))
                 if pin.authority_ref in refs or source.source_fingerprint in source_fingerprints:
                     raise _deny()
@@ -536,3 +544,195 @@ def bind_native_source_expectation_catalog(
             raise _deny() from None
 
     return read
+
+
+def renew_native_source_catalog(
+    *,
+    scope,
+    read_scope,
+    read_owner_key,
+    read_catalog,
+    read_expected_fingerprint,
+    read_native_pin,
+    clock,
+    expires_at,
+    sign_owner,
+    excluded_keys,
+):
+    """Prepare a successor of a still-current exact owner catalog, without activation.
+
+    Only its validity window changes. The existing protected owner signer and
+    independently approved predecessor digest are required. Requalify all
+    prior committed source receipts and explicitly absent native pins. No new
+    source, key, host or scope is selected, no prior record is overwritten, and
+    the successor is not an approved active generation until the installer
+    independently selects and qualifies its full receipt cohort.
+    """
+    try:
+        owner = read_owner_key()
+        predecessor = read_catalog()
+        fingerprint = read_expected_fingerprint()
+        if (
+            not _scope_valid(scope)
+            or read_scope() != scope
+            or type(owner) is not bytes
+            or len(owner) != 32
+            or type(predecessor) is not bytes
+            or not _digest(fingerprint)
+            or sha256(predecessor).hexdigest() != fingerprint
+        ):
+            raise _deny()
+        previous, _ = _envelope(predecessor, 16384)
+        issued = clock()
+        prior_expires = _timestamp(previous['expires_at'])
+        if not _window(issued, expires_at, issued) or not issued < prior_expires < expires_at:
+            raise _deny()
+
+        def unchanged():
+            if (
+                read_scope() != scope
+                or read_owner_key() != owner
+                or read_catalog() != predecessor
+                or read_expected_fingerprint() != fingerprint
+                or not issued <= clock() < prior_expires
+            ):
+                raise _deny()
+
+        def pinned_owner():
+            unchanged()
+            return owner
+
+        def pinned_catalog():
+            unchanged()
+            return predecessor
+
+        def pinned_digest():
+            unchanged()
+            return fingerprint
+
+        def pinned_scope():
+            unchanged()
+            return scope
+
+        read_expectation = bind_native_source_expectation_catalog(
+            scope=scope,
+            read_scope=pinned_scope,
+            read_owner_key=pinned_owner,
+            read_catalog=pinned_catalog,
+            read_expected_fingerprint=pinned_digest,
+            clock=clock,
+            excluded_keys=excluded_keys,
+        )
+        read_source = bind_native_provider_source_reader(
+            scope=scope,
+            read_scope=pinned_scope,
+            read_expectation=read_expectation,
+            read_native_pin=read_native_pin,
+            clock=clock,
+            excluded_keys=(owner, *excluded_keys),
+        )
+
+        def current():
+            unchanged()
+            result = tuple(read_expectation(p) for p in sorted(PURPOSES))
+            if any(read_source(item.purpose) != item.source for item in result):
+                raise _deny()
+            if tuple(read_expectation(p) for p in sorted(PURPOSES)) != result:
+                raise _deny()
+            unchanged()
+            return result
+
+        expected = current()
+        successor = {**previous, 'issued_at': issued.isoformat(), 'expires_at': expires_at.isoformat()}
+
+        def checked_sign(statement):
+            if current() != expected:
+                raise _deny()
+            unchanged()
+            return sign_owner(statement)
+
+        wire = _sign(successor, checked_sign, owner, clock())
+        if current() != expected:
+            raise _deny()
+        next_fingerprint = sha256(wire).hexdigest()
+        next_read = bind_native_source_expectation_catalog(
+            scope=scope,
+            read_scope=pinned_scope,
+            read_owner_key=pinned_owner,
+            read_catalog=lambda: wire,
+            read_expected_fingerprint=lambda: next_fingerprint,
+            clock=clock,
+            excluded_keys=excluded_keys,
+        )
+        for item in expected:
+            renewed = next_read(item.purpose)
+            if (renewed.scope, renewed.purpose, renewed.state, renewed.source) != (
+                item.scope,
+                item.purpose,
+                item.state,
+                item.source,
+            ) or renewed.catalog_fingerprint != next_fingerprint:
+                raise _deny()
+        unchanged()
+        return wire
+    except Exception:
+        raise _deny() from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeSourceGenerationPlan:
+    scope: NativeWitnessScope
+    catalog_fingerprint: str
+    reader_mounts: tuple[str, ...]
+    writer_mounts: tuple[tuple[str, str], ...]
+    unavailable: tuple[str, ...]
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
+
+
+def plan_native_source_generation(
+    *, scope, read_scope, read_owner_key, read_catalog, read_expected_fingerprint, clock, excluded_keys
+):
+    """Exact protected installer mount plan; no creation, sign or activation.
+
+    Generation selection starts with the independently approved signed owner
+    catalog. All four read-only slots are planned, but an unavailable purpose
+    has no writable publication mount. Native signer/pin and receipt checks
+    remain mandatory in their own roles before the generation can be consumed.
+    """
+    try:
+        fingerprint = read_expected_fingerprint()
+        if not _digest(fingerprint):
+            raise _deny()
+        read = bind_native_source_expectation_catalog(
+            scope=scope,
+            read_scope=read_scope,
+            read_owner_key=read_owner_key,
+            read_catalog=read_catalog,
+            read_expected_fingerprint=read_expected_fingerprint,
+            clock=clock,
+            excluded_keys=excluded_keys,
+        )
+        items = tuple(read(p) for p in sorted(PURPOSES))
+        if any(item.catalog_fingerprint != fingerprint for item in items):
+            raise _deny()
+        plan = NativeSourceGenerationPlan(
+            scope,
+            fingerprint,
+            source_identity_mounts(scope, fingerprint),
+            tuple(
+                (item.purpose, source_identity_writer_mount(scope, item.purpose, fingerprint))
+                for item in items
+                if item.source is not None
+            ),
+            tuple(item.purpose for item in items if item.source is None),
+        )
+        if (
+            tuple(read(p) for p in sorted(PURPOSES)) != items
+            or read_expected_fingerprint() != fingerprint
+            or read_scope() != scope
+        ):
+            raise _deny()
+        return plan
+    except Exception:
+        raise _deny() from None

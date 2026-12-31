@@ -20,6 +20,7 @@ from scripts.devcontainer.combined_native_witness_producer import NativePublicPi
 from tests.integrations.combined_native_installation_delivery_fixture_4800 import _END, _NOW, _SCOPE
 
 P = 'dns_resolution'
+CATALOG = 'c' * 64
 
 
 def prepare(*, enrollment=False):
@@ -31,6 +32,7 @@ def prepare(*, enrollment=False):
         'scope': asdict(_SCOPE),
         'purpose': P,
         'source_fingerprint': '2' * 64,
+        'catalog_fingerprint': CATALOG,
         'public_key': pin.public_key.hex(),
         'authority_ref': pin.authority_ref,
         'issued_at': _NOW.isoformat(),
@@ -39,7 +41,7 @@ def prepare(*, enrollment=False):
         'mutation_authorized': False,
     }
     for purpose in PURPOSES:
-        directory = root / reader._subpath(_SCOPE, purpose)
+        directory = root / reader._subpath(_SCOPE, purpose, CATALOG)
         directory.mkdir(parents=True, mode=0o755)
         if purpose == P:
             raw = canonical_statement(
@@ -68,7 +70,7 @@ def prepare(*, enrollment=False):
             }
         )
     )
-    print(json.dumps(reader.source_identity_mounts(_SCOPE)))
+    print(json.dumps(reader.source_identity_mounts(_SCOPE, CATALOG)))
 
 
 def check(mode):
@@ -77,7 +79,7 @@ def check(mode):
     source = NativeProviderSource(P, pin, metadata['source_fingerprint'])
     expectations = {
         p: reader.NativeProviderExpectation(
-            _SCOPE, p, 'registered' if p == P else 'unavailable', source if p == P else None
+            _SCOPE, p, 'registered' if p == P else 'unavailable', source if p == P else None, CATALOG
         )
         for p in PURPOSES
     }

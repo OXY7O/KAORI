@@ -62,22 +62,29 @@ def child(mode):
     identity.VOLUME = packet['volume']
     scope = NativeWitnessScope(**packet['scope'])
     require(scope.project.startswith('kaori-dev-fresh-vscode-'))
+    owner = bytes.fromhex(packet['owner_pin'])
+    catalog = bytes.fromhex(packet['catalog'])
     if mode == 'prepare':
+        plan = identity.plan_native_source_generation(
+            scope=scope,
+            read_scope=lambda: scope,
+            read_owner_key=lambda: owner,
+            read_catalog=lambda: catalog,
+            read_expected_fingerprint=lambda: packet['catalog_fingerprint'],
+            clock=lambda: datetime.now(UTC),
+            excluded_keys=(),
+        )
+        require(tuple(p for p, _ in plan.writer_mounts) == (PURPOSE,))
         for purpose in identity.PURPOSES:
-            (Path('/fixture') / identity._subpath(scope, purpose)).mkdir(parents=True, mode=0o755)
+            (Path('/fixture') / identity._subpath(scope, purpose, plan.catalog_fingerprint)).mkdir(
+                parents=True, mode=0o755
+            )
         print(
-            json.dumps(
-                {
-                    'reader_mounts': identity.source_identity_mounts(scope),
-                    'writer_mount': identity.source_identity_writer_mount(scope, PURPOSE),
-                }
-            ),
+            json.dumps({'reader_mounts': plan.reader_mounts, 'writer_mount': dict(plan.writer_mounts)[PURPOSE]}),
             flush=True,
         )
         return
 
-    owner = bytes.fromhex(packet['owner_pin'])
-    catalog = bytes.fromhex(packet['catalog'])
     expectation = identity.bind_native_source_expectation_catalog(
         scope=scope,
         read_scope=lambda: scope,
@@ -155,6 +162,37 @@ def child(mode):
             **ports,
         )
         print(json.dumps({'wire': wire.hex()}), flush=True)
+    elif mode == 'renew':
+
+        def owner_sign(statement):
+            print('SIGN_OWNER_CATALOG:' + statement.hex(), flush=True)
+            return bytes.fromhex(sys.stdin.readline().strip())
+
+        refreshed = identity.renew_native_source_catalog(
+            scope=scope,
+            read_scope=lambda: scope,
+            read_owner_key=lambda: owner,
+            read_catalog=lambda: catalog,
+            read_expected_fingerprint=lambda: packet['catalog_fingerprint'],
+            read_native_pin=metadata,
+            clock=lambda: datetime.now(UTC),
+            expires_at=datetime.fromisoformat(packet['next_expires']),
+            sign_owner=owner_sign,
+            excluded_keys=(),
+        )
+        print(json.dumps({'catalog': refreshed.hex()}), flush=True)
+    elif mode in ('publish-refuse', 'read-refuse'):
+        from app.infrastructure_automation.source import AutomationPilotDenied
+
+        try:
+            if mode == 'publish-refuse':
+                identity.publish_native_source_identity(bytes.fromhex(packet['wire']), purpose=PURPOSE, **ports)
+            else:
+                identity.bind_native_provider_source_reader(**ports)(PURPOSE)
+        except AutomationPilotDenied:
+            print('CLOCK_SOURCE_OLD_GENERATION_REFUSAL=PASS', flush=True)
+        else:
+            raise ValueError('Old generation accepted')
     elif mode == 'publish':
         wire = bytes.fromhex(packet['wire'])
         require(identity.publish_native_source_identity(wire, purpose=PURPOSE, **ports) == 'published')
@@ -296,6 +334,25 @@ def host():
                     if line.strip() == 'READ_BINDING':
                         proc.stdin.write(json.dumps(actual_binding()) + '\n')
                         proc.stdin.flush()
+                    elif line.startswith('SIGN_OWNER_CATALOG:'):
+                        require(mode == 'renew')
+                        statement = bytes.fromhex(line.strip().split(':', 1)[1])
+                        successor = json.loads(statement)
+                        predecessor = json.loads(bytes.fromhex(data['catalog']))['payload']
+                        require(canonical(successor) == statement)
+                        require(
+                            {k: v for k, v in successor.items() if k not in ('issued_at', 'expires_at')}
+                            == {k: v for k, v in predecessor.items() if k not in ('issued_at', 'expires_at')}
+                        )
+                        require(successor['expires_at'] == data['next_expires'])
+                        require(
+                            datetime.fromisoformat(predecessor['issued_at'])
+                            <= datetime.fromisoformat(successor['issued_at'])
+                            < datetime.fromisoformat(predecessor['expires_at'])
+                            < datetime.fromisoformat(successor['expires_at'])
+                        )
+                        proc.stdin.write(owner.sign(statement).hex() + '\n')
+                        proc.stdin.flush()
                     else:
                         lines.append(line.strip())
                 require(proc.wait(timeout=30) == 0)
@@ -306,7 +363,6 @@ def host():
                     proc.terminate()
                     proc.wait(timeout=10)
 
-        mounts = json.loads(run('prepare', packet, (f'type=volume,source={volume},target=/fixture,volume-nocopy',)))
         now = datetime.now(UTC)
         payload = {
             'schema': 'kaori.automation.combined_native_source_catalog.v1',
@@ -327,10 +383,55 @@ def host():
             catalog_fingerprint=sha256(catalog).hexdigest(),
             pin_token=pin_token,
         )
+        mounts = json.loads(
+            run(
+                'prepare',
+                {
+                    'scope': scope,
+                    'volume': volume,
+                    'catalog_fingerprint': packet['catalog_fingerprint'],
+                    'owner_pin': packet['owner_pin'],
+                    'catalog': packet['catalog'],
+                },
+                (f'type=volume,source={volume},target=/fixture,volume-nocopy',),
+            )
+        )
         packet['wire'] = json.loads(run('issue', {**packet, 'sign_token': sign_token}))['wire']
         print('CLOCK_SOURCE_NATIVE_TRANSIT_ISSUANCE=PASS', flush=True)
         print(run('publish', packet, (mounts['writer_mount'],)), flush=True)
         print(run('read', packet, mounts['reader_mounts']), flush=True)
+        # Renewal is isolated from the active record; owner signature is
+        # obtained from the exact existing fixture owner, never the source key.
+        successor = json.loads(
+            run('renew', {**packet, 'next_expires': (now + timedelta(minutes=20)).isoformat()}, mounts['reader_mounts'])
+        )['catalog']
+        successor_wire = bytes.fromhex(successor)
+        successor_packet = {**packet, 'catalog': successor, 'catalog_fingerprint': sha256(successor_wire).hexdigest()}
+        require(successor_packet['catalog_fingerprint'] != packet['catalog_fingerprint'])
+        next_mounts = json.loads(
+            run(
+                'prepare',
+                {
+                    'scope': scope,
+                    'volume': volume,
+                    'catalog_fingerprint': successor_packet['catalog_fingerprint'],
+                    'owner_pin': successor_packet['owner_pin'],
+                    'catalog': successor_packet['catalog'],
+                },
+                (f'type=volume,source={volume},target=/fixture,volume-nocopy',),
+            )
+        )
+        require(next_mounts != mounts)
+        print(run('publish-refuse', successor_packet, (next_mounts['writer_mount'],)), flush=True)
+        print(run('read-refuse', successor_packet, mounts['reader_mounts']), flush=True)
+        successor_packet['wire'] = json.loads(run('issue', {**successor_packet, 'sign_token': sign_token}))['wire']
+        print(run('publish', successor_packet, (next_mounts['writer_mount'],)), flush=True)
+        print(run('read', successor_packet, next_mounts['reader_mounts']), flush=True)
+        print(run('read', packet, mounts['reader_mounts']), flush=True)
+        print(
+            'CLOCK_SOURCE_SAME_SCOPE_RENEWAL=PASS; old and new immutable generations; same owner and source key; no execution',
+            flush=True,
+        )
     finally:
         provider.close()
         docker('volume', 'rm', volume)

@@ -15,6 +15,7 @@ from app.infrastructure_automation.remote_combined_technical_witness_authority i
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.combined_native_installation_delivery import read_public_package
+from scripts.devcontainer.combined_native_installation_package import valid_native_package_read_ports
 from scripts.devcontainer.combined_native_witness_installer import native_witness_mounts
 from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope, _scope_valid
 from scripts.devcontainer.portable_docker import VOLUME, VOLUME_KEY, private_subpath
@@ -62,20 +63,7 @@ def _valid(value):
 def qualify_native_policy_reader_scope(*, package_read_ports, read_role_mounts):
     """Read and validate installed public package without a request selection."""
     try:
-        if type(package_read_ports) is not dict or set(package_read_ports) != {
-            'intent',
-            'expected_fingerprint',
-            'read_approval',
-            'read_scope',
-            'read_custody',
-            'read_custody_origin',
-            'qualify_custody_origin',
-            'read_owner_authorities',
-            'read_native_pin',
-            'read_provider_source',
-            'read_policy_generation',
-            'clock',
-        }:
+        if not valid_native_package_read_ports(package_read_ports):
             raise _deny()
         package = read_public_package(**package_read_ports)
         installed, registry, topology = package.installation, package.registry, package.topology
