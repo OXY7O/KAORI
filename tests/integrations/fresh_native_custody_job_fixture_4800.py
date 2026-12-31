@@ -30,7 +30,7 @@ def require(ok, label):
         raise RuntimeError('Disposable native job fixture: ' + label)
 
 
-def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root_token, bao):
+def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root_token, bao, stock_parent=False):
     suffix = project.removeprefix('kaori-dev-fresh-vscode-')
     require(re.fullmatch(r'[a-f0-9]{16}', suffix) is not None, 'project')
     require(net == project + '_default', 'disposable network')
@@ -107,22 +107,33 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
                 args[-2] = 'f' * 40
             return call(args, data, refuse=refuse, timeout=timeout)
 
-        invoke('create', wire, wrong=True, refuse=True)
-        invoke('create', wire + b' ', refuse=True)
-        require(invoke('create', wire) == expected, 'generation child')
-        require(invoke('write', wire) == expected, 'delivery child')
-        require(invoke('read', b'') == expected, 'readback child')
-        invoke('write', wire, refuse=True)
-        print('FRESH_INSTALLER_JOB_DELIVERY=PASS; actual protected child entrypoints', flush=True)
-        # Test-only reservation emulates parent after actual independent readback.
-        fixture('claim', [state_mount], extra=(packet['fingerprint'], packet['nonce']))
-        private = root_token.encode('ascii') + bytes([10])
-        # A correct receipt/claim and transient root cannot authorize the
-        # root-bearing child without the live parent lock.
-        invoke('provision', private, refuse=True)
-        holder_name = 'kaori-fresh-job-qa-lease-' + suffix
-        holder = subprocess.Popen(
-            [
+        if stock_parent:
+            # Cached stock operator runtime only. No live project mounts,
+            # no application dependencies; exact candidate source is RO.
+            available = subprocess.check_output(
+                [
+                    'docker',
+                    'image',
+                    'ls',
+                    '--filter',
+                    'reference=kaori-dev-portable-operator:*',
+                    '--format',
+                    '{{.Repository}}:{{.Tag}}',
+                ],
+                text=True,
+                timeout=15,
+            ).splitlines()
+            # Fixture runtime selection only: exact cached image ID, no build/pull.
+            op_tag = next(
+                (tag for tag in available if re.fullmatch(r'kaori-dev-portable-operator:[a-f0-9]{40}', tag)), None
+            )
+            require(op_tag is not None, 'cached portable operator unavailable')
+            op_id = subprocess.check_output(
+                ['docker', 'image', 'inspect', op_tag, '--format', '{{.Id}}'], text=True, timeout=15
+            ).strip()
+            require(re.fullmatch(r'sha256:[a-f0-9]{64}', op_id) is not None, 'cached operator runtime')
+            socket_gid = os.stat('/var/run/docker.sock').st_gid
+            parent_args = [
                 'docker',
                 'run',
                 '--rm',
@@ -130,39 +141,103 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
                 'never',
                 '--network',
                 'none',
+                '--read-only',
                 '--user',
                 '1000:1000',
+                '--group-add',
+                str(socket_gid),
+                '--cap-drop',
+                'ALL',
+                '--security-opt',
+                'no-new-privileges:true',
+                '--log-driver',
+                'none',
                 '-i',
-                '--name',
-                holder_name,
-                '--label',
-                'kaori.qa.disposable=' + suffix,
                 '--mount',
-                f'type=volume,source={state},volume-subpath={project}/fresh-custody-native-lease.json,target=/lease.json,readonly',
+                'type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock',
+                '--mount',
+                state_mount,
+                '--mount',
+                f'type=bind,source={source},target=/work,readonly',
+                '-w',
+                '/work',
                 '--entrypoint',
-                'python',
-                TOOL_IMAGE,
+                'python3',
+                op_id,
+                '-S',
                 '-B',
-                '-c',
-                'import fcntl,sys; f=open("/lease.json","rb"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print("READY",flush=True); sys.stdin.read(1)',
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        try:
-            require(
-                select.select([holder.stdout], [], [], 30)[0] and holder.stdout.readline().strip() == b'READY',
-                'parent lock holder',
+                '-m',
+                'tests.integrations.fresh_native_custody_portable_launch_fixture_4800',
+                state,
+                pin,
+                project,
+                cluster,
+                revision,
+                image,
+                str(source),
+            ]
+            pending = call(parent_args, root_token.encode('ascii') + bytes([10]), timeout=220)
+            print(
+                'FRESH_INSTALLER_STOCK_PARENT=PASS; actual dependency-free launch, lease, claim and pending storage',
+                flush=True,
             )
-            pending = invoke('provision', private, timeout=140)
-        finally:
-            if holder.poll() is None:
-                holder.stdin.write(b'x')
-                holder.stdin.flush()
-                holder.wait(timeout=15)
-        del private
-        print('FRESH_INSTALLER_JOB_LIVE_PARENT_LEASE=PASS; absent lease refused before root use', flush=True)
+        else:
+            invoke('create', wire, wrong=True, refuse=True)
+            invoke('create', wire + b' ', refuse=True)
+            require(invoke('create', wire) == expected, 'generation child')
+            require(invoke('write', wire) == expected, 'delivery child')
+            require(invoke('read', b'') == expected, 'readback child')
+            invoke('write', wire, refuse=True)
+            print('FRESH_INSTALLER_JOB_DELIVERY=PASS; actual protected child entrypoints', flush=True)
+            # Test-only reservation emulates parent after actual independent readback.
+            fixture('claim', [state_mount], extra=(packet['fingerprint'], packet['nonce']))
+            private = root_token.encode('ascii') + bytes([10])
+            # A correct receipt/claim and transient root cannot authorize the
+            # root-bearing child without the live parent lock.
+            invoke('provision', private, refuse=True)
+            holder_name = 'kaori-fresh-job-qa-lease-' + suffix
+            holder = subprocess.Popen(
+                [
+                    'docker',
+                    'run',
+                    '--rm',
+                    '--pull',
+                    'never',
+                    '--network',
+                    'none',
+                    '--user',
+                    '1000:1000',
+                    '-i',
+                    '--name',
+                    holder_name,
+                    '--label',
+                    'kaori.qa.disposable=' + suffix,
+                    '--mount',
+                    f'type=volume,source={state},volume-subpath={project}/fresh-custody-native-lease.json,target=/lease.json,readonly',
+                    '--entrypoint',
+                    'python',
+                    TOOL_IMAGE,
+                    '-B',
+                    '-c',
+                    'import fcntl,sys; f=open("/lease.json","rb"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print("READY",flush=True); sys.stdin.read(1)',
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                require(
+                    select.select([holder.stdout], [], [], 30)[0] and holder.stdout.readline().strip() == b'READY',
+                    'parent lock holder',
+                )
+                pending = invoke('provision', private, timeout=140)
+            finally:
+                if holder.poll() is None:
+                    holder.stdin.write(b'x')
+                    holder.stdin.flush()
+                    holder.wait(timeout=15)
+            del private
+            print('FRESH_INSTALLER_JOB_LIVE_PARENT_LEASE=PASS; absent lease refused before root use', flush=True)
         parsed = json.loads(pending)
         require(
             parsed['cohort_fingerprint'] == packet['fingerprint'] and sum(len(g) for g in parsed['pins']) == 10,
@@ -284,7 +359,16 @@ def _child():
         raw = public.pending_record(host_value, sys.stdin.buffer.read(4097))
         # Synthetic surrounding registration/recovery marker, written only
         # after actual fixture root retirement; not acceptance of live setup.
-        _save(state / public.PENDING_FILE, raw)
+        if (state / public.PENDING_FILE).exists():
+            stored = (state / public.PENDING_FILE).read_bytes()
+            public.read_pending_record(binding_public, value.raw_intakes, stored)
+            require(
+                public.canonical(json.loads(stored)['pending']) == public.canonical(json.loads(raw)['pending']),
+                'stock pending record',
+            )
+            raw = stored
+        else:
+            _save(state / public.PENDING_FILE, raw)
         _save(state / finish.MARKER, (revision + ' ' + cluster + chr(10)).encode())
         record = public.read_pending_record(binding_public, value.raw_intakes, raw)
         print(
@@ -298,6 +382,8 @@ def _child():
         )
         return
     if mode == 'prepare':
+        state.mkdir(parents=True, mode=0o700)
+        os.chown(state, 1000, 1000)
         for index, relative in enumerate(records.GROUPS):
             runtime, technical = index == 1, index == 2
             purposes = recovery.purposes(runtime, technical)
@@ -354,6 +440,7 @@ def _child():
             'provider_registration_authorized': False,
         }
         wire = canonical_statement({'payload': payload, 'signature': owner.sign(canonical_statement(payload)).hex()})
+        _save(state / 'fixture-owner-approval.json', wire)
         nonce = uuid4().hex
         commands = {
             phase: job.job_command(
