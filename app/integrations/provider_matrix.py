@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.definitions.integration_registry import integration_provider_matrix_document
-from app.definitions.validation import require_list, require_mapping, require_str
+from app.definitions.validation import require_list, require_mapping, require_str, string_tuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +15,7 @@ class IntegrationProviderKind:
     adapter_key: str
     lifecycle: str
     protocol: str
+    destination_admission_modes: tuple[str, ...]
 
     @property
     def available(self) -> bool:
@@ -45,6 +46,9 @@ def _load() -> tuple[IntegrationProviderKind, ...]:
                     adapter_key=require_str(provider, 'adapter_key', path),
                     lifecycle=require_str(provider, 'lifecycle', path),
                     protocol=require_str(provider, 'protocol', path),
+                    destination_admission_modes=string_tuple(
+                        provider.get('destination_admission_modes'), f'{path}.destination_admission_modes'
+                    ),
                 )
             )
     return tuple(rows)

@@ -9,6 +9,9 @@ integration_types:
     adapter_key: ansible_runner
     lifecycle: available
     protocol: ansible_runner
+    destination_admission_modes:
+    - git_source
+    - execution_target
 - key: container_orchestrator
   domain_key: orchestration
   providers:
@@ -17,16 +20,22 @@ integration_types:
     adapter_key: kubernetes_api
     lifecycle: available
     protocol: kubernetes_api
+    destination_admission_modes:
+    - managed_infrastructure
   - key: rancher
     label: Rancher
     adapter_key: kubernetes_api
     lifecycle: planned
     protocol: kubernetes_api
+    destination_admission_modes:
+    - not_admitted
   - key: sangfor_kubernetes_engine
     label: Sangfor Kubernetes Engine
     adapter_key: kubernetes_api
     lifecycle: planned
     protocol: kubernetes_api
+    destination_admission_modes:
+    - not_admitted
 - key: metrics_source
   domain_key: observability
   providers:
@@ -35,11 +44,15 @@ integration_types:
     adapter_key: prometheus_http
     lifecycle: available
     protocol: prometheus_http
+    destination_admission_modes:
+    - configurable_origin
   - key: thanos
     label: Thanos Query
     adapter_key: prometheus_http
     lifecycle: available
     protocol: prometheus_http
+    destination_admission_modes:
+    - configurable_origin
 - key: alert_source
   domain_key: observability
   providers:
@@ -48,6 +61,8 @@ integration_types:
     adapter_key: alertmanager_api_v2
     lifecycle: available
     protocol: alertmanager_api_v2
+    destination_admission_modes:
+    - configurable_origin
 - key: object_storage
   domain_key: storage
   providers:
@@ -56,21 +71,29 @@ integration_types:
     adapter_key: s3
     lifecycle: available
     protocol: s3
+    destination_admission_modes:
+    - configurable_origin
   - key: garage
     label: Garage
     adapter_key: s3
     lifecycle: planned
     protocol: s3
+    destination_admission_modes:
+    - not_admitted
   - key: aws_s3
     label: AWS S3
     adapter_key: s3
     lifecycle: planned
     protocol: s3
+    destination_admission_modes:
+    - not_admitted
   - key: azure_blob
     label: Azure Blob Storage
     adapter_key: azure_blob
     lifecycle: planned
     protocol: azure_blob
+    destination_admission_modes:
+    - not_admitted
 - key: file_storage
   domain_key: storage
   providers:
@@ -79,6 +102,8 @@ integration_types:
     adapter_key: ontap_rest
     lifecycle: planned
     protocol: ontap_rest
+    destination_admission_modes:
+    - not_admitted
 - key: block_storage
   domain_key: storage
   providers:
@@ -87,11 +112,15 @@ integration_types:
     adapter_key: ontap_rest
     lifecycle: planned
     protocol: ontap_rest
+    destination_admission_modes:
+    - not_admitted
   - key: hpe_alletra
     label: HPE Alletra
     adapter_key: hpe_storage_rest
     lifecycle: planned
     protocol: hpe_storage_rest
+    destination_admission_modes:
+    - not_admitted
 - key: registry
   domain_key: registry
   providers:
@@ -100,31 +129,43 @@ integration_types:
     adapter_key: harbor_api_v2
     lifecycle: available
     protocol: harbor_api_v2
+    destination_admission_modes:
+    - configurable_origin
   - key: aws_ecr
     label: AWS Elastic Container Registry
     adapter_key: aws_ecr_api
     lifecycle: planned
     protocol: aws_ecr_api
+    destination_admission_modes:
+    - not_admitted
   - key: google_artifact_registry
     label: Google Artifact Registry
     adapter_key: google_artifact_registry_api
     lifecycle: planned
     protocol: google_artifact_registry_api
+    destination_admission_modes:
+    - not_admitted
   - key: azure_container_registry
     label: Azure Container Registry
     adapter_key: azure_container_registry_api
     lifecycle: planned
     protocol: azure_container_registry_api
+    destination_admission_modes:
+    - not_admitted
   - key: github_container_registry
     label: GitHub Container Registry
     adapter_key: ghcr_api
     lifecycle: planned
     protocol: ghcr_api
+    destination_admission_modes:
+    - not_admitted
   - key: oci_distribution
     label: OCI Distribution Registry
     adapter_key: oci_distribution_api
     lifecycle: planned
     protocol: oci_distribution_api
+    destination_admission_modes:
+    - not_admitted
 
 - key: secrets_pki
   domain_key: secrets_management
@@ -134,11 +175,16 @@ integration_types:
     adapter_key: vault_http_v1
     lifecycle: available
     protocol: vault_http_v1
+    destination_admission_modes:
+    - configurable_origin
   - key: openbao
     label: OpenBao
     adapter_key: openbao_http_v1
     lifecycle: available
     protocol: vault_http_v1
+    destination_admission_modes:
+    - configurable_origin
+    - deployment_owned
 
 - key: source_control
   domain_key: source_control
@@ -148,13 +194,19 @@ integration_types:
     adapter_key: github_rest_v3
     lifecycle: available
     protocol: github_rest_v3
+    destination_admission_modes:
+    - fixed_origin
   - key: gitlab
     label: GitLab
     adapter_key: not_implemented
     lifecycle: planned
     protocol: not_defined
+    destination_admission_modes:
+    - not_admitted
   - key: bitbucket
     label: Bitbucket
     adapter_key: not_implemented
     lifecycle: planned
     protocol: not_defined
+    destination_admission_modes:
+    - not_admitted

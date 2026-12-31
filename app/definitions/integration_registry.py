@@ -9,6 +9,7 @@ from app.definitions.validation import (
     require_list,
     require_mapping,
     require_str,
+    string_tuple,
     unique_by,
 )
 
@@ -58,6 +59,27 @@ def integration_taxonomy_document() -> dict[str, Any]:
     return document
 
 
+def validate_destination_admission_modes(value: object, lifecycle: str, path: str) -> tuple[str, ...]:
+    """Validate declared policy metadata, not runtime authorization."""
+    modes = string_tuple(require_list(value, path), path)
+    supported = {
+        'configurable_origin',
+        'fixed_origin',
+        'managed_infrastructure',
+        'deployment_owned',
+        'git_source',
+        'execution_target',
+        'not_admitted',
+    }
+    if not modes or len(set(modes)) != len(modes) or not set(modes) <= supported:
+        raise DefinitionError(f'{path} must declare distinct supported destination admission modes.')
+    if lifecycle == 'planned' and modes != ('not_admitted',):
+        raise DefinitionError(f'{path}: planned providers must remain not_admitted.')
+    if lifecycle == 'available' and 'not_admitted' in modes:
+        raise DefinitionError(f'{path}: available providers must declare an admission mechanism.')
+    return modes
+
+
 @lru_cache(maxsize=1)
 def integration_provider_matrix_document() -> dict[str, Any]:
     document = load_definition_document(
@@ -101,6 +123,9 @@ def integration_provider_matrix_document() -> dict[str, Any]:
             if lifecycle not in {'available', 'planned'}:
                 raise DefinitionError(f'{provider_path}.lifecycle must be available or planned; got {lifecycle!r}.')
             require_str(provider, 'protocol', provider_path)
+            validate_destination_admission_modes(
+                provider.get('destination_admission_modes'), lifecycle, f'{provider_path}.destination_admission_modes'
+            )
     return document
 
 
