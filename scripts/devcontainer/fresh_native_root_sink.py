@@ -183,7 +183,7 @@ def refuse_continuation(state,scope):
         raise _deny()
     raw=refusal_wire(scope)
     with delivery._locked(state) as fd:
-        verify_bootstrap_records(fd,scope)
+        # Denial-only: do not require positive bootstrap currentness.
         if delivery._read(fd,LAUNCH)!=launcher_wire(scope):
             raise _deny()
         if REFUSED not in os.listdir(fd):

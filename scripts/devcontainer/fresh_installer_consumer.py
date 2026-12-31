@@ -72,6 +72,7 @@ class NativeCredentialConsumer:
         self._encrypted_prefix=encrypted_prefix
         self._qualify_prefix=qualify_prefix
         self._announcement_directory=None
+        self._accepted_transport=[]
         if encrypted_prefix is not None:
             from scripts.devcontainer import fresh_credential_announcement as mailbox
 
@@ -159,6 +160,8 @@ class NativeCredentialConsumer:
             attempt=self._begin(phase)
             self._active_attempt=attempt
             yield
+            if self._encrypted_prefix is not None:
+                self._recheck_active()
             self._finish(phase,attempt)
             self._active_attempt=None
         except BaseException:
@@ -191,6 +194,9 @@ class NativeCredentialConsumer:
             raise _deny()
         with delivery._locked(self._state) as fd:
             self._check_records(fd,pending=self._active_attempt,cluster=self._cluster_record)
+        if self._encrypted_prefix is not None:
+            from scripts.devcontainer import fresh_credential_announcement as mailbox
+            mailbox.verify_current_deliveries(self._announcement_directory,self._encrypted_prefix,tuple(self._accepted_transport))
 
     def _begin(self, phase):
         record=public.canonical({'schema':'kaori.fresh_consumer.attempt.v1',
@@ -284,7 +290,8 @@ class NativeCredentialConsumer:
                 raise _deny()
             if self._encrypted_prefix is not None:
                 from scripts.devcontainer import fresh_credential_announcement as mailbox
-                mailbox.wait_encrypted_delivery(self._announcement_directory,request,self._encrypted_prefix,live=self._recheck_active)
+                receipt=mailbox.wait_encrypted_delivery(self._announcement_directory,request,self._encrypted_prefix,live=self._recheck_active)
+                self._accepted_transport.append((request,receipt))
                 self._recheck_active()
             self._sequence.complete(request)
             return value

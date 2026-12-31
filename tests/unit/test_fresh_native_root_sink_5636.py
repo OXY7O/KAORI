@@ -1,7 +1,7 @@
 """Synthetic root authority after three original qualified shares."""
 import json
 from dataclasses import asdict, replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from hashlib import sha256
 
 import pytest
@@ -58,7 +58,7 @@ def context(tmp_path,monkeypatch,external_directory):
         sha256((state/quorum.COMPLETE).read_bytes()).hexdigest(),
         tuple(sha256((state/sink.verified_name(slot)).read_bytes()).hexdigest() for slot in req.quorum),
         owner,root_fp,digests[5])
-    now=datetime.now(UTC)
+    now=controller.fixture_roster.issued+timedelta(seconds=1)
     root_req=replace(req,slot=6,ciphertext_sha256=digests[5],encryption_fingerprint=root_fp,
         primary_fingerprint=root_fp,challenge_sha256='4'*64,sink_ref='5'*64,issued=now,expires=now+timedelta(seconds=90))
     root_peer=root.RootPeer(root_req,sha256(public.canonical(asdict(scope))).hexdigest(),owner,'6'*64)
@@ -241,3 +241,19 @@ def test_interrupted_root_lifecycle_wipes_protected_material(tmp_path,monkeypatc
     assert not (state/root.COMPLETE).exists()
     with pytest.raises(ValueError):
         protected.consume_accepted(perform=interrupted,qualify_completion=lambda _:None)
+
+
+def test_denial_survives_transient_bootstrap_drift(tmp_path,monkeypatch,external_directory):
+    root,protected,peer,scope,state=context(tmp_path,monkeypatch,external_directory)
+    launch=state/root.LAUNCH
+    launch.touch(mode=0o600)
+    launch.write_bytes(root.launcher_wire(scope))
+    marker=state/'fresh-native-unseal.complete.json'
+    original=marker.read_bytes()
+    marker.write_bytes(b'foreign')
+    refused=root.refuse_continuation(state,scope)
+    assert root.read_refusal(state,scope)==refused
+    marker.write_bytes(original)
+    with pytest.raises(ValueError):
+        protected.stage(peer,bytearray(b'fixture-root'))
+    assert protected._material is None and not (state/root.PENDING).exists()
