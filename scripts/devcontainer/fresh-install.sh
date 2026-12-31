@@ -25,6 +25,18 @@ check_port "$port"
 git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
   abort 'fresh/recovery target requires a clean tracked source checkout'
 source_sha=$(git -C "$root" rev-parse HEAD)
+# A selected managed installer must bring its existing signed public-recipient
+# enrollment before the virgin target is reserved. Unselected legacy
+# Development remains unchanged. This is key readback, not init authority.
+selected_recipient=false
+if [[ -e /run/kaori/fresh-owner-exchange || -L /run/kaori/fresh-owner-exchange ||
+      -e /run/kaori/fresh-lifecycle-exchange || -L /run/kaori/fresh-lifecycle-exchange ]]; then
+  [[ "$mode" = native && "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] ||
+    abort 'selected public recipient material requires the exact native portable target'
+  (cd "$root"; python3 -B -m scripts.devcontainer.fresh_selected_recipient_material validate "$project") ||
+    abort 'selected public recipient enrollment is incomplete; target not initialized'
+  selected_recipient=true
+fi
 command -v openssl >/dev/null || abort 'host openssl is required for local PKI'
 docker_local compose version >/dev/null
 containers=$(docker_local ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$project")
@@ -97,6 +109,10 @@ cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
 cp "$state/ca/ca.crt" "$state/public-ca.crt"
 chmod 0644 "$state/public-ca.crt"
 cp "$root/deploy/server/secret-store/openbao.hcl.example" "$state/config/openbao.hcl"
+if [[ "$selected_recipient" = true ]]; then
+  (cd "$root"; python3 -B -m scripts.devcontainer.fresh_selected_recipient_material install "$project") ||
+    abort 'selected public recipient delivery refused; preserve target'
+fi
 # Deliver reviewed non-secret HCL alongside each private client identity.
 # Never bind a host-checkout file directly to the non-root Proxy process.
 for scope in "${proxy_scopes[@]}"; do

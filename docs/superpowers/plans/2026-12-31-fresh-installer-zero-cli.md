@@ -805,3 +805,28 @@ or initializing infrastructure; no legacy terminal fallback. Explicitly
 unselected legacy Development installation remains unchanged. Disposable
 fixture tests verify actual TLS and distinct synthetic certificates; these
 are not stock positive UAT or real authority.
+
+### Concrete selected public recipient preparation (stock prefix)
+
+The selected launcher can recover an existing owner-signed, unused selection
+nonce that already owns its independently enrolled cohort; this is not a
+second signing attempt. Old-source/expired sessions remain history, while
+ambiguous current sessions or any prior lifecycle directory are held.
+The existing selected browser binder stages exactly the seven owner-signed
+public enrollment records, roster, and six public GPG encryption packets
+into its fixed lifecycle exchange. It verifies role/slot, exact fingerprint
+and packet digest, rejects secret/replaced/revoked or mismatched key packets,
+and does not transport private recipient keys or share/root material.
+
+Canonical native fresh preparation checks the selected public exchange before
+reserving the target, then installs only the six exact public packet files
+under OpenBao's existing read-only config mount. The independent native
+readiness helper requires actual provider digest readback and an independently
+qualified external escrow source, not merely public enrollment metadata.
+This resolves the missing native recipient config delivery prerequisite.
+The selected stock coordinator remains held until the real independently
+admitted capture owner, daemon observer, custodians and root sink can share
+their exact external filesystem and native process scopes, plus the selected
+post-unseal lifecycle and canonical first-login readback. No synthetic
+fixture authority is a stock admission. The unselected Development path
+remains unchanged.
