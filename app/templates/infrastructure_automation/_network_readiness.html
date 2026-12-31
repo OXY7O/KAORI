@@ -1,0 +1,45 @@
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+<section class="rounded-xl border border-outline-subtle bg-surface-card" data-kaori-network-readiness aria-label="Network Readiness">
+    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-4">
+        <div class="flex min-w-0 items-center gap-2.5">
+            <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="network" class="h-4 w-4"></i></span>
+            <div class="min-w-0">
+                <h4 class="text-sm font-semibold text-content-primary">Network Readiness</h4>
+                <p class="text-xs text-content-secondary">{{ network_readiness.path_count }} Required Paths · {{ network_readiness.rule_group_count }} Inbound Rule Groups</p>
+            </div>
+        </div>
+        {{ integration_status('attention', 'Policy Evidence Required', display='indicator') }}
+    </div>
+    <div class="border-t border-outline-subtle bg-surface-subtle px-3 py-2 sm:px-4">
+        <p class="text-xs leading-5 text-content-secondary">Restrict traffic to the listed peer addresses; independent policy evidence is still required.</p>
+        <p class="mt-1 text-xs text-content-muted sm:hidden">Scroll to view all {{ network_readiness.rule_group_count }} groups.</p>
+    </div>
+    <div class="max-h-72 overflow-y-auto sm:max-h-96 overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-outline-focus" tabindex="0" role="region" aria-label="Required inbound peer rule groups">
+        <div class="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_6.5rem_minmax(0,1.4fr)] gap-3 border-b border-outline-subtle bg-surface-subtle px-3 py-2 text-xs font-medium text-content-secondary sm:px-4" aria-hidden="true">
+            <span>Destination</span><span>Protocol / Port</span><span>Required Source Scope</span>
+        </div>
+        <ul class="divide-y divide-outline-subtle">
+            {% for group in network_readiness.groups %}
+                <li data-kaori-network-rule-group class="grid min-w-0 grid-cols-1 gap-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_6.5rem_minmax(0,1.4fr)] sm:items-center sm:gap-3 sm:px-4">
+                    <div class="flex min-w-0 items-center gap-2">
+                        <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="server" class="h-3.5 w-3.5"></i></span>
+                        <div class="min-w-0">
+                            <p class="break-words text-xs font-semibold text-content-primary">{{ group.destination }}</p>
+                            <p class="text-xs text-content-secondary">{{ group.purpose }} · {{ group.destination_address }}</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1.5"><span class="text-xs text-content-secondary sm:sr-only">Port:</span><span class="rounded-md border border-outline-subtle bg-surface-subtle px-2 py-1 text-xs font-medium tabular-nums text-content-primary">{{ group.protocol }} {{ group.port }}</span></div>
+                    <div class="flex min-w-0 flex-wrap gap-1.5">
+                        {% for source in group.sources %}
+                            <span title="{{ source.name }}" class="max-w-full break-all rounded-md border border-outline-subtle px-1.5 py-1 font-mono text-xs text-content-secondary">{{ source.address }}</span>
+                        {% endfor %}
+                    </div>
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+    <div class="flex items-start gap-2 border-t border-outline-subtle px-3 py-2.5 sm:px-4">
+        <i data-lucide="shield-check" class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+        <p class="text-xs leading-5 text-content-secondary">No firewall changes, host access or execution are authorized by this preview.</p>
+    </div>
+</section>

@@ -84,6 +84,9 @@
             {% endif %}
         </section>
     {% endif %}
+    {% if network_readiness|default(none) %}
+        {% include "infrastructure_automation/_network_readiness.html" %}
+    {% endif %}
     {% if posture.expires_at %}
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2 text-xs">
             <span class="text-content-secondary">Review Expires</span>

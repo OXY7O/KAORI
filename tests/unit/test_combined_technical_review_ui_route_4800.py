@@ -73,6 +73,14 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
     monkeypatch.setattr(ui, 'read_combined_review_source', lambda: None if mode == 'source-missing' else source)
     monkeypatch.setattr(ui, 'review_combined_request', lambda **kw: calls.append('posture') or posture)
 
+    from app.infrastructure_automation import network_readiness_ui as readiness
+
+    def network(**kw):
+        assert kw['source'] is source and kw['connection_id'] == 2 and kw['read_source']() is source
+        return {'state': 'policy_evidence_required', 'path_count': 10}
+
+    monkeypatch.setattr(readiness, 'read_network_readiness', network)
+
     def stage(**kw):
         calls.append('stage')
         assert (
@@ -131,6 +139,9 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
             response = unwrap(routes.combined_technical_review)(2)
             assert response[0] == 'fragment' and response[2]['Cache-Control'] == 'no-store'
             assert rendered
+            assert rendered[-1][1]['network_readiness'] == (
+                None if mode == 'source-missing' else {'state': 'policy_evidence_required', 'path_count': 10}
+            )
             if mode == 'post':
                 assert calls.count('stage') == calls.count('commit') == calls.count('readback') == 1
             elif mode == 'readback-unknown':
