@@ -27,7 +27,8 @@ def refused(callback):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix='kaori-encrypted-fixture-') as folder:
+    with tempfile.TemporaryDirectory(prefix='kaori-encrypted-fixture-') as folder, \
+         tempfile.TemporaryDirectory(prefix='kaori-external-fixture-',dir='/dev/shm') as external_folder:
         root=Path(folder)
         home=root/'test-only-keys'
         home.mkdir(mode=0o700)
@@ -68,9 +69,8 @@ def main():
             path=state/admission.DISPATCH
             path.touch(mode=0o600)
             path.write_bytes(record)
-            external=root/'fixture-external'
-            external.mkdir(mode=0o700)
-            target=custody.CustodyTarget(ready,external,tuple(fingerprints))
+            external=Path(external_folder)
+            target=custody.CustodyTarget(ready,external,tuple(fingerprints),custody.observe_directory(external))
             original_parent=admission.PARENT
             try:
                 admission.PARENT=parent

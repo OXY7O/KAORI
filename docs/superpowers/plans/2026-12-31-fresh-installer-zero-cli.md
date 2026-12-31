@@ -227,3 +227,11 @@ combined plaintext share collection, manual token or terminal is allowed.
 The pinned native output adapter, actual recipient enrollment/decrypt
 adapter, protected unseal quorum, independently verified receipt delivery,
 and retirement proof are still required before live execution.
+
+The encrypted custody target now also binds its observed directory inode,
+filesystem device, containing mount and mount namespace. Refuse shared
+devices or aliases into the portable-state root, including devices mounted
+under it; check actual opened identity before locking and before writes.
+External storage must be independently qualified for durability and
+recipient access; the separate temporary test filesystem proves isolation
+only, not durable production custody.
