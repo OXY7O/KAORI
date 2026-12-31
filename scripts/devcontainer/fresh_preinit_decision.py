@@ -158,11 +158,14 @@ def verify_approval(wire,pin,*,request,now):
         raise _deny() from None
 
 
-def _qualify(request, now, qualify):
-    _current(request,now)
+def _qualify(request, clock, qualify):
+    _current(request,clock())
     observed=qualify()
     if type(observed) is not PreInitBinding or observed!=request.binding:
         raise _deny()
+    now=clock()
+    _current(request,now)
+    return now
 
 
 def _not_refused(fd):
@@ -170,15 +173,16 @@ def _not_refused(fd):
         raise _deny()
 
 
-def issue_request(folder,request,*,now,qualify):
+def issue_request(folder,request,*,clock,qualify):
     try:
-        _qualify(request,now,qualify)
+        _qualify(request,clock,qualify)
         with delivery._locked(folder) as fd:
             _not_refused(fd)
             if REQUEST in os.listdir(fd) or APPROVAL in os.listdir(fd):
                 raise _deny()
+            _current(request,clock())
             delivery._create(fd,REQUEST,request.raw)
-            _qualify(request,now,qualify)
+            _qualify(request,clock,qualify)
     except Exception:
         raise _deny() from None
 
@@ -198,27 +202,28 @@ def refuse(folder):
         raise _deny() from None
 
 
-def publish_approval(folder,request,pin,wire,*,now,qualify):
+def publish_approval(folder,request,pin,wire,*,clock,qualify):
     try:
-        _qualify(request,now,qualify)
-        verify_approval(wire,pin,request=request,now=now)
+        _qualify(request,clock,qualify)
+        verify_approval(wire,pin,request=request,now=clock())
         with delivery._locked(folder) as fd:
             _not_refused(fd)
             if delivery._read(fd,REQUEST)!=request.raw:
                 raise _deny()
-            _qualify(request,now,qualify)
+            _qualify(request,clock,qualify)
+            _current(request,clock())
             delivery._create(fd,APPROVAL,wire)
             if delivery._read(fd,REQUEST)!=request.raw or delivery._read(fd,APPROVAL)!=wire:
                 raise _deny()
-            verify_approval(wire,pin,request=request,now=now)
-            _qualify(request,now,qualify)
+            verify_approval(wire,pin,request=request,now=clock())
+            _qualify(request,clock,qualify)
     except Exception:
         raise _deny() from None
 
 
-def consume_approval(folder,state,request,pin,*,now,qualify):
+def consume_approval(folder,state,request,pin,*,clock,qualify,qualify_consumed):
     try:
-        _qualify(request,now,qualify)
+        _qualify(request,clock,qualify)
         if folder.resolve(strict=True)==state.resolve(strict=True):
             raise _deny()
         with delivery._locked(folder) as fd, delivery._locked(state) as native:
@@ -229,18 +234,21 @@ def consume_approval(folder,state,request,pin,*,now,qualify):
             if delivery._read(fd,REQUEST)!=request.raw:
                 raise _deny()
             wire=delivery._read(fd,APPROVAL)
-            verify_approval(wire,pin,request=request,now=now)
-            _qualify(request,now,qualify)
+            verify_approval(wire,pin,request=request,now=clock())
+            _qualify(request,clock,qualify)
             receipt=public.canonical({
                 'schema':'kaori.native_fresh_preinit.consumption.v1',
                 'request_sha256':request.fingerprint,'approval_sha256':sha256(wire).hexdigest(),
                 **public.FLAGS,
             })
+            _current(request,clock())
             delivery._create(native,CLAIM,receipt)
             if (delivery._read(native,CLAIM)!=receipt or delivery._read(fd,REQUEST)!=request.raw
                     or delivery._read(fd,APPROVAL)!=wire):
                 raise _deny()
-            _qualify(request,now,qualify)
+            _qualify(request,clock,lambda:qualify_consumed(receipt))
+            verify_approval(wire,pin,request=request,now=clock())
+            _current(request,clock())
             return request.fingerprint
     except Exception:
         raise _deny() from None
@@ -254,12 +262,12 @@ def respond(folder, *, claim_dir, request, pin, clock, qualify, inspect, approve
         claim='fresh-preinit-'+request.session_nonce+'.pending'
 
         def current():
-            now=clock()
-            _qualify(request,now,qualify)
+            _qualify(request,clock,qualify)
             with delivery._locked(folder) as fd:
                 _not_refused(fd)
                 if APPROVAL in os.listdir(fd) or delivery._read(fd,REQUEST)!=request.raw:
                     raise _deny()
+            _current(request,clock())
 
         def readback():
             current()
@@ -287,16 +295,17 @@ def respond(folder, *, claim_dir, request, pin, clock, qualify, inspect, approve
             readback()
             if delivery._read(fd,claim)!=record:
                 raise _deny()
-            publish_approval(folder,request,pin,wire,now=clock(),qualify=qualify)
+            publish_approval(folder,request,pin,wire,clock=clock,qualify=qualify)
         return request.fingerprint
     except Exception:
         raise _deny() from None
 
 
-def virgin_markers(state, source, *, provider_count, app_count):
+def virgin_markers(state, source, *, provider_count, app_count, consumed_claim=None):
     """Refuse existing or partially attempted native target; no secret reads."""
+    from scripts.devcontainer import fresh_native_custody_records as records
     from scripts.devcontainer.fresh_lifecycle_stage_native import _file
-    from scripts.devcontainer.portable_worker_custody_setup import _read_private
+    from scripts.devcontainer.portable_worker_custody_setup import MANAGED_TECHNICAL_CLAIM, _read_private
 
     try:
         if (
@@ -306,10 +315,16 @@ def virgin_markers(state, source, *, provider_count, app_count):
             or any(os.path.lexists(state/name) for name in (
                 'cluster-id','installed-source','wizard-bootstrap-attempted','native-schema-ready',
                 'native-local-recovery-verified','native-recovery-admitted','recovery-prepared',
-                'fresh-custody-native-pending.json','fresh-custody-publication.pending',
-                'fresh-custody-publication.verified','fresh-credential-consumer.pending','fresh-credential-consumer.session',
+                records.PREPARATION_CLAIM,records.PROVISION_CLAIM,records.NATIVE_PENDING,records.NATIVE_LEASE,
+                records.PUBLICATION_PENDING,records.PUBLICATION_VERIFIED,MANAGED_TECHNICAL_CLAIM,
+                'fresh-credential-consumer.pending','fresh-credential-consumer.session',
             ))
         ):
+            raise _deny()
+        if consumed_claim is None:
+            if os.path.lexists(state/CLAIM):
+                raise _deny()
+        elif type(consumed_claim) is not bytes or _read_private(state/CLAIM,4096)!=consumed_claim:
             raise _deny()
         _file(state/'native-preinit',0)
         _file(state/'postgres-runtime.input')

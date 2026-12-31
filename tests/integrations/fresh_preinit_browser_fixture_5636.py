@@ -26,9 +26,9 @@ def main():
                         try:
                             page.goto(ui.url)
                             page.get_by_role('button',name='Prepare Automation').click()
+                            page.get_by_role('heading',name='Preparing Installation').wait_for(timeout=5000)
                             ui.await_preinit(request,now)
-                            page.reload()
-                            assert page.get_by_role('heading',name='Initialize Secret Store').is_visible()
+                            page.get_by_role('heading',name='Initialize Secret Store').wait_for(timeout=10000)
                             assert page.get_by_text('OpenBao · Not Initialized').is_visible()
                             assert page.locator('input[type=password]').count()==0
                             approve=page.get_by_role('button',name='Approve Initialization')

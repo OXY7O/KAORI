@@ -19,7 +19,7 @@ from scripts.devcontainer import fresh_lifecycle_stage_native as stage
 from scripts.devcontainer import fresh_native_custody_exchange as exchange
 from scripts.devcontainer import fresh_native_custody_retirement as finish
 from scripts.devcontainer import fresh_preinit_decision as decision
-from scripts.devcontainer.portable_docker import PARENT
+from scripts.devcontainer.portable_docker import PARENT, source_path
 from scripts.devcontainer.portable_worker_custody_setup import _read_private
 
 
@@ -62,6 +62,80 @@ def _service(project,service):
                             'Labels':json.loads(labels),'Mounts':json.loads(mounts)},project,service)
 
 
+def qualify_network(network,provider_networks,database_networks,redis_networks,project,provider,database,redis):
+    try:
+        netid=network['Id']
+        name=project+'_default'
+        if (
+            not re.fullmatch(r'[a-f0-9]{64}',netid)
+            or network['Labels'].get('com.docker.compose.project')!=project
+            or set(network['Containers'])!={provider,database,redis}
+            or len({provider,database,redis})!=3
+        ):
+            raise _deny()
+        for networks,alias in ((provider_networks,'secret-store'),(database_networks,'db'),(redis_networks,'redis')):
+            if (set(networks)!={name} or networks[name]['NetworkID']!=netid
+                    or set(networks[name]['Aliases']) & {'db','redis','secret-store'} != {alias}):
+                raise _deny()
+    except Exception:
+        raise _deny() from None
+
+
+def _network(project,provider,database,redis):
+    netraw=stage._run('docker','network','inspect','--format',
+                      '{{.Id}}|{{json .Labels}}|{{json .Containers}}',project+'_default')
+    netid,labels,containers=netraw.split('|',2)
+    provider_net=json.loads(stage._run('docker','inspect','--format','{{json .NetworkSettings.Networks}}',provider))
+    database_net=json.loads(stage._run('docker','inspect','--format','{{json .NetworkSettings.Networks}}',database))
+    redis_net=json.loads(stage._run('docker','inspect','--format','{{json .NetworkSettings.Networks}}',redis))
+    extras=json.loads(stage._run('docker','inspect','--format','{{json .HostConfig.ExtraHosts}}',provider))
+    if extras not in (None,[]):
+        raise _deny()
+    qualify_network({'Id':netid,'Labels':json.loads(labels),'Containers':json.loads(containers)},
+                    provider_net,database_net,redis_net,project,provider,database,redis)
+
+
+URL_PREDICATE = r"""
+BEGIN { count=0; bad=0; prefix="BAO_PG_CONNECTION_URL=postgresql://kaori_secret_store:"; suffix="@db:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem" }
+index($0,prefix)==1 {
+  count++
+  secret=substr($0,length(prefix)+1,length($0)-length(prefix)-length(suffix))
+  if (length(secret)!=64 || secret ~ /[^0-9a-f]/ || substr($0,length($0)-length(suffix)+1)!=suffix) bad=1
+  next
+}
+/^(BAO_PG_|VAULT_PG_|BAO_LOCAL_CONFIG=|VAULT_LOCAL_CONFIG=|BAO_CONFIG|VAULT_CONFIG)/ { bad=1 }
+END { if (count!=1 || bad) exit 1; print "QUALIFIED" }
+"""
+
+
+def _provider_config(project,provider,image,ca):
+    """Read only public config identity and a sanitized in-process URL predicate."""
+    mountpoint=stage._run('docker','volume','inspect','--format','{{.Mountpoint}}',
+                          'kaori-dev-native-portable-state-v1')
+    expected=source_path(mountpoint,project+'/config')
+    raw=stage._run('docker','inspect','--format','{{json .Mounts}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}',provider)
+    mounts,command,entrypoint=map(json.loads,raw.split('|',2))
+    config=[row for row in mounts if row.get('Destination')=='/openbao/config']
+    image_entry=json.loads(stage._run('docker','image','inspect','--format','{{json .Config.Entrypoint}}',image))
+    if (
+        len(config)!=1 or config[0].get('Type')!='bind' or config[0].get('RW') is not False
+        or source_path(config[0]['Source'],'.')!=expected
+        or command!=['server'] or entrypoint!=image_entry
+    ):
+        raise _deny()
+    if set(stage._run('docker','exec',provider,'ls','-A','/openbao/config').splitlines())!={'openbao.hcl','tls'}:
+        raise _deny()
+    hcl=sha256((stage.ROOT/'deploy/server/secret-store/openbao.hcl.example').read_bytes()).hexdigest()
+    for path,digest in (('/openbao/config/openbao.hcl',hcl),('/openbao/config/tls/postgres-ca.pem',ca)):
+        if stage._run('docker','exec',provider,'sha256sum',path).split()!=[digest,path]:
+            raise _deny()
+    # The secret-bearing URL is evaluated inside the existing provider
+    # container, never returned to this process or included in command args.
+    predicate = "set +x; tr '\\000' '\\n' </proc/1/environ | awk '" + URL_PREDICATE + "'"
+    if stage._run('docker','exec',provider,'sh','-ec',predicate)!='QUALIFIED':
+        raise _deny()
+
+
 def _lock_wizard(project,*,independent):
     path=PARENT/(project+'.wizard.lock')
     stage._file(path,0)
@@ -94,7 +168,12 @@ def _locks(state,project,*,independent):
 
 def _provider_status(cid):
     result=subprocess.run(
-        ['docker','exec',cid,'env','-u','BAO_TOKEN','-u','VAULT_TOKEN',
+        ['docker','exec',cid,'env',*sum((['-u',name] for name in (
+            'BAO_TOKEN','VAULT_TOKEN','BAO_SKIP_VERIFY','VAULT_SKIP_VERIFY','BAO_CAPATH','VAULT_CAPATH',
+            'BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','VAULT_ADDR','VAULT_CACERT','BAO_NAMESPACE','VAULT_NAMESPACE',
+            'BAO_CLIENT_CERT','BAO_CLIENT_KEY','VAULT_CLIENT_CERT','VAULT_CLIENT_KEY',
+            'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','https_proxy','http_proxy','all_proxy',
+         )),[]),'NO_PROXY=secret-store','no_proxy=secret-store',
          'BAO_ADDR=https://secret-store:8200','BAO_CACERT=/openbao/config/tls/ca.crt',
          'bao','status','-format=json'],
         cwd=stage.ROOT,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False,timeout=20,
@@ -135,7 +214,7 @@ def _pinned_provider(image):
         raise _deny()
 
 
-def current(project, *, independent=False):
+def current(project, *, independent=False, consumed_claim=None):
     """Observe independently; returns binding and existing signed session only."""
     try:
         if (
@@ -167,7 +246,10 @@ def current(project, *, independent=False):
         provider,provider_image=_service(project,'secret-store')
         database,database_image=_service(project,'db')
         _pinned_provider(provider_image)
+        redis=stage._cid(project,'redis')
+        _network(project,provider,database,redis)
         ca=_public_ca(state,provider)
+        _provider_config(project,provider,provider_image,ca)
         binding=decision.PreInitBinding(project,identity,source,cid,image,provider,provider_image,database,database_image,ca)
         if not decision._valid(binding):
             raise _deny()
@@ -178,7 +260,7 @@ def current(project, *, independent=False):
         app_count=stage._run(*query,'-d','kaori','-c',
                              "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
                              "ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")
-        decision.virgin_markers(state,source,provider_count=provider_count,app_count=app_count)
+        decision.virgin_markers(state,source,provider_count=provider_count,app_count=app_count,consumed_claim=consumed_claim)
         selection,nonce,pin,mount=exchange._read_selection(binding)
         if os.path.lexists(exchange.EXCHANGE/exchange.REFUSED):
             raise _deny()

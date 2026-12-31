@@ -96,19 +96,19 @@ def test_preinit_delivery_is_create_only_and_drift_refuses(tmp_path):
         path.mkdir(mode=0o700)
     def qualify():  # synthetic readback of exact fixed native identity
         return binding
-    preinit.issue_request(folder,request,now=now,qualify=qualify)
+    preinit.issue_request(folder,request,clock=lambda:now,qualify=qualify)
     with pytest.raises(ValueError):
-        preinit.issue_request(folder,request,now=now,qualify=qualify)
+        preinit.issue_request(folder,request,clock=lambda:now,qualify=qualify)
     with pytest.raises(ValueError):
-        preinit.publish_approval(folder,request,pin,wire,now=now,qualify=lambda: replace(binding,source='6'*40))
-    preinit.publish_approval(folder,request,pin,wire,now=now,qualify=qualify)
+        preinit.publish_approval(folder,request,pin,wire,clock=lambda:now,qualify=lambda: replace(binding,source='6'*40))
+    preinit.publish_approval(folder,request,pin,wire,clock=lambda:now,qualify=qualify)
     with pytest.raises(ValueError):
-        preinit.consume_approval(folder,state,request,pin,now=now,qualify=lambda: replace(binding,provider_container='6'*64))
+        preinit.consume_approval(folder,state,request,pin,clock=lambda:now,qualify=lambda: replace(binding,provider_container='6'*64),qualify_consumed=lambda _:binding)
     assert not list(state.iterdir())
-    assert preinit.consume_approval(folder,state,request,pin,now=now,qualify=qualify)==request.fingerprint
+    assert preinit.consume_approval(folder,state,request,pin,clock=lambda:now,qualify=qualify,qualify_consumed=lambda _:binding)==request.fingerprint
     assert len(list(state.iterdir()))==1
     with pytest.raises(ValueError):
-        preinit.consume_approval(folder,state,request,pin,now=now,qualify=qualify)
+        preinit.consume_approval(folder,state,request,pin,clock=lambda:now,qualify=qualify,qualify_consumed=lambda _:binding)
 
 
 def test_preinit_cancel_does_not_allow_later_publication(tmp_path):
@@ -117,11 +117,11 @@ def test_preinit_cancel_does_not_allow_later_publication(tmp_path):
     binding,now,_,request,_,pin,_,wire=signed_request()
     folder=tmp_path/'exchange'
     folder.mkdir(mode=0o700)
-    preinit.issue_request(folder,request,now=now,qualify=lambda: binding)
+    preinit.issue_request(folder,request,clock=lambda:now,qualify=lambda: binding)
     assert preinit.refuse(folder) is True
     assert preinit.refuse(folder) is True
     with pytest.raises(ValueError):
-        preinit.publish_approval(folder,request,pin,wire,now=now,qualify=lambda: binding)
+        preinit.publish_approval(folder,request,pin,wire,clock=lambda:now,qualify=lambda: binding)
 
 
 @pytest.mark.parametrize('status,rc,services',[
@@ -147,7 +147,7 @@ def test_host_signs_only_after_exact_click_and_live_readback(tmp_path):
     custody=tmp_path/'host-custody'
     for path in (folder,custody):
         path.mkdir(mode=0o700)
-    preinit.issue_request(folder,request,now=now,qualify=lambda: binding)
+    preinit.issue_request(folder,request,clock=lambda:now,qualify=lambda: binding)
     calls=[]
     def sign(payload):
         calls.append(payload)
@@ -279,3 +279,89 @@ def test_preinit_ui_cannot_rebind_later_schema_to_different_installation():
             stage=lifecycle.read_request(lifecycle.request_wire(issued=now,**args),now=now,**args)
             with pytest.raises(ValueError):
                 ui.await_stage(stage,now)
+
+
+def test_preinit_consumption_rechecks_clock_after_slow_readback(tmp_path):
+    from scripts.devcontainer import fresh_preinit_decision as preinit
+
+    binding,now,_,request,_,pin,_,wire=signed_request()
+    folder=tmp_path/'exchange'
+    state=tmp_path/'state'
+    for path in (folder,state):
+        path.mkdir(mode=0o700)
+    preinit.issue_request(folder,request,clock=lambda:now,qualify=lambda:binding)
+    preinit.publish_approval(folder,request,pin,wire,clock=lambda:now,qualify=lambda:binding)
+    current=[now]
+    def observe():
+        current[0]=now+timedelta(minutes=5)
+        return binding
+    with pytest.raises(ValueError):
+        preinit.consume_approval(folder,state,request,pin,clock=lambda:current[0],
+                                 qualify=observe,qualify_consumed=lambda _:binding)
+    assert not list(state.iterdir())
+
+
+@pytest.mark.parametrize('marker',[
+    'fresh-custody-preparation.json','fresh-custody-provision.json','fresh-custody-native-lease.json',
+    'managed-technical-custody-claim.json','fresh-preinit.consumed.json',
+])
+def test_virgin_qualification_refuses_prior_attempt_marker(tmp_path,marker):
+    from scripts.devcontainer import fresh_preinit_decision as preinit
+
+    binding=fixture_binding()
+    state=tmp_path/'state'
+    state.mkdir(mode=0o700)
+    (state/'startup').mkdir(mode=0o700)
+    for name,raw in (('prepared-source',(binding.source+'\n').encode()),
+                     ('native-preinit',b''),('postgres-runtime.input',b'synthetic')):
+        path=state/name
+        path.write_bytes(raw)
+        path.chmod(0o600)
+    (state/marker).symlink_to(state/'missing')
+    with pytest.raises(ValueError):
+        preinit.virgin_markers(state,binding.source,provider_count='0',app_count='0')
+
+
+def test_preinit_provider_network_binding_rejects_other_database_and_extra_peers():
+    from scripts.devcontainer import fresh_preinit_native as native
+
+    binding=fixture_binding()
+    project=binding.project
+    netid='8'*64
+    redis='9'*64
+    net={'Id':netid,'Labels':{'com.docker.compose.project':project},
+         'Containers':{binding.provider_container:{},binding.database_container:{},redis:{}}}
+    provider={project+'_default':{'NetworkID':netid,'Aliases':['secret-store']}}
+    database={project+'_default':{'NetworkID':netid,'Aliases':['db']}}
+    redis_net={project+'_default':{'NetworkID':netid,'Aliases':['redis']}}
+    native.qualify_network(net,provider,database,redis_net,project,binding.provider_container,binding.database_container,redis)
+    for bad in (net|{'Containers':net['Containers']|{'7'*64:{}}},
+                net|{'Labels':{'com.docker.compose.project':'other'}}):
+        with pytest.raises(ValueError):
+            native.qualify_network(bad,provider,database,redis_net,project,binding.provider_container,binding.database_container,redis)
+    with pytest.raises(ValueError):
+        native.qualify_network(net,provider,{project+'_default':{'NetworkID':netid,'Aliases':['other']}},
+                               redis_net,project,binding.provider_container,binding.database_container,redis)
+    with pytest.raises(ValueError):
+        native.qualify_network(net,provider,database,{project+'_default':{'NetworkID':netid,'Aliases':['redis','db']}},
+                               project,binding.provider_container,binding.database_container,redis)
+
+@pytest.mark.parametrize('suffix,extra,ok',[
+    ('@db:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem','',True),
+    ('@other:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem','',False),
+    ('@db:5432/kaori_secret_store?sslmode=disable&sslrootcert=/openbao/config/tls/postgres-ca.pem','',False),
+    ('@db:5432/other?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem','',False),
+    ('@db:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem',
+     'VAULT_PG_CONNECTION_URL=foreign\n',False),
+])
+def test_provider_url_predicate_prints_only_fixed_public_result(suffix,extra,ok):
+    import subprocess
+
+    from scripts.devcontainer import fresh_preinit_native as native
+
+    synthetic='a'*64
+    data='BAO_PG_CONNECTION_URL=postgresql://kaori_secret_store:'+synthetic+suffix+'\n'+extra
+    result=subprocess.run(['awk',native.URL_PREDICATE],input=data,text=True,capture_output=True,check=False)
+    assert (result.returncode==0) is ok
+    assert result.stdout==('QUALIFIED\n' if ok else '')
+    assert synthetic not in result.stderr
