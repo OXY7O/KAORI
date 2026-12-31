@@ -836,9 +836,9 @@ Provenance: Access Final Lock v1 #3136/#3138/#3299/#3350/#3356/#5452/#5718, AS-D
 
 Limitations: canonical historical documentation reviewed, underlying Bot Protection runtime files and issue bodies not independently reread this turn; exact route coverage, token expiry, concurrency, active config transitions and recovery path not exhaustively qualified. Original numbered AS register unrecovered. No new provider, implementation planning, app changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next AS-D07 Login Protection & Authentication Abuse Prevention.
 
-### AS-D07 — Login Protection & Authentication Abuse Prevention (proposal, pending acceptance)
+### AS-D07 — Login Protection & Authentication Abuse Prevention (accepted)
 
-Option A Centralized Adaptive Threat Detection & Account Containment; recommended Option B Deterministic Login Abuse Protection & Authority-Bound Recovery.
+Option B Deterministic Login Abuse Protection & Authority-Bound Recovery explicitly accepted by maintainer on 2026-12-31; Option A Centralized Adaptive Threat Detection & Account Containment not selected.
 
 Provenance: owner-approved AL-00 #4015 (2026-10-31), #5324/#5325/#5326/#5416/#5452 issue bodies reread, #638/#641/#4014, Access Final Lock v1 historical 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_ACCESS_LOCK_V1.md, #5718, AS-D01–D06, IDP-D03/D05/D10, AC-D06/D07. Preserve AL-00 baseline and later dedicated tab and isolated recovery authority; holding/admission HOLD is not deployed qualification.
 
