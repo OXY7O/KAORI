@@ -40,3 +40,72 @@ def test_protected_fixture_file_is_create_only(tmp_path):
     with pytest.raises(FileExistsError):
         fixture.protected_write(path,b'foreign')
     assert path.read_bytes()==b'dummy'
+
+
+def test_supervised_preparation_never_dispatches_provider(monkeypatch,capsys):
+    from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised
+    calls=[]
+    monkeypatch.setattr(sys,'argv',['fixture','--prepare-supervised-provider'])
+    monkeypatch.setattr(supervised,'prepare_only',lambda:calls.append('ready'))
+    monkeypatch.setattr(fixture,'fixture',lambda **_:pytest.fail('preparation cannot create provider resources'))
+    fixture.main()
+    assert calls==['ready'] and 'no resources created' in capsys.readouterr().out
+
+
+def test_supervised_explicit_execution_is_separate_mode(monkeypatch):
+    from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised
+    calls=[]
+    monkeypatch.setattr(sys,'argv',['fixture','--execute-supervised-provider'])
+    monkeypatch.setattr(supervised,'prepare_only',lambda:calls.append('ready'))
+    monkeypatch.setattr(fixture,'fixture',lambda *,supervised=False:calls.append(supervised))
+    fixture.main()
+    assert calls==['ready',True]
+
+
+def test_supervised_fixture_refuses_nonisolated_target_before_any_operation(tmp_path):
+    from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised
+    with pytest.raises(RuntimeError):
+        supervised.run_lab(folder=tmp_path,nonce='a'*32,provider='1'*64,provider_image='sha256:'+'a'*64,
+            database='2'*64,database_image='sha256:'+'b'*64,operator='3'*64,operator_image=supervised.OPERATOR_IMAGE,
+            fingerprints=(),recipient_dir=tmp_path,ca=tmp_path)
+
+
+def test_supervised_rejects_foreign_provider_pin_before_callbacks():
+    from pathlib import Path
+
+    from tests.integrations import fresh_supervised_provider_fixture_5636 as supervised
+
+    folder=Path('/dev/shm/kaori-wire-fixture-'+'a'*32+'-test')
+    with pytest.raises(RuntimeError):
+        supervised.run_lab(folder=folder,nonce='a'*32,provider='1'*64,provider_image='sha256:'+'a'*64,
+            database='2'*64,database_image=fixture.PG,operator='3'*64,operator_image=supervised.OPERATOR_IMAGE,
+            fingerprints=(),recipient_dir=folder/'bao-input/installer-custody',ca=folder/'tls/ca.crt',
+            )
+
+
+def test_cleanup_recovers_untracked_exact_nonce_resources(monkeypatch):
+    nonce='a'*32
+    name='kaori-wire-fixture-'+nonce
+    container='1'*64
+    network='2'*64
+    state={'container':[container],'network':[network]}
+    calls=[]
+    monkeypatch.setattr(fixture,'fixture_ids',lambda kind,_nonce:list(state[kind]))
+    monkeypatch.setattr(fixture,'inspect_resource',lambda kind,_identifier,_nonce:
+        {'Name':'/'+name+'-operator'} if kind=='container' else {'Name':name,'Internal':True})
+    def remove(argv):
+        calls.append(argv)
+        state[argv[1]].remove(argv[-1])
+        return b'',0
+    monkeypatch.setattr(fixture,'run',remove)
+    fixture.cleanup_fixture(nonce)
+    assert calls==[['docker','container','rm','--force',container],['docker','network','rm',network]]
+
+
+def test_cleanup_refuses_foreign_name_even_with_nonce(monkeypatch):
+    nonce='a'*32
+    monkeypatch.setattr(fixture,'fixture_ids',lambda kind,_nonce:['1'*64] if kind=='container' else [])
+    monkeypatch.setattr(fixture,'inspect_resource',lambda *_args:{'Name':'/existing'})
+    monkeypatch.setattr(fixture,'run',lambda *_args:pytest.fail('unknown resource cannot be removed'))
+    with pytest.raises(RuntimeError):
+        fixture.cleanup_fixture(nonce)
