@@ -1003,9 +1003,9 @@ Provenance: ST-D01–D03 accepted; #473 full issue body, #2242 and #2112 issue b
 
 Limitations: original numbered Settings register unrecovered; raw YAML definitions, current merged PRs, exact deployed policy and live adapter/consumer readiness not independently verified in this review; historical #473 bands not current upstream verification. Historical generic normalization strips suffixes; exact prerelease/provider identity behavior not qualified. MinIO compatibility-layer ready versus Extended presentation and generic degraded posture are recorded as distinct existing semantics, not silently unified. No runtime changes, release, merge, deploy, metadata or #5172 changes. Next after acceptance ST-D05 — Account Profile, Identity & Access Posture.
 
-### ST-D05 — Account Profile, Identity & Access Posture (proposal, pending acceptance)
+### ST-D05 — Account Profile, Identity & Access Posture (accepted)
 
-Option A Unified Self-Service Identity & Access Management; recommended Option B Read-Only Personal Identity & Authority-Bound Access Posture.
+Option B Read-Only Personal Identity & Authority-Bound Access Posture explicitly accepted by maintainer on 2026-12-31; Option A Unified Self-Service Identity & Access Management not selected.
 
 Provenance: ST-D01–D04, AC freeze, IDP freeze, AS-D04–D10 accepted; #1168, #5323, #5470 issue bodies reread (#5470 references merged PR #5440, not independently reread); historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_SETTINGS_LOCK_V1.md, app/settings/routes.py, app/settings/account/queries.py, app/templates/settings/account/partials/_page_content.html and _profile_cards.html reviewed. Preserve four Account tabs and final lock, historical evidence not deployed qualification.
 
