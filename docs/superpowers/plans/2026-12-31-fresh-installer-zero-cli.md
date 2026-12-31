@@ -291,3 +291,38 @@ authenticated native sink, encrypted init executor, and stock launcher
 integration still require qualification. The unit fixture uses synthetic
 native observations/submission, not a live unseal; no provider or X300
 changes are authorized or performed.
+
+## Native command executor and independently committed protected sink
+
+The source-only native init executor now admits the fixed encrypted-output
+operator command, exact virgin approval/readiness, separate empty external
+custody directory and pre-dispatch public claim. Both BAO/VAULT automatic
+retry settings are disabled. Reject ambiguous JSON, duplicate keys,
+unexpected fields, plaintext/invalid packets, mismatching redundant
+encodings and incorrect quorum numbers. Only the independently observed
+initialized/sealed 3-of-5 provider and exact daemon completion may enter
+external ciphertext custody. The init completion references the durable
+custody receipt; unresolved pending attempts never imply success.
+Native command output shape and actual daemon cessation remain required
+pinned-runtime qualification, not inferred from simulated output.
+
+The protected native sink stages one authenticated recipient's decrypted
+buffer in memory, acknowledges only pending delivery, and independently
+requires the exact external v2 committed receipt plus its claim and
+provisional predecessor before native quorum submission. No combined
+plaintext quorum or material hash is stored; the one-use native sink and
+quorum records remain held on failure. A fixed native unseal command adapter
+accepts only the exact pending custodian, raw 33-byte Shamir share and current
+scope, passes bounded JSON on protected stdin to provider-local
+`bao write -format=json sys/unseal -`, suppresses stdout/stderr, disables
+automatic retry and requires independent daemon completion plus provider
+status. No key in process arguments. The exact decrypted native share
+representation must be validated against the pinned provider before live
+activation.
+
+These are source and simulated command/sink qualifications, not a real
+initialization or unseal. Independent ingress authenticator and cross-process
+protected transport, actual native readback of exact command ownership,
+native encrypted-output fixture, recipient mount and durability, and stock
+installer activation remain gates. No X300 deployment, host access or
+Kubespray Apply performed.

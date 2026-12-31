@@ -168,7 +168,7 @@ def encrypted_init_plan(receipt,readiness,*,read_public_digest,qualify_dispatch)
                 'BAO_CAPATH','VAULT_CAPATH','BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','VAULT_ADDR','VAULT_CACERT',
                 'BAO_NAMESPACE','VAULT_NAMESPACE','BAO_CLIENT_CERT','BAO_CLIENT_KEY','VAULT_CLIENT_CERT','VAULT_CLIENT_KEY','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY',
                 'https_proxy','http_proxy','all_proxy')),[]),
-            'NO_PROXY=secret-store','no_proxy=secret-store',
+            'NO_PROXY=secret-store','no_proxy=secret-store','BAO_MAX_RETRIES=0','VAULT_MAX_RETRIES=0',
             'BAO_ADDR=https://secret-store:8200','BAO_CACERT=/openbao/config/tls/ca.crt',
             'bao','operator','init','-key-shares=5','-key-threshold=3','-format=json',
             '-pgp-keys='+','.join(RECIPIENT_PATHS[:5]),'-root-token-pgp-key='+RECIPIENT_PATHS[5],
