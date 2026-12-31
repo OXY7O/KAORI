@@ -985,9 +985,9 @@ Provenance: ST-D01/D02 accepted; Settings Final Lock v1, app/settings/README.md,
 
 Limitations: historical source review only; current merged PR contents, deployed version, runtime receipt, digest/signature/attestation, current release publication and exact-candidate UAT not independently verified. Historical fallback and visual prefix semantics recorded, not redesigned. Original numbered Settings register unrecovered. No runtime change, release, merge, deploy, metadata change or #5172 change. Next after acceptance ST-D04 — Integration Compatibility & Qualification Reference.
 
-### ST-D04 — Integration Compatibility & Qualification Reference (proposal, pending acceptance)
+### ST-D04 — Integration Compatibility & Qualification Reference (accepted)
 
-Option A Centralized Compatibility Administration & Live Provider Matrix; recommended Option B Definition-Driven Compatibility Reference & Independent Runtime Qualification.
+Option B Definition-Driven Compatibility Reference & Independent Runtime Qualification explicitly accepted by maintainer on 2026-12-31; Option A Centralized Compatibility Administration & Live Provider Matrix not selected.
 
 Provenance: ST-D01–D03 accepted; #473 full issue body, #2242 and #2112 issue bodies reread; Settings Final Lock v1 (#2241/#2242), historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 app/integrations/compatibility.py, app/integrations/storage/object_storage/providers/minio/compatibility.py, app/definitions/integration_registry.py, app/settings/system_information.py, app/templates/settings/general/partials/_compatibility_versions.html, _compatibility_registry.html and _compatibility_registry_results.html reviewed. #469 historical parent. Preserve release governance and domain/provider authority. Historical sources are not current deployed qualification.
 
