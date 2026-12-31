@@ -260,6 +260,13 @@ def test_protected_first_admin_refuses_before_read(monkeypatch, protected_env):
         assert result.exit_code != 0
         assert 'Protected installer requires virgin native Development bootstrap.' in result.output
 
+@pytest.fixture(autouse=True)
+def canonical_consumer_parent(monkeypatch,tmp_path):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+
+    monkeypatch.setattr(consumer,'PARENT',tmp_path)
+
+
 def state_fixture(tmp_path):
     state=tmp_path/TARGET
     state.mkdir(mode=0o700,exist_ok=True)
@@ -329,3 +336,19 @@ def test_lifecycle_resume_holds_even_with_dangling_marker(tmp_path,marker):
     assert result.returncode!=0 and 'reconciliation required' in result.stderr
     assert 'require_no_fresh_credential_hold' in (root/'kaori').read_text()
     assert 'require_no_fresh_credential_hold' in (root/'scripts/devcontainer/lifecycle.sh').read_text()
+
+
+def test_consumer_rejects_alternate_same_name_state_before_claim(monkeypatch,tmp_path):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+
+    canonical=tmp_path/'canonical'
+    canonical.mkdir(mode=0o700)
+    (canonical/TARGET).mkdir(mode=0o700)
+    foreign=tmp_path/'foreign'/TARGET
+    foreign.mkdir(mode=0o700,parents=True)
+    monkeypatch.setattr(consumer,'PARENT',canonical)
+    with pytest.raises(ValueError):
+        consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,CLUSTER,
+            state=foreign,verify_server=lambda *_:None,qualify=lambda *_:None,
+            announce=lambda *_:None,confirm_done=lambda *_:None)
+    assert not list(foreign.iterdir()) and not list((canonical/TARGET).iterdir())

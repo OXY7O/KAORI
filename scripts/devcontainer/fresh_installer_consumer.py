@@ -20,6 +20,7 @@ from scripts.devcontainer import fresh_installer_native_input as native
 from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
 from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer.fresh_installer_credential_sequence import CredentialSequence
+from scripts.devcontainer.portable_docker import PARENT
 
 _ROOT = Path(__file__).resolve().parents[2]
 PENDING = 'fresh-credential-consumer.pending'
@@ -49,7 +50,11 @@ class NativeCredentialConsumer:
             raise _deny()
         self._folder = Path(folder)
         self._state = Path(state)
-        if self._state.name!=project or self._state.resolve(strict=True)==self._folder.resolve(strict=True):
+        expected = PARENT / project
+        if (
+            self._state != expected or self._state.resolve(strict=True) != expected
+            or expected == self._folder.resolve(strict=True)
+        ):
             raise _deny()
         self._sequence = CredentialSequence(project, source, session_nonce)
         self._cluster = cluster
