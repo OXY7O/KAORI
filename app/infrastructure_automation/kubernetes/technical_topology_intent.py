@@ -97,6 +97,12 @@ def _paths(master: str, workers: tuple[str, ...]) -> tuple[PeerPathRequirement, 
     return tuple(paths)
 
 
+def prospective_peer_path_requirements(members: object) -> tuple[PeerPathRequirement, ...]:
+    """Canonical topology-only peer paths; no policy or admission assertion."""
+    master, workers, _ = _members(members)
+    return _paths(master, workers)
+
+
 def assess_technical_topology(members: object, intent: object) -> TechnicalTopologyAssessment:
     """Derive prospective requirements; actual provider path evidence is separate."""
     try:

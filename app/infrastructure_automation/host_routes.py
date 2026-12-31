@@ -1883,13 +1883,17 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
     # The managed setup review is independent of the expiring access target.
     # Never attach its decision to the existing Full Preflight review guard.
     from app.infrastructure_automation.managed_native_setup_review import owner_review_view
+    from app.infrastructure_automation.network_readiness_ui import read_network_readiness
 
-    owner_review = None
+    owner_review = network_readiness = None
     if local_actor:
         setup_source = ui.read_combined_review_source()
         if setup_source is not None:
             owner_review = owner_review_view(
                 source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
+            )
+            network_readiness = read_network_readiness(
+                source=setup_source, connection_id=connection_id, read_source=ui.read_combined_review_source
             )
     return (
         render_template(
@@ -1897,6 +1901,7 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             connection_id=connection_id,
             posture=posture.presentation(),
             owner_review=owner_review,
+            network_readiness=network_readiness,
             fresh=fresh,
             feedback=feedback,
             confirm_ref=confirm_ref if not fresh and local_actor else None,
