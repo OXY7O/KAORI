@@ -446,3 +446,21 @@ before subsequent operations. Existing accepted/pending/complete evidence
 is retained. A refusal is explicitly not evidence of actual daemon
 cessation; an already dispatched operation remains uncertain pending
 independent reconciliation. The real provider runtime remains held.
+
+## Disposable provider wire qualification (preparation only)
+
+Prepare a separate provider protocol fixture, independent of KAORI runtime
+and the existing X300/Development target. The default invocation verifies
+the exact locally available OpenBao/PG image identities and toolchain;
+it creates no containers, keys or network. The execution option requires
+separate authorization. It uses random scoped labels, internal-only
+network, TLS, temporary test-only keys/configuration and PostgreSQL
+tmpfs. Qualify the six native encrypted packets and the raw share
+representation against the parser before the three original-slot
+unseal requests; do not coerce an unknown representation or print
+private material. Cleanup is restricted to exact fixture-labeled resource
+IDs. This proves disposable provider wire compatibility only, not native
+authority, independent external escrow/capture durability, stock setup,
+X300 or Kubespray execution. If initialization has an ambiguous result, the
+fixture remains a test failure and must not be reported as production
+qualification.
