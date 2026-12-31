@@ -432,3 +432,17 @@ qualified native root completion and exact durable retirement record
 can finish this selected launcher path. Tests still use synthetic root
 material and native lifecycle evidence; stock provider activation and
 actual external identity/capture qualification remain gated.
+
+### Host/native completion ordering correction
+
+Encrypted native credential consumption now independently reads each exact
+durable host request/delivery receipt before dispatching the relevant native
+command. This bounded receipt wait never repeats the protected input. The
+last host acknowledgement must precede post-retirement proof and closure.
+A create-only selected host launch record prevents duplicate launches. A
+host failure latches the separate credential gate and exact scope-bound
+native refusal; the native root and credential paths recheck the refusal
+before subsequent operations. Existing accepted/pending/complete evidence
+is retained. A refusal is explicitly not evidence of actual daemon
+cessation; an already dispatched operation remains uncertain pending
+independent reconciliation. The real provider runtime remains held.

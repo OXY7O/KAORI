@@ -149,7 +149,12 @@ def test_selected_root_launcher_services_only_verified_post_unseal_prefix(tmp_pa
             with pytest.raises(ValueError):
                 launcher.service_encrypted_root(ui,secure,gate,scope,None,exchange,**kwargs)
             assert ui.phase=='failed'
+            assert kwargs['custodian_gate']._failed
+            assert (state/root.REFUSED).is_file()
     finally:
         proceed.set()
         if thread.ident is not None:
             thread.join(5)
+            if fault in {'foreign-handoff','changed-acceptance','missing-delivery'}:
+                assert completed==[None] and not (state/root.COMPLETE).exists()
+                assert protected._failed and protected._material is None

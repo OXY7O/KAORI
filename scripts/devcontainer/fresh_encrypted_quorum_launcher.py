@@ -151,6 +151,7 @@ def service_encrypted_root(ui,secure,gate,scope,channel,directory,*,qualify_scop
     from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
     from scripts.devcontainer import fresh_native_root_sink as root
 
+    selected=False
     try:
         if (
             type(gate) is not recipient.RecipientGate or type(scope) is not root.RootScope
@@ -176,12 +177,17 @@ def service_encrypted_root(ui,secure,gate,scope,channel,directory,*,qualify_scop
             ):
                 raise _deny()
             with delivery._locked(gate.state) as fd:
-                if root.verify_bootstrap_records(fd,scope)!=expected:
+                if (root.REFUSED in os.listdir(fd) or root.verify_bootstrap_records(fd,scope)!=expected
+                        or (selected and delivery._read(fd,root.LAUNCH)!=root.launcher_wire(scope))):
                     raise _deny()
         current()
         with delivery._locked(gate.state) as fd:
-            if {root.PENDING,root.ACCEPTED,root.COMPLETE}.intersection(os.listdir(fd)):
+            if {root.PENDING,root.ACCEPTED,root.COMPLETE,root.REFUSED,root.LAUNCH}.intersection(os.listdir(fd)):
                 raise _deny()
+            delivery._create(fd,root.LAUNCH,root.launcher_wire(scope))
+            if delivery._read(fd,root.LAUNCH)!=root.launcher_wire(scope):
+                raise _deny()
+        selected=True
         try:
             secure.require_browser_trust(scope.unseal.readiness.session_nonce)
         except ValueError:
@@ -259,10 +265,23 @@ def service_encrypted_root(ui,secure,gate,scope,channel,directory,*,qualify_scop
         current()
         return result
     except BaseException as exc:
+        refusal_verified=not selected
+        if selected:
+            # Preserve all accepted/pending/complete evidence. A dispatched
+            # native command may still be uncertain; never claim cancellation.
+            try:
+                issued=root.refuse_continuation(gate.state,scope)
+                refusal_verified=root.read_refusal(gate.state,scope)==issued
+            except Exception:
+                refusal_verified=False
         secure.abort()
+        if type(custodian_gate) is identity.CustodianGate:
+            custodian_gate.abort()
         if type(gate) is recipient.RecipientGate:
             gate.abort()
         ui.phase='failed'
         if not isinstance(exc,Exception):
             raise
+        if not refusal_verified:
+            raise ValueError('Native continuation refusal unverified; preserve target for independent reconciliation') from None
         raise _deny() from None

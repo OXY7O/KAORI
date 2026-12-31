@@ -168,3 +168,29 @@ def verify_encrypted_delivery_records(directory,prefix):
         return True
     except Exception:
         raise _deny() from None
+
+
+def wait_encrypted_delivery(directory,request,prefix,*,live,timeout=30):
+    """Wait only for exact host acknowledgement; never repeat protected input."""
+    import time
+
+    if type(timeout) is not int or not 1<=timeout<=30 or not callable(live):
+        raise _deny()
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        live()
+        with delivery._locked(directory) as fd:
+            # No callback under the mailbox lock. Live prefix is independently
+            # checked immediately before and after exact durable readback.
+            _previous(fd,request.sequence,request.project,request.source,request.session_nonce,prefix,lambda:prefix)
+            if _read(fd,request.sequence,request.project,request.source,request.session_nonce)!=request:
+                raise _deny()
+            name=_names(request.sequence)[1]
+            present=name in os.listdir(fd)
+            if present and delivery._read(fd,name)!=_receipt(request):
+                raise _deny()
+        live()
+        if present and time.monotonic()<deadline:
+            return _receipt(request)
+        time.sleep(0.025)
+    raise _deny()

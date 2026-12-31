@@ -29,7 +29,7 @@ def test_post_unseal_consumer_and_mailbox_start_at_admin(tmp_path,monkeypatch,ex
         channel=consumer.NativeCredentialConsumer(exchange,prefix.project,prefix.source,prefix.session_nonce,None,
             preinit_binding=scope.unseal.binding,state=state,verify_server=lambda *_:None,
             qualify=lambda *_:None,announce=announce,confirm_done=lambda _,attempt:attempt,
-            encrypted_prefix=prefix,qualify_prefix=qualify)
+            encrypted_prefix=prefix,qualify_prefix=qualify,announcement_directory=exchange)
         assert channel._cluster==scope.cluster_id
         assert channel._sequence.index==5
         monkeypatch.setattr(native,'native_input',lambda *_args,**_kwargs:bytearray(b'dummy-password'))
@@ -61,6 +61,7 @@ def test_selected_root_lifecycle_orders_retirement_between_distinct_proofs(tmp_p
     monkeypatch.setattr(consumer,'PARENT',state.parent)
     order=[]
     receipts={}
+    delayed=[]
     def stage(phase):
         order.append(phase)
         value=lifecycle.StageReceipt(scope.cluster_id,phase,sha256(phase.encode()).hexdigest())
@@ -78,6 +79,9 @@ def test_selected_root_lifecycle_orders_retirement_between_distinct_proofs(tmp_p
         elif 'enroll-installer-stdin' in command:
             stage('recovery-enrollment')
         elif 'verify-install-recovery-stdin' in command:
+            if 'root-retirement' in order:
+                assert delayed and delayed[0].is_set()
+                assert mailbox.verify_encrypted_delivery_records(exchange,protected.prefix())
             stage('post-retirement-proof' if 'root-retirement' in order else 'pre-retirement-proof')
         return type('Result',(),{'returncode':0})()
     monkeypatch.setattr(consumer.subprocess,'run',run)
@@ -88,11 +92,23 @@ def test_selected_root_lifecycle_orders_retirement_between_distinct_proofs(tmp_p
         mailbox.authorize_encrypted_prefix(exchange,prefix,qualify=qualify)
         def announce(request):
             mailbox.announce(exchange,request,prefix=prefix,qualify_prefix=qualify)
-            mailbox.mark_delivered(exchange,request,prefix=prefix,qualify_prefix=qualify)
+            if request.sequence==15:
+                import time
+                from threading import Event, Thread
+                event=Event()
+                delayed.append(event)
+                def delayed_mark():
+                    time.sleep(0.12)
+                    assert 'post-retirement-proof' not in order
+                    event.set()
+                    mailbox.mark_delivered(exchange,request,prefix=prefix,qualify_prefix=qualify)
+                Thread(target=delayed_mark,daemon=True).start()
+            else:
+                mailbox.mark_delivered(exchange,request,prefix=prefix,qualify_prefix=qualify)
         return consumer.NativeCredentialConsumer(exchange,prefix.project,prefix.source,prefix.session_nonce,None,
             preinit_binding=scope.unseal.binding,state=state,verify_server=lambda *_:None,
             qualify=lambda *_:None,announce=announce,confirm_done=lambda _,attempt:attempt,
-            encrypted_prefix=prefix,qualify_prefix=qualify)
+            encrypted_prefix=prefix,qualify_prefix=qualify,announcement_directory=exchange)
     expected=lifecycle.completion(scope,tuple(lifecycle.StageReceipt(scope.cluster_id,phase,sha256(phase.encode()).hexdigest())
         for phase in lifecycle.PHASES))
     assert protected.consume(perform=lambda bound,material:lifecycle.perform_root_lifecycle(protected,bound,material,
