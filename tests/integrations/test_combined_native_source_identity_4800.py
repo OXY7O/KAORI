@@ -14,6 +14,7 @@ from app.infrastructure_automation.source import AutomationPilotDenied
 from scripts.devcontainer.portable_technical_witness_install import TechnicalCustodyPreflight
 
 P = 'dns_resolution'
+CATALOG = 'c' * 64
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def source_ports(package_fixture, monkeypatch, tmp_path):
         path.mkdir()
 
     monkeypatch.setattr(reader, 'IDENTITY_PATHS', dirs)
-    monkeypatch.setattr(reader, '_require_mount', lambda actual_scope, purpose: None)
+    monkeypatch.setattr(reader, '_require_mount', lambda actual_scope, purpose, catalog_fingerprint: None)
     monkeypatch.setattr(
         reader,
         'read_authority_file',
@@ -38,7 +39,7 @@ def source_ports(package_fixture, monkeypatch, tmp_path):
     source = f['provider_sources'][P]
     expected = {
         p: reader.NativeProviderExpectation(
-            scope, p, 'registered' if p == P else 'unavailable', source if p == P else None
+            scope, p, 'registered' if p == P else 'unavailable', source if p == P else None, CATALOG
         )
         for p in PURPOSES
     }
@@ -47,6 +48,7 @@ def source_ports(package_fixture, monkeypatch, tmp_path):
         scope=asdict(scope),
         purpose=P,
         source_fingerprint=source.source_fingerprint,
+        catalog_fingerprint=CATALOG,
         public_key=source.pin.public_key.hex(),
         authority_ref=source.pin.authority_ref,
         issued_at=_NOW.isoformat(),
@@ -85,14 +87,14 @@ def test_exact_identity_adapter_feeds_canonical_intent_and_no_signing(source_por
 
 def test_source_mounts_are_separate_read_only_and_scope_bound(source_ports):
     f, reader, dirs, _, _, _ = source_ports
-    mounts = reader.source_identity_mounts(f['scope'])
+    mounts = reader.source_identity_mounts(f['scope'], CATALOG)
     assert len(mounts) == 4
     assert all(m.endswith(',readonly') and f['scope'].project in m for m in mounts)
     assert len(set(mounts)) == 4
-    writer = reader.source_identity_writer_mount(f['scope'], P)
+    writer = reader.source_identity_writer_mount(f['scope'], P, CATALOG)
     assert writer.endswith('target=/run/kaori/combined-native-source-identity-writer')
-    assert reader._subpath(f['scope'], P) in writer
-    assert reader.source_identity_mounts(replace(f['scope'], source='1' * 40)) != mounts
+    assert reader._subpath(f['scope'], P, CATALOG) in writer
+    assert reader.source_identity_mounts(replace(f['scope'], source='1' * 40), CATALOG) != mounts
     assert all(str(path) in ' '.join(mounts) for path in dirs.values())
 
 
@@ -314,7 +316,7 @@ def test_issue_source_receipt_from_exact_owner_selected_native_bindings(source_p
         assert len(signing) == (1 if fault == 'wrong-signer' else 0)
     else:
         wire = issue()
-        reader._qualify_wire(wire, f['scope'], source, f['now'])
+        reader._qualify_wire(wire, f['scope'], source, f['now'], CATALOG)
         assert len(signing) == 1
         assert len(reads) >= 2 * len(assets)
 
@@ -376,7 +378,7 @@ def test_owner_source_catalog_is_independently_pinned_and_explicit(source_ports,
         with pytest.raises(AutomationPilotDenied):
             read()
     else:
-        assert read() == expected[P]
+        assert read() == replace(expected[P], catalog_fingerprint=digest)
 
 
 def test_failed_post_write_currentness_cannot_be_read_as_committed(source_ports, monkeypatch):
@@ -429,3 +431,149 @@ def test_detached_writer_directory_is_refused_before_publication(source_ports, m
         reader.publish_native_source_identity(wire, purpose=P, **ports)
     assert not list(detached.iterdir())
     assert not list(dirs[P].iterdir())
+
+
+def test_same_scope_new_catalog_has_separate_immutable_mounts_and_refuses_old_receipt(source_ports):
+    f, reader, dirs, expected, _, ports = source_ports
+    prior = expected[P]
+    current = '9' * 64
+    assert prior.catalog_fingerprint != current
+    assert reader.source_identity_mounts(f['scope'], prior.catalog_fingerprint) != reader.source_identity_mounts(
+        f['scope'], current
+    )
+    assert reader.source_identity_writer_mount(f['scope'], P, prior.catalog_fingerprint) != (
+        reader.source_identity_writer_mount(f['scope'], P, current)
+    )
+    read = reader.bind_native_provider_source_reader(**ports)
+    assert read(P) == prior.source
+    original = (dirs[P] / reader.FILE).read_bytes()
+    expected[P] = replace(prior, catalog_fingerprint=current)
+    with pytest.raises(AutomationPilotDenied):
+        read(P)
+    assert (dirs[P] / reader.FILE).read_bytes() == original
+
+
+@pytest.mark.parametrize('fault', [None, 'pin-drift', 'source-drift', 'expired', 'owner-drift', 'not-extended'])
+def test_renew_catalog_preserves_scope_keys_sources_and_explicit_absence(source_ports, fault):
+    from datetime import timedelta
+    from hashlib import sha256
+
+    f, reader, dirs, expected, source_payload, ports = source_ports
+    owner = f['deployment']
+    source = expected[P].source
+    rows = {p: {'state': 'unavailable'} for p in PURPOSES}
+    rows[P] = {
+        'state': 'registered',
+        'public_key': source.pin.public_key.hex(),
+        'authority_ref': source.pin.authority_ref,
+        'source_fingerprint': source.source_fingerprint,
+    }
+    payload = {
+        'schema': reader.CATALOG_SCHEMA,
+        'scope': asdict(f['scope']),
+        'sources': rows,
+        'issued_at': _NOW.isoformat(),
+        'expires_at': _END.isoformat(),
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    catalog = _envelope(payload, owner)
+    digest = sha256(catalog).hexdigest()
+    source_payload['catalog_fingerprint'] = digest
+    receipt = _envelope(source_payload, f['keys']['provider:' + P])
+    (dirs[P] / reader.FILE).write_bytes(receipt)
+    (dirs[P] / reader.COMMIT).write_bytes(reader._commit_bytes(receipt))
+    actual_owner = owner.public_key().public_bytes_raw()
+    owner_pin = [actual_owner]
+    calls = []
+    if fault == 'pin-drift':
+        f['native']['provider:' + P] = f['pins']['provider:' + next(iter(PURPOSES - {P}))]
+    elif fault == 'source-drift':
+        (dirs[P] / reader.FILE).write_bytes(b'{}')
+    elif fault == 'expired':
+        f['now'] = _END
+    elif fault == 'owner-drift':
+        owner_pin[0] = b'a' * 32
+    expires = _END if fault == 'not-extended' else _END + timedelta(minutes=30)
+
+    def sign(statement):
+        calls.append(statement)
+        return owner.sign(statement)
+
+    def renew():
+        return reader.renew_native_source_catalog(
+            scope=f['scope'],
+            read_scope=ports['read_scope'],
+            read_owner_key=lambda: owner_pin[0],
+            read_catalog=lambda: catalog,
+            read_expected_fingerprint=lambda: digest,
+            read_native_pin=ports['read_native_pin'],
+            clock=ports['clock'],
+            expires_at=expires,
+            sign_owner=sign,
+            excluded_keys=f['excluded'],
+        )
+
+    if fault:
+        with pytest.raises(AutomationPilotDenied):
+            renew()
+        assert calls == []
+    else:
+        next_wire = renew()
+        next_digest = sha256(next_wire).hexdigest()
+        assert next_digest != digest and len(calls) == 1
+        result = reader.bind_native_source_expectation_catalog(
+            scope=f['scope'],
+            read_scope=ports['read_scope'],
+            read_owner_key=lambda: actual_owner,
+            read_catalog=lambda: next_wire,
+            read_expected_fingerprint=lambda: next_digest,
+            clock=ports['clock'],
+            excluded_keys=f['excluded'],
+        )
+        assert result(P).source == source and result(P).catalog_fingerprint == next_digest
+        assert all(result(p).source is None for p in PURPOSES - {P})
+        assert (dirs[P] / reader.FILE).read_bytes() == receipt
+
+
+def test_installer_generation_plan_uses_only_signed_owner_selected_writer_mounts(source_ports):
+    from hashlib import sha256
+
+    f, reader, _, expected, _, ports = source_ports
+    owner = f['deployment']
+    source = expected[P].source
+    rows = {p: {'state': 'unavailable'} for p in PURPOSES}
+    rows[P] = {
+        'state': 'registered',
+        'public_key': source.pin.public_key.hex(),
+        'authority_ref': source.pin.authority_ref,
+        'source_fingerprint': source.source_fingerprint,
+    }
+    body = {
+        'schema': reader.CATALOG_SCHEMA,
+        'scope': asdict(f['scope']),
+        'sources': rows,
+        'issued_at': _NOW.isoformat(),
+        'expires_at': _END.isoformat(),
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    wire = _envelope(body, owner)
+    digest = sha256(wire).hexdigest()
+    args = dict(
+        scope=f['scope'],
+        read_scope=ports['read_scope'],
+        read_owner_key=lambda: owner.public_key().public_bytes_raw(),
+        read_catalog=lambda: wire,
+        read_expected_fingerprint=lambda: digest,
+        clock=ports['clock'],
+        excluded_keys=f['excluded'],
+    )
+    plan = reader.plan_native_source_generation(**args)
+    assert plan.catalog_fingerprint == digest
+    assert plan.reader_mounts == reader.source_identity_mounts(f['scope'], digest)
+    assert plan.writer_mounts == ((P, reader.source_identity_writer_mount(f['scope'], P, digest)),)
+    assert set(plan.unavailable) == PURPOSES - {P}
+    assert plan.execution_authorized is plan.mutation_authorized is False
+    with pytest.raises(AutomationPilotDenied):
+        reader.plan_native_source_generation(**{**args, 'read_expected_fingerprint': lambda: 'a' * 64})

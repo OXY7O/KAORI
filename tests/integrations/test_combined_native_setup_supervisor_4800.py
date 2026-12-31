@@ -229,7 +229,9 @@ def test_review_all_sources_ready_still_needs_owner_approval(supervisor_ports, s
     for purpose in PURPOSES - {'dns_resolution'}:
         register(f, purpose)
         source = f['provider_sources'][purpose]
-        expected[purpose] = reader.NativeProviderExpectation(f['scope'], purpose, 'registered', source)
+        expected[purpose] = reader.NativeProviderExpectation(
+            f['scope'], purpose, 'registered', source, payload['catalog_fingerprint']
+        )
         body = dict(
             payload,
             scope=asdict(f['scope']),
@@ -426,7 +428,9 @@ def test_reviewed_complete_sources_compose_but_do_not_install(supervisor_ports, 
     for purpose in PURPOSES - {'dns_resolution'}:
         register(f, purpose)
         source = f['provider_sources'][purpose]
-        expected[purpose] = reader.NativeProviderExpectation(f['scope'], purpose, 'registered', source)
+        expected[purpose] = reader.NativeProviderExpectation(
+            f['scope'], purpose, 'registered', source, payload['catalog_fingerprint']
+        )
         body = dict(
             payload,
             scope=asdict(f['scope']),
@@ -446,3 +450,73 @@ def test_reviewed_complete_sources_compose_but_do_not_install(supervisor_ports, 
     assert dict(composed.topology.roles)['passive-worker'] == ()
     assert result.presentation()['installation_recorded'] is False
     assert result.presentation()['full_preflight_verified'] is False
+
+
+@pytest.mark.parametrize('fault', [None, 'changed-generation', 'bad-catalog', 'absent-custody'])
+def test_installer_binds_approved_catalog_generation_directly_to_existing_setup(supervisor_ports, source_ports, fault):
+    from dataclasses import asdict
+    from hashlib import sha256
+
+    from test_remote_technical_signed_handoff_4800 import _envelope
+
+    f, supervisor, ports, state, _ = supervisor_ports
+    _, reader, dirs, expected, payload, _ = source_ports
+    source = expected['dns_resolution'].source
+    rows = {p: {'state': 'unavailable'} for p in PURPOSES}
+    rows['dns_resolution'] = {
+        'state': 'registered',
+        'public_key': source.pin.public_key.hex(),
+        'authority_ref': source.pin.authority_ref,
+        'source_fingerprint': source.source_fingerprint,
+    }
+    body = {
+        'schema': reader.CATALOG_SCHEMA,
+        'scope': asdict(f['scope']),
+        'sources': rows,
+        'issued_at': _NOW.isoformat(),
+        'expires_at': _END.isoformat(),
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    catalog = _envelope(body, f['deployment'])
+    digest = sha256(catalog).hexdigest()
+    payload['catalog_fingerprint'] = digest
+    receipt = _envelope(payload, f['keys']['provider:dns_resolution'])
+    path = dirs['dns_resolution']
+    (path / reader.FILE).write_bytes(receipt)
+    (path / reader.COMMIT).write_bytes(reader._commit_bytes(receipt))
+    reads = []
+
+    def prohibited(*args):
+        pytest.fail('generic source expectation must not be used by catalog-bound installer')
+
+    def read_catalog():
+        if fault == 'absent-custody':
+            pytest.fail('absent custody must not read source catalog')
+        if fault == 'bad-catalog':
+            return b'{}'
+        return catalog
+
+    def read_digest():
+        reads.append(1)
+        return 'f' * 64 if fault == 'changed-generation' and len(reads) > 4 else digest
+
+    if fault == 'absent-custody':
+        state['readback'] = replace(state['readback'], state='custody_required', completed=None)
+
+    bound = supervisor.bind_catalog_native_setup_ports(
+        scope=f['scope'],
+        ports=replace(ports, read_source_expectation=prohibited),
+        read_catalog=read_catalog,
+        read_catalog_fingerprint=read_digest,
+    )
+    if fault in ('changed-generation', 'bad-catalog'):
+        with pytest.raises(AutomationPilotDenied):
+            prepare(f, supervisor, bound)
+    else:
+        result = prepare(f, supervisor, bound)
+        if fault == 'absent-custody':
+            assert result.state == 'custody_required' and not reads
+        else:
+            assert result.state == 'sources_required' and result.intent.sources == (source,)
+        assert f['signed'] == []

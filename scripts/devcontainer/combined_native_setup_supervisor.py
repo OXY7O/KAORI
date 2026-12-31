@@ -10,7 +10,7 @@ workers. No live signing or registered installer route is supplied here.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 
 from app.infrastructure_automation.remote_combined_setup_status import PURPOSE_LABELS
 from app.infrastructure_automation.remote_combined_technical_witness_authority import PURPOSES
@@ -27,7 +27,10 @@ from scripts.devcontainer.combined_native_installation_package import (
     qualify_completed_custody,
     qualify_public_package,
 )
-from scripts.devcontainer.combined_native_source_identity import bind_native_provider_source_reader
+from scripts.devcontainer.combined_native_source_identity import (
+    bind_native_provider_source_reader,
+    bind_native_source_expectation_catalog,
+)
 from scripts.devcontainer.combined_native_witness_producer import _pin_valid, _scope_valid
 from scripts.devcontainer.portable_docker import PARENT, source_path
 from scripts.devcontainer.portable_technical_witness_install import read_technical_custody_preflight
@@ -54,6 +57,72 @@ class ProtectedNativeSetupPorts:
 
 def _deny():
     return AutomationPilotDenied('Protected native setup preparation unavailable or unqualified')
+
+
+def bind_catalog_native_setup_ports(*, scope, ports, read_catalog, read_catalog_fingerprint):
+    """Bind the installer to one independently selected signed generation.
+
+    The host installer supplies protected catalog and independently approved
+    digest readbacks. A generic caller expectation cannot replace this reader.
+    Bind lazily after qualified custody, then refuse any cross-purpose or
+    review/approval generation drift rather than mix valid generations.
+    """
+    if (
+        not _scope_valid(scope)
+        or type(ports) is not ProtectedNativeSetupPorts
+        or not callable(read_catalog)
+        or not callable(read_catalog_fingerprint)
+    ):
+        raise _deny()
+    pinned = None
+
+    def read_current():
+        if ports.read_scope() != scope:
+            raise _deny()
+        owner = ports.read_owner_authorities()
+        digest = read_catalog_fingerprint()
+        wire = read_catalog()
+        if ports.read_scope() != scope:
+            raise _deny()
+        return owner, digest, wire
+
+    def current():
+        if pinned is None or read_current() != pinned:
+            raise _deny()
+        return pinned
+
+    def read(purpose):
+        nonlocal pinned
+        try:
+            if pinned is None:
+                pinned = read_current()
+            owner, _, _ = current()
+            if type(owner) is not tuple or len(owner) != 2:
+                raise _deny()
+            root, excluded = owner
+
+            def scope_read():
+                current()
+                return scope
+
+            catalog = bind_native_source_expectation_catalog(
+                scope=scope,
+                read_scope=scope_read,
+                read_owner_key=lambda: current()[0][0],
+                read_catalog=lambda: current()[2],
+                read_expected_fingerprint=lambda: current()[1],
+                clock=ports.clock,
+                excluded_keys=excluded,
+            )
+            value = catalog(purpose)
+            current()
+            if value.catalog_fingerprint != pinned[1]:
+                raise _deny()
+            return value
+        except Exception:
+            raise _deny() from None
+
+    return replace(ports, read_source_expectation=read)
 
 
 def _prepare_native_setup_from_host(*, scope, issued_at, expires_at, ports):
