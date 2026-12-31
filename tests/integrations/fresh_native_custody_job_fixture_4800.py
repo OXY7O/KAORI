@@ -12,12 +12,14 @@ import base64
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 MODULE = 'tests.integrations.fresh_native_custody_job_fixture_4800'
 TOOL_IMAGE = 'kaori-qa-operator-console-ui:local'
@@ -113,10 +115,54 @@ def run_job_fixture(*, project, cluster, revision, image, source, tls, net, root
         invoke('write', wire, refuse=True)
         print('FRESH_INSTALLER_JOB_DELIVERY=PASS; actual protected child entrypoints', flush=True)
         # Test-only reservation emulates parent after actual independent readback.
-        fixture('claim', [state_mount], extra=(packet['fingerprint'],))
+        fixture('claim', [state_mount], extra=(packet['fingerprint'], packet['nonce']))
         private = root_token.encode('ascii') + bytes([10])
-        pending = invoke('provision', private, timeout=180)
+        # A correct receipt/claim and transient root cannot authorize the
+        # root-bearing child without the live parent lock.
+        invoke('provision', private, refuse=True)
+        holder_name = 'kaori-fresh-job-qa-lease-' + suffix
+        holder = subprocess.Popen(
+            [
+                'docker',
+                'run',
+                '--rm',
+                '--pull',
+                'never',
+                '--network',
+                'none',
+                '--user',
+                '1000:1000',
+                '-i',
+                '--name',
+                holder_name,
+                '--label',
+                'kaori.qa.disposable=' + suffix,
+                '--mount',
+                f'type=volume,source={state},volume-subpath={project}/fresh-custody-native-lease.json,target=/lease.json,readonly',
+                '--entrypoint',
+                'python',
+                TOOL_IMAGE,
+                '-B',
+                '-c',
+                'import fcntl,sys; f=open("/lease.json","rb"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print("READY",flush=True); sys.stdin.read(1)',
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            require(
+                select.select([holder.stdout], [], [], 30)[0] and holder.stdout.readline().strip() == b'READY',
+                'parent lock holder',
+            )
+            pending = invoke('provision', private, timeout=140)
+        finally:
+            if holder.poll() is None:
+                holder.stdin.write(b'x')
+                holder.stdin.flush()
+                holder.wait(timeout=15)
         del private
+        print('FRESH_INSTALLER_JOB_LIVE_PARENT_LEASE=PASS; absent lease refused before root use', flush=True)
         parsed = json.loads(pending)
         require(
             parsed['cohort_fingerprint'] == packet['fingerprint'] and sum(len(g) for g in parsed['pins']) == 10,
@@ -178,7 +224,7 @@ def _child():
 
     mode, state_volume, pin_volume = sys.argv[1:4]
     if mode == 'job':
-        phase, project, cluster, revision, image = sys.argv[4:]
+        phase, project, cluster, revision, image, *extra = sys.argv[4:]
     else:
         project, cluster, revision, image = sys.argv[4:8]
     suffix = project.removeprefix('kaori-dev-fresh-vscode-')
@@ -201,7 +247,7 @@ def _child():
         )
 
     if mode == 'job':
-        sys.argv = [MODULE, phase, project, cluster, revision, image]
+        sys.argv = [MODULE, phase, project, cluster, revision, image, *extra]
         job.main()
         return
     if mode == 'prepare':
@@ -261,12 +307,21 @@ def _child():
             'provider_registration_authorized': False,
         }
         wire = canonical_statement({'payload': payload, 'signature': owner.sign(canonical_statement(payload)).hex()})
-        commands = {phase: job.job_command(value, checkout=sys.argv[8], phase=phase) for phase in job.PHASES}
-        print(json.dumps({'wire': wire.decode(), 'fingerprint': value.fingerprint, 'commands': commands}))
+        nonce = uuid4().hex
+        commands = {
+            phase: job.job_command(
+                value, checkout=sys.argv[8], phase=phase, lease_nonce=nonce if phase == 'provision' else None
+            )
+            for phase in job.PHASES
+        }
+        print(
+            json.dumps({'wire': wire.decode(), 'fingerprint': value.fingerprint, 'commands': commands, 'nonce': nonce})
+        )
     elif mode == 'claim':
         value = public_value()
         require(value.fingerprint == sys.argv[8], 'exact test reservation')
         _save(state / records.PROVISION_CLAIM, records.provision_claim(asdict(binding), value.fingerprint))
+        _save(state / job.NATIVE_LEASE, job.lease_wire(value, sys.argv[9], datetime.now(UTC)))
     elif mode == 'verify':
         value = public_value()
         pending = job.read_pending(value, sys.stdin.buffer.read(4097))

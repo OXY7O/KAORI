@@ -9,12 +9,16 @@ handoff, registration, worker activation, or execution authority.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import re
+import secrets
+import stat
 import subprocess
 import sys
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.common.credential_version_proof import canonical_statement
@@ -34,6 +38,10 @@ PHASES = ('create', 'write', 'read', 'provision')
 OUTPUT_LIMIT = 4096
 CA = '/run/kaori/operator-ca.crt'
 ROOT_LIMIT = 4096
+NATIVE_LEASE = 'fresh-custody-native-lease.json'
+LEASE_TARGET = STATE / NATIVE_LEASE
+LEASE_SECONDS = 150
+LEASE_LABEL = 'org.kaori.fresh-custody-lease'
 FORBIDDEN_ENV = (
     'BAO_TOKEN',
     'VAULT_TOKEN',
@@ -85,9 +93,100 @@ def read_bound_state(binding):
         raise _deny() from None
 
 
-def job_command(value, *, checkout, phase):
+def lease_wire(value, nonce, issued):
+    if (
+        type(value) is not cohort.FreshCustodyCohort
+        or re.fullmatch(r'[a-f0-9]{32}', nonce) is None
+        or type(issued) is not datetime
+        or issued.utcoffset() != timedelta(0)
+    ):
+        raise _deny()
+    return canonical_statement(
+        {
+            'schema': 'kaori.native_fresh_custody.live_lease.v1',
+            'binding': asdict(value.binding),
+            'cohort_fingerprint': value.fingerprint,
+            'nonce': nonce,
+            'issued_at': issued.isoformat(),
+            'expires_at': (issued + timedelta(seconds=LEASE_SECONDS)).isoformat(),
+        }
+    )
+
+
+def read_live_lease(binding, nonce, fingerprint, now):
+    """The root-bearing child may proceed only while the exact host ofd is locked."""
+    try:
+        subpath = ports.private_subpath(binding.project, NATIVE_LEASE)
+        initial = ports._require_mount(LEASE_TARGET, subpath, file=True)
+        with os.fdopen(os.open(LEASE_TARGET, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            fd = stream.fileno()
+            info = os.fstat(fd)
+            if (
+                (info.st_dev, info.st_ino) != (initial.st_dev, initial.st_ino)
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != 1000
+                or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or not 0 < info.st_size <= 4096
+            ):
+                raise _deny()
+            raw = stream.read(4097)
+            value = json.loads(raw)
+            if (
+                len(raw) != info.st_size
+                or type(value) is not dict
+                or canonical_statement(value) != raw
+                or set(value) != {'schema', 'binding', 'cohort_fingerprint', 'nonce', 'issued_at', 'expires_at'}
+                or value['schema'] != 'kaori.native_fresh_custody.live_lease.v1'
+                or value['binding'] != asdict(binding)
+                or re.fullmatch(r'[a-f0-9]{64}', value['cohort_fingerprint']) is None
+                or (fingerprint is not None and fingerprint != value['cohort_fingerprint'])
+                or re.fullmatch(r'[a-f0-9]{32}', nonce) is None
+                or value['nonce'] != nonce
+            ):
+                raise _deny()
+            issued = datetime.fromisoformat(value['issued_at'])
+            expires = datetime.fromisoformat(value['expires_at'])
+            if (
+                issued.utcoffset() != timedelta(0)
+                or expires.utcoffset() != timedelta(0)
+                or issued.isoformat() != value['issued_at']
+                or expires.isoformat() != value['expires_at']
+                or expires - issued != timedelta(seconds=LEASE_SECONDS)
+                or not issued <= now < expires
+            ):
+                raise _deny()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass  # Exclusive parent lock is currently held on this exact inode.
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                raise _deny()
+            after = ports._require_mount(LEASE_TARGET, subpath, file=True)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+            ):
+                raise _deny()
+            return value['cohort_fingerprint']
+    except Exception:
+        raise _deny() from None
+
+
+def _child_name(nonce):
+    if re.fullmatch(r'[a-f0-9]{32}', nonce) is None:
+        raise _deny()
+    return 'kaori-fresh-native-custody-' + nonce
+
+
+def job_command(value, *, checkout, phase, lease_nonce=None):
     """Canonical Docker command: fixed phase, exact verified image and narrow mounts."""
     if type(value) is not cohort.FreshCustodyCohort or not cohort._binding_valid(value.binding) or phase not in PHASES:
+        raise _deny()
+    if (phase == 'provision') != (lease_nonce is not None):
         raise _deny()
     binding = value.binding
     args = _job(binding.project, checkout, network=binding.project + '_default' if phase == 'provision' else 'none')
@@ -108,7 +207,14 @@ def job_command(value, *, checkout, phase):
     else:
         mounts.append(ports.fresh_approval_mount(value))
     if phase == 'provision':
-        mounts.extend([ports.fresh_provision_claim_mount(value), _mount(binding.project, 'public-ca.crt', CA)])
+        mounts.extend(
+            [
+                ports.fresh_provision_claim_mount(value),
+                _mount(binding.project, 'public-ca.crt', CA),
+                _mount(binding.project, NATIVE_LEASE, str(LEASE_TARGET)),
+            ]
+        )
+        args.extend(['--name', _child_name(lease_nonce), '--label', LEASE_LABEL + '=' + lease_nonce])
         args.extend(
             [
                 '-e',
@@ -136,6 +242,7 @@ def job_command(value, *, checkout, phase):
         binding.cluster,
         binding.source,
         binding.image,
+        *([lease_nonce] if lease_nonce is not None else []),
     ]
 
 
@@ -194,18 +301,92 @@ def _require_host_current(value):
     return checkout
 
 
-def _invoke(value, checkout, phase, data):
-    result = subprocess.run(
-        ['docker', *job_command(value, checkout=checkout, phase=phase)],
-        input=data,
-        stdout=subprocess.PIPE,
+def _docker_owned_child(name, nonce):
+    def capture(args):
+        result = subprocess.run(['docker', *args], capture_output=True, check=False, timeout=15)
+        if result.returncode or len(result.stdout) > 1024:
+            raise _deny()
+        return result.stdout.decode('ascii').strip()
+
+    rows = capture(['ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).splitlines()
+    if not rows:
+        return None
+    if len(rows) != 1 or re.fullmatch(r'[a-f0-9]{64}', rows[0]) is None:
+        raise _deny()
+    cid = rows[0]
+    found = capture(
+        [
+            'inspect',
+            '--type',
+            'container',
+            '--format',
+            '{{.Id}}|{{.Name}}|{{index .Config.Labels "' + LEASE_LABEL + '"}}|{{.State.Running}}',
+            cid,
+        ]
+    )
+    fields = found.split('|')
+    if len(fields) != 4 or fields[:3] != [cid, '/' + name, nonce] or fields[3] not in ('true', 'false'):
+        raise _deny()
+    return cid, fields[3] == 'true'
+
+
+def _ensure_child_ceased(name, nonce):
+    """Verify exact daemon-owned child absence/stopped state; stop only matching nonce."""
+    child = _docker_owned_child(name, nonce)
+    if child is None or not child[1]:
+        return False
+    subprocess.run(
+        ['docker', 'stop', '--time', '5', child[0]],
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
-        timeout=120 if phase == 'provision' else 30,
+        timeout=20,
     )
-    if result.returncode or not 0 < len(result.stdout) <= OUTPUT_LIMIT:
+    after = _docker_owned_child(name, nonce)
+    if after is not None and (after[0] != child[0] or after[1]):
         raise _deny()
-    return result.stdout
+    return True
+
+
+def _invoke(value, checkout, phase, data):
+    fd = None
+    nonce = None
+    stopped = False
+    try:
+        if phase == 'provision':
+            nonce = secrets.token_hex(16)
+            lease = host._state(value.binding.project) / NATIVE_LEASE
+            wire = lease_wire(value, nonce, datetime.now(UTC))
+            host._create_once(lease, wire)
+            fd = os.open(lease, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.read(fd, 4097) != wire:
+                raise _deny()
+        try:
+            result = subprocess.run(
+                ['docker', *job_command(value, checkout=checkout, phase=phase, lease_nonce=nonce)],
+                input=data,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=120 if phase == 'provision' else 30,
+            )
+        finally:
+            if nonce is not None:
+                # Docker CLI exit/timeout is not proof of container exit.
+                # Keep lease and enclosing lifecycle locks until verified
+                # cessation. If daemon readback fails, dropping this exact
+                # lease prevents subsequent native writes and the durable
+                # attempt/claim forbids a retry.
+                stopped = _ensure_child_ceased(_child_name(nonce), nonce)
+        if stopped or result.returncode or not 0 < len(result.stdout) <= OUTPUT_LIMIT:
+            raise _deny()
+        return result.stdout
+    except Exception:
+        raise _deny() from None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _root_wire(root):
@@ -277,14 +458,18 @@ def _native_transport():
 def main():
     try:
         if (
-            len(sys.argv) != 6
+            len(sys.argv) not in (6, 7)
             or sys.argv[1] not in PHASES
             or sys.stdin.isatty()
             or any(os.getenv(k) for k in FORBIDDEN_ENV)
         ):
             raise _deny()
         phase = sys.argv[1]
-        binding = cohort.FreshCustodyBinding(*sys.argv[2:])
+        if (phase == 'provision') != (len(sys.argv) == 7):
+            raise _deny()
+        binding = cohort.FreshCustodyBinding(*sys.argv[2:6])
+        nonce = sys.argv[6] if phase == 'provision' else None
+        active_fingerprint = None
         if os.geteuid() != (0 if phase in ('create', 'write') else 1000):
             raise _deny()
 
@@ -292,7 +477,10 @@ def main():
             return datetime.now(UTC)
 
         def read_binding():
-            return read_bound_state(binding)
+            bound = read_bound_state(binding)
+            if phase == 'provision':
+                read_live_lease(binding, nonce, active_fingerprint, clock())
+            return bound
 
         read_binding()
         if phase in ('create', 'write'):
@@ -319,6 +507,7 @@ def main():
                 read_binding, lambda: delivery._read_intakes(binding), clock, lambda: None
             ),
         )
+        active_fingerprint = value.fingerprint
         if delivery.read_delivered_approval(
             binding, read_binding=read_binding, clock=clock
         ) != value.fingerprint or ports._read_provision_claim(value) != records.provision_claim(
