@@ -1337,6 +1337,11 @@ except Exception:
         ready) echo 'Initial administrator already admitted; no password reset' ;;
         *) abort 'unexpected administrator state' ;;
       esac
+      if [[ -e /run/kaori/fresh-owner-exchange || -L /run/kaori/fresh-owner-exchange ]]; then
+        printf '%s\n' "$bootstrap_root" |
+          (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_exchange "$project" "$cluster_id") ||
+          abort 'selected fresh owner exchange failed; preserve target and initial recovery custody'
+      fi
       fresh_managed_custody=false
       fresh_custody_attempt_present() {
         local marker
