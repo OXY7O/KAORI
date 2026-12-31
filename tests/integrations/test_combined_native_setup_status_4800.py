@@ -129,3 +129,32 @@ def test_partial_setup_registration_is_recorded_even_before_dns_mount(full_prepa
     result = status.qualify_setup_status(raw, source=p.source, target=target, now=f['now'])
     assert result.state == 'setup_required' and result.registered_count == 3
     assert result.full_preflight_verified is False
+
+
+def test_status_qualifies_one_exact_package_between_two_live_mount_reads(full_preparation, monkeypatch):
+    from scripts.devcontainer import combined_native_setup_status_delivery as delivery
+
+    f = full_preparation
+    reads = []
+    original = delivery.read_public_package
+
+    def package(**kwargs):
+        reads.append('package')
+        return original(**kwargs)
+
+    def mounts():
+        reads.append('mounts')
+        return f['roles']
+
+    monkeypatch.setattr(delivery, 'read_public_package', package)
+    raw = delivery.prepare_native_setup_status(package_read_ports=f['package_args'], read_role_mounts=mounts)
+    assert raw and reads == ['mounts', 'package', 'mounts']
+    reads.clear()
+
+    def drift():
+        reads.append('mounts')
+        return f['roles'] if len(reads) == 1 else {}
+
+    with pytest.raises(AutomationPilotDenied):
+        delivery.prepare_native_setup_status(package_read_ports=f['package_args'], read_role_mounts=drift)
+    assert reads == ['mounts', 'package', 'mounts']

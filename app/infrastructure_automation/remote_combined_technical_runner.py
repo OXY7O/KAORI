@@ -7,6 +7,7 @@ be substituted. No job, transport or live route is registered here.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -197,6 +198,7 @@ def collect_supervised_combined_native(
     targets: tuple[RemoteFactsTarget, ...],
     current: Callable[[], bool],
     deadline_current: Callable[[], bool],
+    clock_boundary: Callable[[str, str], bool] | None = None,
 ) -> CombinedTechnicalReview:
     """Only the deployment-owned disposable worker supplies current and deadline checks."""
     stream = RemoteCombinedTechnicalStream(targets)
@@ -212,8 +214,9 @@ def collect_supervised_combined_native(
             or deadline_current() is not True
         ):
             raise _deny()
-        result = _run_supervised_native(
-            lambda: _run_prepared_native(
+
+        def run():
+            return _run_prepared_native(
                 root=inputs.private_data_dir,
                 project=inputs.project_dir,
                 inventory=inputs.inventory,
@@ -222,7 +225,32 @@ def collect_supervised_combined_native(
                 on_event=stream.event_handler,
                 cancel=lambda: stream.cancel_callback() or deadline_current() is not True,
             )
-        )
+
+        if clock_boundary is not None:
+            from scripts.devcontainer.combined_clock_boundary import ClockBoundaryRelay, prepare_clock_action
+
+            if not callable(clock_boundary):
+                raise _deny()
+            fixed = prepare_clock_action(inputs.private_data_dir)
+            if any(name in os.environ for name in fixed):
+                raise _deny()
+
+            def bracketed():
+                # The thread exists only inside the single-process supervisor;
+                # it has stopped before the native child reaper runs.
+                with ClockBoundaryRelay(
+                    inputs.private_data_dir, tuple(target.alias for target in targets), clock_boundary
+                ):
+                    os.environ.update(fixed)
+                    try:
+                        return run()
+                    finally:
+                        for name in fixed:
+                            os.environ.pop(name, None)
+
+            result = _run_supervised_native(bracketed)
+        else:
+            result = _run_supervised_native(run)
         if current() is not True or deadline_current() is not True:
             raise _deny()
         return stream.finish(status=result.status, rc=result.rc)

@@ -333,22 +333,26 @@ class EndpointPolicyObservation:
     ingress: str
     egress: str
     evidence_ref: str
+    # Exact native nft parser result, NOT complete endpoint policy or a
+    # transferable allow. A separate admitted complete-policy authority is
+    # required to qualify an allowed candidate.
+    candidate_ingress: str | None = None
+    candidate_egress: str | None = None
 
 
 def observe_endpoint_policy(binding: LocalSourceBinding) -> EndpointPolicyObservation:
     qualify_local_binding(binding, 'network_path_policy')
     code, raw = _command(('/usr/sbin/nft', '-j', 'list', 'ruleset'))
     qualify_local_binding(binding, 'network_path_policy')
-    states = ('unknown', 'unknown') if code else endpoint_policy(raw)
-    # An nft ACCEPT alone cannot certify all local enforcement layers. A
-    # definite drop can block; only a separately authoritative complete
-    # endpoint provider could report allowed.
-    states = tuple('unknown' if x == 'allowed' else x for x in states)
-    return EndpointPolicyObservation(binding, *states, _digest(str(code).encode() + b'\0' + raw))
+    candidates = ('unknown', 'unknown') if code else endpoint_policy(raw)
+    # An nft ACCEPT alone cannot certify all local enforcement layers. Keep
+    # the exact native candidate separate from the fail-closed policy state.
+    states = tuple('unknown' if x == 'allowed' else x for x in candidates)
+    return EndpointPolicyObservation(binding, *states, _digest(str(code).encode() + b'\0' + raw), *candidates)
 
 
 def privilege_metadata(passwd: bytes, policy: bytes, *, principal: str, expected_uid: int) -> str:
-    """Interpret only the single exact noninteractive prospective policy grant."""
+    """Interpret only exact native unrestricted noninteractive default-root grants."""
     try:
         if type(principal) is not str or _PRINCIPAL.fullmatch(principal) is None or type(expected_uid) is not int:
             raise _deny()
@@ -363,9 +367,16 @@ def privilege_metadata(passwd: bytes, policy: bytes, *, principal: str, expected
         ]
         if len(headers) != 1:
             return 'unknown'
-        # Any additional, conditional or negative rule requires a native
-        # policy-specific evaluator. Never infer eligibility from a broad grep.
-        if [line.strip() for line in lines[headers[0] + 1 :] if line.strip()] != ['(ALL : ALL) NOPASSWD: ALL']:
+        # sudoers applies matching entries in order, last match wins.
+        # Kubespray's default-root transition does not specify a runas group;
+        # exact ALL and explicit root runas forms cover it. Permit the observed conventional
+        # broad password rule followed by the exact broad NOPASSWD override.
+        # Any other, conditional, negative or reordered rule remains Unknown.
+        rules = tuple(line.strip() for line in lines[headers[0] + 1 :] if line.strip())
+        positive = ('(ALL : ALL) NOPASSWD: ALL', '(ALL) NOPASSWD: ALL', '(root) NOPASSWD: ALL')
+        if rules not in {(grant,) for grant in positive} | {
+            (password, grant) for password in ('(ALL : ALL) ALL', '(ALL) ALL') for grant in positive
+        }:
             return 'unknown'
         # A requiretty/authentication override or complex defaults is not
         # understood by this deliberately narrow adapter.
@@ -376,7 +387,13 @@ def privilege_metadata(passwd: bytes, policy: bytes, *, principal: str, expected
         permitted = {'env_reset', 'mail_badpass', 'use_pty'}
         for item in defaults:
             item = item.strip()
-            if item not in permitted and re.fullmatch(r'secure_path=[A-Za-z0-9_/:.-]+', item) is None:
+            # sudo -l emits literal colons as escaped separators in
+            # secure_path. Only that exact escape is accepted; never accept
+            # arbitrary escapes, command-specific defaults or runas overrides.
+            if (
+                item not in permitted
+                and re.fullmatch(r'secure_path=[A-Za-z0-9_/:.-]+', item.replace(r'\:', ':')) is None
+            ):
                 return 'unknown'
         return 'eligible'
     except (ValueError, UnicodeError):

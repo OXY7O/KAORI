@@ -13,7 +13,20 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize(
-    'state', ['request', 'acknowledge', 'withdraw', 'blocked', 'fresh', 'changed', 'setup-required']
+    'state',
+    [
+        'request',
+        'acknowledge',
+        'withdraw',
+        'blocked',
+        'fresh',
+        'changed',
+        'setup-required',
+        'setup-recorded',
+        'owner-review',
+        'owner-confirm',
+        'owner-approved',
+    ],
 )
 def test_combined_review_confirmation_modal(page, width, height, theme, state):
     env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
@@ -23,7 +36,7 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
 
     env.globals.update(url_for=url_for, csrf_token=lambda: 'fixture-token')
     env.filters['user_datetime'] = lambda _: '30 Dec 2026 00:15 WIB'
-    fresh = state in ('fresh', 'changed')
+    fresh = state in ('fresh', 'changed', 'owner-review')
     stage = {
         'request': 'ready',
         'acknowledge': 'pending',
@@ -32,6 +45,10 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
         'fresh': 'ready',
         'changed': 'ready',
         'setup-required': 'unavailable',
+        'setup-recorded': 'unavailable',
+        'owner-review': 'unavailable',
+        'owner-confirm': 'unavailable',
+        'owner-approved': 'unavailable',
     }[state]
     posture = {
         'state': stage,
@@ -44,7 +61,10 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
             'unavailable': 'Review Unavailable',
         }[stage],
         'message': 'The current review does not authorize host access.',
-        'guard': 'a' * 64 if state not in ('blocked', 'setup-required') else None,
+        'guard': 'a' * 64
+        if state
+        not in ('blocked', 'setup-required', 'setup-recorded', 'owner-review', 'owner-confirm', 'owner-approved')
+        else None,
         'expires_at': '2026-12-29T17:15:00Z' if state in ('acknowledge', 'withdraw') else None,
         'may_request': stage == 'ready',
         'may_acknowledge': state == 'acknowledge',
@@ -54,6 +74,26 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
         from app.infrastructure_automation.remote_combined_setup_status import pre_access_setup_guidance
 
         posture['source_setup'] = pre_access_setup_guidance().presentation()
+    elif state == 'setup-recorded':
+        from app.infrastructure_automation.remote_combined_setup_status import NativeSetupPosture
+
+        posture['source_setup'] = NativeSetupPosture(
+            'pre_access_recorded',
+            'Setup Incomplete',
+            'attention',
+            'Finish the remaining independent sources before renewing access evidence for Full Preflight.',
+            1,
+            ('DNS Resolution', 'Network Policy', 'Privilege Eligibility'),
+        ).presentation()
+    owner_review = None
+    if state.startswith('owner-'):
+        owner_review = dict(
+            state='approved' if state == 'owner-approved' else 'reviewable',
+            registered_count=1,
+            remaining=('DNS Resolution', 'Network Policy', 'Privilege Eligibility'),
+            guard=None if state == 'owner-approved' else 'd' * 64,
+            expires_at='2026-12-29T17:15:00Z',
+        )
     env.globals['fixture_posture'] = posture
     modal = env.from_string("""
         {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
@@ -84,6 +124,7 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
     )
     fragment = env.get_template('infrastructure_automation/_combined_technical_review_content.html').render(
         posture=posture,
+        owner_review=owner_review,
         connection_id=2,
         fresh=fresh,
         confirm_ref='e' * 64 if not fresh and state != 'blocked' else None,
@@ -114,7 +155,29 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
     assert slot.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
     assert page.evaluate('document.documentElement.scrollWidth<=window.innerWidth+1')
     confirm = slot.get_by_role('link', name='Confirm Identity', exact=True)
-    if state in ('request', 'acknowledge', 'withdraw'):
+    if state.startswith('owner-'):
+        review = slot.locator('[data-kaori-native-owner-review]')
+        expect(review.get_by_text('Managed Installer Setup', exact=True)).to_be_visible()
+        expect(review.get_by_text('1/4 Sources', exact=True)).to_be_visible()
+        expect(review.get_by_role('button', name='Check Setup Status')).to_be_visible()
+        approve = review.get_by_role('button', name='Approve Setup')
+        if state == 'owner-review':
+            expect(approve).to_be_visible()
+            assert review.locator('form').count() == 1 and slot.locator('form').count() == 1
+            assert 'native_source_setup_approval' in review.locator('form').get_attribute('action')
+        elif state == 'owner-confirm':
+            expect(confirm).to_be_visible()
+            expect(confirm).to_have_attribute(
+                'href', '/auth.login?confirm_plan=2&plan_ref=' + 'd' * 64 + '&review_kind=native-setup'
+            )
+            assert slot.locator('form').count() == 0
+            expect(approve).to_have_count(0)
+        else:
+            expect(review.get_by_text('Approval Recorded', exact=True)).to_be_visible()
+            expect(approve).to_have_count(0)
+            expect(confirm).to_have_count(0)
+        assert review.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    elif state in ('request', 'acknowledge', 'withdraw'):
         expect(confirm).to_have_count(1)
         expect(confirm).to_be_visible()
         expect(confirm).to_have_attribute(
@@ -131,16 +194,31 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
             expect(slot.get_by_role('button', name='Request Review')).to_be_visible()
         elif state == 'changed':
             expect(slot.get_by_role('button', name='Check Current Review')).to_be_visible()
-        elif state == 'setup-required':
+        elif state in ('setup-required', 'setup-recorded'):
             setup = slot.locator('[data-kaori-independent-source-setup]')
             expect(setup.get_by_text('Managed Installer Setup', exact=True)).to_be_visible()
-            expect(setup.get_by_text('Verify Installer Setup', exact=True)).to_be_visible()
-            assert setup.get_by_text('technical custody', exact=False).count() == 1
+            if state == 'setup-required':
+                expect(setup.get_by_text('Verify Installer Setup', exact=True)).to_be_visible()
+                assert setup.get_by_text('technical custody', exact=False).count() == 1
+            else:
+                expect(setup.get_by_text('Setup Incomplete', exact=True)).to_be_visible()
+                expect(setup.get_by_text('1/4', exact=True)).to_be_visible()
+                assert setup.get_by_text('DNS Resolution', exact=True).count() == 1
+                assert setup.get_by_text('Clock Reference', exact=True).count() == 0
+                # A recorded source registration does not erase the historical
+                # unverified technical observation for this same purpose.
+                assert dialog.get_by_text('Clock Reference', exact=True).count() == 1
+            refresh = setup.get_by_role('button', name='Check Setup Status')
+            expect(refresh).to_be_visible()
+            expect(refresh).to_have_attribute('hx-target', '#automation-combined-review-slot')
+            assert refresh.get_attribute('hx-post') is None
             assert slot.locator('form').count() == 0
         else:
             expect(slot.get_by_text('Result Recorded', exact=True)).to_be_visible()
     assert dialog.get_by_text('Partial Evidence Recorded', exact=True).count() == 1
-    assert dialog.get_by_text('DNS Resolution', exact=True).count() == 1
+    assert dialog.get_by_text('DNS Resolution', exact=True).count() == (
+        2 if state == 'setup-recorded' or state.startswith('owner-') else 1
+    )
     assert dialog.get_by_text('Sign in again', exact=False).count() == 0
     assert slot.locator('input[name="worker_identity"],input[name="token"],input[name="signature"]').count() == 0
     page.keyboard.press('Escape')

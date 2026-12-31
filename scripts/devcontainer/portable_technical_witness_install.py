@@ -83,10 +83,18 @@ def prior_custody(project, cluster, source, image, state):
     return PriorCustody(workloads, roots)
 
 
-def technical_readback_command(*, project, cluster, source, image, checkout, purpose, public_pin=False):
+def technical_readback_command(*, project, cluster, source, image, checkout, purpose, public_pin=False, session=False):
     _binding(project, cluster, source, image)
-    require(purpose in TECHNICAL_PURPOSES and type(public_pin) is bool, 'Exact technical purpose required')
+    require(
+        purpose in TECHNICAL_PURPOSES
+        and type(public_pin) is bool
+        and type(session) is bool
+        and not (public_pin and session),
+        'Exact technical purpose required',
+    )
     args = _job(project, checkout, network=project + '_default')
+    if session:
+        args.append('--interactive')
     args += [
         '--mount',
         _mount(project, TECHNICAL_RELATIVE + '/intake.json', BASE + '/intake.json'),
@@ -116,7 +124,7 @@ def technical_readback_command(*, project, cluster, source, image, checkout, pur
         cluster,
         source,
         image,
-        *(['--public-pin'] if public_pin else []),
+        *(['--public-pin-session'] if session else ['--public-pin'] if public_pin else []),
     ]
 
 
@@ -272,3 +280,88 @@ def read_technical_custody_preflight(project, cluster, source, image, checkout, 
         'Technical custody or source changed; preserve target',
     )
     return disposition
+
+
+def _require_preflight_state(project, cluster, source, image, state):
+    _binding(project, cluster, source, image)
+    require(type(state) is type(Path()) and state == PARENT / project, 'Exact protected custody state required')
+    info = state.lstat()
+    require(
+        state.resolve(strict=True) == state
+        and stat.S_ISDIR(info.st_mode)
+        and info.st_uid == 1000
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and _git('rev-parse', 'HEAD') == source
+        and not _git('status', '--porcelain', '--untracked-files=all'),
+        'Exact current custody state required',
+    )
+
+
+def recheck_qualified_technical_custody(project, cluster, source, image, checkout, state, baseline):
+    """Recheck public custody and scope within one already qualified installer phase.
+
+    This deliberately does NOT establish current native pins by itself. The
+    protected package composer separately reads each exact native pin at every
+    currentness boundary. A new phase must first run the full six-purpose
+    readback; do not start from a serialized/caller-supplied baseline.
+    """
+    from scripts.devcontainer.portable_docker import source_path
+
+    source_path(checkout, 'app')
+    source_path(checkout, 'scripts')
+    _require_preflight_state(project, cluster, source, image, state)
+    require(type(baseline) is TechnicalCustodyPreflight, 'Qualified custody baseline required')
+    require(
+        baseline.execution_authorized is False
+        and baseline.enrollment_authorized is False
+        and baseline.provider_registration_authorized is False,
+        'Custody baseline is not authority',
+    )
+    prior = prior_custody(project, cluster, source, image, state)
+    require(prior == baseline.prior, 'Prior custody changed; preserve target')
+    folder = state / TECHNICAL_RELATIVE
+
+    def folder_identity():
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            return None
+        require(
+            folder.resolve(strict=True) == folder and stat.S_ISDIR(info.st_mode),
+            'Technical custody record incomplete; preserve target',
+        )
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_mtime_ns, info.st_ctime_ns)
+
+    first = folder_identity()
+    if baseline.state == 'custody_required':
+        require(first is None and baseline.completed is None, 'Technical custody changed; preserve target')
+    elif baseline.state == 'qualified':
+        completed = baseline.completed
+        require(
+            first is not None and type(completed) is CompletedTechnicalCustody and completed.prior == prior,
+            'Technical custody record unqualified; preserve target',
+        )
+        record, raw, proof = _pair(project, cluster, source, image, state, TECHNICAL_RELATIVE, technical=True)
+        expected_roots = dict(zip(TECHNICAL_PURPOSES, record.roots, strict=True))
+        rows = completed.pins
+        require(
+            record.source == completed.origin
+            and raw == completed.intake
+            and proof == completed.proof
+            and not set(record.workloads) & set(prior.workloads)
+            and not set(record.roots) & set(prior.roots)
+            and len(rows) == len(expected_roots)
+            and all(type(row) is tuple and len(row) == 3 for row in rows)
+            and {p: key for p, key, _ in rows} == expected_roots
+            and all(re.fullmatch(r'[a-f0-9]{64}', ref) for _, _, ref in rows)
+            and len({ref for _, _, ref in rows}) == len(rows),
+            'Technical custody or source changed; preserve target',
+        )
+    else:
+        raise ValueError('Unqualified technical custody baseline')
+    _require_preflight_state(project, cluster, source, image, state)
+    require(
+        prior_custody(project, cluster, source, image, state) == prior and folder_identity() == first,
+        'Technical custody or source changed; preserve target',
+    )
+    return baseline

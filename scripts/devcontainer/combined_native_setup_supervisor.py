@@ -33,7 +33,10 @@ from scripts.devcontainer.combined_native_source_identity import (
 )
 from scripts.devcontainer.combined_native_witness_producer import _pin_valid, _scope_valid
 from scripts.devcontainer.portable_docker import PARENT, source_path
-from scripts.devcontainer.portable_technical_witness_install import read_technical_custody_preflight
+from scripts.devcontainer.portable_technical_witness_install import (
+    read_technical_custody_preflight,
+    recheck_qualified_technical_custody,
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -187,7 +190,17 @@ def _prepare_native_setup_from_host(*, scope, issued_at, expires_at, ports):
                 first = False
                 bind()
                 return baseline
-            return native_preflight()
+            # Within this phase the actual six-purpose reader has already
+            # qualified the baseline. Every package derivation separately
+            # checks current native pins; recheck the exact immutable public
+            # custody rather than launch six Docker readers for each callback.
+            bind()
+            result = recheck_qualified_technical_custody(
+                scope.project, scope.cluster, scope.source, scope.image, checkout, PARENT / scope.project, baseline
+            )
+            _qualify_setup_preflight(result)
+            bind()
+            return result
 
         def blocked_source(_purpose):
             raise _deny()
@@ -462,3 +475,31 @@ def qualify_reviewed_native_setup_package(wire, *, expected_fingerprint, review,
         )
     except Exception:
         raise _deny() from None
+
+
+def reviewed_native_setup_package_read_ports(*, expected_fingerprint, review, ports, read_approval):
+    """Recreate exact owner-approved installer ports for the isolated job phase.
+
+    The expected digest must be the independently returned host package
+    fingerprint. Do not infer it from the bytes arriving at the writer.
+    """
+    try:
+        if not _digest(expected_fingerprint):
+            raise _deny()
+        intent, read_ports = _approved_native_setup(review=review, ports=ports, read_approval=read_approval)
+        return dict(intent=intent, expected_fingerprint=expected_fingerprint, read_approval=read_approval, **read_ports)
+    except Exception:
+        raise _deny() from None
+
+
+def publish_reviewed_native_setup_package(wire, *, expected_fingerprint, review, ports, read_approval):
+    """Protected package writer phase; no signing, status publication or activation."""
+    from scripts.devcontainer.combined_native_installation_delivery import install_public_package
+
+    args = reviewed_native_setup_package_read_ports(
+        expected_fingerprint=expected_fingerprint,
+        review=review,
+        ports=ports,
+        read_approval=read_approval,
+    )
+    return install_public_package(wire, **args)

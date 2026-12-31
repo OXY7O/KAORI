@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # The unit launches Python isolated; the already verified checkout supplies code.
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+# The installed script and its fixed native owner adapter must share one
+# HostService class, not import a second copy of the script module.
+if __name__ == '__main__':
+    sys.modules['scripts.devcontainer.managed_issuer_host_service'] = sys.modules[__name__]
 
 from scripts.devcontainer.managed_issuer_host_controller import (  # noqa: E402
     ManagedHostAdapters,
@@ -75,6 +79,14 @@ RestartSec=10
 [Install]
 WantedBy=default.target
 """
+
+
+def native_source_service_unit(root: str, python: str) -> str:
+    return (
+        service_unit(root, python)
+        .replace('KAORI managed issuer evidence controller', 'KAORI managed native source owner controller')
+        .replace('--loop\n', '--native-source-loop\n')
+    )
 
 
 class HostService:
@@ -407,13 +419,39 @@ class HostService:
 
 
 def main() -> int:
-    if sys.argv[1:] not in (['--once'], ['--loop'], ['--qualify']):
+    if sys.argv[1:] not in (['--once'], ['--loop'], ['--qualify'], ['--native-source-once'], ['--native-source-loop']):
         return 2
     try:
         service = HostService()
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         print('MANAGED_ISSUER_CONTROLLER=NOT_QUALIFIED', flush=True)
         return 1
+    if sys.argv[1] in ('--native-source-once', '--native-source-loop'):
+        from scripts.devcontainer.managed_native_owner_registration import (
+            native_owner_controller_active,
+            run_registered_native_owner_cycle,
+        )
+
+        unit_content = native_source_service_unit(str(ROOT), sys.executable)
+        last = None
+        while True:
+            try:
+                if not controller_activation_ready(
+                    service.directory, service.permit
+                ) or not native_owner_controller_active(service, unit_content):
+                    outcome = 'DISABLED'
+                else:
+                    outcome = run_registered_native_owner_cycle(
+                        service, clock=lambda: datetime.now(UTC), unit_content=unit_content
+                    ).upper()
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+                outcome = 'ATTENTION_REQUIRED'
+            if outcome != last:
+                print('MANAGED_NATIVE_SOURCE_OWNER=' + outcome, flush=True)
+                last = outcome
+            if sys.argv[1] == '--native-source-once':
+                return int(outcome in ('ATTENTION_REQUIRED', 'ATTEMPT_UNCERTAIN'))
+            time.sleep(10)
     if sys.argv[1] == '--qualify':
         try:
             print('MANAGED_ISSUER_CONTROLLER=' + service.qualify(), flush=True)

@@ -1,0 +1,296 @@
+"""Protected stock installer builds one exact public metadata enrollment cohort.
+
+The catalog is already independently approved and signed by the existing
+deployment owner. Preparation creates only local role workloads; a separate
+cohort approval and protected native admin lifecycle are required for actual
+role enrollment. Registration and controller activation remain independent.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+from scripts.devcontainer import combined_native_setup_host_job as host_job
+from scripts.devcontainer import combined_native_setup_owner_transport as transport
+from scripts.devcontainer import managed_issuer_host_controller as issuer
+from scripts.devcontainer import managed_native_owner_registration as registration
+from scripts.devcontainer import managed_native_owner_review_journal as journal
+from scripts.devcontainer.fresh_native_custody_exchange import _time
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.native_provider_metadata_cohort_public import (
+    qualify_cohort_presentation,
+    qualify_enrollment_receipt,
+)
+from scripts.devcontainer.portable_worker_custody_setup import _job
+
+SCHEMA = 'kaori.automation.native_source_owner_metadata_preparation.v1'
+PREFIX = 'native-provider-metadata-cohort-'
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _deny():
+    return ValueError('Protected native metadata preparation incomplete; preserve attempt')
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedMetadata:
+    selection: dict
+    packet: dict
+    presentation: dict
+    registration_payload: dict
+
+
+def _derive_public(host, value, *, now):
+    scope = value['request']['scope']
+    args = _job(scope['project'], str(ROOT), network='none')
+    args.extend(
+        [
+            '--interactive',
+            '--tmpfs',
+            '/tmp:rw,noexec,nosuid,nodev,size=32m',
+            host.permit.job_image,
+            '-B',
+            '-m',
+            'scripts.devcontainer.native_provider_metadata_cohort',
+        ]
+    )
+    raw = host.invoke(args, canonical(value), 60)
+    if not 0 < len(raw) <= 65536 or not raw.endswith(b'\n'):
+        raise _deny()
+    result = json.loads(raw)
+    if canonical(result) + b'\n' != raw:
+        raise _deny()
+    return qualify_cohort_presentation(value, result, now=now)
+
+
+def prepare_managed_provider_metadata(host, selection, *, read_approval, clock):
+    """Prepare once. Recheck completed public workload read-only; no re-creation."""
+    fd = issuer._directory_fd(host.directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        host.runtime()
+        value = registration.qualify_catalog_selection(host, selection, fd, clock(), schema=SCHEMA, extra_fields=set())
+        exact = canonical(selection)
+        approval = sha256(exact).hexdigest()
+        if read_approval() != approval:
+            raise _deny()
+        registered = {p for p in registration.PURPOSES if value.catalog['sources'][p]['state'] == 'registered'}
+        if not registered:
+            raise _deny()
+        prefix = PREFIX + selection['catalog_fingerprint']
+        claim = canonical(dict(schema=SCHEMA, selection=selection, approval=approval))
+        pending = journal._optional(fd, prefix + '.pending')
+        recorded = journal._optional(fd, prefix + '.json')
+        verified = journal._optional(fd, prefix + '.verified')
+        new = pending is None
+        if new:
+            if recorded is not None or verified is not None:
+                raise _deny()
+            journal._create(fd, prefix + '.pending', claim)
+        elif pending != claim or recorded is None or verified != sha256(recorded).hexdigest().encode('ascii'):
+            raise _deny()
+
+        def current():
+            if (
+                canonical(selection) != exact
+                or read_approval() != approval
+                or issuer._pin(fd) != host.pin
+                or selection['permit_evidence_ref'] != host.permit.evidence_ref
+                or not _time(selection['issued_at'])
+                <= clock()
+                < _time(selection['expires_at'])
+                <= host.permit.expires_at
+                or any(issuer._read(fd, name, 4096) != raw for name, raw in value.files)
+                or issuer._read(fd, prefix + '.pending', journal.LIMIT) != claim
+            ):
+                raise _deny()
+
+        def read(result):
+            current()
+            return result
+
+        ports = host_job.ProtectedNativeSetupHostPorts(
+            read_scope=lambda: read(value.request['scope']),
+            read_owner_authorities=lambda: read((host.pin, ())),
+            read_native_pin=lambda _: (_ for _ in ()).throw(_deny()),
+            read_policy_generation=lambda: None,
+            read_catalog_fingerprint=lambda: read(selection['catalog_fingerprint']),
+            read_catalog_approval=lambda: read(selection['catalog_fingerprint']),
+            read_intent_approval=lambda: None,
+            read_package_fingerprint=lambda: None,
+            read_renewal_approval=lambda: read(value.renewal_approval),
+            read_role_mounts=lambda: (_ for _ in ()).throw(_deny()),
+        )
+        workloads = {}
+        for purpose in sorted(registered):
+            current()
+            workloads[purpose] = transport.invoke_native_setup_operator(
+                value.request,
+                ports=ports,
+                clock=clock,
+                metadata_purpose=purpose,
+                metadata_read_only=not new or selection['predecessor_fingerprint'] is not None,
+            )
+        packet = dict(request=value.request, owner_public_key=host.pin.hex(), workloads=workloads)
+        current()
+        public = qualify_cohort_presentation(packet, _derive_public(host, packet, now=clock()), now=clock())
+        readers = {
+            p: (
+                {'state': 'registered', 'workload_public_sha256': workloads[p]['workload_public_sha256']}
+                if p in workloads
+                else {'state': 'unavailable'}
+            )
+            for p in registration.PURPOSES
+        }
+        payload = dict(selection, schema=registration.SCHEMA, readers=readers)
+        registration._qualify(host, payload, fd, clock())
+        result = PreparedMetadata(selection, packet, public, payload)
+        body = canonical(
+            dict(schema=SCHEMA, selection=selection, packet=packet, presentation=public, registration_payload=payload)
+        )
+        current()
+        if new:
+            journal._create(fd, prefix + '.json', body)
+            current()
+            journal._create(fd, prefix + '.verified', sha256(body).hexdigest().encode('ascii'))
+        elif recorded != body:
+            raise _deny()
+        host.runtime()
+        current()
+        return result
+    except Exception:
+        raise _deny() from None
+    finally:
+        os.close(fd)
+
+
+def register_enrolled_provider_metadata(
+    host, prepared, receipt, *, read_preparation_approval, read_registration_approval, clock
+):
+    """The native admin receipt is only a handoff; actual metadata readback is mandatory."""
+    if type(prepared) is not PreparedMetadata:
+        raise _deny()
+    current = prepare_managed_provider_metadata(
+        host, prepared.selection, read_approval=read_preparation_approval, clock=clock
+    )
+    if current != prepared:
+        raise _deny()
+    qualify_enrollment_receipt(current.presentation, receipt)
+    _read_admin_claim(host, current, now=clock())
+    return registration.install_native_owner_registration(
+        host, current.registration_payload, read_approval=read_registration_approval, clock=clock
+    )
+
+
+def claim_metadata_admin_enrollment(host, prepared, *, read_preparation_approval, read_admin_approval, clock):
+    """One public signed approval, only after separate exact native admin consent."""
+    from scripts.devcontainer.native_provider_metadata_cohort_public import (
+        admin_approval_payload,
+        qualify_admin_approval,
+    )
+
+    if type(prepared) is not PreparedMetadata:
+        raise _deny()
+    # Requalify public workload read-only before admitting native role enrollment.
+    current = prepare_managed_provider_metadata(
+        host, prepared.selection, read_approval=read_preparation_approval, clock=clock
+    )
+    if current != prepared:
+        raise _deny()
+    payload = admin_approval_payload(prepared.packet, prepared.presentation, now=clock())
+    exact = canonical(payload)
+    approval = sha256(exact).hexdigest()
+    if read_admin_approval() != approval:
+        raise _deny()
+    fd = issuer._directory_fd(host.directory)
+    prefix = PREFIX + prepared.selection['catalog_fingerprint'] + '.admin'
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        host.runtime()
+        if (
+            issuer._pin(fd) != host.pin
+            or read_admin_approval() != approval
+            or read_preparation_approval() != sha256(canonical(prepared.selection)).hexdigest()
+        ):
+            raise _deny()
+        if any(journal._optional(fd, prefix + suffix) is not None for suffix in ('.pending', '.approval', '.verified')):
+            raise _deny()
+        journal._create(
+            fd,
+            prefix + '.pending',
+            canonical(dict(schema=SCHEMA, approval=approval, cohort_fingerprint=payload['cohort_fingerprint'])),
+        )
+        if read_admin_approval() != approval:
+            raise _deny()
+        signature = issuer.sign_with_existing_host_key(host.directory, exact, host.pin)
+        wire = canonical(dict(payload=payload, signature=signature.hex()))
+        if (
+            qualify_admin_approval(prepared.packet, prepared.presentation, wire, host.pin, now=clock())
+            != payload['cohort_fingerprint']
+            or read_admin_approval() != approval
+        ):
+            raise _deny()
+        journal._create(fd, prefix + '.approval', wire)
+        journal._create(fd, prefix + '.verified', sha256(wire).hexdigest().encode('ascii'))
+        host.runtime()
+        if read_admin_approval() != approval:
+            raise _deny()
+        return wire
+    except Exception:
+        raise _deny() from None
+    finally:
+        os.close(fd)
+
+
+def _read_admin_claim(host, prepared, *, now):
+    from scripts.devcontainer.native_provider_metadata_cohort_public import (
+        admin_approval_payload,
+        qualify_admin_approval,
+    )
+
+    fd = issuer._directory_fd(host.directory)
+    try:
+        prefix = PREFIX + prepared.selection['catalog_fingerprint'] + '.admin'
+        wire = issuer._read(fd, prefix + '.approval', 4096)
+        payload = admin_approval_payload(prepared.packet, prepared.presentation, now=now)
+        claim = canonical(
+            dict(
+                schema=SCHEMA,
+                approval=sha256(canonical(payload)).hexdigest(),
+                cohort_fingerprint=payload['cohort_fingerprint'],
+            )
+        )
+        if issuer._read(fd, prefix + '.pending', 4096) != claim or issuer._read(fd, prefix + '.verified', 64) != sha256(
+            wire
+        ).hexdigest().encode('ascii'):
+            raise _deny()
+        qualify_admin_approval(prepared.packet, prepared.presentation, wire, host.pin, now=now)
+        return wire
+    finally:
+        os.close(fd)
+
+
+def register_renewed_provider_metadata(host, prepared, *, read_preparation_approval, read_registration_approval, clock):
+    """Exact same-workload successor: no native admin login or role creation."""
+    if type(prepared) is not PreparedMetadata or prepared.selection['predecessor_fingerprint'] is None:
+        raise _deny()
+    current = prepare_managed_provider_metadata(
+        host, prepared.selection, read_approval=read_preparation_approval, clock=clock
+    )
+    prior = registration.read_registered_native_owner(host, now=clock())
+    if (
+        current != prepared
+        or prior is None
+        or prior.payload['catalog_fingerprint'] != prepared.selection['predecessor_fingerprint']
+        or prior.payload['readers'] != prepared.registration_payload['readers']
+        or prior.payload['scope'] != prepared.selection['scope']
+    ):
+        raise _deny()
+    return registration.install_native_owner_registration(
+        host, current.registration_payload, read_approval=read_registration_approval, clock=clock
+    )

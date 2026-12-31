@@ -236,10 +236,12 @@ class CombinedWorkerClient:
             self.phase = 'failed'
             return False
 
-    def collect(self, plan, receipt, replacement, *, read_proof):
+    def collect(self, plan, receipt, replacement, *, read_proof, clock_boundary=None):
         if self.phase != 'started':
             return None
         try:
+            if clock_boundary is not None and (not self.split_collect or not callable(clock_boundary)):
+                raise _deny()
             deadline = min(receipt.expires_at, self.deadline)
             self._current(deadline)
             raw = material_wire(replacement, plan, receipt)
@@ -250,12 +252,57 @@ class CombinedWorkerClient:
             ):
                 raise _deny()
             self.phase = 'collecting'
-            self.pipe.send({'kind': 'combined-material', 'wire': raw.hex()}, deadline)
+            self.pipe.send(
+                {
+                    'kind': 'combined-material-clock' if clock_boundary is not None else 'combined-material',
+                    'wire': raw.hex(),
+                },
+                deadline,
+            )
+            aliases = {target.alias for target in self.mounted.targets}
+            boundary_active = None
+            boundary_finished = set()
+            boundary_nonces = set()
             while True:
                 self._current(deadline)
                 frame = self.pipe.receive(deadline)
+                if frame.get('kind') == 'combined-clock-boundary':
+                    if (
+                        clock_boundary is None
+                        or set(frame) != {'kind', 'nonce', 'use_fingerprint', 'alias', 'phase'}
+                        or frame['use_fingerprint'] != receipt.fingerprint
+                        or not _digest(frame['nonce'])
+                        or frame['nonce'] in boundary_nonces
+                        or frame['nonce'] in self.challenges
+                        or len(boundary_nonces) >= 6
+                        or frame['alias'] not in aliases
+                    ):
+                        raise _deny()
+                    alias, phase, nonce = frame['alias'], frame['phase'], frame['nonce']
+                    if phase == 'begin' and boundary_active is None and alias not in boundary_finished:
+                        boundary_active = alias
+                    elif phase == 'end' and boundary_active == alias:
+                        boundary_active = None
+                        boundary_finished.add(alias)
+                    else:
+                        raise _deny()
+                    boundary_nonces.add(nonce)
+                    if clock_boundary(alias, phase) is not True:
+                        raise _deny()
+                    self._current(deadline)
+                    self.pipe.send({**frame, 'kind': 'combined-clock-boundary-accepted'}, deadline)
+                    continue
                 if frame.get('kind') == 'combined-signed-partial-result':
-                    if set(frame) != {'kind', 'wire'} or not self.challenges:
+                    if (
+                        set(frame) != {'kind', 'wire'}
+                        or not self.challenges
+                        or (
+                            clock_boundary is not None
+                            and (
+                                boundary_active is not None or boundary_finished != aliases or len(boundary_nonces) != 6
+                            )
+                        )
+                    ):
                         raise _deny()
                     wire = _bytes(frame['wire'], maximum=MAX_COMBINED_RESULT_WIRE)
                     m = self.mounted
@@ -279,7 +326,12 @@ class CombinedWorkerClient:
                 ):
                     raise _deny()
                 nonce = frame['nonce']
-                if not _digest(nonce) or nonce in self.challenges or len(self.challenges) >= 64:
+                if (
+                    not _digest(nonce)
+                    or nonce in self.challenges
+                    or nonce in boundary_nonces
+                    or len(self.challenges) >= 64
+                ):
                     raise _deny()
                 self.challenges.add(nonce)
                 proof = read_proof(nonce)

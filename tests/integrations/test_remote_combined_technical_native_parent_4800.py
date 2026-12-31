@@ -170,12 +170,16 @@ def captures(value, p, started_at, offer, *, split=False):
 
 
 @pytest.mark.parametrize('pair', [False, True], indirect=True)
-@pytest.mark.parametrize('fault', [None, 'lost-publication-readback'])
+@pytest.mark.parametrize('fault', [None, 'lost-publication-readback', 'clock', 'clock-missing', 'clock-replay'])
 def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, tmp_path, monkeypatch, fault):
     candidate, reservation, reviewer, owner, bound, read_pins, exchange, calls = pair
     db, p, pins, roots, req, authority, intent, keys = candidate
     reviewer.read_broker_pin = lambda: PIN
     split = reviewer.split_receipt
+    clock_case = fault in ('clock', 'clock-missing', 'clock-replay')
+    if clock_case and not split:
+        pytest.skip('Clock boundary transport is split-collect only')
+    boundary_calls = []
     values = {'binding': intent.binding, 'targets': req.target.targets, 'read_current': lambda: authority}
     state = [authority, keys['runtime'], keys['reviewer']]
     channels = []
@@ -254,7 +258,7 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
                 )
 
             def readback():
-                if fault:
+                if fault == 'lost-publication-readback':
                     return None
                 folder = tmp_path / reservation.nonce / 'authority'
                 files = tuple((folder / n).read_bytes() for n in ('authority.json', 'measurement.json', 'intent.json'))
@@ -302,6 +306,17 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
 
             def fake_collect(**args):
                 assert args['read_current_worker']() is not None
+                if clock_case:
+                    boundary = args['clock_boundary']
+                    targets = args['targets'][:1] if fault == 'clock-missing' else args['targets']
+                    for target in targets:
+                        if not boundary(target.alias, 'begin'):
+                            return None
+                        if fault == 'clock-replay':
+                            assert not boundary(target.alias, 'begin')
+                            return None
+                        if not boundary(target.alias, 'end'):
+                            return None
                 return args['session'].finish(
                     _feed(_combined()).finish(status='successful', rc=0),
                     read_current=args['read_current_worker'],
@@ -388,7 +403,20 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
             monkeypatch.setattr(material, 'resolve_current_combined_material_plan', resolve)
 
         def collect(self, plan, receipt, replacement, *, read_proof):
-            wire = self.client.collect(plan, receipt, replacement, read_proof=read_proof)
+            def boundary(alias, phase):
+                boundary_calls.append((alias, phase))
+                return True
+
+            wire = self.client.collect(
+                plan,
+                receipt,
+                replacement,
+                read_proof=read_proof,
+                **({'clock_boundary': boundary} if clock_case else {}),
+            )
+            if fault in ('clock-missing', 'clock-replay'):
+                assert wire is None and self.client.phase == 'failed'
+                return None
             assert wire is not None and self.client.finish()
             return wire
 
@@ -432,9 +460,21 @@ def test_concrete_parent_runs_one_complete_partial_result_with_real_owner(pair, 
             worker_image_digest=selected_ee_release().config_digest,
             clock=clock,
         )
-        if fault:
+        if fault == 'lost-publication-readback':
             assert result.status == 'reconciliation_required' and not worker.opened
+        elif fault in ('clock-missing', 'clock-replay'):
+            assert result.status != 'partial_recorded' and not result.full_preflight_verified
+            expected = [(req.target.targets[0].alias, 'begin')]
+            if fault == 'clock-missing':
+                expected.append((req.target.targets[0].alias, 'end'))
+            assert boundary_calls == expected
         else:
+            if fault == 'clock':
+                assert boundary_calls == [
+                    (target.alias, phase) for target in req.target.targets for phase in ('begin', 'end')
+                ]
+            else:
+                assert not boundary_calls
             assert (
                 result.status == 'partial_recorded'
                 and result.local_removed

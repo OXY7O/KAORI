@@ -120,6 +120,24 @@ class NativeWitnessTopology:
     roles: tuple[tuple[str, tuple[str, ...]], ...]
 
 
+def _native_witness_topology_projection(installation, registry, *, policy_generation):
+    # Pure projection of a package whose signature, native source and pin
+    # currentness have already been independently qualified by its caller.
+    # This cannot be used alone as authority or mounted-installation proof.
+    if policy_generation is not None and not _digest(policy_generation):
+        raise _deny()
+    if any(r.purpose == 'dns_resolution' for r in registry.registrations) and policy_generation is None:
+        raise _deny()
+    project = installation.scope.project
+    names = ['authority-writer', 'evidence-writer', 'result-owner', 'provider-reader', 'passive-worker']
+    if policy_generation is not None:
+        names.extend(('policy-writer', 'policy-reader'))
+    names.extend('provider-writer:' + r.purpose for r in registry.registrations)
+    roles = {role: native_witness_mounts(project, role, policy_generation=policy_generation) for role in names}
+    roles['coordinator'] = roles['provider-reader'] + roles['result-owner']
+    return NativeWitnessTopology(installation, registry, policy_generation, tuple(sorted(roles.items())))
+
+
 def prepare_native_witness_topology(
     installation, registry, *, read_installation, read_registry, clock, policy_generation=None
 ):
@@ -128,21 +146,11 @@ def prepare_native_witness_topology(
         current_native_provider_registry(
             registry, installation, read_registry=read_registry, read_installation=read_installation, clock=clock
         )
-        if policy_generation is not None and not _digest(policy_generation):
-            raise _deny()
-        if any(r.purpose == 'dns_resolution' for r in registry.registrations) and policy_generation is None:
-            raise _deny()
-        project = installation.scope.project
-        names = ['authority-writer', 'evidence-writer', 'result-owner', 'provider-reader', 'passive-worker']
-        if policy_generation is not None:
-            names.extend(('policy-writer', 'policy-reader'))
-        names.extend('provider-writer:' + r.purpose for r in registry.registrations)
-        roles = {role: native_witness_mounts(project, role, policy_generation=policy_generation) for role in names}
-        roles['coordinator'] = roles['provider-reader'] + roles['result-owner']
+        topology = _native_witness_topology_projection(installation, registry, policy_generation=policy_generation)
         current_native_provider_registry(
             registry, installation, read_registry=read_registry, read_installation=read_installation, clock=clock
         )
-        return NativeWitnessTopology(installation, registry, policy_generation, tuple(sorted(roles.items())))
+        return topology
     except Exception:
         raise _deny() from None
 

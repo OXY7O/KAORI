@@ -367,6 +367,7 @@ def issue_native_source_identity(
     read_native_pin,
     clock,
     excluded_keys,
+    read_network_authority=None,
 ):
     """Issue the narrow receipt only from an independently enrolled source.
 
@@ -376,6 +377,7 @@ def issue_native_source_identity(
     """
     try:
         # Import only in the native producer (not the portable receipt reader).
+        from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
         from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
 
         if (
@@ -395,6 +397,17 @@ def issue_native_source_identity(
         source = _qualified_expectation(expectation, scope, purpose, excluded_keys)
         if source is None:
             raise _deny()
+        authority = None
+        if read_network_authority is not None:
+            if purpose != 'network_path_policy' or not callable(read_network_authority):
+                raise _deny()
+            authority = read_network_authority()
+            if (
+                type(authority) is not NetworkPolicyAuthority
+                or authority.public_key in {*excluded_keys, source.pin.public_key}
+                or authority.authority_ref == source.pin.authority_ref
+            ):
+                raise _deny()
 
         def current():
             if (
@@ -404,7 +417,11 @@ def issue_native_source_identity(
                 or not _window(issued_at, expires_at, clock())
             ):
                 raise _deny()
-            if source_manifest_fingerprint(purpose, assets, read_binding) != source.source_fingerprint:
+            if source_manifest_fingerprint(
+                purpose, assets, read_binding, network_authority=authority
+            ) != source.source_fingerprint or (
+                read_network_authority is not None and read_network_authority() != authority
+            ):
                 raise _deny()
             if (
                 read_expectation(purpose) != expectation
@@ -438,6 +455,7 @@ def issue_native_source_identity(
                 or read_native_pin('provider:' + purpose) != source.pin
                 or read_scope() != scope
                 or not _window(issued_at, expires_at, clock())
+                or (read_network_authority is not None and read_network_authority() != authority)
             ):
                 raise _deny()
             return sign(statement)

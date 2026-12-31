@@ -10,21 +10,71 @@
         {{ integration_status(posture.tone, posture.label, display='indicator') }}
     </div>
     <p class="text-xs leading-5 text-content-secondary">{{ posture.message }}</p>
-    {% if posture.source_setup|default(none) %}
+    {% if owner_review|default(none) %}
+        {% set review = owner_review %}
+        <section class="rounded-xl border border-outline-subtle bg-surface-subtle p-3 sm:p-4" data-kaori-native-owner-review aria-label="Independent Source Setup Review">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
+                    <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
+                    <h4 class="text-sm font-semibold text-content-primary">Managed Installer Setup</h4>
+                    <span class="text-xs font-medium tabular-nums text-content-secondary">{{ review.registered_count }}/4 Sources</span>
+                </div>
+                {{ integration_status('info' if review.state == 'approved' else 'attention', {'reviewable':'Approval Required','approved':'Approval Recorded','held':'Review Needs Attention','sources_required':'Source Setup Required'}[review.state], display='indicator') }}
+            </div>
+            <p class="mt-2 text-xs leading-5 text-content-secondary">
+                {% if review.state == 'reviewable' %}Approve the reviewed public setup records only; no host access or execution will start.
+                {% elif review.state == 'approved' %}Your approval is recorded; check the managed installer status before preparing host access.
+                {% elif review.state == 'sources_required' %}Register at least one independently admitted source before requesting setup approval.
+                {% else %}Check the current installer review; this approval cannot be reused automatically.
+                {% endif %}
+            </p>
+            {% if review.remaining %}
+                <ul class="mt-2 flex flex-wrap gap-1.5" aria-label="Sources requiring setup">
+                    {% for label in review.remaining %}<li class="rounded-md border border-outline-subtle bg-surface-card px-2 py-1 text-xs text-content-secondary">{{ label }}</li>{% endfor %}
+                </ul>
+            {% endif %}
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3">
+                <div class="flex min-w-0 items-center gap-1.5 text-xs text-content-secondary"><i data-lucide="clock" class="h-3.5 w-3.5" aria-hidden="true"></i> Review Expires <time datetime="{{ review.expires_at }}" class="font-medium text-content-primary">{{ review.expires_at|user_datetime }}</time></div>
+                <div class="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
+                    <button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }}">
+                        <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i> Check Setup Status
+                    </button>
+                    {% if review.state == 'reviewable' and review.guard %}
+                        {% if fresh %}
+                            <form method="post" action="{{ url_for('platform_operations.infrastructure_automation_hosts.native_source_setup_approval', connection_id=connection_id) }}" hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.native_source_setup_approval', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" hx-push-url="false">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="guard" value="{{ review.guard }}">
+                                <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="check-circle" class="h-4 w-4" aria-hidden="true"></i> Approve Setup</button>
+                            </form>
+                        {% else %}
+                            <div hx-boost="false"><a class="{{ action_button.classes('primary') }}" href="{{ url_for('auth.login', confirm_plan=connection_id, plan_ref=review.guard, review_kind='native-setup') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> Confirm Identity</a></div>
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </div>
+        </section>
+    {% elif posture.source_setup|default(none) %}
         <section class="rounded-xl border border-outline-subtle bg-surface-subtle p-3 sm:p-4" data-kaori-independent-source-setup aria-label="Independent Source Setup">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex min-w-0 items-center gap-2">
                     <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary" aria-hidden="true">
                         <i data-lucide="shield-check" class="h-4 w-4"></i>
                     </span>
-                    <h4 class="text-xs font-semibold text-content-primary">{{ 'Managed Installer Setup' if posture.source_setup.state == 'pre_access_unverified' else 'Independent Sources' }}</h4>
+                    <h4 class="text-xs font-semibold text-content-primary">{{ 'Managed Installer Setup' if posture.source_setup.state in ('pre_access_unverified', 'pre_access_recorded') else 'Independent Sources' }}</h4>
                     {% if posture.source_setup.registered_count is not none %}
                         <span class="text-xs font-medium tabular-nums text-content-secondary" data-kaori-setup-source-count>{{ posture.source_setup.registered_count }}/4</span>
                     {% endif %}
                 </div>
                 {{ integration_status(posture.source_setup.tone, posture.source_setup.label, display='indicator') }}
             </div>
-            <p class="mt-2 text-xs leading-5 text-content-secondary">{{ posture.source_setup.message }}</p>
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 basis-full text-xs leading-5 text-content-secondary sm:flex-1">{{ posture.source_setup.message }}</p>
+                {% if posture.source_setup.state in ('pre_access_unverified', 'pre_access_recorded') %}
+                    <button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }} w-full sm:w-auto">
+                        <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i> Check Setup Status
+                    </button>
+                {% endif %}
+            </div>
             {% if posture.source_setup.remaining %}
                 <ul class="mt-2 flex flex-wrap gap-1.5" aria-label="Sources requiring setup">
                     {% for label in posture.source_setup.remaining %}

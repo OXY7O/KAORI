@@ -267,6 +267,7 @@ def _valid_plan_confirmation(value: object) -> bool:
                 and value['purpose']
                 in (
                     'combined_technical_review',
+                    'native_source_setup_review',
                     'access_checker_review',
                     'runtime_preparation_review',
                     'preflight_prerequisite_review',
@@ -329,6 +330,13 @@ def _plan_return_url(value: dict[str, object]) -> str:
             connection_id=value['connection_id'],
             review_ref=value['fingerprint'],
         )
+    if value.get('purpose') == 'native_source_setup_review':
+        return url_for(
+            'platform_operations.infrastructure_automation.index',
+            tab='plans',
+            connection_id=value['connection_id'],
+            technical_review='1',
+        )
     if value.get('purpose') == 'combined_technical_review':
         return url_for(
             'platform_operations.infrastructure_automation.index',
@@ -368,6 +376,11 @@ def _active_local_plan_participant() -> bool:
 
 
 def _active_combined_review_participant(value: dict[str, object]) -> bool:
+    if value.get('purpose') == 'native_source_setup_review':
+        from app.infrastructure_automation.managed_native_setup_review import _REQUIRED
+        from app.infrastructure_automation.remote_job_review import review_enabled
+
+        return review_enabled() and all(current_user.has_permission(key) for key in _REQUIRED)
     if value.get('purpose') != 'combined_technical_review':
         return True
     from app.infrastructure_automation.remote_job_review import review_enabled
@@ -385,6 +398,7 @@ def _active_combined_review_participant(value: dict[str, object]) -> bool:
 def _plan_review_kind(value: dict[str, object]) -> str | None:
     return {
         'combined_technical_review': 'combined',
+        'native_source_setup_review': 'native-setup',
         'access_checker_review': 'access',
         'runtime_preparation_review': 'runtime',
         'host_access_reference_review': 'reference',
@@ -486,6 +500,10 @@ def _review_confirmation_matches(value: dict[str, object]) -> bool:
         from app.infrastructure_automation.ssh_import_review import import_confirmation_ref
 
         return import_confirmation_ref(value['connection_id'], value['import_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'native_source_setup_review':
+        from app.infrastructure_automation.managed_native_setup_review import confirmation_ref
+
+        return confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
     if value.get('purpose') == 'combined_technical_review':
         from app.infrastructure_automation.remote_combined_technical_review_ui import combined_confirmation_ref
 
@@ -566,7 +584,7 @@ def _review_confirmation_changed(value: dict[str, object]):
             ),
             code=303,
         )
-    if value.get('purpose') == 'combined_technical_review':
+    if value.get('purpose') in ('combined_technical_review', 'native_source_setup_review'):
         return redirect(
             url_for(
                 'platform_operations.infrastructure_automation.index',
@@ -623,6 +641,7 @@ def login():
         review_kinds
         not in (
             ['combined'],
+            ['native-setup'],
             ['access'],
             ['runtime'],
             ['reference'],
@@ -655,6 +674,7 @@ def login():
                 'access': 'access_checker_review',
                 'runtime': 'runtime_preparation_review',
                 'combined': 'combined_technical_review',
+                'native-setup': 'native_source_setup_review',
                 'reference': 'host_access_reference_review',
                 'ssh-import': 'ssh_import_review',
                 'prerequisites': 'preflight_prerequisite_review',
@@ -1161,6 +1181,7 @@ def mfa_challenge():
             and plan.get('purpose')
             in (
                 'combined_technical_review',
+                'native_source_setup_review',
                 'access_checker_review',
                 'runtime_preparation_review',
                 'host_access_reference_review',

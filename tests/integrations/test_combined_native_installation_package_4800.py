@@ -541,6 +541,8 @@ def full_preparation(package_fixture, monkeypatch, tmp_path, request):
     wire = _envelope(json.loads(other_wire)['payload'], dns_key)
     f['dns'] = sha256(wire).hexdigest()
     mode = getattr(request, 'param', None)
+    if mode == 'catalog-bound':
+        f['ports']['read_source_catalog_fingerprint'] = lambda: 'c' * 64
     for purpose in sorted(PURPOSES):
         if mode != 'signed-partial' or purpose != 'network_path_policy':
             register(f, purpose)
@@ -753,6 +755,7 @@ def test_prequalified_coordinator_refuses_missing_installation_before_appointmen
         read_registrations=lambda: installed.registry,
         read_installation=lambda: installed.installation,
         clock=lambda: f['now'],
+        clock_boundary=disallowed,
     )
     state = {'installation': installed.installation}
     c = NativeWitnessCoordinator(
@@ -769,6 +772,10 @@ def test_prequalified_coordinator_refuses_missing_installation_before_appointmen
         full_preparation=snapshot,
     )
     assert c.require_full_preparation(f['bound'], f['approval_request'], f['projection']) == snapshot
+    group._clock_boundary = None
+    with pytest.raises(AutomationPilotDenied):
+        c.require_full_preparation(f['bound'], f['approval_request'], f['projection'])
+    group._clock_boundary = disallowed
     # Old request may not be silently substituted.
     for altered in (
         replace(f['projection'], decision=replace(f['projection'].decision, checker_id=12)),
@@ -864,12 +871,18 @@ def test_prequalified_binding_is_immutable_after_request_consumption(full_prepar
         snapshot.require_binding(b, t.targets[::-1])
 
 
+@pytest.mark.parametrize('full_preparation', [None, 'catalog-bound'], indirect=True)
+@pytest.mark.parametrize('use_factory', [False, True])
 @pytest.mark.parametrize(
     'fault', [None, 'no-selection', 'different-deployment', 'wrong-package', 'projection-lost', 'selection-changed']
 )
-def test_protected_full_controller_factory_is_exact_and_read_only(full_preparation, monkeypatch, fault):
+def test_protected_full_controller_factory_is_exact_and_read_only(full_preparation, monkeypatch, fault, use_factory):
     from scripts.devcontainer import combined_native_full_controller_ports as full
     from scripts.devcontainer import combined_native_witness_coordinator as coordinator
+    from scripts.devcontainer.combined_linux_provider_group import (
+        ProtectedLinuxProviderFactory,
+        ProtectedLinuxProviderRole,
+    )
     from scripts.devcontainer.combined_native_installation_delivery import read_public_package
     from scripts.devcontainer.combined_native_provider_session import (
         NativeProviderObservationGroup,
@@ -887,6 +900,31 @@ def test_protected_full_controller_factory_is_exact_and_read_only(full_preparati
     )
     selected = full_selection_record(f['plan'], policy, clock=clock)
     state = {'selection': selected}
+    from scripts.devcontainer import combined_native_source_active_selection as active
+
+    intent = f['package_args']['intent']
+    catalog = intent.source_catalog_fingerprint
+    if catalog is not None:
+        state['active'] = active.NativeActiveSourceSelection(
+            intent.scope,
+            catalog,
+            None,
+            active.initial_enrollment_job_fingerprint(intent.scope, catalog),
+            intent.fingerprint,
+            f['package_args']['expected_fingerprint'],
+            'a' * 64,
+        )
+        monkeypatch.setattr(active, 'read_active_source_selection', lambda **kw: state['active'])
+        # Synthetic package fixture has no mounted owner journal or signed source
+        # receipts. The real binding adapter is exercised with the separate
+        # journal/receipt fixture; this test checks the controller's selection.
+        rebound = []
+
+        def synthetic_rebind(value):
+            rebound.append(value['intent'].source_catalog_fingerprint)
+            return value
+
+        monkeypatch.setattr(full, 'bind_active_source_package_read_ports', synthetic_rebind)
     if fault == 'no-selection':
         state['selection'] = None
     elif fault == 'different-deployment':
@@ -921,9 +959,33 @@ def test_protected_full_controller_factory_is_exact_and_read_only(full_preparati
         read_registrations=lambda: installed.registry,
         read_installation=lambda: installed.installation,
         clock=clock,
+        clock_boundary=disallowed,
     )
     monkeypatch.setattr(coordinator, 'require_native_provider_mounts', lambda project: None)
     monkeypatch.setattr(full, 'read_protected_full_selection', read_selection)
+
+    def role(registration):
+        def forbidden(*a, **kw):
+            return disallowed(*a, **kw)
+
+        def forbidden_publish(*a, **kw):
+            return disallowed(*a, **kw)
+
+        return ProtectedLinuxProviderRole(
+            registration,
+            lambda: registration,
+            disallowed,
+            forbidden,
+            forbidden_publish,
+        )
+
+    factory = (
+        ProtectedLinuxProviderFactory(
+            {r.purpose: role(r) for r in installed.registry.registrations}, lambda: installed.registry
+        )
+        if use_factory
+        else None
+    )
     ports = full.ProtectedFullNativeControllerPorts(
         f['package_args'],
         read_projection,
@@ -935,7 +997,8 @@ def test_protected_full_controller_factory_is_exact_and_read_only(full_preparati
         disallowed,
         disallowed,
         disallowed,
-        group,
+        None if use_factory else group,
+        factory,
     )
     args = dict(
         bound=f['bound'],
@@ -947,10 +1010,15 @@ def test_protected_full_controller_factory_is_exact_and_read_only(full_preparati
     )
     if fault is None:
         c = full.prepare_protected_full_coordinator(**args)
+        if catalog is not None:
+            assert rebound == [catalog]
         assert c.full_preparation.request_fingerprint == f['approval_request']
         assert c.full_preparation.execution_authorized is False
         # A later loss of owner selection is not optional or a partial fallback.
-        state['selection'] = None
+        if catalog is not None:
+            state['active'] = None
+        else:
+            state['selection'] = None
         with pytest.raises(AutomationPilotDenied):
             c.require_full_preparation(f['bound'], f['approval_request'], f['projection'])
     else:
@@ -1307,3 +1375,121 @@ def test_setup_rejects_duplicate_provider_source_identity(package_fixture):
     with pytest.raises(AutomationPilotDenied):
         prepare_setup(f, lambda: TechnicalCustodyPreflight('qualified', snapshot.prior, snapshot))
     assert f['signed'] == []
+
+
+@pytest.mark.parametrize('full_preparation', ['catalog-bound'], indirect=True)
+@pytest.mark.parametrize('fault', [None, 'missing', 'stale', 'drift'])
+def test_catalog_bound_full_preparation_requires_current_active_generation(full_preparation, monkeypatch, fault):
+    from scripts.devcontainer import combined_native_full_preparation as full
+    from scripts.devcontainer import combined_native_source_active_selection as active
+
+    f = full_preparation
+    ports = f['package_args']
+    intent = ports['intent']
+    catalog = intent.source_catalog_fingerprint
+    record = active.NativeActiveSourceSelection(
+        intent.scope,
+        catalog,
+        None,
+        active.initial_enrollment_job_fingerprint(intent.scope, catalog),
+        intent.fingerprint,
+        ports['expected_fingerprint'],
+        'a' * 64,
+    )
+    reads = []
+
+    def selected(**kwargs):
+        reads.append(True)
+        if fault == 'missing':
+            return None
+        if fault == 'stale' or (fault == 'drift' and len(reads) > 1):
+            return replace(record, catalog_fingerprint='e' * 64)
+        return record
+
+    monkeypatch.setattr(active, 'read_active_source_selection', selected)
+    args = dict(
+        bound=f['bound'],
+        expected_deployment=f['plan'],
+        request_fingerprint=f['approval_request'],
+        read_deployment=lambda: f['plan'],
+        read_projection=lambda: f['projection'],
+        read_role_mounts=lambda: f['roles'],
+        package_read_ports=ports,
+    )
+    if fault:
+        with pytest.raises(AutomationPilotDenied):
+            full.qualify_full_native_preparation(**args)
+    else:
+        prepared = full.qualify_full_native_preparation(**args)
+        assert not prepared.execution_authorized and len(reads) >= 2
+
+
+def test_public_package_reader_bounds_full_custody_requalification(package_fixture):
+    from scripts.devcontainer import combined_native_installation_package as package
+
+    f = package_fixture
+    register(f, P)
+    f['dns'] = 'd' * 64
+    intent = draft(f)
+    f['approved'] = intent.fingerprint
+    result = compose(f, intent)
+    wire = package.public_package_wire(result)
+    ports = {k: v for k, v in f['ports'].items() if not k.startswith('sign_')}
+    calls = []
+    original = ports['read_custody']
+
+    def custody():
+        calls.append(True)
+        return original()
+
+    ports['read_custody'] = custody
+    assert (
+        package.qualify_public_package(wire, intent=intent, expected_fingerprint=sha256(wire).hexdigest(), **ports)
+        == result
+    )
+    # Full exact custody/source intent at the package boundaries, not
+    # recursively for every nested signature/topology requalification.
+    assert 2 <= len(calls) <= 6
+
+
+def test_public_package_reader_bounds_nested_native_metadata_without_skipping_live_checks(package_fixture):
+    from scripts.devcontainer import combined_native_installation_package as package
+
+    f = package_fixture
+    register(f, P)
+    f['dns'] = 'd' * 64
+    intent = draft(f)
+    f['approved'] = intent.fingerprint
+    result = compose(f, intent)
+    wire = package.public_package_wire(result)
+    ports = {k: v for k, v in f['ports'].items() if not k.startswith('sign_')}
+    calls = {'pins': 0, 'sources': 0}
+    original_pin, original_source = ports['read_native_pin'], ports['read_provider_source']
+
+    def pin(role):
+        calls['pins'] += 1
+        return original_pin(role)
+
+    def source(purpose):
+        calls['sources'] += 1
+        return original_source(purpose)
+
+    ports.update(read_native_pin=pin, read_provider_source=source)
+    assert (
+        package.qualify_public_package(wire, intent=intent, expected_fingerprint=sha256(wire).hexdigest(), **ports)
+        == result
+    )
+    assert calls == {'pins': 40, 'sources': 16}
+    # Every full package read starts AND ends with fresh independent native
+    # custody/pin/source qualification. A drift at the second boundary refuses.
+    calls.update(pins=0, sources=0)
+
+    def changed_pin(role):
+        value = pin(role)
+        if calls['pins'] > 20 and role == 'appointment':
+            return None
+        return value
+
+    ports['read_native_pin'] = changed_pin
+    with pytest.raises(AutomationPilotDenied):
+        package.qualify_public_package(wire, intent=intent, expected_fingerprint=sha256(wire).hexdigest(), **ports)

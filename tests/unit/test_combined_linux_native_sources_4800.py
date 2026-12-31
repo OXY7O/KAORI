@@ -128,3 +128,30 @@ def test_reference_capture_refuses_concurrent_close(monkeypatch):
     capture.close()
     with pytest.raises(native.SourceRefused):
         capture.end('a')
+
+
+def test_exact_native_ordered_sudo_policy_for_default_root():
+    uid = b'lab:x:1001:1001:Lab:/home/lab:/bin/bash\n'
+    head = (
+        b'Matching Defaults entries for lab on labhost:\n'
+        b'    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/bin, use_pty\n\n'
+        b'User lab may run the following commands on labhost:\n'
+    )
+    normal = b'    (ALL : ALL) ALL\n    (ALL) NOPASSWD: ALL\n'
+
+    def qualify(listing):
+        return native.privilege_metadata(uid, listing, principal='lab', expected_uid=1001)
+
+    assert qualify(head + normal) == 'eligible'
+    assert qualify(head + b'    (ALL) NOPASSWD: ALL\n') == 'eligible'
+    assert qualify(head + b'    (root) NOPASSWD: ALL\n') == 'eligible'
+    for policy in (
+        head + b'    (ALL) NOPASSWD: ALL\n    (ALL : ALL) ALL\n',
+        head + normal + b'    (root) !/usr/bin/bash\n',
+        head + normal + b'    (root) PASSWD: ALL\n',
+        head + b'    (other) NOPASSWD: ALL\n',
+        head.replace(b'use_pty', b'runas_default=other') + normal,
+        head.replace(b'use_pty', b'NOEXEC') + normal,
+        head.replace(b'\\:', b'\\q') + normal,
+    ):
+        assert qualify(policy) == 'unknown'

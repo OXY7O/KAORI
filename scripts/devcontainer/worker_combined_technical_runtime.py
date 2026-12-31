@@ -47,7 +47,7 @@ def _deny() -> ValueError:
     return ValueError('Combined protected worker frame refused')
 
 
-def _receive(stream: BinaryIO, kind: str, fields: set[str]) -> dict:
+def _receive(stream: BinaryIO, kind: str | tuple[str, ...], fields: set[str]) -> dict:
     raw = stream.readline(MAX_COMBINED_FRAME + 1)
     if not 0 < len(raw) <= MAX_COMBINED_FRAME or not raw.endswith(b'\n'):
         raise _deny()
@@ -55,7 +55,7 @@ def _receive(stream: BinaryIO, kind: str, fields: set[str]) -> dict:
     if (
         type(frame) is not dict
         or set(frame) != fields | {'kind'}
-        or frame['kind'] != kind
+        or frame['kind'] not in ((kind,) if isinstance(kind, str) else kind)
         or canonical_statement(frame) + b'\n' != raw
     ):
         raise _deny()
@@ -240,7 +240,10 @@ def run_combined_worker_protocol(
             ):
                 raise _deny()
             _send(writer, {'kind': 'combined-start-accepted', 'start_fingerprint': started.start_fingerprint})
-        material_frame = _receive(reader, 'combined-material', {'wire'})
+        material_frame = _receive(reader, ('combined-material', 'combined-material-clock'), {'wire'})
+        clock_required = material_frame['kind'] == 'combined-material-clock'
+        if clock_required and not split_collect:
+            raise _deny()
         current()
         decoded = decode_combined_material(
             _bytes(material_frame['wire'], maximum=65536), intake, started, authority, now=clock()
@@ -294,6 +297,29 @@ def run_combined_worker_protocol(
             # a fresh signed nonce replaces a caller-supplied currentness flag.
             return start.authority if fresh(secrets.token_hex(32)) is not None else None
 
+        def clock_boundary(alias, phase):
+            try:
+                current()
+                if (
+                    not clock_required
+                    or alias not in {target.alias for target in intake.targets}
+                    or phase not in ('begin', 'end')
+                ):
+                    raise _deny()
+                frame = {
+                    'kind': 'combined-clock-boundary',
+                    'nonce': secrets.token_hex(32),
+                    'use_fingerprint': receipt.fingerprint,
+                    'alias': alias,
+                    'phase': phase,
+                }
+                _send(writer, frame)
+                response = _receive(reader, 'combined-clock-boundary-accepted', set(frame) - {'kind'})
+                current()
+                return response == {**frame, 'kind': 'combined-clock-boundary-accepted'}
+            except Exception:
+                return False
+
         wire = collect_combined_worker_result(
             session=session,
             binding=intake.binding,
@@ -309,6 +335,7 @@ def run_combined_worker_protocol(
             read_current_worker=read_current_worker,
             current_authorization=fresh,
             clock=clock,
+            **({'clock_boundary': clock_boundary} if clock_required else {}),
         )
         current()
         if type(wire) is not bytes or not 0 < len(wire) <= MAX_COMBINED_RESULT_WIRE:

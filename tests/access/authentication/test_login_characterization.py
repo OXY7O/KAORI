@@ -1604,3 +1604,103 @@ def test_inventory_confirmation_rotates_real_session_and_carries_only_preview(ap
         assert session[identity.DRAFT_KEY] == {**draft, 'generation': 8}
         assert 'old_unrelated_token' not in session and 'csrf_token' not in session
         assert auth_routes.MFA_PENDING_SESSION_KEY not in session
+
+
+def test_native_setup_confirmation_is_exact_owner_modal_and_preserves_account(app, monkeypatch, local_plan_actor):
+    from app.infrastructure_automation import managed_native_setup_review, remote_job_review
+
+    ref = 'b' * 64
+    monkeypatch.setattr(
+        managed_native_setup_review, 'confirmation_ref', lambda cid, actor: ref if cid == 12 and actor.id == 7 else None
+    )
+    monkeypatch.setattr(remote_job_review, 'review_enabled', lambda: True)
+    local_plan_actor.has_permission = lambda permission: permission in managed_native_setup_review._REQUIRED
+    _fixture_authenticated_loader(monkeypatch, local_plan_actor)
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state['_user_id'] = '7:7'
+    url = '/auth/login?confirm_plan=12&plan_ref=' + ref + '&review_kind=native-setup'
+    response = client.get(url + '&next=https://example.invalid')
+    assert response.status_code == 200
+    assert (
+        b'Independent Source Setup' in response.data
+        and b'Confirm without signing out or recording a review.' in response.data
+    )
+    assert b'technical_review=1' in response.data and b'example.invalid' not in response.data
+    with client.session_transaction() as state:
+        assert state['_user_id'] == '7:7'
+    changed = client.get(url.replace(ref, 'c' * 64))
+    assert (
+        changed.status_code == 303
+        and 'technical_review=1' in changed.location
+        and 'review_ref=' not in changed.location
+    )
+    assert client.get(url + '&review_kind=combined').status_code == 400
+    local_plan_actor.has_permission = lambda key: key != 'secrets_pki.request_credential_issuer'
+    from flask import session
+    from werkzeug.exceptions import Forbidden
+
+    with app.test_request_context(url):
+        session['_user_id'] = '7:7'
+        with pytest.raises(Forbidden):
+            auth_routes.login()
+
+
+def test_native_setup_password_and_mfa_never_record_approval(app, monkeypatch, local_plan_actor):
+    from datetime import UTC, datetime
+
+    from flask import redirect, session
+
+    from app.access.authentication.mfa.policy import MfaGate
+    from app.infrastructure_automation import managed_native_setup_review, remote_job_review
+
+    ref = 'e' * 64
+    local_plan_actor.has_permission = lambda key: True
+    monkeypatch.setattr(remote_job_review, 'review_enabled', lambda: True)
+    monkeypatch.setattr(managed_native_setup_review, 'confirmation_ref', lambda *_: ref)
+    approval = Mock(side_effect=AssertionError('password or MFA must not approve'))
+    monkeypatch.setattr(managed_native_setup_review, 'approve_owner_review', approval)
+    plan = {'connection_id': 12, 'fingerprint': ref, 'purpose': 'native_source_setup_review'}
+    auth = AuthResult(
+        True,
+        'authenticated',
+        source='database',
+        user=local_plan_actor,
+        local_credential_proof=SimpleNamespace(generation=7),
+    )
+    monkeypatch.setattr(auth_routes, 'authenticate', Mock(return_value=auth))
+    complete = Mock(side_effect=lambda *a, **kw: redirect(kw['next_url']))
+    monkeypatch.setattr(auth_routes, '_record_result', Mock())
+    monkeypatch.setattr(auth_routes, '_complete_successful_login', complete)
+    with app.test_request_context(
+        '/auth/login?confirm_plan=12&plan_ref=' + ref + '&review_kind=native-setup',
+        method='POST',
+        data={'username': 'fixture', 'password': 'secret', 'next': '/ignored'},
+    ):
+        session['_user_id'] = '7:7'
+        result = auth_routes.login()
+        assert result.location == auth_routes._plan_return_url(plan)
+        complete.assert_called_once_with(auth, remember_requested=False, next_url=result.location, confirm_plan=plan)
+    monkeypatch.setattr(auth_routes, 'load_pending_mfa_user', lambda _: local_plan_actor)
+    monkeypatch.setattr(auth_routes, 'mfa_decision', lambda _: SimpleNamespace(gate=MfaGate.CHALLENGE))
+    finish = Mock(return_value=SimpleNamespace())
+    establish = Mock()
+    monkeypatch.setattr(auth_routes, 'complete_pending_mfa_login', finish)
+    monkeypatch.setattr(auth_routes, '_establish_pending_mfa_session', establish)
+    with app.test_request_context('/auth/mfa', method='POST', data={'verification_code': '123456'}):
+        session['_user_id'] = '7:7'
+        session[auth_routes.MFA_PENDING_SESSION_KEY] = dict(
+            user_id=7,
+            version=7,
+            source='database',
+            attempts=0,
+            remember=False,
+            expires_at=datetime.now(UTC).timestamp() + 90,
+            confirm_plan=plan,
+            next_url=auth_routes._plan_return_url(plan),
+        )
+        result = auth_routes.mfa_challenge()
+        assert result.location == auth_routes._plan_return_url(plan)
+        finish.assert_called_once()
+        establish.assert_called_once()
+    approval.assert_not_called()

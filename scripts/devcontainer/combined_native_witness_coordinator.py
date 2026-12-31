@@ -145,6 +145,7 @@ class NativeWitnessCoordinator:
             or full.full_preflight_verified is not False
             or full.provider_purposes != tuple(sorted(PURPOSES))
             or set(group.ports) != PURPOSES
+            or not callable(group._clock_boundary)
             or any(
                 type(p) is not NativeProviderPorts
                 or any(
@@ -277,6 +278,32 @@ class NativeWitnessCoordinator:
         except Exception:
             self.abort()
             raise _deny() from None
+
+    def reference_boundary(self):
+        p = self._prepared
+        group = self.provider_group
+        if (
+            self.full_preparation is None
+            or type(p) is not PreparedNativeWitness
+            or type(group) is not NativeProviderObservationGroup
+            or group._clock_boundary is None
+            or self._finished
+            or self._provider_cleanup is not None
+            or p.provider_request is not group.request
+        ):
+            raise _deny()
+
+        def acknowledge(alias, phase):
+            if (
+                self._prepared is not p
+                or self._finished
+                or self._provider_cleanup is not None
+                or not p.not_before <= self.clock() < p.not_after
+            ):
+                raise _deny()
+            return group.clock_boundary(p.provider_request, alias, phase)
+
+        return acknowledge
 
     def abort(self):
         if not self._provider_attempted:

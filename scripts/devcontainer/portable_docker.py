@@ -747,9 +747,121 @@ def web_login_budget_overlap_fragment(project: str) -> dict:
     }}}
 
 
+def _current_native_editor_binding(project: str, source: str):
+    from scripts.devcontainer.portable_worker_custody_setup import _read_private
+
+    state = PARENT / project
+    info = state.lstat()
+    require(state.resolve(strict=True) == state and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o700,
+            'unqualified native setup editor scope')
+    installed = _read_private(state / 'installed-source', 128).decode('ascii').strip()
+    cluster = _read_private(state / 'cluster-id', 128).decode('ascii').strip()
+    current = subprocess.check_output(
+        ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True, timeout=10
+    ).strip()
+    require(re.fullmatch(r'[a-f0-9]{40}', installed) is not None
+            and re.fullmatch(r'[a-f0-9]{40}', current) is not None and str(UUID(cluster)) == cluster
+            and _read_private(state / 'native-local-recovery-verified', 128)
+            == f'{installed} {cluster}\n'.encode('ascii')
+            and not subprocess.check_output(
+                ['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=all'],
+                text=True, timeout=10).strip(),
+            'unqualified native setup editor deployment')
+    subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', installed, current],
+                   check=True, capture_output=True, timeout=10)
+    rows = subprocess.check_output(
+        ['docker', 'ps', '-a', '--no-trunc', '-q', '--filter', f'label=com.docker.compose.project={project}',
+         '--filter', 'label=com.docker.compose.service=workspace'], text=True, timeout=10
+    ).splitlines()
+    require(len(rows) == 1 and re.fullmatch(r'[a-f0-9]{64}', rows[0]) is not None,
+            'current editor identity unavailable')
+    raw = subprocess.check_output(
+        ['docker', 'inspect', '--type', 'container', '--format',
+         '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|'
+         '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{json .Mounts}}',
+         rows[0]], text=True, timeout=10
+    ).strip()
+    ident, image, owner, service, status, mounts = raw.split('|', 5)
+    require(ident == rows[0] and owner == project and service == 'workspace'
+            and status in ('running', 'exited') and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None,
+            'current editor identity changed')
+    checkout = [m for m in json.loads(mounts) if m.get('Destination') == str(ROOT)]
+    require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True
+            and same_source(checkout[0]['Source'], source), 'native setup editor checkout changed')
+    return installed, cluster, current, ident, image
+
+
+def qualified_native_setup_editor_projection(project: str, source: str) -> dict | None:
+    """Render only current selected public setup status for the exact existing editor.
+
+    An absent, stale, ambiguous or interrupted native setup must not block
+    ordinary editor startup. Never attach a catalog, provider key, owner job,
+    policy, controller or worker mount. No network or service operation occurs.
+    """
+    from datetime import UTC, datetime
+
+    from scripts.devcontainer.portable_native_setup_display import native_setup_display_fragment
+    state = PARENT / project
+    if PROJECT.fullmatch(project) is None or not os.path.lexists(
+        state / 'combined-independent-witness/source-active-selection'
+    ):
+        return None
+
+
+    try:
+        before = _current_native_editor_binding(project, source)
+        projection = native_setup_display_fragment(
+            state, project=project, cluster=before[1], source=before[2], image=before[4], now=datetime.now(UTC)
+        )
+        if projection is None:
+            return None
+        require(_current_native_editor_binding(project, source) == before and native_setup_display_fragment(
+            state, project=project, cluster=before[1], source=before[2], image=before[4], now=datetime.now(UTC)
+        ) == projection, 'native setup editor projection changed')
+        mount, = projection['services']['workspace']['volumes']
+        require(projection == {'services': {'workspace': {'volumes': [mount]}},
+                               'volumes': {VOLUME_KEY: {'external': True, 'name': VOLUME}}},
+                'unqualified native setup editor projection')
+        return {'image': before[4], 'mount': mount}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def qualified_native_owner_review_editor_projection(project: str, source: str) -> dict | None:
+    """One stable read-only public review mailbox, independent of active setup generation."""
+    if PROJECT.fullmatch(project) is None:
+        return None
+    state = PARENT / project
+    relative = 'combined-independent-witness/owner-review-public'
+    directory = state / relative
+    if not os.path.lexists(directory):
+        return None
+    try:
+        before = _current_native_editor_binding(project, source)
+        info = directory.lstat()
+        require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
+                and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o755,
+                'unqualified owner review mailbox')
+        require(_current_native_editor_binding(project, source) == before,
+                'native owner review editor binding changed')
+        after=directory.lstat()
+        require((after.st_dev,after.st_ino,after.st_uid,after.st_gid,after.st_mode)
+                == (info.st_dev,info.st_ino,info.st_uid,info.st_gid,info.st_mode),
+                'native owner review mailbox changed')
+        return {'image': before[4], 'mount': {
+            'type':'volume','source':VOLUME_KEY,'target':'/run/kaori/combined-native-owner-review','read_only':True,
+            'volume':{'nocopy':True,'subpath':private_subpath(project,relative)},
+        }}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def workspace_model(
     model: dict, project: str, source: str, host_root: str, *, issuer_authority: bool = False,
     budget_overlap: bool = False, publisher_dispatch: dict | None = None,
+    native_setup_display: dict | None = None,
+    native_owner_review_display: dict | None = None,
 ) -> dict:
     host = PureWindowsPath(host_root) if re.match(r'^[A-Za-z]:[\\/]', host_root) else PurePosixPath(host_root)
     require(
@@ -892,6 +1004,45 @@ def workspace_model(
         workspace['image'] = publisher_dispatch['installed_image']
         workspace['pull_policy'] = 'never'
         workspace.pop('build', None)
+    if native_setup_display is not None:
+        require(type(native_setup_display) is dict and set(native_setup_display) == {'image', 'mount'}
+                and type(native_setup_display['image']) is str
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', native_setup_display['image']) is not None,
+                'unqualified native setup display binding')
+        mount = native_setup_display['mount']
+        target = '/run/kaori/combined-native-setup-status'
+        require(type(mount) is dict and set(mount) == {'type', 'source', 'target', 'read_only', 'volume'}
+                and mount['type'] == 'volume' and mount['source'] == VOLUME_KEY and mount['target'] == target
+                and mount['read_only'] is True and type(mount['volume']) is dict
+                and set(mount['volume']) == {'nocopy', 'subpath'} and mount['volume']['nocopy'] is True
+                and type(mount['volume']['subpath']) is str
+                and re.fullmatch(re.escape(project + '/combined-independent-witness/setup-status/') + r'[a-f0-9]{64}',
+                                 mount['volume']['subpath']) is not None
+                and not any(m['target'] == target for m in workspace['volumes'])
+                and (publisher_dispatch is None or publisher_dispatch['installed_image'] == native_setup_display['image']),
+                'unqualified native setup status mount')
+        workspace['volumes'].append(mount)
+        # Preserve the exact qualified dependency image when reopening. A
+        # newly built or changed image would not match the selected record.
+        workspace['image'] = native_setup_display['image']
+        workspace['pull_policy'] = 'never'
+        workspace.pop('build', None)
+    if native_owner_review_display is not None:
+        target = '/run/kaori/combined-native-owner-review'
+        expected = {'type':'volume','source':VOLUME_KEY,'target':target,'read_only':True,
+                    'volume':{'nocopy':True,'subpath':private_subpath(project,'combined-independent-witness/owner-review-public')}}
+        require(type(native_owner_review_display) is dict and set(native_owner_review_display) == {'image','mount'}
+                and native_owner_review_display['mount'] == expected
+                and type(native_owner_review_display['image']) is str
+                and re.fullmatch(r'sha256:[a-f0-9]{64}',native_owner_review_display['image']) is not None
+                and not any(m['target']==target for m in workspace['volumes'])
+                and (publisher_dispatch is None or publisher_dispatch['installed_image']==native_owner_review_display['image'])
+                and (native_setup_display is None or native_setup_display['image']==native_owner_review_display['image']),
+                'unqualified native owner review display mount')
+        workspace['volumes'].append(expected)
+        workspace['image']=native_owner_review_display['image']
+        workspace['pull_policy']='never'
+        workspace.pop('build',None)
     require(
         set(workspace.get('networks', {})) == {'default'}
         and model['networks']['default']['name'] == project + '_default',
@@ -4066,6 +4217,18 @@ def compose(args: list[str], project: str, source: str) -> int:
             require(operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
             process = subprocess.run(command, capture_output=True, text=True, check=False)
             require(process.returncode == 0, 'editor Compose model unavailable')
+            publisher_dispatch = qualified_editor_dispatch_projection(project)
+            setup_display = qualified_native_setup_editor_projection(project, source)
+            owner_review_display = qualified_native_owner_review_editor_projection(project, source)
+            if publisher_dispatch is not None and setup_display is not None and (
+                publisher_dispatch['installed_image'] != setup_display['image']
+            ):
+                setup_display = None
+            if owner_review_display is not None and (
+                (publisher_dispatch is not None and publisher_dispatch['installed_image'] != owner_review_display['image'])
+                or (setup_display is not None and setup_display['image'] != owner_review_display['image'])
+            ):
+                owner_review_display = None
             write_editor(
                 workspace_model(
                     json.loads(process.stdout),
@@ -4073,7 +4236,8 @@ def compose(args: list[str], project: str, source: str) -> int:
                     source,
                     os.environ['KAORI_PORTABLE_HOST_ROOT'],
                     issuer_authority=issuer_authority, budget_overlap=budget_overlap,
-                    publisher_dispatch=qualified_editor_dispatch_projection(project),
+                    publisher_dispatch=publisher_dispatch, native_setup_display=setup_display,
+                    native_owner_review_display=owner_review_display,
                 )
             )
             return 0

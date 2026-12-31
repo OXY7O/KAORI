@@ -274,17 +274,28 @@ class CombinedNativeWorker:
         except Exception:
             return None
 
-    def collect(self, plan, receipt, replacement, *, read_proof):
+    def collect(self, plan, receipt, replacement, *, read_proof, clock_boundary=None):
         if self.material_opened or self.client is None or not self.current() or self.client.phase != 'started':
             return None
         self.material_opened = True
         try:
+            if self.bound.full_native_preparation is not None:
+                if not callable(clock_boundary):
+                    raise _deny()
+            elif clock_boundary is not None:
+                raise _deny()
             self.gate.activate(plan.hosts, deadline=min(plan.expires_at, self.client.deadline))
 
             def current_proof(nonce):
                 return self._read_active_proof(plan.hosts, nonce, read_proof)
 
-            wire = self.client.collect(plan, receipt, replacement, read_proof=current_proof)
+            wire = self.client.collect(
+                plan,
+                receipt,
+                replacement,
+                read_proof=current_proof,
+                **({'clock_boundary': clock_boundary} if clock_boundary is not None else {}),
+            )
             if (
                 wire is None
                 or not self.client.finish()

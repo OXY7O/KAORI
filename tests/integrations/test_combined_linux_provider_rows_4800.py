@@ -118,7 +118,15 @@ def test_native_dns_and_privilege_use_exact_context_and_uid(prepared):
 
 @pytest.mark.parametrize(
     'purpose',
-    ['dns_resolution', 'network_path_policy', 'privileged_identity', 'independent_clock_reference', 'transport_dns'],
+    [
+        'dns_resolution',
+        'network_path_policy',
+        'privileged_identity',
+        'independent_clock_reference',
+        'transport_dns',
+        'network_authority',
+        'network_self_authority',
+    ],
 )
 def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch, purpose):
     from test_combined_native_provider_registration_4800 import registry
@@ -130,8 +138,12 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
     from scripts.devcontainer.combined_native_provider_registration import NativeProviderRegistration
 
     use_transport = purpose == 'transport_dns'
+    self_authority = purpose == 'network_self_authority'
+    use_authority = purpose in ('network_authority', 'network_self_authority')
     if use_transport:
         purpose = 'dns_resolution'
+    elif use_authority:
+        purpose = 'network_path_policy'
     f = prepared
     request = session.NativeProviderRequest(
         f['installation'],
@@ -153,7 +165,17 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
     def bindings(asset):
         return binding_for(purpose, asset)
 
-    source_ref = local.source_manifest_fingerprint(purpose, tuple(t.asset_id for t in _TARGETS), bindings)
+    authority = authority_key = None
+    if use_authority:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
+
+        authority_key = f['keys']['provider:' + purpose] if self_authority else Ed25519PrivateKey.generate()
+        authority = NetworkPolicyAuthority(authority_key.public_key().public_bytes_raw(), 'a' * 64, 'b' * 64)
+    source_ref = local.source_manifest_fingerprint(
+        purpose, tuple(t.asset_id for t in _TARGETS), bindings, network_authority=authority
+    )
     registered = NativeProviderRegistration(
         f['installation'].fingerprint, purpose, f['pins']['provider:' + purpose], source_ref
     )
@@ -228,6 +250,91 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
             manifest = transport_manifest_fingerprint(request, purpose, clients)
             ports = bound_read_ports(request, purpose, clients, lambda: registered, manifest, lambda: manifest)
 
+    elif use_authority:
+        from dataclasses import asdict
+
+        from app.common.credential_version_proof import canonical_statement
+        from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+        from scripts.devcontainer import combined_linux_read_transport as transport
+        from scripts.devcontainer.combined_linux_read_ports import (
+            bound_read_ports,
+            read_scope,
+            transport_manifest_fingerprint,
+        )
+
+        scope = read_scope(request, purpose)
+        endpoints = {
+            target.asset_id: native.EndpointPolicyObservation(
+                bindings(target.asset_id),
+                'unknown',
+                'unknown',
+                sha256(target.asset_id.encode()).hexdigest(),
+                candidate_ingress='allowed',
+                candidate_egress='allowed',
+            )
+            for target in _TARGETS
+        }
+        paths = assess_technical_topology(request.context.inventory(), request.context.topology()).peer_paths
+        body = dict(
+            schema='kaori.native-network-authority-policy.v1',
+            scope=scope,
+            authority=authority.public_payload(),
+            issued_at=_NOW.isoformat(),
+            expires_at=min(request.not_after, _NOW + timedelta(seconds=30)).isoformat(),
+            endpoints={
+                asset: dict(
+                    observation=asdict(value), ingress='allowed', egress='allowed', completeness_evidence_ref='c' * 64
+                )
+                for asset, value in endpoints.items()
+            },
+            paths=[
+                dict(
+                    kind=p.kind,
+                    source_asset=p.source_asset,
+                    destination_asset=p.destination_asset,
+                    protocol=p.protocol,
+                    port=p.port,
+                    state='allowed',
+                    native_evidence_ref='d' * 64,
+                )
+                for p in paths
+            ],
+            execution_authorized=False,
+            mutation_authorized=False,
+        )
+        wire = canonical_statement(dict(payload=body, signature=authority_key.sign(canonical_statement(body)).hex()))
+        monkeypatch.setattr(transport, '_now', lambda: int(clock().timestamp() * 1000))
+        clients = {}
+        for i, target in enumerate(_TARGETS):
+            asset = target.asset_id
+            client = object.__new__(transport.ReadClient)
+            client.address = ('127.0.0.1', 12000 + i)
+            client.admission = transport.ReadAdmission(
+                scope,
+                bindings(asset),
+                'a' * 64,
+                str(i + 1) * 64,
+                'b' * 64,
+                str(i + 4) * 64,
+                int(request.not_after.timestamp() * 1000),
+            )
+            clients[asset] = client
+        monkeypatch.setattr(
+            transport.ReadClient, 'endpoint', lambda client: endpoints[client.admission.binding.asset_id]
+        )
+        manifest = transport_manifest_fingerprint(request, purpose, clients, network_authority=authority)
+        assert source_ref != local.source_manifest_fingerprint(purpose, tuple(t.asset_id for t in _TARGETS), bindings)
+        assert manifest != transport_manifest_fingerprint(request, purpose, clients)
+        ports = bound_read_ports(
+            request,
+            purpose,
+            clients,
+            lambda: registered,
+            manifest,
+            lambda: manifest,
+            read_network_authority=lambda: authority,
+            read_network_policy=lambda: wire,
+        )
     elif purpose == 'network_path_policy':
         ports = local.LinuxProviderReadPorts(
             qualify_source=lambda: registered,
@@ -267,6 +374,11 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
         read_installation=lambda: f['installation'],
         clock=clock,
     )
+    if self_authority:
+        with pytest.raises(AutomationPilotDenied):
+            group.begin(request)
+        assert not mounted and adapter.final_wire is None
+        return
     assert group.begin(request) == (purpose,)
     if reference is not None:
         for target in _TARGETS:
@@ -274,6 +386,138 @@ def test_native_capture_enters_existing_provider_lifecycle(prepared, monkeypatch
             reference.end(target.asset_id)
     current['now'] = _NOW + timedelta(seconds=3)
     assert group.finalize(request, f['result']) == (purpose,)
+    if use_authority:
+        import json
+
+        final = json.loads(adapter.final_wire)['payload']
+        assert _network(final['observations'], request.context) == 'observed_policy'
     assert purpose in mounted and group.abort()
     with pytest.raises(AutomationPilotDenied):
         group.finalize(request, f['result'])
+
+
+def test_independent_network_authority_requires_exact_live_endpoint_and_all_paths(prepared):
+    import json
+    from dataclasses import asdict, replace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+    from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority, verify_network_policy
+
+    context = prepared['context']
+    inventory = context.inventory()
+    key = Ed25519PrivateKey.generate()
+    authority = NetworkPolicyAuthority(key.public_key().public_bytes_raw(), 'a' * 64, 'b' * 64)
+    endpoints = {
+        asset: native.EndpointPolicyObservation(
+            binding_for('network_path_policy', asset),
+            'unknown',
+            'unknown',
+            sha256(asset.encode()).hexdigest(),
+            candidate_ingress='allowed',
+            candidate_egress='allowed',
+        )
+        for asset in sorted(inventory)
+    }
+    paths = assess_technical_topology(inventory, context.topology()).peer_paths
+    assert len(paths) == 10
+    body = dict(
+        schema='kaori.native-network-authority-policy.v1',
+        scope='f' * 64,
+        authority=authority.public_payload(),
+        issued_at=_NOW.isoformat(),
+        expires_at=(_NOW + timedelta(seconds=30)).isoformat(),
+        endpoints={
+            asset: dict(
+                observation=asdict(value), ingress='allowed', egress='allowed', completeness_evidence_ref='c' * 64
+            )
+            for asset, value in endpoints.items()
+        },
+        paths=[
+            dict(
+                kind=p.kind,
+                source_asset=p.source_asset,
+                destination_asset=p.destination_asset,
+                protocol=p.protocol,
+                port=p.port,
+                state='allowed',
+                native_evidence_ref='d' * 64,
+            )
+            for p in paths
+        ],
+        execution_authorized=False,
+        mutation_authorized=False,
+    )
+
+    def envelope(payload):
+        return canonical_statement(dict(payload=payload, signature=key.sign(canonical_statement(payload)).hex()))
+
+    wire = envelope(body)
+    args = dict(
+        authority=authority,
+        scope='f' * 64,
+        endpoints=endpoints,
+        paths=paths,
+        now=_NOW + timedelta(seconds=1),
+        not_before=_NOW,
+        not_after=_NOW + timedelta(seconds=60),
+    )
+    effective, external = verify_network_policy(wire, **args)
+    assert len(external) == 10 and all(o.ingress == o.egress == 'allowed' for o in effective.values())
+    # Same actual local observation but no independent proof cannot become Allowed.
+    legacy = rows.network_rows(context, endpoints.__getitem__, lambda p: None, lambda a: endpoints[a].binding)
+    assert _network(legacy, context) == 'unknown'
+    composed = rows.network_rows(
+        context,
+        endpoints.__getitem__,
+        lambda p: None,
+        lambda a: endpoints[a].binding,
+        read_authority=lambda: authority,
+        read_policy=lambda: wire,
+        scope=args['scope'],
+        clock=lambda: args['now'],
+        not_before=args['not_before'],
+        not_after=args['not_after'],
+    )
+    assert _network(composed, context) == 'observed_policy'
+    readings = iter((wire, wire + b' '))
+    with pytest.raises(native.SourceRefused):
+        rows.network_rows(
+            context,
+            endpoints.__getitem__,
+            lambda p: None,
+            lambda a: endpoints[a].binding,
+            read_authority=lambda: authority,
+            read_policy=lambda: next(readings),
+            scope=args['scope'],
+            clock=lambda: args['now'],
+            not_before=args['not_before'],
+            not_after=args['not_after'],
+        )
+    for change in (
+        dict(args, scope='e' * 64),
+        dict(args, now=_NOW + timedelta(seconds=31)),
+        dict(args, authority=replace(authority, source_fingerprint='e' * 64)),
+        dict(
+            args,
+            endpoints=dict(
+                endpoints, **{next(iter(endpoints)): replace(next(iter(endpoints.values())), evidence_ref='f' * 64)}
+            ),
+        ),
+    ):
+        with pytest.raises(native.SourceRefused):
+            verify_network_policy(wire, **change)
+    missing = json.loads(canonical_statement(body))
+    missing['paths'].pop()
+    with pytest.raises(native.SourceRefused):
+        verify_network_policy(envelope(missing), **args)
+    bad = json.loads(canonical_statement(body))
+    asset = next(iter(endpoints))
+    bad['endpoints'][asset]['observation']['candidate_ingress'] = 'unknown'
+    bad_endpoints = dict(endpoints, **{asset: replace(endpoints[asset], candidate_ingress='unknown')})
+    with pytest.raises(native.SourceRefused):
+        verify_network_policy(envelope(bad), **dict(args, endpoints=bad_endpoints))
+    with pytest.raises(native.SourceRefused):
+        verify_network_policy(wire + b' ', **args)

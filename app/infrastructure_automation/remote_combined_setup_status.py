@@ -246,21 +246,45 @@ def require_setup_mount(project, intent_fingerprint, *, role):
     return target
 
 
+def read_stable_setup_status_raw():
+    """Read the actual selected public status mirror, never an operational proof."""
+    from app.infrastructure_automation import managed_native_setup_review as owner
+
+    owner.READER.lstat()
+    (owner.READER / FILE).lstat()
+    raw = read_authority_file(owner.READER, FILE, max_bytes=LIMIT)
+    value = parse_setup_status(raw)
+    if (
+        not owner._mount(value['scope']['project'])
+        or value['scope']['source'] != owner._application_source()
+        or read_authority_file(owner.READER, FILE, max_bytes=LIMIT) != raw
+        or not owner._mount(value['scope']['project'])
+    ):
+        raise ValueError
+    return raw
+
+
+def read_current_setup_record():
+    """Use the stable managed mailbox when installed, otherwise the exact legacy generation."""
+    from app.infrastructure_automation import managed_native_setup_review as owner
+
+    if os.path.lexists(owner.READER):
+        return read_stable_setup_status_raw()
+    READER.lstat()
+    raw = read_authority_file(READER, FILE, max_bytes=LIMIT)
+    value = parse_setup_status(raw)
+    mount = require_setup_mount(value['scope']['project'], value['intent_fingerprint'], role='reader')
+    if os.listdir(mount) != [FILE] or read_authority_file(mount, FILE, max_bytes=LIMIT) != raw:
+        raise ValueError
+    require_setup_mount(value['scope']['project'], value['intent_fingerprint'], role='reader')
+    return raw
+
+
 def read_native_setup_status(*, source, target, now):
     """Read fixed independently installed public status; never contact providers."""
     try:
-        READER.lstat()
+        return qualify_setup_status(read_current_setup_record(), source=source, target=target, now=now)
     except FileNotFoundError:
         return not_recorded()
-    except OSError:
-        return unqualified()
-    try:
-        raw = read_authority_file(READER, FILE, max_bytes=LIMIT)
-        value = parse_setup_status(raw)
-        mount = require_setup_mount(value['scope']['project'], value['intent_fingerprint'], role='reader')
-        if os.listdir(mount) != [FILE] or read_authority_file(mount, FILE, max_bytes=LIMIT) != raw:
-            return unqualified()
-        require_setup_mount(value['scope']['project'], value['intent_fingerprint'], role='reader')
-        return qualify_setup_status(raw, source=source, target=target, now=now)
     except Exception:
         return unqualified()

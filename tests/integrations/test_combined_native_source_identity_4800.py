@@ -577,3 +577,56 @@ def test_installer_generation_plan_uses_only_signed_owner_selected_writer_mounts
     assert plan.execution_authorized is plan.mutation_authorized is False
     with pytest.raises(AutomationPilotDenied):
         reader.plan_native_source_generation(**{**args, 'read_expected_fingerprint': lambda: 'a' * 64})
+
+
+def test_network_source_receipt_binds_distinct_independent_policy_authority(source_ports):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer.combined_linux_native_sources import LocalSourceBinding
+    from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
+    from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
+
+    f, reader, _, expectations, _, ports = source_ports
+    purpose = 'network_path_policy'
+    register(f, purpose)
+    assets = ('fixture-a', 'fixture-b', 'fixture-c')
+    bindings = {
+        asset: LocalSourceBinding(purpose, asset, str(i) * 64, '4' * 64, network_namespace_ref=str(i + 4) * 64)
+        for i, asset in enumerate(assets, 1)
+    }
+    authority = NetworkPolicyAuthority(Ed25519PrivateKey.generate().public_key().public_bytes_raw(), 'a' * 64, 'b' * 64)
+    selected = replace(
+        f['provider_sources'][purpose],
+        source_fingerprint=source_manifest_fingerprint(
+            purpose, assets, bindings.__getitem__, network_authority=authority
+        ),
+    )
+    expectations[purpose] = reader.NativeProviderExpectation(f['scope'], purpose, 'registered', selected, CATALOG)
+    signing = []
+
+    def sign(statement):
+        signing.append(statement)
+        return f['keys']['provider:' + purpose].sign(statement)
+
+    kwargs = dict(
+        purpose=purpose,
+        assets=assets,
+        read_binding=bindings.__getitem__,
+        sign=sign,
+        issued_at=_NOW,
+        expires_at=_END,
+        **ports,
+    )
+    for other in (
+        None,
+        replace(authority, source_fingerprint='c' * 64),
+        replace(authority, public_key=selected.pin.public_key),
+    ):
+        with pytest.raises(AutomationPilotDenied):
+            reader.issue_native_source_identity(
+                **kwargs, read_network_authority=None if other is None else lambda: other
+            )
+        assert not signing
+    wire = reader.issue_native_source_identity(**kwargs, read_network_authority=lambda: authority)
+    reader._qualify_wire(wire, f['scope'], selected, f['now'], CATALOG)
+    assert len(signing) == 1

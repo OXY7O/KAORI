@@ -76,6 +76,7 @@ class CombinedNativePorts:
         read_pins,
         current,
         clock,
+        witness_coordinator=None,
     ):
         self.bound, self.reservation, self.projection, self.binding, self.authority = (
             bound,
@@ -94,6 +95,7 @@ class CombinedNativePorts:
         self.split_receipt = owner.split_receipt
         self.confirmed_opened = None
         self.read_pins, self.current, self.clock = read_pins, current, clock
+        self.witness_coordinator = witness_coordinator
         self.targets = projection.target.targets
         self.scope = {'request_fingerprint': projection.decision.request.request_fingerprint}
         self.attempt = self.opened = self.started = self.post = None
@@ -398,6 +400,11 @@ class CombinedNativePorts:
     def collect(self, opened, plan, receipt, replacement):
         if self.post is None or opened != self.opened or self.read_material(opened) != (plan, receipt):
             return None
+        boundary = {}
+        if self.bound.full_native_preparation is not None:
+            if self.witness_coordinator is None:
+                return None
+            boundary['clock_boundary'] = self.witness_coordinator.reference_boundary()
         return self.worker.collect(
             plan,
             receipt,
@@ -405,6 +412,7 @@ class CombinedNativePorts:
             read_proof=lambda nonce: self.post.material_current_proof(
                 self._post_opened(opened), plan, receipt, replacement, broker_pin=self.worker.broker_pin, nonce=nonce
             ),
+            **boundary,
         )
 
     def remove(self, reservation, opened):
@@ -596,6 +604,7 @@ class PreparedCombinedSupervisor:
                 read_pins=self.read_pins,
                 current=self.current,
                 clock=self.clock,
+                witness_coordinator=self.witness_coordinator,
             )
             dispatched = True
             outcome = run_combined_preflight(
