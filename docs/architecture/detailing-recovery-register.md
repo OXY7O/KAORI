@@ -790,9 +790,9 @@ Provenance: AS-D01/D02, AC-D02/D05/D06/D09, IDP-D03–D06/D09/D11/D12, Access Fi
 
 Limitations: historical source only, password policy parameters and all proof consumers not exhaustively inspected, ordinary LDAP ambiguity/stable-subject readback and public feedback/timing not fully qualified, original numbered AS register unrecovered. No implementation planning, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next after acceptance: AS-D04 Multi-Factor Authentication.
 
-### AS-D04 — Multi-Factor Authentication (proposal, pending acceptance)
+### AS-D04 — Multi-Factor Authentication (accepted)
 
-Option A Universal Multi-Method MFA Platform; recommended Option B Governed Factor Assurance & Capability-Qualified MFA.
+Option B Governed Factor Assurance & Capability-Qualified MFA explicitly accepted by maintainer on 2026-12-31; Option A Universal Multi-Method MFA Platform not selected.
 
 Provenance: AS-D01–D03, AC-D05–D07, IDP-D05/D11/D12, Access Final Lock v1 references #562/#3133/#3134/#3137/#3189/#3344/#3350/#5718. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/authentication/mfa/{policy,service,enrollment_web}.py, app/access/authentication/routes.py, docs/design/KAORI_ACCESS_LOCK_V1.md. Preserve four-mode truth table AS-D02. Source uses cryptography RFC6238 TOTP six digits, 30-second steps, adjacent-step tolerance, monotonically increasing accepted step, encrypted seed, eight individually hashed single-use recovery codes; 300-second pending challenge, 10-minute enrollment, 300-second recent admission boundary. These are source facts not newly approved parameters or deployed qualification. Pending completion rechecks policy, user generation, factor and external proof under applicable locks, commits factor consumption/activation, generation and login audit together; browser session delivery separate. Enrollment web uses CSRF and no-store/no-referrer. Strict replacement source currently database and ldap_directory; browser session recency is not upstream reauthentication. Detailed recovery/replacement AS-D05.
 
