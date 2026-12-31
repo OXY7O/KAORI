@@ -882,9 +882,9 @@ Provenance: AS-D01–D08, IDP-D05/D09, AC-D05/D06/D07/D09, #641/#724, #6463 and 
 
 Limitations: original numbered AS decisions unrecovered; current merged runtime, full consumer inventory, exact per-purpose factor/TTL matrix, provider strict reauthentication and actual concurrency/browser UAT not independently qualified. No new universal challenge engine, permission taxonomy, implementation planning, runtime changes/tests, merge, deploy, metadata mutation or #5172 change. Next AS-D10 Authentication Experience & Security Feedback.
 
-### AS-D10 — Authentication Experience & Security Feedback (proposal, pending acceptance)
+### AS-D10 — Authentication Experience & Security Feedback (accepted)
 
-Option A Unified Authentication Wizard & Detailed Diagnostic Feedback; recommended Option B Contextual Authentication Journeys & Safe Operational Feedback.
+Option B Contextual Authentication Journeys & Safe Operational Feedback explicitly accepted by maintainer on 2026-12-31; Option A Unified Authentication Wizard & Detailed Diagnostic Feedback not selected.
 
 Provenance: AS-D01–D09, IDP-D03/D05/D10, AC-D07, #6463/#6457 recovered in AS-D09; historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/authentication/AUTHENTICATION_SECURITY.md and docs/design/KAORI_ACCESS_LOCK_V1.md reread. Canonical #3208 policy feedback, #3251 safe MFA rejection, #3261 local QR/toast, #5342/#5346/#5361 pending ownership and atomic admission, #5452 five tabs, #5280 session lifecycle, #3228 enrollment layout via closed #3802 reread, #227 accessibility issue reread. Historical source documents describe implementation contracts, not current runtime qualification.
 
