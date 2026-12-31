@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -38,6 +39,7 @@ STYLE_HASH = base64.b64encode(hashlib.sha256(PROTECTED_CSS.encode()).digest()).d
 WINDOW = 300
 MAX_BODY = 4096
 KINDS = {
+    'browser-trust': ('Verify Secure Connection', 'Confirm this trusted local KAORI connection before protected setup.', False),
     'admin-password': ('Create Administrator Password', 'Choose the password for the initial administrator.', True),
     'recovery-password': ('Create Recovery Password', 'Choose the separate recovery operator password.', True),
     'recovery-proof-password': ('Confirm Recovery Password', 'Enter the recovery operator password to verify custody.', False),
@@ -174,6 +176,12 @@ class ProtectedInstallerUI:
             raise _deny()
         context = _context(tls, expected_fingerprint)
         self.public_origin = public_origin
+        self.fingerprint = expected_fingerprint
+        self._browser_session = None
+        self._browser_expires = 0.0
+        self._pending_browser_session = None
+        self._bound_request = self._identity_gate = self.identity_challenge = None
+        self._auth_clock=lambda:datetime.now(UTC)
         self.lock = threading.RLock()
         self.kind = None
         self.ordinal = None
@@ -202,9 +210,14 @@ class ProtectedInstallerUI:
                 self.value[:] = b'\0' * len(self.value)
             self.value = self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'aborted'
+            self._browser_session = self._pending_browser_session = None
+            self._browser_expires = 0.0
+            if self._identity_gate is not None:
+                self._identity_gate.abort()
+            self._bound_request = self._identity_gate = self.identity_challenge = None
 
     def prepare(self, kind, ordinal):
-        if kind == 'custodian-delivery':
+        if kind in {'custodian-delivery','browser-trust'}:
             raise _deny()
         self._prepare(kind, ordinal)
 
@@ -226,6 +239,97 @@ class ProtectedInstallerUI:
             self.deadline = time.monotonic() + WINDOW
             self.phase = 'pair'
 
+    def prepare_browser_trust(self,readback,session_nonce,now):
+        from scripts.devcontainer.fresh_installer_trust import WindowsTLSReadback
+
+        with self.lock:
+            if (
+                type(readback) is not WindowsTLSReadback or readback.origin!=self.origin
+                or readback.fingerprint!=self.fingerprint or readback.store not in {'Root','TrustedPeople'}
+                or re.fullmatch(r'[a-f0-9]{32}',session_nonce) is None
+                or type(now) is not datetime or now.utcoffset()!=timedelta(0)
+                or not readback.observed_at<=now<readback.observed_at+timedelta(seconds=30)
+            ):
+                raise _deny()
+            self._prepare('browser-trust',0)
+            self._browser_session=None
+            self._browser_expires=0.0
+            self._pending_browser_session=session_nonce
+            self.deadline=min(self.deadline,time.monotonic()+60)
+
+    def take_browser_trust(self,session_nonce):
+        with self.lock:
+            if (
+                not self.current() or self.kind!='browser-trust' or self.phase!='trust-acknowledged'
+                or self._pending_browser_session!=session_nonce
+            ):
+                raise _deny()
+            self._browser_session=session_nonce
+            self._browser_expires=time.monotonic()+WINDOW
+            self._pending_browser_session=None
+            self.claim=self.session=self.csrf=self.prompt_nonce=None
+            self.phase='consumed'
+
+    def require_browser_trust(self,session_nonce):
+        with self.lock:
+            if self._browser_session!=session_nonce or not time.monotonic()<self._browser_expires:
+                raise _deny()
+
+    def prepare_bound(self,request,gate,*,share=None):
+        from scripts.devcontainer.fresh_custodian_identity import CustodianGate
+        from scripts.devcontainer.fresh_installer_native_input import Request, _wire
+
+        with self.lock:
+            if type(request) is not Request or request.sequence==0 or type(gate) is not CustodianGate:
+                raise _deny()
+            _wire(request)
+            self.require_browser_trust(request.session_nonce)
+            if request.kind=='custodian-delivery':
+                self.prepare_share_delivery(request.ordinal,share)
+            elif share is None:
+                self.prepare(request.kind,request.ordinal)
+            else:
+                raise _deny()
+            try:
+                self._bound_request=request
+                self._identity_gate=gate
+                self.identity_challenge=gate.begin(request,origin=self.origin,
+                    browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
+                    prompt_nonce=self.prompt_nonce,now=self._auth_clock())
+            except Exception:
+                self.abort()
+                raise _deny() from None
+
+    def _authorize_identity(self,wire):
+        with self.lock:
+            if (
+                self.phase!='identity-review' or not self.current()
+                or self._identity_gate is None or self.identity_challenge is None or self._bound_request is None
+            ):
+                raise _deny()
+            request=self._bound_request
+            self.require_browser_trust(request.session_nonce)
+            self._identity_gate.authorize(self.identity_challenge,wire,now=self._auth_clock())
+            self._identity_gate.consume_authorization(request,origin=self.origin,
+                browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
+                prompt_nonce=self.prompt_nonce,now=self._auth_clock())
+            if not self.current():
+                raise _deny()
+            self.require_browser_trust(request.session_nonce)
+            self.phase='share' if self.kind=='custodian-delivery' else 'input'
+            if not self.current():
+                raise _deny()
+
+    def _identity_current(self,*,finish=False):
+        if self._bound_request is None:
+            return
+        if self._identity_gate is None:
+            raise _deny()
+        operation=self._identity_gate.finish_prompt if finish else self._identity_gate.require_prompt_current
+        operation(self._bound_request,origin=self.origin,
+                  browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
+                  prompt_nonce=self.prompt_nonce,clock=self._auth_clock)
+
     def prepare_share_delivery(self, ordinal, share):
         with self.lock:
             if ordinal != self.next_share_delivery or type(share) is not bytearray or not 1 <= len(share) <= 1024 or re.fullmatch(rb'[A-Za-z0-9+/=]+', share) is None:
@@ -237,12 +341,34 @@ class ProtectedInstallerUI:
         with self.lock:
             if not self.current() or self.phase != 'acknowledged' or (self.kind, self.ordinal) != ('custodian-delivery', ordinal):
                 raise _deny()
+            try:
+                self._identity_current(finish=True)
+            except Exception:
+                self.abort()
+                raise _deny() from None
             self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'consumed'
+            self._bound_request = self._identity_gate = self.identity_challenge = None
             self.next_share_delivery += 1
             return True
 
     def current(self):
+        if self._bound_request is not None and (
+            self._browser_session!=self._bound_request.session_nonce or time.monotonic()>=self._browser_expires
+        ):
+            self.abort()
+            return False
+        if self._bound_request is not None:
+            try:
+                if self.phase in {'pair','identity-review'}:
+                    from scripts.devcontainer.fresh_custodian_identity import PROOF_WINDOW
+                    if self.identity_challenge is None or not self._auth_clock()<self.identity_challenge.issued+PROOF_WINDOW:
+                        raise _deny()
+                else:
+                    self._identity_current()
+            except Exception:
+                self.abort()
+                return False
         if self.phase not in {'idle', 'aborted', 'consumed'} and time.monotonic() >= self.deadline:
             self.abort()
             return False
@@ -252,9 +378,15 @@ class ProtectedInstallerUI:
         with self.lock:
             if not self.current() or self.phase != 'submitted' or (kind, ordinal) != (self.kind, self.ordinal):
                 raise _deny()
+            try:
+                self._identity_current(finish=True)
+            except Exception:
+                self.abort()
+                raise _deny() from None
             result = self.value
             self.value = self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'consumed'
+            self._bound_request = self._identity_gate = self.identity_challenge = None
             return result
 
     def page(self):
@@ -264,7 +396,22 @@ class ProtectedInstallerUI:
         hidden = f'<input type="hidden" name="csrf" value="{html.escape(self.csrf)}"><input type="hidden" name="prompt" value="{html.escape(self.prompt_nonce)}">'
         form = action = ''
         boundary = 'Inputs are not displayed again or stored by this wizard.'
-        if self.kind == 'custodian-delivery':
+        if self.phase=='identity-review':
+            heading='Verify Designated Identity'
+            detail='Confirm the designated identity with its own authenticated credential before continuing.'
+            boundary='Protected input remains locked until identity verification succeeds.'
+            encoded=base64.b64encode(self.identity_challenge.raw).decode('ascii')
+            form=f'<div id="identity-verification" data-challenge="{html.escape(encoded)}" data-csrf="{html.escape(self.csrf)}" data-prompt="{html.escape(self.prompt_nonce)}"></div>'
+        elif self.kind == 'browser-trust':
+            boundary='This check confirms the local HTTPS connection only. No credential or recovery share is collected.'
+            if self.phase=='trust-review':
+                form=f'<form id="credential-entry" method="post" action="/trust-ack">{hidden}<input type="hidden" name="action" value="verify"></form>'
+                action='Verify Connection'
+            elif self.phase=='trust-acknowledged':
+                heading,detail='Secure Connection Verified','Return to the setup wizard.'
+            else:
+                raise _deny()
+        elif self.kind == 'custodian-delivery':
             detail += f' Custodian {self.ordinal} of 5.'
             boundary = 'Keep only your own share in independent custody. KAORI does not store it here.'
             if self.phase in {'share', 'share-displayed'}:
@@ -286,7 +433,9 @@ class ProtectedInstallerUI:
         else:
             raise _deny()
         footer = ''
-        if action:
+        if self.phase=='identity-review':
+            footer=f'<form method="post" action="/cancel">{hidden}<div class="actions"><button type="submit">Cancel Setup</button></div></form>'
+        elif action:
             footer = f'<form id="cancel-setup" method="post" action="/cancel">{hidden}</form><div class="actions"><button type="submit" form="cancel-setup">Cancel Setup</button><button class="primary" type="submit" form="credential-entry">{html.escape(action)}</button></div>'
         return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KAORI Protected Setup</title><style>{PROTECTED_CSS}</style></head><body><main><header class="hero"><div class="brand"><span class="mark" aria-hidden="true">&#9671;</span>KAORI &middot; INSTALLATION</div><h1>Protected Setup</h1><p>Secure local credential entry.</p></header><section class="card"><div class="eyebrow">Private Input</div><h2>{html.escape(heading)}</h2><p>{html.escape(detail)}</p>{form}<div class="boundary">{html.escape(boundary)}</div>{footer}</section></main></body></html>'.encode()
 
@@ -342,7 +491,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         w = self.wizard
         with w.lock:
-            if not self.host_ok() or not w.current() or not self.authorized() or self.path != '/' or w.phase not in {'input', 'submitted', 'share', 'share-displayed', 'acknowledged'}:
+            if not self.host_ok() or not w.current() or not self.authorized() or self.path != '/' or w.phase not in {'input', 'submitted', 'share', 'share-displayed', 'acknowledged','trust-review','trust-acknowledged','identity-review'}:
                 self.reply(403)
             else:
                 body = w.page()
@@ -365,11 +514,13 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                     self.reply(403)
                     return
                 w.claim = None
-                w.phase = 'share' if w.kind == 'custodian-delivery' else 'input'
+                w.phase = ('identity-review' if w._bound_request is not None
+                           else 'trust-review' if w.kind=='browser-trust'
+                           else 'share' if w.kind=='custodian-delivery' else 'input')
                 self.reply(303, Location='/', Set_Cookie=f'{w.cookie}={w.session}; Path=/; HttpOnly; Secure; SameSite=Strict')
                 return
             if self.path == '/cancel' and self.headers.get_all('Origin') == [w.origin] and self.authorized():
-                if w.phase not in {'input','share','share-displayed'}:
+                if w.phase not in {'input','share','share-displayed','trust-review','identity-review'}:
                     self.reply(409)
                     return
                 try:
@@ -383,6 +534,39 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                     return
                 body=f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Stopped</title><style>{PROTECTED_CSS}</style><main><section class="card"><h2>Setup Stopped</h2><p>The protected step was cancelled. Preserve this installation for inspection.</p></section></main></html>'.encode()
                 self.reply(200,body)
+                return
+            if self.path=='/identity-proof' and self.headers.get_all('Origin')==[w.origin] and self.authorized():
+                if w.phase!='identity-review':
+                    self.reply(409)
+                    return
+                try:
+                    data=self.fields()
+                    if (set(data)!={'csrf','prompt','proof'}
+                            or not secrets.compare_digest(data['csrf'],w.csrf)
+                            or not secrets.compare_digest(data['prompt'],w.prompt_nonce)):
+                        raise _deny()
+                    wire=base64.b64decode(data['proof'],validate=True)
+                    w._authorize_identity(wire)
+                except (ValueError,UnicodeError,OSError,TypeError):
+                    self.reply(403)
+                    return
+                self.reply(303,Location='/')
+                return
+            if self.path=='/trust-ack' and self.headers.get_all('Origin')==[w.origin] and self.authorized():
+                if w.phase!='trust-review' or w.kind!='browser-trust':
+                    self.reply(409)
+                    return
+                try:
+                    data=self.fields()
+                    if (set(data)!={'csrf','prompt','action'} or data['action']!='verify'
+                            or not secrets.compare_digest(data['csrf'],w.csrf)
+                            or not secrets.compare_digest(data['prompt'],w.prompt_nonce)):
+                        raise _deny()
+                    w.phase='trust-acknowledged'
+                except (ValueError,UnicodeError,OSError,TypeError):
+                    self.reply(403)
+                    return
+                self.reply(303,Location='/')
                 return
             if self.path == '/ack' and self.headers.get_all('Origin') == [w.origin] and self.authorized():
                 if w.phase != 'share-displayed' or w.kind != 'custodian-delivery':

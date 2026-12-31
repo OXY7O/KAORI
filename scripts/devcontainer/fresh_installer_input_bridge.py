@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+from scripts.devcontainer.fresh_custodian_identity import CustodianGate
 from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
 from scripts.devcontainer.fresh_installer_native_input import WINDOW, NativeInputServer, Request
 from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
@@ -17,11 +18,17 @@ def _deny():
     return ValueError('Protected installer bridge refused; preserve target')
 
 
-def _serve(public, secure, channel, request, *, qualify, live, deadline, authenticate, delivery):
+def _serve(public, secure, channel, request, *, qualify, live, deadline, authenticate, delivery, custodian_gate):
     try:
         if type(public) is not InstallerUI or type(secure) is not ProtectedInstallerUI or type(channel) is not NativeInputServer:
             raise _deny()
         if secure.public_origin != public.origin or time.monotonic() >= deadline:
+            raise _deny()
+        if request.sequence!=0:
+            if type(custodian_gate) is not CustodianGate:
+                raise _deny()
+            secure.require_browser_trust(request.session_nonce)
+        elif custodian_gate is not None:
             raise _deny()
         live()
         def current(peer, offered):
@@ -31,7 +38,9 @@ def _serve(public, secure, channel, request, *, qualify, live, deadline, authent
             qualify(peer, offered)
         def collect(offered, share=None):
             live()
-            if delivery:
+            if offered.sequence!=0:
+                secure.prepare_bound(offered,custodian_gate,share=share)
+            elif delivery:
                 secure.prepare_share_delivery(offered.ordinal,share)
             else:
                 secure.prepare(offered.kind, offered.ordinal)
@@ -62,16 +71,16 @@ def _serve(public, secure, channel, request, *, qualify, live, deadline, authent
 
 
 def serve_protected_input(public: InstallerUI, secure: ProtectedInstallerUI, channel: NativeInputServer,
-                          request: Request, *, qualify, live, deadline: float, authenticate=None):
+                          request: Request, *, qualify, live, deadline: float, authenticate=None, custodian_gate=None):
     if request.kind == 'custodian-delivery':
         raise _deny()
     _serve(public,secure,channel,request,qualify=qualify,live=live,deadline=deadline,
-           authenticate=authenticate,delivery=False)
+           authenticate=authenticate,delivery=False,custodian_gate=custodian_gate)
 
 
 def serve_protected_share(public: InstallerUI, secure: ProtectedInstallerUI, channel: NativeInputServer,
-                          request: Request, *, qualify, live, deadline: float, authenticate):
+                          request: Request, *, qualify, live, deadline: float, authenticate, custodian_gate=None):
     if request.kind != 'custodian-delivery' or authenticate is None:
         raise _deny()
     _serve(public,secure,channel,request,qualify=qualify,live=live,deadline=deadline,
-           authenticate=authenticate,delivery=True)
+           authenticate=authenticate,delivery=True,custodian_gate=custodian_gate)

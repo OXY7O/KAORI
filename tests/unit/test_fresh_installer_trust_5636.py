@@ -80,3 +80,60 @@ def test_exact_certificate_pin_drift_refused_before_probe(monkeypatch,tmp_path):
     with pytest.raises(ValueError):
         trust.qualify_windows_tls(tls,'https://127.0.0.1:54321')
     assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(tls.certificate.read_text())).hexdigest()!=tls.fingerprint
+
+
+def test_browser_trust_pair_requires_exact_secure_ack_and_session(tmp_path):
+    from datetime import UTC, datetime
+    from http.client import HTTPSConnection
+    from threading import Thread
+    from urllib.parse import urlencode, urlsplit
+
+    from scripts.devcontainer import fresh_installer_trust as trust
+
+    tls=fixture_tls(tmp_path)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile=str(tls.certificate))
+    with https.ProtectedInstallerUI(tls,tls.fingerprint,'http://127.0.0.1:54321') as ui:
+        now=datetime.now(UTC)
+        evidence=trust.WindowsTLSReadback(ui.origin,tls.fingerprint,'Root',now)
+        session_nonce='a'*32
+        with pytest.raises(ValueError):
+            ui.require_browser_trust(session_nonce)
+        ui.prepare_browser_trust(evidence,session_nonce,now)
+        thread=Thread(target=ui.server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            u=urlsplit(ui.origin)
+            connection=HTTPSConnection(u.hostname,u.port,context=ctx,timeout=3)
+            connection.request('POST','/pair',urlencode({'claim':ui.claim}),
+                {'Origin':ui.public_origin,'Content-Type':'application/x-www-form-urlencoded'})
+            r=connection.getresponse()
+            assert r.status==303
+            cookie=r.getheader('Set-Cookie').split(';')[0]
+            r.read()
+            connection.request('GET','/',headers={'Cookie':cookie})
+            r=connection.getresponse()
+            body=r.read()
+            assert r.status==200 and b'Verify Secure Connection' in body and b'type="password"' not in body
+            headers={'Origin':ui.origin,'Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'}
+            fields={'csrf':ui.csrf,'prompt':ui.prompt_nonce,'action':'verify'}
+            connection.request('POST','/trust-ack',urlencode(fields|{'prompt':'forged'}),headers)
+            r=connection.getresponse()
+            assert r.status==403
+            r.read()
+            connection.request('POST','/trust-ack',urlencode(fields),headers)
+            r=connection.getresponse()
+            assert r.status==303
+            r.read()
+            ui.take_browser_trust(session_nonce)
+            ui.require_browser_trust(session_nonce)
+            with pytest.raises(ValueError):
+                ui.require_browser_trust('b'*32)
+            with pytest.raises(ValueError):
+                ui.take_browser_trust(session_nonce)
+            ui.abort()
+            with pytest.raises(ValueError):
+                ui.require_browser_trust(session_nonce)
+        finally:
+            ui.server.shutdown()
+            thread.join(timeout=3)

@@ -131,3 +131,33 @@ only; independent browser acceptance, separately authenticated custodian
 handoff and actual native command completion are still required before
 production credential transport is activated. Synthetic tests and a real
 Windows missing-leaf negative probe do not establish positive browser trust.
+
+## Authenticated protected-input and selected launcher checkpoint (source-only)
+
+The protected HTTPS wizard provides a separate, nonsecret browser confirmation
+bound to the exact Windows leaf/TLS readback, loopback origin and installer
+session. An acknowledgement from a different browser session or expired
+connection does not unlock input. A real nonzero native credential sequence
+now additionally requires a verified designated-identity gate. The signed
+public roster binds distinct owner, recovery-operator and five custodian
+principals/pins with independently qualified enrollment receipts. Three
+explicit original-custodian slots map to the recovery proof rounds. Each
+protected prompt creates a fresh assertion challenge bound to its exact
+request, origin, browser session hash and prompt nonce. A wrong holder,
+wrong browser, expired or replayed assertion is refused before a share or
+credential is exposed. The synthetic adapters prove the contract, not
+actual independent human identities or an enrolled hardware authenticator.
+The protected page never asks for manually copied signatures; the live
+independent identity/authenticator enrollment adapter remains required.
+
+The selected launcher now has a public create-only sequential request mailbox
+and host service loop for all 15 typed slots. A delivery record means transport
+completion only (not native process/credential operation success). The host
+can refresh browser connection trust before the next request without
+replaying a secret. Actual isolated TLS/native synthetic input and share
+delivery pass through the new identity gate. Stock activation remains
+disabled: the final integration must deliver initial recovery shares before
+a cluster ID exists, bind the real cluster after native unseal, qualify the
+daemon-owned completion callback, and establish real independent identity
+enrollment/browser trust. No invented cluster ID, automatic retry, actual
+provider initialization, trust enrollment, or standard user CLI fallback.

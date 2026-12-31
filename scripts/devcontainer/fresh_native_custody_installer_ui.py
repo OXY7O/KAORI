@@ -182,7 +182,9 @@ class InstallerUI:
             hero_title = 'Application Setup'
             hero_detail = 'Protected input for this installation'
             heading = 'Continue With Secure Input'
-            detail = 'Open the protected KAORI form. Keep this setup tab open for verification.'
+            detail = ('Verify the exact secure local connection. Keep this setup tab open.'
+                      if self.protected_input.kind=='browser-trust'
+                      else 'Open the protected KAORI form. Keep this setup tab open for verification.')
             cards = buttons = ''
         elif self.phase == 'preinit-review':
             request = self.preinit_request
@@ -220,8 +222,9 @@ class InstallerUI:
             protected = self.protected_input
             with protected.lock:
                 if protected.current() and protected.phase == 'pair' and protected.claim is not None:
-                    form = f'<form method="post" action="{html.escape(protected.origin)}/pair" target="_blank" rel="noopener"><input type="hidden" name="claim" value="{html.escape(protected.claim)}"><div class="actions"><button class="primary" type="submit">Open Secure Input</button></div></form>'
-                elif protected.phase in {'input', 'submitted', 'consumed', 'share', 'share-displayed', 'acknowledged'}:
+                    label='Verify Secure Connection' if protected.kind=='browser-trust' else 'Open Secure Input'
+                    form = f'<form method="post" action="{html.escape(protected.origin)}/pair" target="_blank" rel="noopener"><input type="hidden" name="claim" value="{html.escape(protected.claim)}"><div class="actions"><button class="primary" type="submit">{label}</button></div></form>'
+                elif protected.phase in {'input', 'submitted', 'consumed', 'share', 'share-displayed', 'acknowledged','trust-review','trust-acknowledged','identity-review'}:
                     cards = '<p class="boundary">Secure input is open or being verified. Return to this tab after completion.</p>'
                 else:
                     cards = '<p class="boundary">Secure input stopped or expired. Preserve this installation for review.</p>'

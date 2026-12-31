@@ -6,6 +6,7 @@ provider, account, trust store, Docker socket mount or application is touched.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import pathlib
 import re
@@ -21,13 +22,77 @@ from urllib.parse import urlencode, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from scripts.devcontainer import fresh_custodian_identity as identity
 from scripts.devcontainer import fresh_installer_https as https
 from scripts.devcontainer import fresh_installer_input_bridge as bridge
 from scripts.devcontainer import fresh_installer_native_input as transport
+from scripts.devcontainer import fresh_installer_trust as trust
 from scripts.devcontainer import fresh_native_custody_installer_ui as ui
 from scripts.devcontainer import fresh_native_custody_public as public
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def qualify_fixture_browser(wizard,protected,tls,ctx,req):
+    # Synthetic platform evidence and real certificate-pinned TLS browser
+    # exchange. No actual CurrentUser trust store is changed or asserted.
+    now=datetime.now(UTC)
+    protected.prepare_browser_trust(trust.WindowsTLSReadback(protected.origin,tls.fingerprint,'Root',now),req.session_nonce,now)
+    wizard.await_protected_input(protected)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        host=pool.submit(wizard.server.serve_forever)
+        secure=pool.submit(protected.server.serve_forever)
+        try:
+            pu=urlsplit(wizard.url)
+            p=HTTPConnection(pu.hostname,pu.port,timeout=10)
+            p.request('GET',pu.path)
+            r=p.getresponse()
+            cookie=r.getheader('Set-Cookie').split(';')[0]
+            r.read()
+            p.request('GET','/',headers={'Cookie':cookie})
+            r=p.getresponse()
+            body=r.read()
+            assert r.status==200 and b'Verify Secure Connection' in body
+            claim=re.search(rb'name="claim" value="([^"]+)"',body).group(1).decode()
+            su=urlsplit(protected.origin)
+            s=HTTPSConnection(su.hostname,su.port,context=ctx,timeout=10)
+            s.request('POST','/pair',urlencode({'claim':claim}),{'Origin':wizard.origin,'Content-Type':'application/x-www-form-urlencoded'})
+            r=s.getresponse()
+            assert r.status==303
+            sc=r.getheader('Set-Cookie').split(';')[0]
+            r.read()
+            s.request('GET','/',headers={'Cookie':sc})
+            r=s.getresponse()
+            assert b'Verify Secure Connection' in r.read()
+            s.request('POST','/trust-ack',urlencode({'csrf':protected.csrf,'prompt':protected.prompt_nonce,'action':'verify'}),
+                {'Origin':protected.origin,'Cookie':sc,'Content-Type':'application/x-www-form-urlencoded'})
+            r=s.getresponse()
+            assert r.status==303
+            r.read()
+            protected.take_browser_trust(req.session_nonce)
+            wizard.finish_protected_input(protected)
+            p.close()
+            s.close()
+            return cookie
+        finally:
+            wizard.server.shutdown()
+            protected.server.shutdown()
+            host.result(timeout=5)
+            secure.result(timeout=5)
+
+
+def fixture_gate(req):
+    keys=[Ed25519PrivateKey.generate() for _ in range(7)]
+    principals=tuple(identity.Principal(role,slot,format(i+1,'064x'),key.public_key().public_bytes_raw().hex(),
+                        format(i+100,'064x'))
+                     for i,((role,slot),key) in enumerate(zip(identity.ROLES,keys,strict=True)))
+    owner=Ed25519PrivateKey.generate()
+    now=datetime.now(UTC)
+    payload=identity.roster_payload(req.project,req.source,req.session_nonce,principals,(1,2,3),now)
+    wire=public.canonical({'payload':payload,'signature':owner.sign(public.canonical(payload)).hex()})
+    roster=identity.verify_roster(wire,owner.public_key().public_bytes_raw(),project=req.project,source=req.source,
+        session_nonce=req.session_nonce,now=now,qualify_principal=lambda p:p)
+    return identity.CustodianGate(roster),keys
 
 
 def run(image, *, delivery=False):
@@ -47,6 +112,8 @@ def run(image, *, delivery=False):
         ctx.load_verify_locations(cafile=str(tls.certificate))
         with ui.InstallerUI() as wizard, https.ProtectedInstallerUI(tls,tls.fingerprint,wizard.origin) as protected:
             wizard.phase='preparing'
+            cookie=qualify_fixture_browser(wizard,protected,tls,ctx,req)
+            gate,custodian_keys=fixture_gate(req)
             with transport.NativeInputServer(folder) as server, ThreadPoolExecutor(max_workers=1) as pool:
                 test="""from pathlib import Path; from datetime import datetime,UTC; import sys,time; from scripts.devcontainer import fresh_installer_native_input as t; r=t.Request('kaori-dev-fresh-vscode-'+'a'*16,'b'*40,'c'*32,'d'*32,'admin-password',0,6); p=bytes.fromhex(sys.argv[1]); v=t.native_input(Path('/run/kaori/credential-fixture'),r,verify_server=lambda r,w:t.verify_server_proof(w,p,r,datetime.now(UTC))); assert v==bytearray(b'UAT-synthetic-https-native-only!'); v[:]=b'\\0'*len(v); print('ACTUAL_TLS_NATIVE_FIXTURE_INPUT=PASS',flush=True);time.sleep(2)"""
                 if delivery:
@@ -78,13 +145,9 @@ def run(image, *, delivery=False):
                     payload=transport.server_proof_payload(request,datetime.now(UTC))
                     return public.canonical({'payload':payload,'signature':key.sign(public.canonical(payload)).hex()})
                 future=pool.submit(bridge.serve_protected_share if delivery else bridge.serve_protected_input,wizard,protected,server,req,
-                                   qualify=qualify,live=live,deadline=time.monotonic()+30,authenticate=authenticate)
+                                   qualify=qualify,live=live,deadline=time.monotonic()+30,authenticate=authenticate,custodian_gate=gate)
                 pu=urlsplit(wizard.url)
                 p=HTTPConnection(pu.hostname,pu.port,timeout=10)
-                p.request('GET',pu.path)
-                r=p.getresponse()
-                cookie=r.getheader('Set-Cookie').split(';')[0]
-                r.read()
                 p.request('GET','/',headers={'Cookie':cookie})
                 r=p.getresponse()
                 body=r.read()
@@ -96,6 +159,20 @@ def run(image, *, delivery=False):
                 r=s.getresponse()
                 assert r.status==303
                 sc=r.getheader('Set-Cookie').split(';')[0]
+                r.read()
+                s.request('GET','/',headers={'Cookie':sc})
+                r=s.getresponse()
+                body=r.read()
+                assert r.status==200 and b'Verify Designated Identity' in body
+                synthetic='VEVTVC1PTkxZLVNIQVJF' if delivery else 'UAT-synthetic-https-native-only!'
+                assert synthetic.encode() not in body and b'type="password"' not in body
+                payload=gate.proof_payload(protected.identity_challenge,datetime.now(UTC))
+                signer=custodian_keys[2 if delivery else 0]
+                proof=public.canonical({'payload':payload,'signature':signer.sign(public.canonical(payload)).hex()})
+                s.request('POST','/identity-proof',urlencode({'csrf':protected.csrf,'prompt':protected.prompt_nonce,
+                    'proof':base64.b64encode(proof).decode()}),{'Origin':protected.origin,'Cookie':sc,'Content-Type':'application/x-www-form-urlencoded'})
+                r=s.getresponse()
+                assert r.status==303
                 r.read()
                 s.request('GET','/',headers={'Cookie':sc})
                 r=s.getresponse()
