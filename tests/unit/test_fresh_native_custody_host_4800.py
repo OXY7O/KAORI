@@ -64,6 +64,9 @@ def test_fresh_host_prepares_real_ten_isolated_rsa_keys_but_no_native_write(inst
     assert result.binding == binding
     assert calls == [RELATIVE, RUNTIME_RELATIVE, TECHNICAL_RELATIVE]
     assert (state / host.PREPARATION_CLAIM).is_file()
+    approval_parent = state / 'combined-independent-witness/fresh-custody-approval'
+    assert approval_parent.is_dir() and approval_parent.stat().st_mode & 0o777 == 0o700
+    assert not list(approval_parent.iterdir())
     for index, folder in enumerate((RELATIVE, RUNTIME_RELATIVE, TECHNICAL_RELATIVE)):
         group = state / folder
         assert group.stat().st_mode & 0o777 == 0o700
