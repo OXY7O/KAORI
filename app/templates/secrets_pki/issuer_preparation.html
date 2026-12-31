@@ -204,7 +204,7 @@
                                                                                             <input type="hidden" name="operation" value="{{ 'grant_approve' if grant.approve else 'grant_cancel' }}">
                                                                                             <input type="hidden" name="policy_id" value="{{ grant.id }}">
                                                                                             <input type="hidden" name="revision" value="{{ grant.revision }}">
-                                                                                            <button type="submit" class="{{ action_button.classes('secondary') }} whitespace-nowrap"><i data-lucide="{{ 'shield-check' if grant.approve else 'x-circle' }}" class="h-4 w-4" aria-hidden="true"></i>{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}</button>
+                                                                                            <button type="submit" class="{{ action_button.classes('secondary') }} whitespace-nowrap" aria-label="{{ 'Approve Scoped Grant' if grant.approve else 'Cancel Draft' }}"><i data-lucide="{{ 'shield-check' if grant.approve else 'x-circle' }}" class="h-4 w-4" aria-hidden="true"></i>{{ 'Approve' if grant.approve else 'Cancel Draft' }}</button>
                                                                                         </form>
                                                                                     {% else %}
                                                                                         <p class="text-xs text-content-muted">Awaiting independent approval</p>

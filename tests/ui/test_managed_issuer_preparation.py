@@ -108,7 +108,7 @@ def test_managed_issuer_card_real_browser(page: Page, stage: str, width: int, he
     )
 
 
-@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+@pytest.mark.parametrize('width,height', [(1440, 900), (1369, 866), (800, 900), (390, 844)])
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize('legacy_display_state', [False, True])
 def test_grant_history_bounded_and_accessible(page, width, height, theme, legacy_display_state):
@@ -237,6 +237,18 @@ def test_grant_history_bounded_and_accessible(page, width, height, theme, legacy
     assert checker_dialog.locator('[data-kaori-grant-action-column]').count() >= 1
     action = checker_dialog.locator('form').filter(has=page.get_by_role('button', name='Approve Scoped Grant'))
     expect(action.get_by_role('button')).to_be_visible()
+    button = action.get_by_role('button')
+    row = checker_dialog.locator('[data-kaori-grant-history-record]:visible').first
+    badge = row.get_by_text('Draft', exact=True)
+    button_box, badge_box = button.bounding_box(), badge.bounding_box()
+    assert button_box and badge_box
+    if width >= 768:
+        assert button_box['x'] >= badge_box['x'] + badge_box['width'] + 8, (button_box, badge_box)
+    else:
+        assert button_box['y'] >= badge_box['y'] + badge_box['height'] + 4, (button_box, badge_box)
+    button.focus()
+    expect(button).to_be_focused()
+    assert button.evaluate("(el) => { const r=el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); }")
     assert action.locator('input[name=policy_id]').input_value() == 'checker-0'
     assert action.locator('input[name=operation]').input_value() == 'grant_approve'
     assert action.locator('input[name=revision]').input_value() == '1'
