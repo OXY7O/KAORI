@@ -821,9 +821,9 @@ Provenance: Access Final Lock v1 references #562/#3134/#3189/#3344/#3350/#5452, 
 
 Limitations: historical source only, issue bodies not independently reread, original numbered AS register unrecovered; full Settings routes, factor model, policy guard implementation, recovery delivery and concurrency not exhaustively inspected or runtime qualified. No new recovery capability, implementation planning, app changes, tests, merge, deploy, metadata mutation or #5172 change. Next AS-D06 Bot Protection.
 
-### AS-D06 — Bot Protection (proposal, pending acceptance)
+### AS-D06 — Bot Protection (accepted)
 
-Option A Adaptive Multi-Provider Bot Management; recommended Option B Governed External Bot Verification & Deterministic Enforcement.
+Option B Governed External Bot Verification & Deterministic Enforcement explicitly accepted by maintainer on 2026-12-31; Option A Adaptive Multi-Provider Bot Management not selected.
 
 Provenance: Access Final Lock v1 #3136/#3138/#3299/#3350/#3356/#5452/#5718, AS-D01–D05, IDP-D09/D10, AC-D06/D09. Historical documentation at 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_ACCESS_LOCK_V1.md. Preserve latest narrow UI authority and independent Login Protection tab. Documentation-backed contract, not runtime qualification.
 
