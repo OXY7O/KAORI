@@ -759,9 +759,9 @@ Provenance: Access Final Lock v1, ACCESS_OWNERSHIP, #3138/#3133/#3134/#3136/#318
 
 Limitations: historical source only, original numbered Authentication Security register not established in this review, detailed policy/security paths not exhaustively inspected, timeout documentation/source reconciliation open. No implementation planning, new workstreams, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next after acceptance: AS-D02 Authentication Policy & Assurance Model.
 
-### AS-D02 — Authentication Policy & Assurance Model (proposal, pending acceptance)
+### AS-D02 — Authentication Policy & Assurance Model (accepted)
 
-Option A Uniform Authentication Policy & Universal Assurance Level; recommended Option B Context-Bound Authentication Policy & Composable Assurance.
+Option B Context-Bound Authentication Policy & Composable Assurance explicitly accepted by maintainer on 2026-12-31; Option A Uniform Authentication Policy & Universal Assurance Level not selected.
 
 Provenance: AS-D01, AC-D05–D07/D09, IDP-D05/D09/D11/D12, Access Final Lock v1, #562/#3189/#3299/#5282/#5452 as referenced therein. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/authentication/mfa/policy.py, app/access/authentication/session_lifecycle.py, docs/design/KAORI_ACCESS_LOCK_V1.md. MFA kernel uses trusted boolean privilege and verified enrollment, four modes, ALLOW/CHALLENGE/ENROLLMENT_REQUIRED, rejects invalid input; enrolled users challenge in all non-disabled modes; required unenrolled cannot issue session even with factor_verified flag. Session source implements policy/deadline calculation, exact-generation revocation and guarded activity refresh; #5282 explicitly supersedes earlier read-only timeout presentation, but later historical text conflicts and runtime qualification remains separate (AS-D08). Issue bodies not independently reread.
 
