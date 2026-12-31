@@ -805,9 +805,9 @@ Provenance: AS-D01–D03, AC-D05–D07, IDP-D05/D11/D12, Access Final Lock v1 re
 
 Limitations: historical source only; complete route attempt bounds, factor persistence model, concurrency/runtime and browser delivery not exhaustively qualified; issue bodies not independently reread; original numbered AS register unrecovered. No new factor support, implementation planning, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next after acceptance: AS-D05 Factor Enrollment, Recovery & Independent Administrative Access.
 
-### AS-D05 — Factor Enrollment, Recovery & Independent Administrative Access (proposal, pending acceptance)
+### AS-D05 — Factor Enrollment, Recovery & Independent Administrative Access (accepted)
 
-Option A Administrator-Driven Factor Reset & Centralized Recovery; recommended Option B User-Owned Factor Lifecycle & Governed Independent Recovery.
+Option B User-Owned Factor Lifecycle & Governed Independent Recovery explicitly accepted by maintainer on 2026-12-31; Option A Administrator-Driven Factor Reset & Centralized Recovery not selected.
 
 Provenance: Access Final Lock v1 references #562/#3134/#3189/#3344/#3350/#5452, AC-D06/D07, IDP-D03/D09/D10, AS-D01–D04. Historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 app/access/authentication/mfa/{service,enrollment_web,policy}.py and docs/design/KAORI_ACCESS_LOCK_V1.md. Preserve existing source behavior, not deployed qualification.
 
