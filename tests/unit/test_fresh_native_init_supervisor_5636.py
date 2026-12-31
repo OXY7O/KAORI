@@ -24,7 +24,7 @@ from tests.unit.test_fresh_native_executor_5636 import init_output
 from tests.unit.test_fresh_native_executor_5636 import quarantine_directory as quarantine_directory
 
 
-@pytest.mark.parametrize('fault',['none','false-owner-ack','false-observer-ack','wrong-control-scope'])
+@pytest.mark.parametrize('fault',['none','false-owner-ack','false-observer-ack','wrong-control-scope','wrong-observer-pin'])
 def test_selected_init_requires_durable_records_not_notifications(tmp_path,monkeypatch,external_directory,quarantine_directory,fault):
     custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
     now=datetime.now(UTC)
@@ -76,13 +76,13 @@ def test_selected_init_requires_durable_records_not_notifications(tmp_path,monke
         oc=replace(target,directory=Path(oc_dir),directory_identity=custody.observe_directory(Path(oc_dir)))
         ob=replace(target,directory=Path(ob_dir),directory_identity=custody.observe_directory(Path(ob_dir)))
         control_owner=control.ControlBinding('capture-owner',selected.operation_ref,sha256(attempt).hexdigest(),
-            '0'*64 if fault=='wrong-control-scope' else supervisor.owner_scope_digest(capture_owner),'4'*32,oc,capture_owner.dispatcher,capture_owner.owner,'5'*64,'6'*64,now,now+timedelta(seconds=30))
+            '0'*64 if fault=='wrong-control-scope' else supervisor.owner_scope_digest(capture_owner),'4'*32,oc,capture_owner.dispatcher,capture_owner.owner,'5'*64,'6'*64,capture_owner.independent_owner_receipt_sha256,now,now+timedelta(seconds=30))
         control_observer=[]
         captured_result=[]
         def for_observer(result):
             captured_result.append(result)
             value=control.ControlBinding('completion-observer',selected.operation_ref,sha256(attempt).hexdigest(),
-                supervisor.observer_scope_digest(scope,result),'7'*32,ob,capture_owner.dispatcher,scope.observer,'5'*64,'8'*64,now,now+timedelta(seconds=30))
+                supervisor.observer_scope_digest(scope,result),'7'*32,ob,capture_owner.dispatcher,scope.observer,'5'*64,'8'*64 if fault=='wrong-observer-pin' else scope.pin,scope.enrollment_sha256,now,now+timedelta(seconds=30))
             control_observer.append(value)
             return value
         def notify(_state,binding,**_kwargs):
@@ -102,4 +102,4 @@ def test_selected_init_requires_durable_records_not_notifications(tmp_path,monke
             with pytest.raises(ValueError):
                 supervisor.run_selected_control_init(state,selected,capture,scope,**args)
             assert not (state/executor.COMPLETE).exists() and (state/executor.PENDING).exists()
-            assert calls==([] if fault=='wrong-control-scope' else ['owner'] if fault=='false-owner-ack' else ['owner','observer'])
+            assert calls==([] if fault=='wrong-control-scope' else ['owner'] if fault in {'false-owner-ack','wrong-observer-pin'} else ['owner','observer'])

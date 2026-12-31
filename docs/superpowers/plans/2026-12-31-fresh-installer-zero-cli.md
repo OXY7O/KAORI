@@ -622,3 +622,13 @@ Composed source fixture uses synthetic native operations and genuine
 signed receipt, false owner/observer acknowledgement and foreign control
 scope cannot complete. Real selected identities, durable external mounts,
 native provider/controller and stock installer activation remain gated.
+
+Control acceptance correction: exact provisional accepted marker and final
+committed record are verified after signing/currentness and before any
+fixed service job. Failure after provisional acceptance is terminal
+refusal; the outbound ack is not native authority, and a late ack cannot
+launch the job. Final typed UTC and process identity checks occur after
+pipe send/readback. The control enrollment digest is bound to the exact
+selected worker enrollment; observer control signing pin is the same
+independently enrolled observer pin. Malformed, tampered, expired and
+foreign control acceptance are refused without service invocation.

@@ -24,6 +24,8 @@ from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
 
 SOCKET='init-control.sock'
 ACCEPTED='init-control.accepted.json'
+COMMITTED='init-control.committed.json'
+REFUSED='init-control.refused.json'
 LIMIT=4096
 
 
@@ -43,6 +45,7 @@ class ControlBinding:
     service: owner.ProcessIdentity
     client_pin: str
     server_pin: str
+    service_enrollment_sha256: str
     issued: datetime
     expires: datetime
 
@@ -51,7 +54,7 @@ def _digest(binding,*,clock,qualify):
     if (
         type(binding) is not ControlBinding or binding.role not in {'capture-owner','completion-observer'}
         or any(not re.fullmatch(r'[a-f0-9]{64}',value) for value in (binding.operation_ref,binding.attempt_sha256,
-            binding.scope_sha256,binding.client_pin,binding.server_pin))
+            binding.scope_sha256,binding.client_pin,binding.server_pin,binding.service_enrollment_sha256))
         or not re.fullmatch(r'[a-f0-9]{32}',binding.nonce) or binding.client_pin==binding.server_pin
         or type(binding.control) is not custody.CustodyTarget
         or type(binding.dispatcher) is not owner.ProcessIdentity or type(binding.service) is not owner.ProcessIdentity
@@ -68,6 +71,7 @@ def _digest(binding,*,clock,qualify):
         'control_path_sha256':sha256(os.fsencode(binding.control.directory)).hexdigest(),
         'control_identity':asdict(binding.control.directory_identity),'dispatcher':asdict(binding.dispatcher),
         'service':asdict(binding.service),'client_pin':binding.client_pin,'server_pin':binding.server_pin,
+        'service_enrollment_sha256':binding.service_enrollment_sha256,
         'issued_at':binding.issued.isoformat(),'expires_at':binding.expires.isoformat()}
     return sha256(public.canonical(fields)).hexdigest()
 
@@ -139,32 +143,72 @@ class ControlServer:
             raise _deny()
         self.used=True
         binding=self.binding
-        conn,_=self.listener.accept()
-        with conn:
-            conn.settimeout(10)
-            def current():
+        accepted=None
+        published=False
+        started=False
+        try:
+            conn,_=self.listener.accept()
+            with conn:
+                conn.settimeout(10)
+                def current():
+                    _identity(self.state,binding,self.path,self.folder_identity,self.socket_identity,conn,binding.dispatcher,binding.service)
+                    return _digest(binding,clock=self.clock,qualify=self.qualify)
+                digest=current()
+                _verify(native._read_frame(conn,LIMIT),binding.client_pin,_payload('offer',digest))
+                current()
+                challenge=secrets.token_hex(16)
+                proof=_signed(_payload('challenge',digest,challenge),self.sign,binding.server_pin)
+                current()
+                native._send_frame(conn,proof,LIMIT)
+                _verify(native._read_frame(conn,LIMIT),binding.client_pin,_payload('authorize',digest,challenge))
+                current()
+                accepted=public.canonical(_payload('accepted',digest,challenge))
+                committed=_committed(digest,accepted)
+                with custody._locked_external(self.state,binding.control) as fd:
+                    if set(os.listdir(fd))!={SOCKET}:
+                        raise _deny()
+                    published=True
+                    delivery._create(fd,ACCEPTED,accepted)
+                proof=_signed(_payload('accepted',digest,challenge),self.sign,binding.server_pin)
+                current()
+                with custody._locked_external(self.state,binding.control) as fd:
+                    if set(os.listdir(fd))!={SOCKET,ACCEPTED} or delivery._read(fd,ACCEPTED)!=accepted:
+                        raise _deny()
+                    delivery._create(fd,COMMITTED,committed)
+                current()
+                native._send_frame(conn,proof,LIMIT)
+                # Sending can block and its result is not native authority.
+                current()
+                with custody._locked_external(self.state,binding.control) as fd:
+                    if (set(os.listdir(fd))!={SOCKET,ACCEPTED,COMMITTED}
+                            or delivery._read(fd,ACCEPTED)!=accepted or delivery._read(fd,COMMITTED)!=committed):
+                        raise _deny()
                 _identity(self.state,binding,self.path,self.folder_identity,self.socket_identity,conn,binding.dispatcher,binding.service)
-                return _digest(binding,clock=self.clock,qualify=self.qualify)
-            digest=current()
-            _verify(native._read_frame(conn,LIMIT),binding.client_pin,_payload('offer',digest))
-            current()
-            challenge=secrets.token_hex(16)
-            proof=_signed(_payload('challenge',digest,challenge),self.sign,binding.server_pin)
-            current()
-            native._send_frame(conn,proof,LIMIT)
-            _verify(native._read_frame(conn,LIMIT),binding.client_pin,_payload('authorize',digest,challenge))
-            current()
-            accepted=public.canonical(_payload('accepted',digest,challenge))
-            with custody._locked_external(self.state,binding.control) as fd:
-                if set(os.listdir(fd))!={SOCKET}:
+                now=self.clock()
+                if type(now) is not datetime or now.utcoffset()!=timedelta(0) or not binding.issued<=now<binding.expires:
                     raise _deny()
-                delivery._create(fd,ACCEPTED,accepted)
-            proof=_signed(_payload('accepted',digest,challenge),self.sign,binding.server_pin)
-            current()
-            native._send_frame(conn,proof,LIMIT)
-        # No completion or material goes over this socket. Owner job is
-        # independently guarded and may continue after dispatcher exits.
-        return job()
+            started=True
+            # Independent fixed job; no completion carried by this socket.
+            return job()
+        except BaseException:
+            if published and not started:
+                _refuse(self.state,binding,digest,accepted)
+            raise
+
+
+def _committed(digest,accepted):
+    return public.canonical({'schema':'kaori.native_init_control.committed.v1',
+        'binding_sha256':digest,'accepted_sha256':sha256(accepted).hexdigest(),**public.FLAGS})
+
+
+def _refuse(state,binding,digest,accepted):
+    raw=public.canonical({'schema':'kaori.native_init_control.refused.v1',
+        'binding_sha256':digest,'expected_accepted_sha256':sha256(accepted).hexdigest(),**public.FLAGS})
+    with custody._locked_external(state,binding.control) as fd:
+        if REFUSED not in os.listdir(fd):
+            delivery._create(fd,REFUSED,raw)
+        if delivery._read(fd,REFUSED)!=raw:
+            raise _deny()
 
 
 def request_control(state,binding,*,clock,qualify,sign):
@@ -188,6 +232,8 @@ def request_control(state,binding,*,clock,qualify,sign):
         _verify(native._read_frame(conn,LIMIT),binding.server_pin,_payload('accepted',digest,challenge))
         # Durable accepted marker, not job result. Service may already exit.
         with custody._locked_external(state,binding.control) as fd:
-            if not set(os.listdir(fd))<={SOCKET,ACCEPTED} or delivery._read(fd,ACCEPTED)!=public.canonical(_payload('accepted',digest,challenge)):
+            accepted=public.canonical(_payload('accepted',digest,challenge))
+            if (set(os.listdir(fd)) not in ({SOCKET,ACCEPTED,COMMITTED},{ACCEPTED,COMMITTED})
+                    or delivery._read(fd,ACCEPTED)!=accepted or delivery._read(fd,COMMITTED)!=_committed(digest,accepted)):
                 raise _deny()
-        return sha256(public.canonical(_payload('accepted',digest,challenge))).hexdigest()
+        return sha256(accepted).hexdigest()

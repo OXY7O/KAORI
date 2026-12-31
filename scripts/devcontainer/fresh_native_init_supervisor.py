@@ -146,6 +146,8 @@ def verify_control(state,selected,capture,scope,binding,role,attempt,*,captured=
         or binding.operation_ref!=selected.operation_ref or binding.attempt_sha256!=sha256(attempt).hexdigest()
         or binding.dispatcher!=scope.capture_owner.dispatcher
         or binding.service!=(scope.capture_owner.owner if role=='capture-owner' else scope.observer)
+        or binding.service_enrollment_sha256!=(scope.capture_owner.independent_owner_receipt_sha256 if role=='capture-owner' else scope.enrollment_sha256)
+        or (role=='completion-observer' and binding.server_pin!=scope.pin)
         or binding.scope_sha256!=(owner_scope_digest(scope.capture_owner) if role=='capture-owner' else observer_scope_digest(scope,captured))
         or (binding.control.readiness,binding.control.recipient_fingerprints)!=(capture.target.readiness,capture.target.recipient_fingerprints)
     ):
