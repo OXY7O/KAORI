@@ -75,6 +75,8 @@ def _digest(value):
 def _valid(scope):
     if (
         type(scope) is not RootScope or type(scope.unseal) is not quorum.UnsealScope
+        or type(scope.unseal.readiness) is not admission.EscrowReadiness
+        or scope.unseal.readiness.roster_sha256!=scope.unseal.roster_sha256
         or str(UUID(scope.cluster_id))!=scope.cluster_id
         or type(scope.sink_receipt_sha256) is not tuple or len(scope.sink_receipt_sha256)!=3
         or len(set(scope.sink_receipt_sha256))!=3
@@ -158,7 +160,7 @@ def verify_bootstrap_records(fd,scope):
 
 
 class ProtectedRootSink:
-    def __init__(self,state,scope,*,clock,qualify_scope,qualify_owner,qualify_commit,observe_cluster):
+    def __init__(self,state,scope,*,clock,qualify_scope,qualify_owner,qualify_commit,observe_cluster,qualify_roster,qualify_accepted_commit):
         _valid(scope)
         if state!=admission.PARENT/scope.unseal.binding.project or state.resolve(strict=True)!=state:
             raise _deny()
@@ -168,6 +170,31 @@ class ProtectedRootSink:
         self._lock=threading.RLock()
         self._peer=self._material=self._pending=self._accepted=None
         self._failed=False
+        if not callable(qualify_roster) or not callable(qualify_accepted_commit):
+            raise _deny()
+        self.qualify_roster,self.qualify_accepted_commit=qualify_roster,qualify_accepted_commit
+        self._executing=False
+        self._roster()
+
+    def _roster(self):
+        roster=self.qualify_roster()
+        scope=self.scope
+        unseal=scope.unseal
+        if (
+            type(roster) is not identity.QualifiedRoster
+            or (roster.project,roster.source,roster.session_nonce,roster.quorum,roster.fingerprint)!=(
+                unseal.binding.project,unseal.binding.source,unseal.readiness.session_nonce,unseal.quorum,unseal.roster_sha256)
+            or roster.principals[0]!=scope.owner
+            or roster.qualify_principal(scope.owner)!=scope.owner
+        ):
+            raise _deny()
+        now=self.clock()
+        if (
+            type(now) is not datetime or now.utcoffset()!=timedelta(0)
+            or not roster.issued<=now<roster.issued+identity.ROSTER_WINDOW
+        ):
+            raise _deny()
+        return roster
 
     def _wipe(self):
         if type(self._material) is bytearray:
@@ -180,6 +207,7 @@ class ProtectedRootSink:
             self._wipe()
 
     def _cluster(self,fd):
+        self._roster()
         expected=verify_bootstrap_records(fd,self.scope)
         if self.qualify_scope()!=self.scope or self.observe_cluster()!=expected:
             raise _deny()
@@ -202,6 +230,7 @@ class ProtectedRootSink:
             or not re.fullmatch(r'[a-f0-9]{64}',peer.peer_receipt_sha256)
         ):
             raise _deny()
+        self._roster()
         req=peer.request
         unseal=self.scope.unseal
         if (
@@ -260,32 +289,31 @@ class ProtectedRootSink:
         with self._lock:
             if self._failed or self._peer is None or self._accepted is None or self._pending is None:
                 raise _deny()
-            commit=self.qualify_commit(self._peer.request)
+            commit=self.qualify_accepted_commit(self._peer.request)
             digest=shares.verify_commit(self._peer.request,commit)
             expected=public.canonical({'schema':'kaori.native_root.accepted.v1',
                 'pending_sha256':_digest(self._pending),'external_committed_sha256':digest,**public.FLAGS})
             with delivery._locked(self.state) as fd:
                 self._cluster(fd)
-                if self.qualify_commit(self._peer.request)!=commit or self._accepted!=expected or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=expected:
+                if self.qualify_accepted_commit(self._peer.request)!=commit or self._accepted!=expected or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=expected:
                     raise _deny()
             unseal=self.scope.unseal
             return EncryptedPrefix(unseal.binding.project,unseal.binding.source,unseal.readiness.session_nonce,
                 self.scope.cluster_id,self.scope_sha256,unseal.custody_complete_sha256,self.scope.quorum_complete_sha256,
                 _digest(self._pending),_digest(self._accepted))
 
-    def consume(self,*,perform,qualify_completion):
+    def accept(self):
+        """Finish the short-lived decrypt transport without starting any phase."""
         with self._lock:
             try:
-                if self._peer is None or self._material is None:
+                if self._peer is None or self._material is None or self._accepted is not None:
                     raise _deny()
                 req=self._current(self._peer)
                 commit=self.qualify_commit(req)
                 digest=shares.verify_commit(req,commit)
                 with delivery._locked(self.state) as fd:
                     self._cluster(fd)
-                    if delivery._read(fd,PENDING)!=self._pending:
-                        raise _deny()
-                    if self.qualify_commit(req)!=commit:
+                    if delivery._read(fd,PENDING)!=self._pending or self.qualify_commit(req)!=commit or self.qualify_accepted_commit(req)!=commit:
                         raise _deny()
                     accepted=public.canonical({'schema':'kaori.native_root.accepted.v1','pending_sha256':_digest(self._pending),
                         'external_committed_sha256':digest,**public.FLAGS})
@@ -293,15 +321,29 @@ class ProtectedRootSink:
                     self._accepted=accepted
                     self._cluster(fd)
                     self._current(self._peer)
-                    if self.qualify_commit(req)!=commit or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=accepted:
+                    if self.qualify_commit(req)!=commit or self.qualify_accepted_commit(req)!=commit or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=accepted:
                         raise _deny()
                     self._fresh(req)
-                # No nested state flock across protected native work. An
-                # ambiguous callback leaves both pending and accepted state.
-                result=perform(self.scope,self._material)
+                return _digest(accepted)
+            except Exception:
+                self.abort()
+                raise _deny() from None
+
+    def consume_accepted(self,*,perform,qualify_completion):
+        """One-shot native continuation; no transport TTL extension or retry."""
+        try:
+            with self._lock:
+                if self._failed or self._executing or self._material is None:
+                    raise _deny()
+                prefix=self.prefix()
+                self._executing=True
+                material=self._material
+            result=perform(self.scope,material)
+            with self._lock:
                 self._wipe()
                 if (
-                    type(result) is not RootCompletion or result.cluster_id!=self.scope.cluster_id
+                    self._failed or self.prefix()!=prefix
+                    or type(result) is not RootCompletion or result.cluster_id!=self.scope.cluster_id
                     or len(set(asdict(result).values()))!=7
                     or any(not re.fullmatch(r'[a-f0-9]{64}',value) for key,value in asdict(result).items() if key!='cluster_id')
                     or qualify_completion(self.scope)!=result
@@ -309,10 +351,10 @@ class ProtectedRootSink:
                     raise _deny()
                 with delivery._locked(self.state) as fd:
                     self._cluster(fd)
-                    if qualify_completion(self.scope)!=result or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=accepted:
+                    if qualify_completion(self.scope)!=result or delivery._read(fd,PENDING)!=self._pending or delivery._read(fd,ACCEPTED)!=self._accepted:
                         raise _deny()
                     record=public.canonical({'schema':'kaori.native_root.complete.v1',
-                        'accepted_sha256':_digest(accepted),'scope_sha256':self.scope_sha256,
+                        'accepted_sha256':_digest(self._accepted),'scope_sha256':self.scope_sha256,
                         'retirement':asdict(result),**public.FLAGS})
                     delivery._create(fd,COMPLETE,record)
                     if delivery._read(fd,COMPLETE)!=record:
@@ -320,6 +362,10 @@ class ProtectedRootSink:
                     os.unlink(PENDING,dir_fd=fd)
                     os.fsync(fd)
                 return result
-            except Exception:
-                self.abort()
-                raise _deny() from None
+        except Exception:
+            self.abort()
+            raise _deny() from None
+
+    def consume(self,*,perform,qualify_completion):
+        self.accept()
+        return self.consume_accepted(perform=perform,qualify_completion=qualify_completion)

@@ -76,7 +76,7 @@ def _binding(value,peer,clock,qualify_binding):
         or not re.fullmatch(r'[a-f0-9]{32}',value.session_nonce)
         or type(value.slot) is not int
         or (value.purpose=="unseal-share" and value.slot not in req.quorum)
-        or (value.purpose=="initial-root" and value.slot!=6)
+        or (value.purpose=="initial-root" and (value.slot!=6 or value.client_pin!=peer.owner.key_pin))
         or type(value.issued) is not datetime or value.issued.utcoffset()!=timedelta(0)
         or value.expires!=value.issued+decrypt.WINDOW
         or qualify_binding()!=value
@@ -190,7 +190,8 @@ class SinkServer:
         if (
             protected.qualify_commit!=source.read or source.binding!=binding or source.peer!=peer
             or (binding.purpose=="unseal-share" and (type(protected) is not sink.ProtectedUnsealSink or type(controller) is not quorum.NativeUnsealQuorum))
-            or (binding.purpose=="initial-root" and (type(protected) is not root.ProtectedRootSink or type(controller) is not RootConsumer))
+            or (binding.purpose=="initial-root" and (type(protected) is not root.ProtectedRootSink or type(controller) is not RootConsumer
+                or protected.qualify_accepted_commit!=source.qualify_commit))
         ):
             raise _deny()
         self.folder,self.path=directory,directory/SOCKET
@@ -266,8 +267,8 @@ class SinkServer:
                 self.source.accept(commit)
                 self._current(conn,actual)
                 if self.binding.purpose=='initial-root':
-                    retired=self.protected.consume(perform=self.controller.perform,qualify_completion=self.controller.qualify_completion)
-                    result=_payload('root-retired',digest,retirement=asdict(retired))
+                    accepted=self.protected.accept()
+                    result=_payload('root-accepted',digest,accepted_sha256=accepted)
                 else:
                     observed=self.protected.consume(self.controller)
                     result=_payload('native-observed',digest,observation=asdict(observed))
@@ -275,6 +276,10 @@ class SinkServer:
                 proof=_signed(result,self.sign,self.binding.server_pin)
                 self._current(conn,actual)
                 native._send_frame(conn,proof,PUBLIC_LIMIT)
+            if self.binding.purpose=='initial-root':
+                # Transport is closed before the interactive native lifecycle.
+                # Acceptance is not retirement evidence; observe durable completion separately.
+                self.protected.consume_accepted(perform=self.controller.perform,qualify_completion=self.controller.qualify_completion)
         except Exception:
             self.protected.abort()
             raise _deny() from None
@@ -369,17 +374,13 @@ class SinkClient:
         return observation
 
     def commit_root(self,commit):
-        from scripts.devcontainer import fresh_native_root_sink as root
-
         if self.binding.purpose!='initial-root':
             raise _deny()
         value,digest=self._commit(commit)
-        if value!=_payload('root-retired',digest,retirement=value['retirement']):
+        accepted=value.get('accepted_sha256')
+        if not isinstance(accepted,str) or not re.fullmatch(r'[a-f0-9]{64}',accepted) or value!=_payload('root-accepted',digest,accepted_sha256=accepted):
             raise _deny()
-        observed=root.RootCompletion(**value['retirement'])
-        if any(not re.fullmatch(r'[a-f0-9]{64}',v) for key,v in asdict(observed).items() if key!='cluster_id'):
-            raise _deny()
-        return asdict(observed)
+        return {'accepted_sha256':accepted}
 
     def _commit(self,commit):
         try:

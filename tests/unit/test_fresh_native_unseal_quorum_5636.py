@@ -14,7 +14,7 @@ def context(tmp_path,monkeypatch,external_directory):
     from scripts.devcontainer import fresh_external_decrypt as decrypt
     from scripts.devcontainer import fresh_native_unseal_quorum as quorum
 
-    _,gate,_,_,state,_,_=setup(tmp_path,monkeypatch,external_directory)
+    _,gate,keys,_,state,_,_=setup(tmp_path,monkeypatch,external_directory)
     binding=gate.dispatch.binding
     complete=sha256((state/'fresh-encrypted-custody.complete.json').read_bytes()).hexdigest()
     scope=quorum.UnsealScope(binding,gate.saved.dispatch_sha256,complete,gate.roster.fingerprint,gate.roster.quorum,gate.target.readiness)
@@ -37,6 +37,8 @@ def context(tmp_path,monkeypatch,external_directory):
         return quorum.ShareAdmission(sha256(public.canonical(quorum.asdict(scope))).hexdigest(),receipt,now,now+timedelta(seconds=90))
     controller=quorum.NativeUnsealQuorum(state,scope,qualify_scope=lambda:scope,qualify_share=admit,
         observe=observe,submit=submit,clock=lambda:now)
+    controller.fixture_roster=gate.roster
+    controller.fixture_owner_sign=keys[0].sign
     return quorum,controller,admit,calls,state,values
 
 

@@ -404,3 +404,17 @@ synthetic native command/readback callbacks. Genuine native provisioning,
 retirement, signed owner/recipient enrollment, daemon capture and actual
 stock launcher admission still require real isolated qualification and
 explicit authorization. No X300 provider initialization or Apply occurred.
+
+### Root transport acceptance and native continuation correction
+
+The exact root owner must match the independently qualified signed roster
+for the dispatch source, session and quorum. Root transport authenticates
+the same owner's enrolled signing pin; no substituted signer is accepted.
+Short-lived root decrypt authorization ends at immutable external commit
+and native acceptance. The socket returns a signed acceptance digest and
+closes before native interactive phases. The one-shot continuation checks
+current roster, actual cluster, and independently read durable external
+commit and native acceptance; it does not renew or extend the decrypt
+transport TTL. Root retirement remains separately verified and durable.
+Qualification tests use synthetic bytes and real local AF_UNIX; actual
+external roster and provider lifecycle remain unqualified.

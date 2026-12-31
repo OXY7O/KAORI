@@ -6,7 +6,6 @@ from hashlib import sha256
 
 import pytest
 
-from scripts.devcontainer import fresh_custodian_identity as identity
 from scripts.devcontainer import fresh_external_decrypt as decrypt
 from scripts.devcontainer import fresh_native_custody_public as public
 from tests.unit.test_fresh_encrypted_custody_5636 import external_directory as external_directory
@@ -53,7 +52,7 @@ def context(tmp_path,monkeypatch,external_directory):
     path=state/executor.COMPLETE
     path.touch(mode=0o600)
     path.write_bytes(init)
-    owner=identity.Principal('owner',0,'1'*64,'2'*64,'3'*64)
+    owner=controller.fixture_roster.principals[0]
     root_fp=json.loads((state/'fresh-encrypted-custody.pending.json').read_bytes())['recipient_fingerprints'][5]
     scope=root.RootScope(controller.scope,cluster.cluster_id,sha256(init).hexdigest(),
         sha256((state/quorum.COMPLETE).read_bytes()).hexdigest(),
@@ -65,7 +64,9 @@ def context(tmp_path,monkeypatch,external_directory):
     root_peer=root.RootPeer(root_req,sha256(public.canonical(asdict(scope))).hexdigest(),owner,'6'*64)
     commit=external_commit(sink,root_req)
     protected=root.ProtectedRootSink(state,scope,clock=lambda:now,qualify_scope=lambda:scope,
-        qualify_owner=lambda _:root_peer,qualify_commit=lambda _:commit,observe_cluster=lambda:cluster)
+        qualify_owner=lambda _:root_peer,qualify_commit=lambda _:commit,observe_cluster=lambda:cluster,
+        qualify_roster=lambda:controller.fixture_roster,qualify_accepted_commit=lambda _:commit)
+    protected.fixture_owner_sign=controller.fixture_owner_sign
     return root,protected,root_peer,scope,state
 
 
@@ -114,7 +115,7 @@ def test_root_refuses_wrong_authority_or_unconfirmed_retirement(tmp_path,monkeyp
 
 
 def test_actual_root_transport_does_not_use_share_completion(tmp_path,monkeypatch,external_directory):
-    from threading import Thread
+    from threading import Event, Thread
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -124,18 +125,21 @@ def test_actual_root_transport_does_not_use_share_completion(tmp_path,monkeypatc
     root,protected,peer,scope,_=context(tmp_path,monkeypatch,external_directory)
     req=peer.request
     native=Ed25519PrivateKey.generate()
-    owner=Ed25519PrivateKey.generate()
     binding=transport.TransportBinding(peer.scope_sha256,peer.peer_receipt_sha256,req.session_nonce,6,
         req.challenge_sha256,req.ciphertext_sha256,req.sink_ref,'a'*32,native.public_key().public_bytes_raw().hex(),
-        owner.public_key().public_bytes_raw().hex(),req.issued,req.expires,purpose='initial-root')
+        peer.owner.key_pin,req.issued,req.expires,purpose='initial-root')
     source=transport.VerifiedCommitSource(binding,peer,clock=lambda:req.issued,qualify_binding=lambda:binding,
         qualify_commit=transport.read_external_commit)
     protected.qualify_commit=source.read
+    protected.qualify_accepted_commit=transport.read_external_commit
     commit=external_commit(shares,req)
     result=root.RootCompletion(scope.cluster_id,'7'*64,'8'*64,'9'*64,'a'*64,'b'*64,'c'*64)
     calls=[]
+    acknowledged=Event()
     def perform(bound,material):
+        assert acknowledged.wait(timeout=4)
         assert bound==scope and material==b'dummy-root-token'
+        assert protected.prefix().cluster_id==scope.cluster_id
         calls.append(1)
         return result
     directory=tmp_path/'root-ipc'
@@ -152,7 +156,7 @@ def test_actual_root_transport_does_not_use_share_completion(tmp_path,monkeypatc
         thread.start()
         try:
             with transport.SinkClient(directory,binding,peer,clock=lambda:req.issued,qualify_binding=lambda:binding,
-                    qualify_transport_peer=lambda actual:actual,sign=owner.sign) as client:
+                    qualify_transport_peer=lambda actual:actual,sign=protected.fixture_owner_sign) as client:
                 assert client.deliver(req,bytearray(b'dummy-root-token')).slot==6
                 assert client.qualify_delivery(req).slot==6
                 name=f'fresh-decrypt-{req.session_nonce}-6.claim'
@@ -160,8 +164,62 @@ def test_actual_root_transport_does_not_use_share_completion(tmp_path,monkeypatc
                     path=req.claim_directory/(name+suffix)
                     path.touch(mode=0o600)
                     path.write_bytes(raw)
-                assert client.commit_root(commit)==asdict(result)
+                accepted=client.commit_root(commit)
+                assert accepted=={'accepted_sha256':sha256((protected.state/root.ACCEPTED).read_bytes()).hexdigest()}
+                assert not (protected.state/root.COMPLETE).exists()
+                acknowledged.set()
         finally:
             thread.join(timeout=5)
         assert not thread.is_alive()
         assert not failures and calls==[1]
+
+
+def test_foreign_owner_and_client_pin_refused_before_material(tmp_path,monkeypatch,external_directory):
+    from scripts.devcontainer import fresh_native_sink_transport as transport
+
+    root,protected,peer,scope,state=context(tmp_path,monkeypatch,external_directory)
+    foreign=replace(peer.owner,key_pin='f'*64)
+    changed=replace(scope,owner=foreign)
+    with pytest.raises(ValueError):
+        root.ProtectedRootSink(state,changed,clock=protected.clock,qualify_scope=lambda:changed,
+            qualify_owner=lambda _:replace(peer,owner=foreign),qualify_commit=protected.qualify_commit,
+            observe_cluster=protected.observe_cluster,qualify_roster=protected.qualify_roster,
+            qualify_accepted_commit=protected.qualify_accepted_commit)
+    req=peer.request
+    binding=transport.TransportBinding(peer.scope_sha256,peer.peer_receipt_sha256,req.session_nonce,6,
+        req.challenge_sha256,req.ciphertext_sha256,req.sink_ref,'a'*32,'b'*64,'c'*64,
+        req.issued,req.expires,purpose='initial-root')
+    with pytest.raises(ValueError):
+        transport._binding(binding,peer,lambda:req.issued,lambda:binding)
+    assert not (state/root.PENDING).exists()
+
+
+def test_durable_accepted_root_continues_after_transport_window(tmp_path,monkeypatch,external_directory):
+    root,protected,peer,scope,state=context(tmp_path,monkeypatch,external_directory)
+    protected.stage(peer,bytearray(b'fixture-root'))
+    protected.accept()
+    protected.clock=lambda:peer.request.expires+timedelta(seconds=1)
+    def stale_transport(_):
+        raise ValueError('transport expired')
+    protected.qualify_commit=stale_transport
+    result=root.RootCompletion(scope.cluster_id,'7'*64,'8'*64,'9'*64,'a'*64,'b'*64,'c'*64)
+    def perform(_,material):
+        assert material==b'fixture-root'
+        assert protected.prefix().cluster_id==scope.cluster_id
+        return result
+    assert protected.consume_accepted(perform=perform,qualify_completion=lambda _:result)==result
+    with pytest.raises(ValueError):
+        protected.consume_accepted(perform=perform,qualify_completion=lambda _:result)
+
+
+def test_accepted_root_refuses_changed_durable_receipt(tmp_path,monkeypatch,external_directory):
+    root,protected,peer,scope,state=context(tmp_path,monkeypatch,external_directory)
+    protected.stage(peer,bytearray(b'fixture-root'))
+    protected.accept()
+    protected.clock=lambda:peer.request.expires+timedelta(seconds=1)
+    original=protected.qualify_accepted_commit(peer.request)
+    protected.qualify_accepted_commit=lambda _:replace(original,committed=b'foreign')
+    invoked=[]
+    with pytest.raises(ValueError):
+        protected.consume_accepted(perform=lambda *_:invoked.append(1),qualify_completion=lambda _:None)
+    assert not invoked and (state/root.PENDING).exists() and not (state/root.COMPLETE).exists()
