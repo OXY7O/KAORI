@@ -8,16 +8,24 @@ No retry or terminal fallback is available once this consumer is selected.
 from __future__ import annotations
 
 import base64
+import os
 import re
 import subprocess
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
 from scripts.devcontainer import fresh_installer_native_input as native
+from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
+from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer.fresh_installer_credential_sequence import CredentialSequence
 
 _ROOT = Path(__file__).resolve().parents[2]
+PENDING = 'fresh-credential-consumer.pending'
+SESSION = 'fresh-credential-consumer.session'
+_PHASES = ('initial-custody','administrator','recovery-enrollment','pre-retirement-proof','post-retirement-proof')
+
 
 
 def _deny():
@@ -30,22 +38,37 @@ def _wipe(value):
 
 
 class NativeCredentialConsumer:
-    def __init__(self, folder, project, source, session_nonce, cluster, *, verify_server, qualify, announce):
+    def __init__(self, folder, project, source, session_nonce, cluster, *, state, verify_server, qualify, announce, confirm_done):
         if (
             not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
             or not re.fullmatch(r'[a-f0-9]{40}', source)
             or not re.fullmatch(r'[a-f0-9]{32}', session_nonce)
             or str(UUID(cluster)) != cluster
-            or not all(callable(callback) for callback in (verify_server, qualify, announce))
+            or not all(callable(callback) for callback in (verify_server, qualify, announce, confirm_done))
         ):
             raise _deny()
         self._folder = Path(folder)
+        self._state = Path(state)
+        if self._state.name!=project or self._state.resolve(strict=True)==self._folder.resolve(strict=True):
+            raise _deny()
         self._sequence = CredentialSequence(project, source, session_nonce)
         self._cluster = cluster
         self._verify_server = verify_server
         self._qualify = qualify
         self._announce = announce
         self._failed = False
+        self._confirm_done = confirm_done
+        self._active_attempt = None
+        # Public-only durable session claim blocks restart even between phases.
+        self._session_record=public.canonical({'schema':'kaori.fresh_consumer.session.v1',
+            'project':project,'source':source,'cluster':cluster,'session_nonce':session_nonce,**public.FLAGS})
+        with delivery._locked(self._state) as fd:
+            names=os.listdir(fd)
+            if PENDING in names or SESSION in names or any(
+                name.startswith('fresh-credential-consumer-') and name.endswith('.verified') for name in names
+            ):
+                raise _deny()
+            delivery._create(fd,SESSION,self._session_record)
 
     @property
     def complete_all(self):
@@ -58,10 +81,41 @@ class NativeCredentialConsumer:
             if self._failed or index >= len(native.STEPS) or native.STEPS[index][0] != phase:
                 raise _deny()
             self._qualify(phase)
+            attempt=self._begin(phase)
+            self._active_attempt=attempt
             yield
+            self._finish(phase,attempt)
+            self._active_attempt=None
         except BaseException:
             self._failed = True
             raise _deny() from None
+
+    def _begin(self, phase):
+        record=public.canonical({'schema':'kaori.fresh_consumer.attempt.v1',
+            'session_sha256':sha256(self._session_record).hexdigest(),'phase':phase,
+            'first_sequence':self._sequence.index+1,**public.FLAGS})
+        with delivery._locked(self._state) as fd:
+            if delivery._read(fd,SESSION)!=self._session_record:
+                raise _deny()
+            delivery._create(fd,PENDING,record)
+        return record
+
+    def _finish(self, phase, record):
+        # A nonzero exit, timeout, failed readback or interruption leaves the
+        # pending record intact. No subsequent launcher may replay the target.
+        receipt='fresh-credential-consumer-'+phase+'.verified'
+        with delivery._locked(self._state) as fd:
+            if delivery._read(fd,SESSION)!=self._session_record or delivery._read(fd,PENDING)!=record:
+                raise _deny()
+            delivery._create(fd,receipt,public.canonical({'schema':'kaori.fresh_consumer.completion.v1',
+                'attempt_sha256':sha256(record).hexdigest(),'phase':phase,**public.FLAGS}))
+            os.unlink(PENDING,dir_fd=fd)
+            os.fsync(fd)
+            if self._sequence.complete_all:
+                if any('fresh-credential-consumer-'+name+'.verified' not in os.listdir(fd) for name in _PHASES):
+                    raise _deny()
+                os.unlink(SESSION,dir_fd=fd)
+                os.fsync(fd)
 
     def _request(self, phase):
         self._qualify(phase)
@@ -90,7 +144,12 @@ class NativeCredentialConsumer:
             command, input=frame, pass_fds=(8, 9), shell=False,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False,
         )
-        if result.returncode != 0:
+        if result.returncode != 0 or self._active_attempt is None:
+            raise _deny()
+        attempt=sha256(self._active_attempt).hexdigest()
+        # A completed shell is not evidence that a Docker-owned consumer stopped.
+        # Only the future independently qualified daemon readback may release HOLD.
+        if self._confirm_done(phase,attempt)!=attempt:
             raise _deny()
 
     def deliver_initial_shares(self, shares):
@@ -100,13 +159,24 @@ class NativeCredentialConsumer:
                 raise _deny()
             if any(type(share) is not bytearray for share in shares):
                 raise _deny()
-            decoded = {base64.b64decode(share, validate=True) for share in shares}
-            if len(decoded) != 5 or any(not 16 <= len(share) <= 33 for share in decoded):
+            digests=set()
+            for share in shares:
+                decoded=bytearray(base64.b64decode(share,validate=True))
+                try:
+                    if not 16<=len(decoded)<=33:
+                        raise _deny()
+                    digests.add(sha256(decoded).digest())
+                finally:
+                    _wipe(decoded)
+            if len(digests)!=5:
                 raise _deny()
             for share in shares:
                 request = self._request(phase)
                 if native.native_deliver(self._folder, request, share, verify_server=self._verify_server) is not True:
                     raise _deny()
+                # The acknowledged share is now held by its designated custodian.
+                # Retain only unconfirmed originals with the native caller on failure.
+                _wipe(share)
                 self._qualify(phase)
                 self._sequence.complete(request)
 

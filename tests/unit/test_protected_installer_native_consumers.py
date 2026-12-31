@@ -152,15 +152,21 @@ def test_consumer_exact_rounds_and_no_replay(monkeypatch, tmp_path):
     admitted = []
     published = []
     channel = consumer.NativeCredentialConsumer(
-        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER, verify_server=verifier,
+        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER, state=state_fixture(tmp_path),
+        confirm_done=lambda phase, attempt: attempt, verify_server=verifier,
         qualify=admitted.append, announce=lambda request: published.append(request.sequence),
     )
-    assert channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5))) is None
+    initial=tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5))
+    assert channel.deliver_initial_shares(initial) is None
+    assert all(not any(share) for share in initial)
     channel.administrator()
     channel.enroll_recovery(bytearray(b'fixture-root'))
     channel.prove_recovery('pre-retirement-proof')
     channel.prove_recovery('post-retirement-proof')
     assert channel.complete_all
+    assert not (tmp_path/TARGET/'fresh-credential-consumer.pending').exists()
+    assert not (tmp_path/TARGET/'fresh-credential-consumer.session').exists()
+    assert len(list((tmp_path/TARGET).glob('*.verified')))==5
     assert observed == published == list(range(1, 16))
     assert [command[-2] for command, _ in results] == [
         'native-admin-bootstrap', 'enroll-installer-stdin',
@@ -178,8 +184,8 @@ def test_consumer_refuses_out_of_order_and_latches_failure(tmp_path):
     from scripts.devcontainer import fresh_installer_consumer as consumer
 
     channel = consumer.NativeCredentialConsumer(
-        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER,
-        verify_server=lambda *_: pytest.fail('no transport'),
+        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER, state=state_fixture(tmp_path),
+        confirm_done=lambda phase, attempt: attempt, verify_server=lambda *_: pytest.fail('no transport'),
         qualify=lambda *_: pytest.fail('no qualification'),
         announce=lambda *_: pytest.fail('no announcement'),
     )
@@ -205,8 +211,8 @@ def test_consumer_native_command_failure_stops_without_retry(monkeypatch, tmp_pa
 
     monkeypatch.setattr(consumer.subprocess, 'run', run)
     channel = consumer.NativeCredentialConsumer(
-        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER,
-        verify_server=lambda *_: None, qualify=lambda *_: None, announce=lambda *_: None,
+        tmp_path, TARGET, 'a'*40, 'b'*32, CLUSTER, state=state_fixture(tmp_path),
+        confirm_done=lambda phase, attempt: attempt, verify_server=lambda *_: None, qualify=lambda *_: None, announce=lambda *_: None,
     )
     channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5)))
     with pytest.raises(ValueError, match='preserve target'):
@@ -217,6 +223,7 @@ def test_consumer_native_command_failure_stops_without_retry(monkeypatch, tmp_pa
     with pytest.raises(ValueError):
         channel.administrator()
     assert len(calls) == 1
+    assert (tmp_path/TARGET/'fresh-credential-consumer.pending').is_file()
 
 
 @pytest.mark.parametrize('protected_env', ['production', 'existing-user', 'sqlite', 'legacy-password'])
@@ -252,3 +259,73 @@ def test_protected_first_admin_refuses_before_read(monkeypatch, protected_env):
         result = app.test_cli_runner().invoke(args=['bootstrap-admin', '--protected-installer-stdin'])
         assert result.exit_code != 0
         assert 'Protected installer requires virgin native Development bootstrap.' in result.output
+
+def state_fixture(tmp_path):
+    state=tmp_path/TARGET
+    state.mkdir(mode=0o700,exist_ok=True)
+    return state
+
+
+@pytest.mark.parametrize('mode', ['timeout','uncertain-completion'])
+def test_consumer_persists_reconciliation_hold_after_uncertain_native_dispatch(monkeypatch,tmp_path,mode):
+    import subprocess
+
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+    from scripts.devcontainer import fresh_installer_native_input as native
+
+    calls=[]
+    state=state_fixture(tmp_path)
+    monkeypatch.setattr(native,'native_deliver',lambda *_args,**_kwargs:True)
+    monkeypatch.setattr(native,'native_input',lambda *_args,**_kwargs:bytearray(PASSWORD.encode()))
+
+    def run(command,**kwargs):
+        assert (state/'fresh-credential-consumer.pending').is_file()
+        calls.append(command)
+        if mode=='timeout':
+            raise subprocess.TimeoutExpired(command,180)
+        return type('Result',(),{'returncode':0})()
+
+    monkeypatch.setattr(consumer.subprocess,'run',run)
+    args=dict(state=state,verify_server=lambda *_:None,qualify=lambda *_:None,
+              announce=lambda *_:None,confirm_done=lambda *_:None)
+    channel=consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,CLUSTER,**args)
+    channel.deliver_initial_shares(tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5)))
+    with pytest.raises(ValueError):
+        channel.administrator()
+    assert len(calls)==1
+    pending=(state/'fresh-credential-consumer.pending').read_text()
+    assert 'administrator' in pending and PASSWORD not in pending
+    with pytest.raises(ValueError):
+        consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'c'*32,CLUSTER,**args)
+
+
+def test_share_acknowledgement_wipes_delivered_and_preserves_unconfirmed(monkeypatch,tmp_path):
+    from scripts.devcontainer import fresh_installer_consumer as consumer
+    from scripts.devcontainer import fresh_installer_native_input as native
+
+    shares=tuple(bytearray(base64.b64encode(bytes([i])*32)) for i in range(5))
+    originals=tuple(bytes(value) for value in shares)
+    monkeypatch.setattr(native,'native_deliver',lambda _folder,request,*_args,**_kwargs:request.ordinal<3)
+    channel=consumer.NativeCredentialConsumer(tmp_path,TARGET,'a'*40,'b'*32,CLUSTER,
+        state=state_fixture(tmp_path),verify_server=lambda *_:None,qualify=lambda *_:None,
+        announce=lambda *_:None,confirm_done=lambda *_:None)
+    with pytest.raises(ValueError):
+        channel.deliver_initial_shares(shares)
+    assert all(not any(value) for value in shares[:2])
+    assert tuple(bytes(value) for value in shares[2:])==originals[2:]
+
+
+@pytest.mark.parametrize('marker',['fresh-credential-consumer.pending','fresh-credential-consumer.session'])
+def test_lifecycle_resume_holds_even_with_dangling_marker(tmp_path,marker):
+    import subprocess
+    from pathlib import Path
+
+    root=Path(__file__).resolve().parents[2]
+    state=state_fixture(tmp_path)
+    (state/marker).symlink_to(state/'missing')
+    result=subprocess.run(['bash','-c','source "$1"; state="$2"; require_no_fresh_credential_hold',
+                           'fixture',str(root/'scripts/devcontainer/fresh-common.sh'),str(state)],
+                          capture_output=True,text=True,check=False)
+    assert result.returncode!=0 and 'reconciliation required' in result.stderr
+    assert 'require_no_fresh_credential_hold' in (root/'kaori').read_text()
+    assert 'require_no_fresh_credential_hold' in (root/'scripts/devcontainer/lifecycle.sh').read_text()

@@ -323,6 +323,7 @@ command -v flock >/dev/null || abort 'flock required'
 mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
+require_no_fresh_credential_hold
 trap fail_stage ERR
 if [[ "$command_name" = upgrade ]]; then
   [[ "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'

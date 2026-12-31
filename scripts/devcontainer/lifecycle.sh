@@ -101,6 +101,7 @@ if [[ "$action" = doctor ]]; then
 else
   flock -n 9 || abort 'another lifecycle command is active'
 fi
+[[ "$action" = doctor ]] || require_no_fresh_credential_hold
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 source "$root/scripts/devcontainer/local-recovery-bootstrap.sh"
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker

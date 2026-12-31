@@ -62,3 +62,24 @@ proof rounds require independent native state observations before/after original
 root retirement, not just advancing a sequence. The source tests exercise
 synthetic pipe frames, fixed command dispatch and refusal, not real credentials
 or a new cold installation. The existing legacy installer route is unchanged.
+
+### Independent consumer-review hardening
+
+The consumer now creates a protected public-only session record before the first
+phase and an exclusive pending record before each phase. The stock CLI and
+lifecycle refuse a target with an unresolved session or pending record (including
+a dangling link). A command's zero exit alone is insufficient to release the
+pending record: the native controller must independently return the exact attempt
+identity after daemon-side completion/cessation readback. Timeout, nonzero exit,
+unknown completion, cancellation or an interrupted receipt therefore leaves
+durable reconciliation HOLD; neither a new consumer session nor ordinary resume
+may silently run again. The real daemon-owned completion/cessation reader still
+must be integrated and qualified before activation. No timeout is interpreted as
+proof of process cessation or token retirement.
+
+Validate the five initial share formats and uniqueness with transient decoded
+buffers and digests, not an aggregate plaintext set. Wipe each original delivery
+buffer immediately after its independent acknowledgement; leave unconfirmed
+originals with the native caller for protected recovery, never retry automatically.
+The future native caller must preserve only the minimum necessary transient
+unseal material under its existing custody boundary, never persist or log it.
