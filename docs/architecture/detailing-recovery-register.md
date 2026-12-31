@@ -866,9 +866,9 @@ Provenance: #5280 approved lifecycle, #5282/#5283/#5284/#5320/#5323/#5492 issue 
 
 Limitations: runtime files, merged PR contents, actual deployment settings, replay/concurrency/browser/provider UAT not independently qualified. Original numbered AS register unrecovered. No application changes, implementation planning, runtime tests, merge, deploy, metadata mutation or #5172 change. Next AS-D09 Step-Up Authentication & Action-Bound Identity Confirmation.
 
-### AS-D09 — Step-Up Authentication & Action-Bound Identity Confirmation (proposal, pending acceptance)
+### AS-D09 — Step-Up Authentication & Action-Bound Identity Confirmation (accepted)
 
-Option A Global Recent-Authentication Elevation Window; recommended Option B Purpose-Bound Authentication Assurance & Contextual Identity Confirmation.
+Option B Purpose-Bound Authentication Assurance & Contextual Identity Confirmation explicitly accepted by maintainer on 2026-12-31; Option A Global Recent-Authentication Elevation Window not selected.
 
 Provenance: AS-D01–D08, IDP-D05/D09, AC-D05/D06/D07/D09, #641/#724, #6463 and #6457 issue bodies reread (including historical source a4f598232f51c17c8df552ce113c1d4c77fe7c96 and 4dd25eb33682bd6c55c4b80aecb3290513d77845 cited therein), #2361/#2720/#2705/#2362/#2665 reread, #756 Protected Reveal, #5351 personal factor recency, #3121 single generation, #5172 independent integrated UAT. Preserve recovered #6463 action-bound one-time challenge direction, not a runtime qualification assertion. Historical source paths app/access/authentication/routes.py, app/access/authentication/mfa/service.py, app/infrastructure_automation/host_routes.py identified by #6463; source contents not independently reread in this checkpoint. Search for merged #6463 PR returned no results; no claim of merge or absence.
 
