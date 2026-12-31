@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
 
 from scripts.devcontainer import fresh_lifecycle_decision as lifecycle_decision
+from scripts.devcontainer import fresh_preinit_decision as preinit_decision
 
 CSS = '''
 *{box-sizing:border-box}body{margin:0;background:#f6f4fa;color:#211a32;font:15px/1.55 system-ui,sans-serif}
@@ -49,6 +50,9 @@ class InstallerUI:
         self.fingerprint = None
         self.phase = 'selection'
         self.final_seen = False
+        self.preinit_request = None
+        self.preinit_approval = None
+        self.preinit_binding = None
         self.stage_request = None
         self.stage_approval = None
         self.previous_phase = None
@@ -74,6 +78,26 @@ class InstallerUI:
         self.fingerprint = fingerprint
         self.phase = 'approval'
 
+    def await_preinit(self, request, now):
+        preinit_decision.approval_payload(request, now)
+        if self.phase != 'preparing' or self.preinit_request is not None or self.preinit_binding is not None:
+            raise ValueError('Fresh initialization decision is not current')
+        self.preinit_request = request
+        self.preinit_approval = None
+        self.phase = 'preinit-review'
+
+    def finish_preinit(self, request, now):
+        """The signed decision was delivered; initialization itself is not asserted."""
+        preinit_decision.approval_payload(request, now)
+        if (
+            self.phase != 'preinit-approved' or self.preinit_request != request
+            or self.preinit_approval != request.fingerprint
+        ):
+            raise ValueError('Fresh initialization decision is not current')
+        self.preinit_binding = (request.binding, request.session_nonce)
+        self.preinit_request = self.preinit_approval = None
+        self.phase = 'preparing'
+
     def await_stage(self, request, now):
         lifecycle_decision.approval_payload(request, now)
         previous = {'virgin-schema': 'preparing', 'internal-workers': 'approved'}[request.stage]
@@ -81,6 +105,12 @@ class InstallerUI:
             self.phase != previous
             or self.stage_request is not None
             or request.stage in self.completed_stages
+            or (self.preinit_binding is not None and (
+                self.preinit_binding[0].project != request.binding.project
+                or self.preinit_binding[0].source != request.binding.source
+                or self.preinit_binding[0].operator_image != request.binding.image
+                or self.preinit_binding[1] != request.session_nonce
+            ))
             or (request.stage == "internal-workers" and (
                 "virgin-schema" not in self.completed_stages
                 or self.stage_binding != (request.binding, request.session_nonce)
@@ -139,7 +169,10 @@ class InstallerUI:
                 'virgin-schema': 'Step 3 of 5 · Application database and administrator',
                 'internal-workers': 'Step 4 of 5 · Application services',
             }[self.stage_request.stage]
-        snap = '<meta http-equiv="refresh" content="3">' if self.phase in {'preparing', 'approved', 'stage-approved', 'protected-input'} else ''
+        if self.phase in {'preinit-review', 'preinit-approved'}:
+            hero_title = 'Application Setup'
+            hero_detail = 'Step 2 of 5 · Secret Store and recovery custody'
+        snap = '<meta http-equiv="refresh" content="3">' if self.phase in {'preparing', 'approved', 'stage-approved', 'protected-input', 'preinit-approved'} else ''
         if self.phase == 'selection':
             heading = 'Prepare Managed Infrastructure Automation'
             detail = 'KAORI can create the protected identities needed for governed infrastructure automation. You can also continue without preparing them.'
@@ -151,6 +184,12 @@ class InstallerUI:
             heading = 'Continue With Secure Input'
             detail = 'Open the protected KAORI form. Keep this setup tab open for verification.'
             cards = buttons = ''
+        elif self.phase == 'preinit-review':
+            request = self.preinit_request
+            heading = 'Initialize Secret Store'
+            detail = 'Create the protected Secret Store for this new installation. Existing installations stay unchanged.'
+            cards = '<div class="details"><div class="detail"><small>Secret Store</small><strong>OpenBao · Not Initialized</strong></div><div class="detail"><small>Recovery Custody</small><strong>3 of 5 independent shares</strong></div></div><p class="subtitle">Next, the designated custodians receive their individual recovery shares securely.</p>'
+            buttons = f'<input type="hidden" name="fingerprint" value="{html.escape(request.fingerprint)}"><button name="action" value="cancel-preinit">Cancel Setup</button><button class="primary" name="action" value="approve-preinit">Approve Initialization</button>'
         elif self.phase == 'stage-review':
             stage = self.stage_request
             heading, detail = {
@@ -168,6 +207,7 @@ class InstallerUI:
             phases = {
                 'preparing': ('Preparing Installation', 'KAORI is preparing the protected identities. Follow any initial setup requirements; keep this tab open.'),
                 'approved': ('Setup Approved', 'KAORI is completing the protected installation. No manual token or signature is required.'),
+                'preinit-approved': ('Initialization Decision Received', 'KAORI is verifying your approval. Keep this setup tab open.'),
                 'stage-approved': ('Stage Approval Received', 'KAORI is verifying your decision against the current installation. Keep this tab open.'),
                 'skipped': ('Continue Without Automation', 'The installation will continue without managed automation custody.'),
                 'complete': ('Setup Complete', 'The protected custody installation finished. You can close this tab.'),
@@ -270,6 +310,17 @@ class Handler(BaseHTTPRequestHandler):
         if w.phase == 'selection' and set(data) == {'action'} and action in {'prepare', 'skip'}:
             w.decision = action
             w.phase = 'preparing' if action == 'prepare' else 'skipped'
+        elif w.phase == 'preinit-review' and set(data) == {'action', 'fingerprint'} and action in {'approve-preinit', 'cancel-preinit'}:
+            request = w.preinit_request
+            try:
+                preinit_decision.approval_payload(request, datetime.now(UTC))
+                if not secrets.compare_digest(data['fingerprint'],request.fingerprint):
+                    raise ValueError()
+            except ValueError:
+                self.reply(409)
+                return
+            w.preinit_approval=request.fingerprint if action=='approve-preinit' else 'cancelled'
+            w.phase='preinit-approved' if action=='approve-preinit' else 'failed'
         elif w.phase == 'stage-review' and set(data) == {'action', 'fingerprint'} and action in {'approve-stage', 'cancel-stage'}:
             stage = w.stage_request
             try:

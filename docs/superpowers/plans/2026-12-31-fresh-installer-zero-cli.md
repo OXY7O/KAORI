@@ -83,3 +83,27 @@ buffer immediately after its independent acknowledgement; leave unconfirmed
 originals with the native caller for protected recovery, never retry automatically.
 The future native caller must preserve only the minimum necessary transient
 unseal material under its existing custody boundary, never persist or log it.
+
+## Pre-initialization decision checkpoint (source-only)
+
+Introduce a new signed request/approval schema for a genuinely virgin provider,
+without inventing a cluster UUID or reusing the managed-custody selection. The
+binding includes full portable identity, exact source, operator container/image,
+provider container/image, database container/image and public provider CA
+fingerprint. The independent native readback is read-only: exact service
+identities and database volume, pinned provider digest, TLS native status,
+zero provider rows and application schema objects, original prepared-source and
+virgin markers, and wizard/global/target locks. Separate signed owner approval,
+expiry, cancellation, create-only host signing attempt and native consumption
+claim are required. No secret, grant, registration or general execution
+authority is included.
+
+The Violet wizard adds a distinct Step 2 Initialize Secret Store review
+(approve or cancel), then binds later schema and worker decisions to the
+same installer/source/session if pre-init was selected. The public screen
+never collects shares or a password. The consumer of native initialization
+authorization and readback is not yet wired into the stock launcher: actual
+qualification of inherited locks and mounted exchange, independent custodian
+handoff and exact browser leaf trust must precede live activation. The
+synthetic unit and Chromium fixtures prove the source contract and public
+interaction, not an actual virgin-provider observation or real initialization.
