@@ -22,7 +22,7 @@ from tests.integrations.combined_native_installation_delivery_fixture_4800 impor
 P = 'dns_resolution'
 
 
-def prepare():
+def prepare(*, enrollment=False):
     root = Path('/fixture')
     signer = Ed25519PrivateKey.generate()
     pin = NativePublicPin(signer.public_key().public_bytes_raw(), '1' * 64)
@@ -48,11 +48,14 @@ def prepare():
                     'signature': signer.sign(canonical_statement(payload)).hex(),
                 }
             )
-            file = directory / reader.FILE
-            file.write_bytes(raw)
-            file.chmod(0o444)
+            if not enrollment:
+                file = directory / reader.FILE
+                file.write_bytes(raw)
+                file.chmod(0o444)
     catalog = root / 'catalog'
     catalog.mkdir()
+    if enrollment:
+        (catalog / 'signed-source.json').write_bytes(raw)
     (catalog / 'public.json').write_bytes(
         canonical_statement(
             {
@@ -75,7 +78,7 @@ def check(mode):
         )
         for p in PURPOSES
     }
-    read = reader.bind_native_provider_source_reader(
+    ports = dict(
         scope=_SCOPE,
         read_scope=lambda: _SCOPE,
         read_expectation=expectations.get,
@@ -83,6 +86,21 @@ def check(mode):
         clock=lambda: _NOW + timedelta(seconds=1),
         excluded_keys=(),
     )
+    if mode in ('publish', 'write-refuse'):
+        wire = Path('/fixture/signed-source.json').read_bytes()
+        if mode == 'publish':
+            assert reader.publish_native_source_identity(wire, purpose=P, **ports) == 'published'
+            assert reader.publish_native_source_identity(wire, purpose=P, **ports) == 'already-recorded'
+            print('NATIVE_SOURCE_IDENTITY_PUBLICATION=PASS; create-only signed fixture')
+        else:
+            try:
+                reader.publish_native_source_identity(wire, purpose=P, **ports)
+            except AutomationPilotDenied:
+                print('NATIVE_SOURCE_IDENTITY_WRITER_REFUSAL=PASS')
+            else:
+                raise RuntimeError('Invalid writer mount accepted')
+        return
+    read = reader.bind_native_provider_source_reader(**ports)
     if mode == 'read':
         assert read(P) == source
         assert all(read(p) is None for p in PURPOSES - {P})
@@ -102,7 +120,7 @@ if __name__ == '__main__':
     if len(sys.argv) != 3 or re.fullmatch(r'kaori-source-fixture-[0-9a-f]{12}', sys.argv[2]) is None:
         raise SystemExit('Disposable fixture only')
     reader.VOLUME = sys.argv[2]
-    if sys.argv[1] == 'prepare':
-        prepare()
+    if sys.argv[1] in ('prepare', 'prepare-enrollment'):
+        prepare(enrollment=sys.argv[1] == 'prepare-enrollment')
     else:
         check(sys.argv[1])

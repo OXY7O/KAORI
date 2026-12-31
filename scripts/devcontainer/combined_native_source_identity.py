@@ -4,11 +4,15 @@ An authenticated owner read port independently resolves the exact source
 expectation and the current native pin. An existing source adapter can
 supply a narrow signed public identity receipt. This module reads it from a
 fixed protected mount and returns the canonical installation intent port.
-No source is provisioned, signed, registered, mounted or activated here.
+A protected writer may deliver a previously authenticated signed receipt.
+The restricted producer signs only a verified current owner-selected native
+source identity, never an arbitrary statement. No source is provisioned,
+mounted or activated here.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import posixpath
 import stat
@@ -23,19 +27,24 @@ from app.infrastructure_automation.remote_result_handoff import _timestamp
 from app.infrastructure_automation.remote_runtime_measurement import _digest
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.security.authority_files import read_authority_file
-from scripts.devcontainer.combined_native_installation_package import NativeProviderSource
+from scripts.devcontainer.combined_native_installation_package import NativeProviderSource, _window
 from scripts.devcontainer.combined_native_witness_producer import (
+    NativePublicPin,
     NativeWitnessScope,
     _envelope,
     _pin_valid,
     _scope_valid,
+    _sign,
     _valid_signature,
 )
+from scripts.devcontainer.issuer_receipt import _read_public_install_file, _write_once_public_receipt
 from scripts.devcontainer.portable_docker import VOLUME, private_subpath
 
 SCHEMA = 'kaori.automation.combined_native_provider_source_identity.v1'
+CATALOG_SCHEMA = 'kaori.automation.combined_native_source_catalog.v1'
 FILE = 'source-identity.json'
 IDENTITY_PATHS = {purpose: Path('/run/kaori/combined-native-source-identity') / purpose for purpose in sorted(PURPOSES)}
+_WRITER_PATH = Path('/run/kaori/combined-native-source-identity-writer')
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -71,8 +80,17 @@ def source_identity_mounts(scope):
     )
 
 
+def source_identity_writer_mount(scope, purpose):
+    """One exact purpose; never mount the entire enrollment cohort writable."""
+    return f'type=volume,source={VOLUME},volume-subpath={_subpath(scope, purpose)},volume-nocopy,target={_WRITER_PATH}'
+
+
 def _require_mount(scope, purpose):
-    target = IDENTITY_PATHS[purpose]
+    _require_identity_mount(scope, purpose, IDENTITY_PATHS[purpose], readonly=True)
+
+
+def _require_identity_mount(scope, purpose, target, *, readonly):
+    required, forbidden = ('ro', 'rw') if readonly else ('rw', 'ro')
     suffix = '/volumes/' + VOLUME + '/_data/' + _subpath(scope, purpose)
     rows = [
         row
@@ -85,13 +103,13 @@ def _require_mount(scope, purpose):
         or rows[0][4] != str(target)
         or not rows[0][3].endswith(suffix)
         or posixpath.normpath(rows[0][3]) != rows[0][3]
-        or 'ro' not in rows[0][5].split(',')
-        or 'rw' in rows[0][5].split(',')
+        or required not in rows[0][5].split(',')
+        or forbidden in rows[0][5].split(',')
         or target.resolve(strict=True) != target
         or not stat.S_ISDIR(info.st_mode)
         or info.st_uid != 0
         or info.st_mode & 0o022
-        or not os.statvfs(target).f_flag & os.ST_RDONLY
+        or bool(os.statvfs(target).f_flag & os.ST_RDONLY) != readonly
     ):
         raise _deny()
 
@@ -198,6 +216,259 @@ def bind_native_provider_source_reader(*, scope, read_scope, read_expectation, r
                 _qualify_wire(wire, scope, source, clock())
             _require_mount(scope, purpose)
             return source
+        except Exception:
+            raise _deny() from None
+
+    return read
+
+
+def _open_identity_writer(scope, purpose):
+    if os.geteuid() != 0:
+        raise _deny()
+    _require_identity_mount(scope, purpose, _WRITER_PATH, readonly=False)
+    fd = os.open(_WRITER_PATH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        current = _WRITER_PATH.lstat()
+        if (
+            (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+            or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0
+            or info.st_mode & 0o022
+            or os.fstatvfs(fd).f_flag & os.ST_RDONLY
+        ):
+            raise _deny()
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def publish_native_source_identity(
+    wire, *, scope, purpose, read_scope, read_expectation, read_native_pin, clock, excluded_keys
+):
+    """Deliver pre-admitted public evidence; no signer, trust bootstrap or overwrite."""
+    fd = None
+    try:
+        if (
+            not _scope_valid(scope)
+            or purpose not in PURPOSES
+            or type(excluded_keys) is not tuple
+            or any(type(key) is not bytes or len(key) != 32 for key in excluded_keys)
+            or read_scope() != scope
+        ):
+            raise _deny()
+        expectation = read_expectation(purpose)
+        source = _qualified_expectation(expectation, scope, purpose, excluded_keys)
+        if source is None:
+            raise _deny()
+
+        def check():
+            if (
+                read_scope() != scope
+                or read_expectation(purpose) != expectation
+                or read_native_pin('provider:' + purpose) != source.pin
+            ):
+                raise _deny()
+            _qualify_wire(wire, scope, source, clock())
+
+        check()
+        fd = _open_identity_writer(scope, purpose)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+        def read():
+            info = os.stat(FILE, dir_fd=fd, follow_symlinks=False)
+            if stat.S_IMODE(info.st_mode) != 0o444 or info.st_nlink != 1:
+                raise _deny()
+            return _read_public_install_file(fd, FILE, 16384)
+
+        names = os.listdir(fd)
+        if names:
+            if names != [FILE] or read() != wire:
+                raise _deny()
+            check()
+            return 'already-recorded'
+        if _write_once_public_receipt(fd, FILE, wire, check) != wire:
+            raise _deny()
+        if os.listdir(fd) != [FILE] or read() != wire:
+            raise _deny()
+        check()
+        return 'published'
+    except Exception:
+        raise _deny() from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def issue_native_source_identity(
+    *,
+    scope,
+    purpose,
+    assets,
+    read_binding,
+    sign,
+    issued_at,
+    expires_at,
+    read_scope,
+    read_expectation,
+    read_native_pin,
+    clock,
+    excluded_keys,
+):
+    """Issue the narrow receipt only from an independently enrolled source.
+
+    The protected owner, source metadata and native pin read ports must be
+    separately authenticated. The sole sign port is the admitted purpose's
+    source signer; no arbitrary payload, key, or native enrollment is accepted.
+    """
+    try:
+        # Import only in the native producer (not the portable receipt reader).
+        from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
+
+        if (
+            not _scope_valid(scope)
+            or purpose not in PURPOSES
+            or type(assets) is not tuple
+            or len(assets) != 3
+            or any(type(asset) is not str or not asset for asset in assets)
+            or len(set(assets)) != 3
+            or type(excluded_keys) is not tuple
+            or any(type(key) is not bytes or len(key) != 32 for key in excluded_keys)
+            or not _window(issued_at, expires_at, clock())
+            or read_scope() != scope
+        ):
+            raise _deny()
+        expectation = read_expectation(purpose)
+        source = _qualified_expectation(expectation, scope, purpose, excluded_keys)
+        if source is None:
+            raise _deny()
+
+        def current():
+            if (
+                read_scope() != scope
+                or read_expectation(purpose) != expectation
+                or read_native_pin('provider:' + purpose) != source.pin
+                or not _window(issued_at, expires_at, clock())
+            ):
+                raise _deny()
+            if source_manifest_fingerprint(purpose, assets, read_binding) != source.source_fingerprint:
+                raise _deny()
+            if read_expectation(purpose) != expectation or read_native_pin('provider:' + purpose) != source.pin:
+                raise _deny()
+
+        current()
+        payload = {
+            'schema': SCHEMA,
+            'scope': asdict(scope),
+            'purpose': purpose,
+            'source_fingerprint': source.source_fingerprint,
+            'public_key': source.pin.public_key.hex(),
+            'authority_ref': source.pin.authority_ref,
+            'issued_at': issued_at.isoformat(),
+            'expires_at': expires_at.isoformat(),
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
+        current()
+        wire = _sign(payload, sign, source.pin.public_key, clock())
+        current()
+        _qualify_wire(wire, scope, source, clock())
+        return wire
+    except Exception:
+        raise _deny() from None
+
+
+def bind_native_source_expectation_catalog(
+    *, scope, read_scope, read_owner_key, read_catalog, read_expected_fingerprint, clock, excluded_keys
+):
+    """Resolve current authenticated owner selection, not authority from a receipt.
+
+    The installed owner pin and exact approved catalog digest are independently
+    supplied by protected installer ports. All purposes are enumerated; absence
+    is explicit and no source key may be reused across owner, roles or purposes.
+    """
+    if (
+        not _scope_valid(scope)
+        or type(excluded_keys) is not tuple
+        or any(type(key) is not bytes or len(key) != 32 for key in excluded_keys)
+        or not all(
+            callable(port) for port in (read_scope, read_owner_key, read_catalog, read_expected_fingerprint, clock)
+        )
+    ):
+        raise _deny()
+
+    def read(purpose):
+        try:
+            owner = read_owner_key()
+            fingerprint = read_expected_fingerprint()
+            wire = read_catalog()
+            if (
+                purpose not in PURPOSES
+                or read_scope() != scope
+                or type(owner) is not bytes
+                or len(owner) != 32
+                or owner in excluded_keys
+                or not _digest(fingerprint)
+                or type(wire) is not bytes
+                or sha256(wire).hexdigest() != fingerprint
+            ):
+                raise _deny()
+            payload, signature = _envelope(wire, 16384)
+            if (
+                set(payload)
+                != {
+                    'schema',
+                    'scope',
+                    'sources',
+                    'issued_at',
+                    'expires_at',
+                    'execution_authorized',
+                    'mutation_authorized',
+                }
+                or payload['schema'] != CATALOG_SCHEMA
+                or canonical_statement({'scope': payload['scope']}) != canonical_statement({'scope': asdict(scope)})
+                or payload['execution_authorized'] is not False
+                or payload['mutation_authorized'] is not False
+                or type(payload['sources']) is not dict
+                or set(payload['sources']) != PURPOSES
+                or not _window(_timestamp(payload['issued_at']), _timestamp(payload['expires_at']), clock())
+                or not _valid_signature(payload, signature, owner, clock())
+            ):
+                raise _deny()
+            keys, refs, source_fingerprints = {owner, *excluded_keys}, set(), set()
+            expectations = {}
+            for name, row in sorted(payload['sources'].items()):
+                if row == {'state': 'unavailable'}:
+                    expectations[name] = NativeProviderExpectation(scope, name, 'unavailable', None)
+                    continue
+                if (
+                    type(row) is not dict
+                    or set(row) != {'state', 'public_key', 'authority_ref', 'source_fingerprint'}
+                    or row['state'] != 'registered'
+                    or not _digest(row['public_key'])
+                ):
+                    raise _deny()
+                pin = NativePublicPin(bytes.fromhex(row['public_key']), row['authority_ref'])
+                source = NativeProviderSource(name, pin, row['source_fingerprint'])
+                expectation = NativeProviderExpectation(scope, name, 'registered', source)
+                _qualified_expectation(expectation, scope, name, tuple(keys))
+                if pin.authority_ref in refs or source.source_fingerprint in source_fingerprints:
+                    raise _deny()
+                keys.add(pin.public_key)
+                refs.add(pin.authority_ref)
+                source_fingerprints.add(source.source_fingerprint)
+                expectations[name] = expectation
+            if (
+                read_owner_key() != owner
+                or read_expected_fingerprint() != fingerprint
+                or read_catalog() != wire
+                or read_scope() != scope
+                or not _window(_timestamp(payload['issued_at']), _timestamp(payload['expires_at']), clock())
+                or not _valid_signature(payload, signature, owner, clock())
+            ):
+                raise _deny()
+            return expectations[purpose]
         except Exception:
             raise _deny() from None
 
