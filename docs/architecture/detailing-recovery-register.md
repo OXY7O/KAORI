@@ -774,9 +774,9 @@ Provenance: AS-D01, AC-D05–D07/D09, IDP-D05/D09/D11/D12, Access Final Lock v1,
 
 Limitations: historical source only, no current deployed verification, original numbered AS register unrecovered, complete caller privilege derivation, pending enrollment route isolation, external assurance mapping and session enforcement not exhaustively qualified. #5282 supersession identified but conflicting historical text retained for AS-D08. No implementation planning, application changes, runtime tests, merge, deploy, metadata mutation or #5172 change. Next after acceptance: AS-D03 Primary Authentication & Credential Security.
 
-### AS-D03 — Primary Authentication & Credential Security (proposal, pending acceptance)
+### AS-D03 — Primary Authentication & Credential Security (accepted)
 
-Option A Centralized Credential Ownership & Unified Verification; recommended Option B Authority-Bound Credential Verification & Independent Admission.
+Option B Authority-Bound Credential Verification & Independent Admission explicitly accepted by maintainer on 2026-12-31; Option A Centralized Credential Ownership & Unified Verification not selected.
 
 Provenance: AS-D01/D02, AC-D02/D05/D06/D09, IDP-D03–D06/D09/D11/D12, Access Final Lock v1 and previously recovered credential ownership decisions. Historical source 14bde1253544db0f1979ee6c93bd3e3161797080: app/access/authentication/local_database.py, app/access/authentication/identity_provider/adapters/ldap/credential.py, app/models/user.py, app/access/authentication/routes.py. Local verification uses Werkzeug hash checking, dummy scrypt verifier on selected rejected paths, account row lock and login protection revision fence; proof binds current password hash and generation. Password replacement advances existing credential generation. LDAP ordinary login iterates username-matched enabled linked providers and returns first successful bind; proof binds provider ID, authentication revision and link ID. Routes distinguish primary proof from session establishment and initial password change. No claim of uniform timing, exact hash algorithm for every stored credential, or exhaustive ambiguity resolution.
 
