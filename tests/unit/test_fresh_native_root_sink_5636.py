@@ -67,6 +67,7 @@ def context(tmp_path,monkeypatch,external_directory):
         qualify_owner=lambda _:root_peer,qualify_commit=lambda _:commit,observe_cluster=lambda:cluster,
         qualify_roster=lambda:controller.fixture_roster,qualify_accepted_commit=lambda _:commit)
     protected.fixture_owner_sign=controller.fixture_owner_sign
+    protected.fixture_gate=controller.fixture_gate
     return root,protected,root_peer,scope,state
 
 

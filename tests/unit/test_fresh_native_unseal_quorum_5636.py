@@ -38,6 +38,7 @@ def context(tmp_path,monkeypatch,external_directory):
     controller=quorum.NativeUnsealQuorum(state,scope,qualify_scope=lambda:scope,qualify_share=admit,
         observe=observe,submit=submit,clock=lambda:now)
     controller.fixture_roster=gate.roster
+    controller.fixture_gate=gate
     controller.fixture_owner_sign=keys[0].sign
     return quorum,controller,admit,calls,state,values
 

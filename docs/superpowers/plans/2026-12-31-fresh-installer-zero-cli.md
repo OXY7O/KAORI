@@ -418,3 +418,17 @@ commit and native acceptance; it does not renew or extend the decrypt
 transport TTL. Root retirement remains separately verified and durable.
 Qualification tests use synthetic bytes and real local AF_UNIX; actual
 external roster and provider lifecycle remain unqualified.
+
+## Selected root wizard continuation
+
+Join the existing encrypted recipient wizard for slot 6 with the existing
+protected credential launcher beginning at slot 6. The selected root
+scope must match the qualified roster owner, exact prior custody/quorum,
+native unsealed cluster, and ciphertext binding. No credential prompts
+before independently verified root acceptance. Each post-unseal prompt
+rechecks the accepted prefix, and exact public request/delivery records
+are audited without reauthorizing native operations. Only a separately
+qualified native root completion and exact durable retirement record
+can finish this selected launcher path. Tests still use synthetic root
+material and native lifecycle evidence; stock provider activation and
+actual external identity/capture qualification remain gated.

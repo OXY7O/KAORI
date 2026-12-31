@@ -149,3 +149,22 @@ def mark_delivered(directory,request,*,prefix=None,qualify_prefix=None):
             delivery._create(fd,receipt,_receipt(request))
     except Exception:
         raise _deny() from None
+
+
+def verify_encrypted_delivery_records(directory,prefix):
+    """Historical transport readback, never authority for a native command."""
+    try:
+        wire=prefix_wire(prefix)
+        with delivery._locked(directory) as fd:
+            expected={PREFIX,*(name for index in range(6,len(native.STEPS)+1) for name in _names(index))}
+            if {name for name in os.listdir(fd) if name.startswith('credential-')}!=expected or delivery._read(fd,PREFIX)!=wire:
+                raise _deny()
+            seen=set()
+            for index in range(6,len(native.STEPS)+1):
+                request=_read(fd,index,prefix.project,prefix.source,prefix.session_nonce)
+                if request.request_nonce in seen or delivery._read(fd,_names(index)[1])!=_receipt(request):
+                    raise _deny()
+                seen.add(request.request_nonce)
+        return True
+    except Exception:
+        raise _deny() from None
