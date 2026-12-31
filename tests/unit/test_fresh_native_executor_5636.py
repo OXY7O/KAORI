@@ -82,9 +82,13 @@ def test_native_init_output_refuses_unqualified_encrypted_json(tmp_path,monkeypa
 
 
 def test_native_unseal_command_uses_stdin_and_exact_pending(tmp_path,monkeypatch,external_directory):
+    import os
     from dataclasses import asdict
+    from hashlib import sha256
 
+    from scripts.devcontainer import fresh_native_capture_owner as owner
     from scripts.devcontainer import fresh_native_custody_public as public
+    from scripts.devcontainer import fresh_native_daemon_observer as daemon
     from scripts.devcontainer import fresh_native_provider_executor as executor
     from scripts.devcontainer import fresh_native_unseal_quorum as quorum
     from tests.unit.test_fresh_native_unseal_quorum_5636 import context as quorum_context
@@ -108,18 +112,32 @@ def test_native_unseal_command_uses_stdin_and_exact_pending(tmp_path,monkeypatch
     called=[]
     observations=[before]
     def run(args,**kwargs):
+        assert kwargs['executable'].startswith('/proc/self/fd/')
+        assert kwargs['env']['DOCKER_CONFIG']=='/dev/null' and kwargs['env']['DOCKER_HOST']=='unix:///var/run/docker.sock'
         assert args[:4]==['docker','exec','-i',controller.scope.binding.provider_container]
         assert args[-4:]==['write','-format=json','sys/unseal','-']
         assert 'BAO_MAX_RETRIES=0' in args
+        assert 'KAORI_NATIVE_UNSEAL_OPERATION='+sha256(attempt).hexdigest() in args
+        record=json.loads((state/'fresh-native-unseal-command-2.dispatch').read_bytes())
+        assert record['command_sha256']==sha256(public.canonical(args)).hexdigest()
+        assert record['dispatched_at']==offer.issued.isoformat()
         assert json.loads(kwargs['input'])=={'key':base64.b64encode(b'x'*33).decode()}
         assert b'x'*33 not in ' '.join(args).encode()
         called.append(1)
         observations[0]=status
         return SimpleNamespace(returncode=0)
+    docker=owner.ExecutableIdentity('/usr/bin/docker',1,2,'a'*64)
+    identity=daemon.DaemonIdentity(3,4,0,5,'1.57','b'*64)
+    monkeypatch.setattr(owner,'open_pinned_docker',lambda value:os.open('/dev/null',os.O_RDONLY))
+    monkeypatch.setattr(daemon,'observe_local_daemon',lambda value:identity)
+    monkeypatch.setattr(daemon,'socket_identity',lambda:(3,4,0,5))
+    monkeypatch.setattr(daemon,'_get_exact',lambda *_: {'Id':controller.scope.binding.provider_container,
+        'Image':controller.scope.binding.provider_image,'State':{'Running':True}})
     monkeypatch.setattr(executor.subprocess,'run',run)
     command=executor.NativeUnsealCommand(state,controller.scope,clock=controller.clock,qualify_scope=lambda:controller.scope,
         qualify_share=admit,qualify_init=lambda:init,observe=lambda:observations[0],
-        qualify_stopped=lambda digest:executor.NativeUnsealCompletion(digest,status,'d'*64))
+        qualify_stopped=lambda digest:executor.NativeUnsealCompletion(digest,status,'d'*64),
+        qualify_docker=lambda:docker,qualify_daemon=lambda:identity)
     # Real pinned OpenBao PGP output is canonical lowercase hex, not raw bytes.
     assert command(2,bytearray(b'78'*33))==status and called==[1]
     with pytest.raises(ValueError):

@@ -89,3 +89,54 @@ def test_daemon_event_query_refuses_ambient_scope():
         observer.event_endpoint('foreign',now,now)
     with pytest.raises(ValueError):
         observer.event_endpoint('a'*64,now,now+timedelta(seconds=181))
+
+
+@pytest.mark.parametrize('fault',['none','wrong-stdin','missing-die','foreign-image','pre-dispatch','late-end','other-slot','wrong-command','duplicate'])
+def test_unseal_exact_slot_stopped_daemon_evidence(tmp_path,monkeypatch,external_directory,fault):
+    from tests.unit.test_fresh_native_unseal_quorum_5636 import context as unseal_context
+
+    _,ctrl,admit,_,_,_=unseal_context(tmp_path,monkeypatch,external_directory)
+    offer=admit(2)
+    before=ctrl._status
+    digest=sha256(executor.unseal_attempt(ctrl.scope,offer,before)).hexdigest()
+    command=executor.bound_unseal_plan(ctrl.scope,digest)
+    stamp=offer.issued+timedelta(seconds=1)
+    end=offer.issued+timedelta(seconds=4)
+    dispatch=executor.unseal_dispatch_wire(ctrl.scope,offer,before,stamp),stamp
+    daemon=observer.DaemonIdentity(1,2,0,3,'1.57','b'*64)
+    container=ctrl.scope.binding.provider_container
+    identifier='1'*64
+    text=' '.join(command[4:])
+    def event(action,offset,exec_id=identifier,exitcode=None):
+        attrs={'execID':exec_id}
+        if exitcode is not None:
+            attrs['exitCode']=exitcode
+        return {'Type':'container','Action':action,'Actor':{'ID':container,'Attributes':attrs},
+            'timeNano':int((offer.issued+timedelta(seconds=offset)).timestamp()*1e9)}
+    rows=[event('exec_create: '+text,2),event('exec_start: '+text,2),event('exec_die',3,exitcode='0')]
+    inspected={'ID':identifier,'ContainerID':container,'Running':False,'ExitCode':0,'OpenStdin':True,'OpenStdout':True,
+        'ProcessConfig':{'entrypoint':command[4],'arguments':command[5:],'tty':False}}
+    provider={'Id':container,'Image':ctrl.scope.binding.provider_image,'State':{'Running':True}}
+    if fault=='wrong-stdin':
+        inspected['OpenStdin']=False
+    elif fault=='missing-die':
+        rows.pop()
+    elif fault=='foreign-image':
+        provider['Image']='sha256:'+'9'*64
+    elif fault=='pre-dispatch':
+        rows.insert(0,event('exec_create: '+text,0,exec_id='2'*64))
+    elif fault=='late-end':
+        end=offer.expires
+    elif fault=='other-slot':
+        offer=admit(4)
+    elif fault=='wrong-command':
+        inspected['ProcessConfig']['arguments']=['foreign']
+    elif fault=='duplicate':
+        rows.append(event('exec_create: '+text,3,exec_id='2'*64))
+    kwargs=dict(dispatch=dispatch,read_exec=lambda _:inspected,read_provider=lambda _:provider)
+    if fault=='none':
+        result=observer.correlate_unseal(ctrl.scope,offer,before,daemon,end,tuple(rows),**kwargs)
+        assert result.exec_id==identifier and result.attempt_sha256==digest and result.returncode==0
+    else:
+        with pytest.raises(ValueError):
+            observer.correlate_unseal(ctrl.scope,offer,before,daemon,end,tuple(rows),**kwargs)

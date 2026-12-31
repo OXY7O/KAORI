@@ -650,3 +650,22 @@ only verify pinned images/host toolchain and canonical daemon; no resources
 created. Real supervised execution requires separate authorization, only
 on the isolated random target; no X300 data or provider repeat in this
 preparation. Wire-level init/unseal PASS already inherited, not repeated.
+
+## Selected unseal daemon observation and signed completion
+
+The disposable supervised initialization fixture passed on its corrected exact
+candidate, including actual separate owner/observer processes and signed
+sealed completion, with no residual resources. This next source candidate
+binds each selected original share attempt to a unique public command marker,
+immutable dispatch time, exact pending receipt and pinned local Docker CLI.
+No plaintext share is in argv or public evidence. The independent daemon
+reader requires exact create/start/die, stdin attachment, stopped exec
+inspection and provider identity; a separate read-only seal observation
+must match the expected sequential quorum progress. The independent observer
+signs the exact attempt/slot/daemon/seal evidence, with a separate external
+provisional/committed receipt and live authority checks. Partial,
+foreign, expired or drifted observations cannot be accepted. Source tests
+use synthetic native observations and real Ed25519 signing. Selected
+custodian transport and supervisor wiring, actual disposable selected
+unseal qualification and real post-unseal root retirement remain separate
+gates; no stock installation, X300 or Apply is authorized.

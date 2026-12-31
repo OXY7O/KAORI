@@ -133,35 +133,16 @@ def _get_exact(daemon,endpoint):
     return row
 
 
-def correlate_exec(selected,command,attempt,daemon,ended,events,*,owner_dispatch,read_exec,read_provider):
-    """Pure exact cohort correlation; caller establishes independent observation."""
+def _exact_exec_cohort(container,image,argv,events,dispatched_at,expires,ended,*,stdin,read_exec,read_provider):
     try:
-        binding=selected.dispatch.binding
-        container=binding.provider_container
-        image=binding.provider_image
-        if (
-            type(selected) is not executor.InitAdmission or type(daemon) is not DaemonIdentity
-            or not _digest(container) or not re.fullmatch(r'sha256:[a-f0-9]{64}',image)
-            or not _digest(daemon.daemon_id_sha256) or not re.fullmatch(r'1\.[0-9]{2}',daemon.api_version)
-            or not _window(selected.issued,ended) or selected.expires!=selected.issued+executor.WINDOW
-            or type(events) is not tuple or len(events)>256
-            or command[:3]!=['docker','exec',container] or len(command)<5
-            or executor.init_attempt(selected,command)!=attempt
-            or type(owner_dispatch) is not owner.OwnerDispatch
-            or owner_dispatch.attempt_sha256!=sha256(attempt).hexdigest()
-            or owner_dispatch.command_sha256!=sha256(public.canonical(command)).hexdigest()
-            or owner_dispatch.operation_marker!=executor.operation_marker(selected)
-            or not _digest(owner_dispatch.owner_claim_sha256)
-            or command.count('KAORI_NATIVE_INIT_OPERATION='+owner_dispatch.operation_marker)!=1
-            or not selected.issued<=owner_dispatch.dispatched_at<selected.expires
-        ):
+        if type(events) is not tuple or len(events)>256:
             raise _deny()
-        command_text=' '.join(command[3:])
+        command_text=' '.join(argv)
         def nanos(value):
             delta=value-datetime(1970,1,1,tzinfo=value.tzinfo)
             return ((delta.days*86400+delta.seconds)*1_000_000+delta.microseconds)*1000
-        start_bound=nanos(owner_dispatch.dispatched_at)
-        start_limit=nanos(selected.expires)
+        start_bound=nanos(dispatched_at)
+        start_limit=nanos(expires)
         stop_bound=nanos(ended)
         cohort={}
         for row in events:
@@ -199,13 +180,43 @@ def correlate_exec(selected,command,attempt,daemon,ended,events,*,owner_dispatch
         if (
             inspected.get('ID')!=exec_id or inspected.get('ContainerID')!=container
             or inspected.get('Running') is not False or type(inspected.get('ExitCode')) is not int or inspected['ExitCode']!=0
-            or inspected.get('OpenStdin') is not False or inspected.get('OpenStdout') is not True
-            or config.get('entrypoint')!=command[3] or config.get('arguments')!=command[4:] or config.get('tty') is not False
+            or inspected.get('OpenStdin') is not stdin or inspected.get('OpenStdout') is not True
+            or config.get('entrypoint')!=argv[0] or config.get('arguments')!=argv[1:] or config.get('tty') is not False
         ):
             raise _deny()
         provider=read_provider(container)
         if provider.get('Id')!=container or provider.get('Image')!=image or provider.get('State',{}).get('Running') is not True:
             raise _deny()
+        return exec_id,times
+    except Exception:
+        raise _deny() from None
+
+
+def correlate_exec(selected,command,attempt,daemon,ended,events,*,owner_dispatch,read_exec,read_provider):
+    """Pure exact cohort correlation; caller establishes independent observation."""
+    try:
+        binding=selected.dispatch.binding
+        container=binding.provider_container
+        image=binding.provider_image
+        if (
+            type(selected) is not executor.InitAdmission or type(daemon) is not DaemonIdentity
+            or not _digest(container) or not re.fullmatch(r'sha256:[a-f0-9]{64}',image)
+            or not _digest(daemon.daemon_id_sha256) or not re.fullmatch(r'1\.[0-9]{2}',daemon.api_version)
+            or not _window(selected.issued,ended) or selected.expires!=selected.issued+executor.WINDOW
+            or type(events) is not tuple or len(events)>256
+            or command[:3]!=['docker','exec',container] or len(command)<5
+            or executor.init_attempt(selected,command)!=attempt
+            or type(owner_dispatch) is not owner.OwnerDispatch
+            or owner_dispatch.attempt_sha256!=sha256(attempt).hexdigest()
+            or owner_dispatch.command_sha256!=sha256(public.canonical(command)).hexdigest()
+            or owner_dispatch.operation_marker!=executor.operation_marker(selected)
+            or not _digest(owner_dispatch.owner_claim_sha256)
+            or command.count('KAORI_NATIVE_INIT_OPERATION='+owner_dispatch.operation_marker)!=1
+            or not selected.issued<=owner_dispatch.dispatched_at<selected.expires
+        ):
+            raise _deny()
+        exec_id,times=_exact_exec_cohort(container,image,command[3:],events,owner_dispatch.dispatched_at,
+            selected.expires,ended,stdin=False,read_exec=read_exec,read_provider=read_provider)
         return ExecEvidence(sha256(attempt).hexdigest(),sha256(public.canonical(command)).hexdigest(),
             sha256(owner.dispatch_wire(owner_dispatch)).hexdigest(),sha256(public.canonical(asdict(daemon))).hexdigest(),container,image,exec_id,
             times['exec_create'],times['exec_start'],times['exec_die'],0)
@@ -225,5 +236,48 @@ def readback(state,selected,command,attempt,daemon,ended,*,capture_owner,qualify
         read_provider=lambda identifier:_get_exact(daemon,'/containers/'+identifier+'/json'))
     if (qualify_daemon()!=daemon or qualify_attempt()!=attempt or qualify_owner()!=capture_owner
             or owner.read_owner_dispatch(state,capture_owner,selected,command,attempt)!=owner_dispatch):
+        raise _deny()
+    return result
+
+
+def correlate_unseal(scope,offered,before,daemon,ended,events,*,dispatch,read_exec,read_provider):
+    """Exact per-slot stdin-only command, bounded by its immutable dispatch."""
+    try:
+        attempt=executor.unseal_attempt(scope,offered,before)
+        digest=sha256(attempt).hexdigest()
+        command=executor.bound_unseal_plan(scope,digest)
+        raw,stamp=dispatch
+        container,image=scope.binding.provider_container,scope.binding.provider_image
+        if (
+            not _digest(container) or not re.fullmatch(r'sha256:[a-f0-9]{64}',image)
+            or type(daemon) is not DaemonIdentity or not _digest(daemon.daemon_id_sha256)
+            or not re.fullmatch(r'1\.[0-9]{2}',daemon.api_version)
+            or not _window(offered.issued,ended) or ended>=offered.expires
+            or raw!=executor.unseal_dispatch_wire(scope,offered,before,stamp)
+            or stamp>ended or command[:4]!=['docker','exec','-i',container]
+        ):
+            raise _deny()
+        exec_id,times=_exact_exec_cohort(container,image,command[4:],events,stamp,offered.expires,ended,
+            stdin=True,read_exec=read_exec,read_provider=read_provider)
+        return ExecEvidence(digest,sha256(public.canonical(command)).hexdigest(),sha256(raw).hexdigest(),
+            sha256(public.canonical(asdict(daemon))).hexdigest(),container,image,exec_id,
+            times['exec_create'],times['exec_start'],times['exec_die'],0)
+    except Exception:
+        raise _deny() from None
+
+
+def readback_unseal(state,scope,offered,before,daemon,ended,*,clock,qualify_scope,qualify_share,qualify_daemon):
+    def current():
+        now=clock()
+        if (type(now) is not datetime or now.utcoffset()!=timedelta(0) or not ended<=now<offered.expires
+                or qualify_scope()!=scope or qualify_share(offered.delivery.slot)!=offered or qualify_daemon()!=daemon):
+            raise _deny()
+        return executor.read_unseal_dispatch(state,scope,offered,before)
+    dispatch=current()
+    result=correlate_unseal(scope,offered,before,daemon,ended,
+        _get_events(daemon,scope.binding.provider_container,offered.issued,ended),dispatch=dispatch,
+        read_exec=lambda identifier:_get_exact(daemon,'/exec/'+identifier+'/json'),
+        read_provider=lambda identifier:_get_exact(daemon,'/containers/'+identifier+'/json'))
+    if current()!=dispatch:
         raise _deny()
     return result
