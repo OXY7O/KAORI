@@ -139,6 +139,17 @@ class RecipientGate:
             raise _deny()
         return sha256(complete).hexdigest()
 
+    def custody_completion(self):
+        with self._lock:
+            self._now()
+            if self.qualify_target()!=self.target or self.qualify_dispatch()!=self.dispatch:
+                raise _deny()
+            with delivery._locked(self.state) as fd:
+                value=self._records(fd)
+            custody._external_current(self.state,self.target)
+            self._now()
+            return value
+
     def begin(self,slot,*,origin,browser_session_sha256,prompt_nonce):
         with self._lock:
             now=self._now()

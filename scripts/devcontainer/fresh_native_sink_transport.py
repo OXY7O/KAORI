@@ -16,8 +16,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 
+from scripts.devcontainer import fresh_encrypted_custody as custody
 from scripts.devcontainer import fresh_external_decrypt as decrypt
 from scripts.devcontainer import fresh_installer_native_input as native
+from scripts.devcontainer import fresh_lifecycle_decision_delivery as delivery
 from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer import fresh_native_protected_sink as sink
 from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
@@ -106,10 +108,38 @@ def _commit_payload(digest,commit):
         committed=base64.b64encode(commit.committed).decode('ascii'))
 
 
+def read_external_commit(req):
+    """Read exact external v2 durable record, not caller-provided signed bytes."""
+    try:
+        name=f'fresh-decrypt-{req.session_nonce}-{req.slot}.claim'
+        if (
+            type(req) is not decrypt.DecryptRequest
+            or not re.fullmatch(r'[a-f0-9]{32}',req.session_nonce)
+            or type(req.slot) is not int or not 1<=req.slot<=6
+            or custody.observe_directory(req.claim_directory)!=req.claim_identity
+        ):
+            raise _deny()
+        with delivery._locked(req.claim_directory) as fd:
+            info=os.fstat(fd)
+            if (info.st_dev,info.st_ino)!=(req.claim_identity.device,req.claim_identity.inode):
+                raise _deny()
+            commit=sink.DecryptCommit(delivery._read(fd,name),delivery._read(fd,name+'.delivery-pending'),
+                delivery._read(fd,name+'.delivered'))
+            sink.verify_commit(req,commit)
+            if custody.observe_directory(req.claim_directory)!=req.claim_identity:
+                raise _deny()
+        return commit
+    except Exception:
+        raise _deny() from None
+
+
 class VerifiedCommitSource:
     """Authenticated external record source, reverified on each native read."""
-    def __init__(self,binding,peer,*,clock,qualify_binding):
+    def __init__(self,binding,peer,*,clock,qualify_binding,qualify_commit):
+        if not callable(qualify_commit):
+            raise _deny()
         self.binding,self.peer,self.clock,self.qualify_binding=binding,peer,clock,qualify_binding
+        self.qualify_commit=qualify_commit
         self._wire=self._commit=None
 
     def accept(self,wire):
@@ -121,6 +151,8 @@ class VerifiedCommitSource:
         if value!=_commit_payload(digest,commit):
             raise _deny()
         sink.verify_commit(self.peer.request,commit)
+        if self.qualify_commit(self.peer.request)!=commit:
+            raise _deny()
         _binding(self.binding,self.peer,self.clock,self.qualify_binding)
         self._wire,self._commit=wire,commit
 
@@ -130,6 +162,9 @@ class VerifiedCommitSource:
         digest=_binding(self.binding,self.peer,self.clock,self.qualify_binding)
         _verify(self._wire,self.binding.client_pin,_commit_payload(digest,self._commit))
         sink.verify_commit(req,self._commit)
+        if self.qualify_commit(req)!=self._commit:
+            raise _deny()
+        _binding(self.binding,self.peer,self.clock,self.qualify_binding)
         return self._commit
 
 
@@ -301,7 +336,12 @@ class SinkClient:
             self.qualify_delivery(self.peer.request)
             digest=self._current()
             sink.verify_commit(self.peer.request,commit)
+            if read_external_commit(self.peer.request)!=commit:
+                raise _deny()
             proof=_signed(_commit_payload(digest,commit),self.sign,self.binding.client_pin)
+            self._current()
+            if read_external_commit(self.peer.request)!=commit:
+                raise _deny()
             self._current()
             self._finished=True
             native._send_frame(self.conn,proof,PUBLIC_LIMIT)

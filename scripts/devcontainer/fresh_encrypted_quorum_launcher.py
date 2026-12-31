@@ -71,9 +71,16 @@ def service_encrypted_quorum(ui,secure,gate,scope,*,qualify_scope,step_for,wait_
         digest=sha256(public.canonical(asdict(scope))).hexdigest()
         nonce=None
         seen=set()
+        completed=[]
         def current():
             live()
-            if qualify_scope()!=scope or time.monotonic()>=deadline:
+            if (qualify_scope()!=scope or gate.custody_completion()!=scope.custody_complete_sha256
+                    or time.monotonic()>=deadline):
+                raise _deny()
+            for previous in completed:
+                if qualify_native(previous.slot,previous.handoff)!=previous:
+                    raise _deny()
+            if time.monotonic()>=deadline:
                 raise _deny()
         for index,slot in enumerate(scope.quorum):
             current()
@@ -101,7 +108,7 @@ def service_encrypted_quorum(ui,secure,gate,scope,*,qualify_scope,step_for,wait_
             if (
                 type(value) is not SlotCompletion or value.scope_sha256!=digest or value.slot!=slot or value.handoff!=handoff
                 or any(not re.fullmatch(r'[a-f0-9]{64}',x) for x in (value.sink_receipt_sha256,value.quorum_receipt_sha256))
-                or value.sink_receipt_sha256==value.quorum_receipt_sha256
+                or len({handoff.challenge_sha256,value.sink_receipt_sha256,value.quorum_receipt_sha256})!=3
                 or {value.sink_receipt_sha256,value.quorum_receipt_sha256}.intersection(seen)
                 or qualify_native(slot,handoff)!=value
             ):
@@ -115,6 +122,7 @@ def service_encrypted_quorum(ui,secure,gate,scope,*,qualify_scope,step_for,wait_
                 raise _deny()
             current()
             seen.update((handoff.challenge_sha256,value.sink_receipt_sha256,value.quorum_receipt_sha256))
+            completed.append(value)
         # Independent native cluster binding AFTER all three exact progress receipts.
         cluster=observe_cluster()
         expected=ClusterObservation(scope.binding,observed.cluster_id,True,False)
