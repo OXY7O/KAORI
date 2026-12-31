@@ -341,6 +341,15 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
             public_pin = ensure_deployment_signer(custody)
             install_issuer_root(context, identity, image, public_pin)
             print(f'KAORI deployment signer custody: {custody}', flush=True)
+        if action == 'install' and sys.platform.startswith('linux'):
+            sys.path.insert(0, str(ROOT))
+            from scripts.devcontainer.fresh_native_custody_host_exchange import run_fresh_owner_installer
+
+            code = run_fresh_owner_installer(
+                context=context, socket_source=socket_source, identity=identity, source=sha,
+                image=image, checkout=ROOT, preflight=preflight, docker=docker, operator_args=operator_args,
+            )
+            return code
         code = docker(context, operator_args(socket_source, identity, image, action)).returncode
         return code
     finally:

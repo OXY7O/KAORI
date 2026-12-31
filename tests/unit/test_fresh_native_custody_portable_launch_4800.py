@@ -144,3 +144,66 @@ def test_stock_cessation_checks_exact_nonce_and_container_id(foreign, monkeypatc
     else:
         assert launch._ensure_child_ceased(name, nonce) is True
         assert not state['running']
+
+def test_independent_inspection_is_offline_root_free_and_exact(public_value):
+    from scripts.devcontainer import fresh_native_custody_portable_launch as launch
+
+    value, native_value = public_value
+    cmd = launch.job_command(value, checkout='/home/fixture/KAORI', phase='inspect')
+    assert cmd == job.job_command(native_value, checkout='/home/fixture/KAORI', phase='inspect')
+    assert cmd[cmd.index('--network') + 1] == 'none'
+    assert cmd[cmd.index('--user') + 1] == '1000:1000'
+    assert '--interactive' not in cmd and '--cap-add' not in cmd
+    mounts = [cmd[i + 1] for i, item in enumerate(cmd) if item == '--mount']
+    assert all('readonly' in mount for mount in mounts)
+    assert not any('fresh-custody-approval' in mount or 'identities' in mount for mount in mounts)
+    assert any('fresh-custody-owner.pub' in mount for mount in mounts)
+    assert sum('intake.json' in mount for mount in mounts) == 3
+
+
+def test_independent_inspection_matches_exact_native_scope_and_pin(public_value):
+    from scripts.devcontainer import fresh_native_custody_exchange as exchange
+
+    value, native_value = public_value
+    pin = bytes(range(32))
+    # The fixture-native child independently derives the canonical cohort and
+    # reads its installed public pin. No owner receipt exists at this point.
+    wire = job.inspection_wire(native_value, value.raw_intakes, pin)
+    exchange.verify_inspection(wire, value, pin, value.preparation_time)
+    for wrong in (b'\xff' * 32, bytes(32)):
+        with pytest.raises(ValueError):
+            exchange.verify_inspection(wire, value, wrong, value.preparation_time)
+    for wrong_wire in (wire + b' ', wire.replace(value.fingerprint.encode(), b'f' * 64)):
+        with pytest.raises(ValueError):
+            exchange.verify_inspection(wrong_wire, value, pin, value.preparation_time)
+
+
+@pytest.mark.parametrize('module', ['stock', 'native'])
+@pytest.mark.parametrize('later', ['', 'same', 'foreign'])
+def test_auto_removed_exact_native_child_requires_confirmed_daemon_absence(module, later, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from scripts.devcontainer import fresh_native_custody_portable_launch as launch
+
+    adapter = launch if module == 'stock' else job
+    nonce = 'a' * 32
+    name = adapter._child_name(nonce)
+    cid = 'b' * 64
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args[1])
+        if args[1] == 'inspect':
+            return CompletedProcess(args, 1, stdout=b'', stderr=b'fixture disappeared')
+        if args[1] == 'ps':
+            found = cid if calls.count('ps') == 1 or later == 'same' else 'f' * 64 if later == 'foreign' else ''
+            return CompletedProcess(args, 0, stdout=found.encode(), stderr=b'')
+        pytest.fail('No stop or other daemon mutation permitted after ambiguous inspect')
+
+    monkeypatch.setattr(adapter.subprocess, 'run', run)
+    if not later:
+        assert adapter._ensure_child_ceased(name, nonce) is False
+    else:
+        with pytest.raises(ValueError):
+            adapter._ensure_child_ceased(name, nonce)
+    assert calls == ['ps', 'inspect', 'ps']

@@ -1290,9 +1290,12 @@ def test_fresh_install_custody_survives_deleted_runtime(tmp_path):
         signer(custody)
 
 
+@pytest.mark.parametrize('platform', ['linux', 'darwin'])
 @pytest.mark.parametrize('action', ['install', 'start'])
-def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkeypatch, action):
+def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkeypatch, action, platform):
     from types import SimpleNamespace
+
+    from scripts.devcontainer import fresh_native_custody_host_exchange
 
     if os.name != 'posix':
         pytest.skip('POSIX deployment custody')
@@ -1301,9 +1304,11 @@ def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkey
     calls = []
     identity, sha = 'a' * 64, 'b' * 40
     pin = b'a1' * 32 + b'\n'
-    monkeypatch.setitem(scope, 'sys', SimpleNamespace(**{
+    monkeypatch.setitem(scope, 'sys', SimpleNamespace(platform=platform, path=[], **{
         name: SimpleNamespace(isatty=lambda: True) for name in ('stdin', 'stdout', 'stderr')
     }))
+    monkeypatch.setattr(fresh_native_custody_host_exchange, 'run_fresh_owner_installer',
+                        lambda **kwargs: calls.append(('owner-ui', kwargs['identity'])) or 0)
     monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
     monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
     monkeypatch.setitem(scope, 'require_cached_worker_for_lifecycle', lambda context: calls.append(('cache', context)))
@@ -1316,7 +1321,8 @@ def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkey
     result = tmp_path / 'result'
     assert install(action, result, 'local', identity, sha) == 0
     prefix = [('custody', '.kaori-deployment-signers'), ('pin', pin)] if action == 'install' else []
-    assert calls == [('cache', 'local'), *prefix, ('lifecycle', action)]
+    final = ('owner-ui', identity) if action == 'install' and platform == 'linux' else ('lifecycle', action)
+    assert calls == [('cache', 'local'), *prefix, final]
     assert result.read_text() == '0\n'
 
 

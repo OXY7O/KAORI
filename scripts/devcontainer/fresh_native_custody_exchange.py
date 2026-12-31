@@ -19,6 +19,7 @@ import tempfile
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 from scripts.devcontainer import fresh_native_custody_portable_launch as launch
@@ -173,6 +174,36 @@ def read_request(raw, nonce, now):
         ):
             raise _deny()
         return value
+    except Exception:
+        raise _deny() from None
+
+
+def verify_inspection(wire, value, pin, now):
+    """Require exact independently mounted native readback before host signing."""
+    try:
+        if (
+            type(wire) is not bytes
+            or not 0 < len(wire) <= 4096
+            or type(value) is not public.PublicFreshCohort
+            or type(pin) is not bytes
+            or len(pin) != 32
+            or now < value.preparation_time
+            or public.qualify_cohort(value.binding, value.raw_intakes, now).fingerprint != value.fingerprint
+        ):
+            raise _deny()
+        expected = public.canonical(
+            {
+                'schema': 'kaori.native_fresh_custody.independent_inspection.v1',
+                'binding': asdict(value.binding),
+                'cohort_fingerprint': value.fingerprint,
+                'intake_sha256': [sha256(raw).hexdigest() for raw in value.raw_intakes],
+                'owner_pin_sha256': sha256(pin).hexdigest(),
+                **public.FLAGS,
+            }
+        )
+        if wire != expected:
+            raise _deny()
+        return value.fingerprint
     except Exception:
         raise _deny() from None
 
