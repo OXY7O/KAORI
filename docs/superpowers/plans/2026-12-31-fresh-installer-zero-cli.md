@@ -446,3 +446,41 @@ before subsequent operations. Existing accepted/pending/complete evidence
 is retained. A refusal is explicitly not evidence of actual daemon
 cessation; an already dispatched operation remains uncertain pending
 independent reconciliation. The real provider runtime remains held.
+
+## Disposable provider wire qualification (preparation only)
+
+Prepare a separate provider protocol fixture, independent of KAORI runtime
+and the existing X300/Development target. The default invocation verifies
+the exact locally available OpenBao/PG image identities and toolchain;
+it creates no containers, keys or network. The execution option requires
+separate authorization. It uses random scoped labels, internal-only
+network, TLS, temporary test-only keys/configuration and PostgreSQL
+tmpfs. Qualify the six native encrypted packets and the raw share
+representation against the parser before the three original-slot
+unseal requests; do not coerce an unknown representation or print
+private material. Cleanup is restricted to exact fixture-labeled resource
+IDs. This proves disposable provider wire compatibility only, not native
+authority, independent external escrow/capture durability, stock setup,
+X300 or Kubespray execution. If initialization has an ambiguous result, the
+fixture remains a test failure and must not be reported as production
+qualification.
+
+### Actual disposable wire qualification result
+
+Pinned OpenBao image `sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9`
+with pinned PostgreSQL TLS passed actual encrypted init: six structurally
+qualified distinct ciphertext packets. First run refused the assumed
+33-byte plaintext representation; the diagnostic run established exact
+66-character lowercase hexadecimal output of PGP decrypt, not 33 raw
+bytes. No unseal was dispatched on either refusal. The native adapter now
+accepts only that qualified representation, normalizes to the original
+33-byte value in mutable protected memory, emits the fixed JSON stdin
+frame, and wipes the decoded buffer. Other encodings, case variants,
+whitespace and wrong lengths refuse. Third isolated run passed native
+unseal for designated slots 2, 4, 5 with exact 3-of-5 seal state,
+progress, shared nonce and actual cluster UUID. All test resources were
+cleaned and pre/post existing container and volume identity sets matched.
+
+This qualifies the pinned provider wire representation, not native
+controller authority, actual external escrow/capture durability, root
+retirement, stock setup, any X300 mutation or Kubespray Apply.
