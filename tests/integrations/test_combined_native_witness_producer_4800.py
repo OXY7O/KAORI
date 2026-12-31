@@ -257,3 +257,19 @@ def test_installation_pin_metadata_and_role_isolation_must_be_current(prepared):
             producer.qualify_native_witness_installation(f['manifest_wire'], **{**args, **drift})
     with pytest.raises(AutomationPilotDenied):
         appointment(f, signer=f['keys']['witness:dns_resolution'].sign)
+
+
+def test_clock_observation_before_provider_start_refuses_even_inside_appointment(prepared):
+    def change(purpose, payload):
+        if purpose == CLOCK_PURPOSE:
+            import json
+
+            start = json.loads(bytes.fromhex(payload['start_receipt']))['payload']
+            start['issued_at'] = (_NOW + timedelta(milliseconds=1100)).isoformat()
+            payload['start_receipt'] = _envelope(start, prepared['keys']['provider:' + purpose]).hex()
+
+    signs = []
+    wires = provider_wires(prepared, change)
+    with pytest.raises(AutomationPilotDenied):
+        produce(prepared, wires=wires, signing=lambda purpose, statement: signs.append(purpose))
+    assert not signs
