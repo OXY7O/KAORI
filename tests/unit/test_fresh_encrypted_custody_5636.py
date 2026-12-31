@@ -15,11 +15,13 @@ def external_directory():
         yield Path(folder)
 
 
-def context(tmp_path, monkeypatch, external_directory):
+def context(tmp_path, monkeypatch, external_directory, roster_fingerprint=None):
     from scripts.devcontainer import fresh_encrypted_custody as custody
     state_root=tmp_path/'portable-state'
     state_root.mkdir(mode=0o700)
     admission,binding,now,request,pin,folder,state,ready=fixture(state_root,monkeypatch)
+    if roster_fingerprint is not None:
+        ready=replace(ready,roster_sha256=roster_fingerprint)
     receipt=admission.claim_dispatch(folder,state,request,pin,ready,clock=lambda:now,
         qualify_consumed=lambda _:binding,qualify_dispatched=lambda *_:binding,
         qualify_escrow=lambda:ready)
