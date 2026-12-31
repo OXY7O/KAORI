@@ -420,6 +420,20 @@ def parse_encrypted_init_output(raw,target):
         raise _deny() from None
 
 
+def operation_marker(selected):
+    """Unique public marker; never carries authority or credential material."""
+    return sha256(public.canonical({'dispatch_sha256':sha256(selected.dispatch.raw).hexdigest(),
+        'operation_ref':selected.operation_ref,'issued_at':selected.issued.isoformat(),
+        'expires_at':selected.expires.isoformat()})).hexdigest()
+
+
+def bound_init_plan(selected,*,read_public_digest,qualify_dispatch):
+    command=admission.encrypted_init_plan(selected.dispatch,selected.target.readiness,
+        read_public_digest=read_public_digest,qualify_dispatch=qualify_dispatch)
+    index=command.index('bao')
+    return command[:index]+['KAORI_NATIVE_INIT_OPERATION='+operation_marker(selected)]+command[index:]
+
+
 def init_attempt(selected,command):
     return public.canonical({'schema':'kaori.native_init_executor.pending.v1',
         'dispatch_sha256':sha256(selected.dispatch.raw).hexdigest(),'operation_ref':selected.operation_ref,
@@ -464,7 +478,7 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
 
         before()
         custody._external_current(state,target)
-        command=admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=read_public_digest,
+        command=bound_init_plan(selected,read_public_digest=read_public_digest,
             qualify_dispatch=qualify_dispatch)
         attempt=init_attempt(selected,command)
         attempt_sha=sha256(attempt).hexdigest()
@@ -477,7 +491,7 @@ def execute_encrypted_init(state,selected,*,clock,qualify_before,qualify_target,
                     raise _deny()
                 delivery._create(quarantine,CAPTURE_PENDING,_capture_marker(capture,attempt))
             delivery._create(fd,PENDING,attempt)
-            if admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=read_public_digest,
+            if bound_init_plan(selected,read_public_digest=read_public_digest,
                     qualify_dispatch=qualify_dispatch)!=command:
                 raise _deny()
             before()

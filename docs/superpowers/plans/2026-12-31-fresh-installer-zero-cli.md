@@ -562,3 +562,18 @@ was label-verified and removed. Synthetic negative cohorts reject missing,
 multiple, late, wrong provider/exec, nonzero/running and command drift.
 The real selected native provider/owner and daemon evidence must still
 be independently admitted before stock activation.
+
+### Exact daemon operation attribution
+
+The selected encrypted-init command now carries a nonsecret unique
+KAORI_NATIVE_INIT_OPERATION marker derived from exact dispatch digest,
+operation reference and issued/expires window. An immutable external
+capture-owner dispatch timestamp is fsynced before the command starts,
+and independently reread by the observer with its exact claim. Match
+only this operation-bound command/exec cohort at or after that boundary;
+an otherwise identical command from before the selected dispatch or
+another operation marker is refused. The switched command changes
+only the public environment marker, not provider key input or wire
+normalization. Actual harmless disposable Docker exec verified the
+marker survives both event rows and exec inspection; no provider init
+repeat. Exact native daemon qualification and enrollment remain gated.

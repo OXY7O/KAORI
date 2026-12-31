@@ -28,7 +28,7 @@ def test_fixed_capture_owner_requires_exact_scope(tmp_path,monkeypatch,external_
         directory_identity=custody.observe_directory(quarantine_directory)),selected.operation_ref,'b'*64)
     plan=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
         target.readiness.root_recipient_sha256),strict=True))
-    command=executor.admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=plan.__getitem__,
+    command=executor.bound_init_plan(selected,read_public_digest=plan.__getitem__,
         qualify_dispatch=lambda:dispatch)
     attempt=executor.init_attempt(selected,command)
     for path,raw in ((state/executor.PENDING,attempt),(quarantine_directory/executor.CAPTURE_PENDING,executor._capture_marker(capture,attempt))):

@@ -7,6 +7,7 @@ receipt is never native initialization authority.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer import fresh_native_provider_executor as executor
 
 CLAIM='capture-owner.claim.json'
+DISPATCH='capture-owner.dispatch.json'
 
 
 def _deny():
@@ -140,6 +142,47 @@ def claim_wire(owner):
         'command_sha256':owner.command_sha256,**public.FLAGS})
 
 
+@dataclass(frozen=True,slots=True)
+class OwnerDispatch:
+    owner_claim_sha256: str
+    attempt_sha256: str
+    command_sha256: str
+    operation_marker: str
+    dispatched_at: datetime
+
+
+def dispatch_wire(value):
+    return public.canonical({'schema':'kaori.native_capture_owner.dispatch.v1',
+        'owner_claim_sha256':value.owner_claim_sha256,'attempt_sha256':value.attempt_sha256,
+        'command_sha256':value.command_sha256,'operation_marker':value.operation_marker,
+        'dispatched_at':value.dispatched_at.isoformat(),**public.FLAGS})
+
+
+def dispatch_value(owner,selected,command,attempt,now):
+    if (type(owner) is not CaptureOwner or owner.operation_ref!=selected.operation_ref
+            or owner.attempt_sha256!=sha256(attempt).hexdigest()
+            or owner.command_sha256!=sha256(public.canonical(command)).hexdigest()
+            or executor.init_attempt(selected,command)!=attempt
+            or type(now) is not datetime or now.utcoffset()!=timedelta(0)
+            or not selected.issued<=now<selected.expires
+            or command.count('KAORI_NATIVE_INIT_OPERATION='+executor.operation_marker(selected))!=1):
+        raise _deny()
+    return OwnerDispatch(sha256(claim_wire(owner)).hexdigest(),owner.attempt_sha256,owner.command_sha256,
+        executor.operation_marker(selected),now)
+
+
+def read_owner_dispatch(state,owner,selected,command,attempt):
+    """Durable public dispatch boundary, not evidence the exec actually started."""
+    with custody._locked_external(state,owner.claim) as fd:
+        if set(os.listdir(fd))!={CLAIM,DISPATCH} or delivery._read(fd,CLAIM)!=claim_wire(owner):
+            raise _deny()
+        raw=delivery._read(fd,DISPATCH)
+        value=dispatch_value(owner,selected,command,attempt,datetime.fromisoformat(json.loads(raw)['dispatched_at']))
+        if raw!=dispatch_wire(value):
+            raise _deny()
+    return value
+
+
 def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_owner,
                           qualify_selected,qualify_capture,qualify_dispatch,read_public_digest):
     """Fixed command in selected external owner; caller must not run this inline."""
@@ -173,12 +216,13 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
             or state!=admission.PARENT/selected.dispatch.binding.project or state.resolve(strict=True)!=state
         ):
             raise _deny()
-        command=admission.encrypted_init_plan(selected.dispatch,selected.target.readiness,
+        command=executor.bound_init_plan(selected,
             read_public_digest=read_public_digest,qualify_dispatch=qualify_dispatch)
         if sha256(public.canonical(command)).hexdigest()!=owner.command_sha256 or executor.init_attempt(selected,command)!=attempt:
             raise _deny()
         fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         wire=claim_wire(owner)
+        dispatched=None
 
         def owner_current():
             if (
@@ -192,7 +236,10 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
                     or executor.COMPLETE in os.listdir(fd)):
                 raise _deny()
             with custody._locked_external(state,owner.claim) as claim_fd:
-                if set(os.listdir(claim_fd))!={CLAIM} or delivery._read(claim_fd,CLAIM)!=wire:
+                names={CLAIM} if dispatched is None else {CLAIM,DISPATCH}
+                if set(os.listdir(claim_fd))!=names or delivery._read(claim_fd,CLAIM)!=wire:
+                    raise _deny()
+                if dispatched is not None and delivery._read(claim_fd,DISPATCH)!=dispatch_wire(dispatched):
                     raise _deny()
             return capture
 
@@ -201,7 +248,7 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
                 qualify_selected()!=selected or qualify_capture()!=capture or qualify_owner()!=owner
                 or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher
                 or observe_docker()!=owner.docker
-                or admission.encrypted_init_plan(selected.dispatch,selected.target.readiness,
+                or executor.bound_init_plan(selected,
                     read_public_digest=read_public_digest,qualify_dispatch=qualify_dispatch)!=command
             ):
                 raise _deny()
@@ -240,6 +287,23 @@ def execute_capture_owner(state,selected,capture,attempt,owner,*,clock,qualify_o
         now=clock()
         if (type(now) is not datetime or now.utcoffset()!=timedelta(0) or not selected.issued<=now<selected.expires
                 or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher):
+            raise _deny()
+        dispatched=dispatch_value(owner,selected,command,attempt,now)
+        with custody._locked_external(state,owner.claim) as claim_fd:
+            if set(os.listdir(claim_fd))!={CLAIM} or delivery._read(claim_fd,CLAIM)!=wire:
+                raise _deny()
+            delivery._create(claim_fd,DISPATCH,dispatch_wire(dispatched))
+        # Durable dispatch timestamp precedes launch; fresh identity is
+        # checked again after the potentially blocking external fsync.
+        now=clock()
+        if (not dispatched.dispatched_at<=now<selected.expires
+                or observe_process(owner.owner.pid)!=owner.owner or observe_process(owner.dispatcher.pid)!=owner.dispatcher):
+            raise _deny()
+        delivery._same_directory(state,fd)
+        if delivery._read(fd,executor.PENDING)!=attempt or delivery._read(fd,admission.DISPATCH)!=selected.dispatch.raw:
+            raise _deny()
+        executor.require_capture_ready(state,capture,attempt)
+        if read_owner_dispatch(state,owner,selected,command,attempt)!=dispatched:
             raise _deny()
         # Executable, local daemon, and exact command are independently bound.
         # No inherited Docker context, user config, shell, stdin, or retries.

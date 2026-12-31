@@ -1,8 +1,12 @@
 """Exact daemon event/inspect evidence, provider mutation never invoked."""
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 import pytest
 
+from scripts.devcontainer import fresh_native_capture_owner as owner
+from scripts.devcontainer import fresh_native_custody_public as public
 from scripts.devcontainer import fresh_native_daemon_observer as observer
 from scripts.devcontainer import fresh_native_provider_executor as executor
 from tests.unit.test_fresh_encrypted_custody_5636 import context
@@ -10,7 +14,7 @@ from tests.unit.test_fresh_encrypted_custody_5636 import external_directory as e
 
 
 @pytest.mark.parametrize('fault',['none','missing-die','duplicate','wrong-container','wrong-image','running',
-    'nonzero','wrong-args','late-start','wrong-exec','wrong-die'])
+    'nonzero','wrong-args','late-start','wrong-exec','wrong-die','before-owner-dispatch','wrong-operation'])
 def test_daemon_exec_requires_exact_cohort_and_stopped_identity(tmp_path,monkeypatch,external_directory,fault):
     _,dispatch,_,target,_=context(tmp_path,monkeypatch,external_directory)
     issued=datetime.now(UTC).replace(microsecond=0)
@@ -19,7 +23,7 @@ def test_daemon_exec_requires_exact_cohort_and_stopped_identity(tmp_path,monkeyp
     daemon=observer.DaemonIdentity(1,2,0,3,'1.57','b'*64)
     pin=dict(zip(executor.admission.RECIPIENT_PATHS,(*target.readiness.share_recipient_sha256,
         target.readiness.root_recipient_sha256),strict=True))
-    command=executor.admission.encrypted_init_plan(dispatch,target.readiness,read_public_digest=pin.__getitem__,
+    command=executor.bound_init_plan(selected,read_public_digest=pin.__getitem__,
         qualify_dispatch=lambda:dispatch)
     attempt=executor.init_attempt(selected,command)
     container=dispatch.binding.provider_container
@@ -62,7 +66,13 @@ def test_daemon_exec_requires_exact_cohort_and_stopped_identity(tmp_path,monkeyp
     def inspect_provider(value):
         assert value==container
         return provider
-    kwargs=dict(read_exec=inspect_exec,read_provider=inspect_provider)
+    bound=owner.OwnerDispatch('c'*64,sha256(attempt).hexdigest(),sha256(public.canonical(command)).hexdigest(),
+        executor.operation_marker(selected),issued+timedelta(milliseconds=500))
+    if fault=='before-owner-dispatch':
+        bound=replace(bound,dispatched_at=issued+timedelta(seconds=3))
+    elif fault=='wrong-operation':
+        bound=replace(bound,operation_marker='d'*64)
+    kwargs=dict(owner_dispatch=bound,read_exec=inspect_exec,read_provider=inspect_provider)
     if fault=='none':
         evidence=observer.correlate_exec(selected,command,attempt,daemon,end,tuple(rows),**kwargs)
         assert evidence.exec_id==identifier and evidence.returncode==0
