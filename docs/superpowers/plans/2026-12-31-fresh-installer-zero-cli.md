@@ -694,3 +694,21 @@ identity. Old data, native user credentials, external deployment, stock
 activation and post-unseal root retirement are excluded. Run only with
 explicit approval of the disposable qualification; prior standalone init
 and direct wire success are not repeated as independent milestones.
+
+## Native post-unseal command bridge (source qualification)
+
+The supervised disposable three-custodian unseal reached actual unsealed
+OpenBao with exact signed daemon/seal evidence and zero fixture residue.
+The selected post-unseal adapter now shares the existing canonical startup
+schema and native registration/retirement commands rather than creating
+an alternate bootstrap path. It validates immutable accepted root scope,
+the exact sequential prior phase records, inherited wizard and lifecycle
+locks, exact existing operator/provider/database identities and TLS/cluster,
+and uses a protected memory-only root stdin frame for the two root-bearing
+phases. The selected guard cannot fall back to manual schema approval;
+root retirement additionally requires the existing managed custody pending
+proof and canonical application verification. Native command exit is not
+completion: an independent exact stopped-stage receipt remains mandatory.
+The stock entrypoint is not activated; actual selected runtime completion,
+owner custody integration and final installation receipt still require
+end-to-end qualification on a fresh disposable full KAORI target.
