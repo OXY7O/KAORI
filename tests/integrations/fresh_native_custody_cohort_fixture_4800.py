@@ -154,10 +154,10 @@ def child(project, cluster, source, image):
     print('FRESH_NATIVE_COHORT_HANDOFF=PASS; public receipts only; registration/recovery fixture simulated', flush=True)
 
 
-def host():
+def host(*, concrete_job=False):
     tag = uuid4().hex[:16]
     project = 'kaori-dev-fresh-vscode-' + tag
-    net = 'kaori-fresh-custody-qa-' + tag
+    net = project + '_default' if concrete_job else 'kaori-fresh-custody-qa-' + tag
     source = Path(__file__).resolve().parents[2]
     revision = 'a' * 40  # synthetic native plan identity; not live checkout metadata
     image = (
@@ -277,6 +277,22 @@ def host():
             health = bao(['status', '-format=json'])
             require(health.returncode == 0, 'DISPOSABLE_READY')
             cluster = json.loads(health.stdout)['cluster_id']
+            if concrete_job:
+                from tests.integrations.fresh_native_custody_job_fixture_4800 import run_job_fixture
+
+                run_job_fixture(
+                    project=project,
+                    cluster=cluster,
+                    revision=revision,
+                    image=image,
+                    source=source,
+                    tls=tls,
+                    net=net,
+                    root_token=init['root_token'],
+                    bao=bao,
+                )
+                del init
+                return
             cmd = [
                 'docker',
                 'run',
@@ -343,12 +359,16 @@ def host():
                 if s.returncode == 0 and s.stdout.decode().strip() == project:
                     subprocess.run(['docker', 'stop', provider], check=True, stdout=subprocess.DEVNULL)
             subprocess.run(['docker', 'network', 'rm', net], check=True, stdout=subprocess.DEVNULL)
+            if concrete_job:
+                print('FRESH_INSTALLER_JOB_PROVIDER_CLEANUP=PASS')
     print('FRESH_NATIVE_COHORT_DISPOSABLE_CLEANUP=PASS')
 
 
 if __name__ == '__main__':
     if len(sys.argv) == 2 and sys.argv[1] == 'host':
         host()
+    elif sys.argv[1:] == ['host-job']:
+        host(concrete_job=True)
     elif len(sys.argv) == 6 and sys.argv[1] == 'child':
         child(*sys.argv[2:])
     else:
