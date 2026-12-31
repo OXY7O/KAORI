@@ -1337,6 +1337,20 @@ except Exception:
         ready) echo 'Initial administrator already admitted; no password reset' ;;
         *) abort 'unexpected administrator state' ;;
       esac
+      fresh_managed_custody=false
+      fresh_custody_attempt_present() {
+        local marker
+        for marker in fresh-custody-preparation.json fresh-custody-native-pending.json fresh-custody-provision.json \
+          fresh-custody-native-lease.json fresh-custody-publication.pending fresh-custody-publication.verified; do
+          [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || return 0
+        done
+        return 1
+      }
+      if fresh_custody_attempt_present; then
+        fresh_managed_custody=true
+        (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_retirement verify-pending "$project" "$cluster_id") ||
+          abort 'managed fresh custody pending result unqualified; preserve initial root custody for independent reconciliation'
+      fi
       verify_app
       enroll_local_recovery_operator
       prove_local_install_recovery
@@ -1354,6 +1368,10 @@ except Exception:
       prove_local_install_recovery
       (set -C; printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-local-recovery-verified") ||
         abort 'recovery proof receipt unavailable; preserve target'
+      if [[ "$fresh_managed_custody" = true ]] || fresh_custody_attempt_present; then
+        (cd "$root"; python3 -B -m scripts.devcontainer.fresh_native_custody_retirement finalize "$project" "$cluster_id") ||
+          abort 'fresh custody independent retirement readback incomplete; preserve target'
+      fi
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
       cli_evidence 'Database and administrator prepared; complete service startup and first login' 'FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT.'

@@ -19,6 +19,8 @@ from scripts.devcontainer.technical_custody_public import qualify_public_handoff
 
 PREPARATION_CLAIM = 'fresh-custody-preparation.json'
 PROVISION_CLAIM = 'fresh-custody-provision.json'
+NATIVE_PENDING = 'fresh-custody-native-pending.json'
+NATIVE_LEASE = 'fresh-custody-native-lease.json'
 PUBLICATION_PENDING = 'fresh-custody-publication.pending'
 PUBLICATION_VERIFIED = 'fresh-custody-publication.verified'
 GROUPS = (RELATIVE, RUNTIME_RELATIVE, TECHNICAL_RELATIVE)
@@ -120,7 +122,8 @@ def require_completed_fresh_custody(state, project, cluster, source, image):
     try:
         if not os.path.lexists(state / PREPARATION_CLAIM):
             if any(
-                os.path.lexists(state / name) for name in (PROVISION_CLAIM, PUBLICATION_PENDING, PUBLICATION_VERIFIED)
+                os.path.lexists(state / name)
+                for name in (PROVISION_CLAIM, NATIVE_PENDING, NATIVE_LEASE, PUBLICATION_PENDING, PUBLICATION_VERIFIED)
             ):
                 raise _deny()
             return
