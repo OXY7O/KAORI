@@ -1038,9 +1038,9 @@ Provenance: ST-D01–D05, AC/IDP/AS freezes (especially AS-D08/D10/D11), #5490/#
 
 Limitations: original numbered Settings register unrecovered; current merged PR contents, producer inventory, retention configuration, metadata sanitization end-to-end and exact current runtime/authorization/browser UAT not independently qualified. Historical #2880 human acceptance does not qualify later #5490 candidate or prove executable checks. No code, runtime tests, merge, deployment, release, metadata or #5172 change. Next ST-D07 — Credential Management.
 
-### ST-D07 — Credential Management (proposal, pending acceptance)
+### ST-D07 — Credential Management (accepted)
 
-Option A Unified Personal Credential Management Across Providers; recommended Option B Authority-Bound Local Credential Replacement & Provider-Owned Recovery.
+Option B Authority-Bound Local Credential Replacement & Provider-Owned Recovery explicitly accepted by maintainer on 2026-12-31; Option A Unified Personal Credential Management Across Providers not selected.
 
 Provenance: ST-D01–D06, IDP freeze, AS-D03/D07/D08/D09/D10/D11; #5491/#5477/#5323/#5486 issue bodies reread; #5491 references #5333/#2880. Historical SHA 14bde1253544db0f1979ee6c93bd3e3161797080 docs/design/KAORI_SETTINGS_LOCK_V1.md, app/settings/routes.py (credential-related excerpts), app/settings/account/actions.py, app/access/authentication/forms.py (ChangePasswordForm), app/templates/settings/account/partials/_page_content.html, _change_password.html (form/header/guidance excerpt), _credential_information.html reviewed. Preserve later #5491 shared reveal and confirmation interaction and #5477 visual refinement.
 
