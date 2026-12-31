@@ -585,13 +585,74 @@ def native_unseal_frame(material):
         decoded[:]=b'\0'*len(decoded)
 
 
+def bound_unseal_plan(scope,attempt_sha):
+    if type(scope) is not quorum.UnsealScope or not re.fullmatch(r'[a-f0-9]{64}',attempt_sha):
+        raise _deny()
+    return ['docker','exec','-i',scope.binding.provider_container,'env',
+                *sum((['-u',key] for key in ('BAO_TOKEN','VAULT_TOKEN','BAO_SKIP_VERIFY','VAULT_SKIP_VERIFY',
+                    'BAO_CAPATH','VAULT_CAPATH','BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','BAO_ADDR','VAULT_ADDR',
+                    'BAO_CACERT','VAULT_CACERT','BAO_NAMESPACE','VAULT_NAMESPACE','BAO_CLIENT_CERT','BAO_CLIENT_KEY',
+                    'VAULT_CLIENT_CERT','VAULT_CLIENT_KEY','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY',
+                    'https_proxy','http_proxy','all_proxy')),[]),
+                'NO_PROXY=secret-store','no_proxy=secret-store','BAO_MAX_RETRIES=0','VAULT_MAX_RETRIES=0',
+                'BAO_ADDR=https://secret-store:8200','BAO_CACERT=/openbao/config/tls/ca.crt',
+                'KAORI_NATIVE_UNSEAL_OPERATION='+attempt_sha,
+                'bao','write','-format=json','sys/unseal','-']
+
+
+def unseal_attempt(scope,offered,before):
+    scope_sha=sha256(public.canonical(asdict(scope))).hexdigest()
+    if (type(offered) is not quorum.ShareAdmission or offered.scope_sha256!=scope_sha
+            or offered.delivery.slot not in scope.quorum
+            or offered.expires!=offered.issued+WINDOW or offered.issued.utcoffset()!=timedelta(0)
+            or not before.sealed or before.progress!=scope.quorum.index(offered.delivery.slot)):
+        raise _deny()
+    quorum._valid_observation(before,scope.binding)
+    return public.canonical({'schema':'kaori.native_unseal.attempt.v1','scope_sha256':scope_sha,
+        'slot':offered.delivery.slot,'delivery':asdict(offered.delivery),'issued_at':offered.issued.isoformat(),
+        'expires_at':offered.expires.isoformat(),'before':asdict(before),**public.FLAGS})
+
+
+def unseal_dispatch_wire(scope,offered,before,dispatched_at):
+    attempt=unseal_attempt(scope,offered,before)
+    digest=sha256(attempt).hexdigest()
+    if (type(dispatched_at) is not datetime or dispatched_at.utcoffset()!=timedelta(0)
+            or not offered.issued<=dispatched_at<offered.expires):
+        raise _deny()
+    return public.canonical({'schema':'kaori.native_unseal_command.dispatch.v2','attempt_sha256':digest,
+        'command_sha256':sha256(public.canonical(bound_unseal_plan(scope,digest))).hexdigest(),
+        'dispatched_at':dispatched_at.isoformat(),**public.FLAGS})
+
+
+def read_unseal_dispatch(state,scope,offered,before):
+    # Called under the native quorum's state lock by an independent reader.
+    if state!=admission.PARENT/scope.binding.project or state.resolve(strict=True)!=state:
+        raise _deny()
+    fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        delivery._same_directory(state,fd)
+        attempt=unseal_attempt(scope,offered,before)
+        if (delivery._read(fd,quorum.PENDING)!=attempt
+                or sha256(delivery._read(fd,admission.DISPATCH)).hexdigest()!=scope.dispatch_sha256
+                or sha256(delivery._read(fd,custody.COMPLETE)).hexdigest()!=scope.custody_complete_sha256
+                or PENDING in os.listdir(fd)):
+            raise _deny()
+        raw=delivery._read(fd,f'fresh-native-unseal-command-{offered.delivery.slot}.dispatch')
+        stamp=datetime.fromisoformat(json.loads(raw,object_pairs_hook=_unique)['dispatched_at'])
+        if raw!=unseal_dispatch_wire(scope,offered,before,stamp):
+            raise _deny()
+        return raw,stamp
+    finally:
+        os.close(fd)
+
+
 class NativeUnsealCommand:
     """Fixed provider-local unseal via protected JSON stdin; no token or argv key.
 
     Called under the quorum's exact canonical state lock. Qualifiers must be
     independently bound and must not recursively acquire that same lock.
     """
-    def __init__(self,state,scope,*,clock,qualify_scope,qualify_share,qualify_init,observe,qualify_stopped):
+    def __init__(self,state,scope,*,clock,qualify_scope,qualify_share,qualify_init,observe,qualify_stopped,qualify_docker,qualify_daemon):
         if (
             type(scope) is not quorum.UnsealScope or state!=admission.PARENT/scope.binding.project
             or state.resolve(strict=True)!=state
@@ -600,11 +661,22 @@ class NativeUnsealCommand:
         self.state,self.scope=state,scope
         self.clock,self.qualify_scope,self.qualify_share,self.qualify_init=clock,qualify_scope,qualify_share,qualify_init
         self.observe,self.qualify_stopped=observe,qualify_stopped
+        self.qualify_docker,self.qualify_daemon=qualify_docker,qualify_daemon
 
     def __call__(self,slot,material):
         frame=None
         fd=None
+        docker_fd=None
         try:
+            from scripts.devcontainer import fresh_native_capture_owner as owner
+            from scripts.devcontainer import fresh_native_daemon_observer as daemon
+            docker=self.qualify_docker()
+            daemon_identity=self.qualify_daemon()
+            if (type(docker) is not owner.ExecutableIdentity or type(daemon_identity) is not daemon.DaemonIdentity
+                    or daemon.observe_local_daemon(docker)!=daemon_identity):
+                raise _deny()
+            docker_fd=owner.open_pinned_docker(docker)
+
             if type(slot) is not int or slot not in self.scope.quorum or type(material) is not bytearray or re.fullmatch(rb"[0-9a-f]{66}",material) is None:
                 raise _deny()
             offered=self.qualify_share(slot)
@@ -626,16 +698,17 @@ class NativeUnsealCommand:
                 raise _deny()
             fd=os.open(self.state,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             delivery._same_directory(self.state,fd)
-            attempt=public.canonical({'schema':'kaori.native_unseal.attempt.v1','scope_sha256':scope_sha,
-                'slot':slot,'delivery':asdict(offered.delivery),'issued_at':offered.issued.isoformat(),
-                'expires_at':offered.expires.isoformat(),'before':asdict(before),**public.FLAGS})
+            attempt=unseal_attempt(self.scope,offered,before)
             attempt_sha=sha256(attempt).hexdigest()
             name=f'fresh-native-unseal-command-{slot}.dispatch'
-            marker=public.canonical({'schema':'kaori.native_unseal_command.dispatch.v1','attempt_sha256':attempt_sha,**public.FLAGS})
+            command=bound_unseal_plan(self.scope,attempt_sha)
+            marker=None
 
             def current(expected,claimed):
                 if (
-                    self.qualify_scope()!=self.scope or self.qualify_share(slot)!=offered or self.qualify_init()!=init
+                    self.qualify_docker()!=docker or self.qualify_daemon()!=daemon_identity
+                    or daemon.socket_identity()!=(daemon_identity.socket_device,daemon_identity.socket_inode,daemon_identity.socket_uid,daemon_identity.socket_gid)
+                    or self.qualify_scope()!=self.scope or self.qualify_share(slot)!=offered or self.qualify_init()!=init
                     or quorum._valid_observation(self.observe(),self.scope.binding)!=expected
                 ):
                     raise _deny()
@@ -653,21 +726,21 @@ class NativeUnsealCommand:
                     raise _deny()
 
             current(before,False)
+            marker=unseal_dispatch_wire(self.scope,offered,before,self.clock())
             delivery._create(fd,name,marker)
             current(before,True)
             # Exact native representation qualified in a disposable provider fixture.
             frame=native_unseal_frame(material)
-            command=['docker','exec','-i',self.scope.binding.provider_container,'env',
-                *sum((['-u',key] for key in ('BAO_TOKEN','VAULT_TOKEN','BAO_SKIP_VERIFY','VAULT_SKIP_VERIFY',
-                    'BAO_CAPATH','VAULT_CAPATH','BAO_TLS_SERVER_NAME','VAULT_TLS_SERVER_NAME','BAO_ADDR','VAULT_ADDR',
-                    'BAO_CACERT','VAULT_CACERT','BAO_NAMESPACE','VAULT_NAMESPACE','BAO_CLIENT_CERT','BAO_CLIENT_KEY',
-                    'VAULT_CLIENT_CERT','VAULT_CLIENT_KEY','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY',
-                    'https_proxy','http_proxy','all_proxy')),[]),
-                'NO_PROXY=secret-store','no_proxy=secret-store','BAO_MAX_RETRIES=0','VAULT_MAX_RETRIES=0',
-                'BAO_ADDR=https://secret-store:8200','BAO_CACERT=/openbao/config/tls/ca.crt',
-                'bao','write','-format=json','sys/unseal','-']
+
             current(before,True)
-            result=subprocess.run(command,input=frame,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+            provider=daemon._get_exact(daemon_identity,'/containers/'+self.scope.binding.provider_container+'/json')
+            if (provider.get('Id'),provider.get('Image'),provider.get('State',{}).get('Running'))!=(
+                    self.scope.binding.provider_container,self.scope.binding.provider_image,True):
+                raise _deny()
+            current(before,True)
+            result=subprocess.run(command,executable=f'/proc/self/fd/{docker_fd}',pass_fds=(docker_fd,),
+                env={'PATH':'/usr/bin:/bin','LC_ALL':'C','DOCKER_HOST':'unix://'+daemon.SOCKET,'DOCKER_CONFIG':'/dev/null'},
+                input=frame,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                 timeout=30,check=False,shell=False)
             frame[:]=b'\0'*len(frame)
             if result.returncode!=0:
@@ -691,3 +764,5 @@ class NativeUnsealCommand:
                 frame[:]=b'\0'*len(frame)
             if fd is not None:
                 os.close(fd)
+            if docker_fd is not None:
+                os.close(docker_fd)
