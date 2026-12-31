@@ -215,3 +215,169 @@ def test_native_unseal_frame_normalizes_only_qualified_lower_hex():
     assert type(frame) is bytearray
     assert json.loads(frame)=={"key":base64.b64encode(b"x"*33).decode()}
     assert material==b"78"*33
+
+
+def capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    from scripts.devcontainer import fresh_native_provider_executor as executor
+
+    custody,dispatch,state,target,values=context(tmp_path,monkeypatch,external_directory)
+    capture=executor.CaptureLease(replace(target,directory=quarantine_directory,
+        directory_identity=custody.observe_directory(quarantine_directory)),'a'*64,'c'*64)
+    attempt=b'fixture-only exact attempt'
+    marker=quarantine_directory/executor.CAPTURE_PENDING
+    marker.touch(mode=0o600)
+    marker.write_bytes(executor._capture_marker(capture,attempt))
+    return executor,state,capture,attempt,values
+
+
+def test_partial_native_capture_preserves_only_complete_qualified_packets(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    first=base64.b64encode(values[0])
+    second=base64.b64encode(values[1])
+    prefix=raw[:raw.index(second)+len(second)//2]
+    assert executor.capture_partial_output(state,capture,attempt,prefix)==(1,)
+    assert (quarantine_directory/'quarantine-1.pgp.json').is_file()
+    assert not (quarantine_directory/'quarantine-2.pgp.json').exists()
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+    assert first in (quarantine_directory/'quarantine-1.pgp.json').read_bytes()
+    result=executor.capture_output(state,capture,attempt,raw,returncode=0)
+    assert executor._read_capture(state,capture,attempt,result)==values
+
+
+def test_partial_native_capture_keeps_original_when_prefix_conflicts(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    first=base64.b64encode(values[0])
+    prefix=raw[:raw.index(first)+len(first)+1]
+    executor.capture_partial_output(state,capture,attempt,prefix)
+    marker=quarantine_directory/'quarantine-1.pgp.json'
+    original=marker.read_bytes()
+    foreign=raw.replace(first,base64.b64encode(values[1]),1)
+    with pytest.raises(ValueError):
+        executor.capture_partial_output(state,capture,attempt,foreign)
+    assert marker.read_bytes()==original and not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,raw,returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+
+
+def test_partial_stream_capture_survives_dispatcher_exit(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+    import time
+
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    final=base64.b64encode(values[5])
+    prefix=raw[:raw.index(final)+len(final)//2]
+    reader,writer=os.pipe()
+    launcher=os.fork()
+    if launcher==0:
+        os.close(writer)
+        capture_owner=os.fork()
+        if capture_owner==0:
+            try:
+                executor.capture_owned_stream(state,capture,attempt,reader,
+                    qualify_capture=lambda:capture,read_returncode=lambda:None,timeout=2)
+            except ValueError:
+                os.close(reader)
+                os._exit(0)
+            os.close(reader)
+            os._exit(1)
+        os.close(reader)
+        os._exit(0)
+    os.close(reader)
+    _,status=os.waitpid(launcher,0)
+    assert os.WEXITSTATUS(status)==0
+    # Actual pipe stream is delivered after its dispatcher has exited.
+    try:
+        for offset in range(0,len(prefix),73):
+            os.write(writer,prefix[offset:offset+73])
+    finally:
+        os.close(writer)
+    deadline=time.monotonic()+3
+    while not (quarantine_directory/executor.CAPTURE_REFUSED).exists() and time.monotonic()<deadline:
+        time.sleep(0.025)
+    assert all((quarantine_directory/f'quarantine-{n}.pgp.json').exists() for n in range(1,6))
+    assert not (quarantine_directory/'quarantine-6.pgp.json').exists()
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+
+
+def test_capture_owner_stream_complete_only_after_eof(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+    from threading import Thread
+
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    reader,writer=os.pipe()
+    def emit():
+        try:
+            for offset in range(0,len(raw),71):
+                os.write(writer,raw[offset:offset+71])
+        finally:
+            os.close(writer)
+    thread=Thread(target=emit,daemon=True)
+    thread.start()
+    try:
+        result=executor.capture_owned_stream(state,capture,attempt,reader,
+            qualify_capture=lambda:capture,read_returncode=lambda:0,timeout=3)
+        assert executor._read_capture(state,capture,attempt,result)==values
+    finally:
+        os.close(reader)
+        thread.join(3)
+
+
+def test_partial_capture_never_persists_unqualified_root_or_unknown_json(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    root=base64.b64encode(values[5])
+    bad=raw.replace(root,b'plaintext-fixture-only')
+    with pytest.raises(ValueError):
+        executor.capture_partial_output(state,capture,attempt,bad)
+    assert all((quarantine_directory/f'quarantine-{n}.pgp.json').is_file() for n in range(1,6))
+    assert not (quarantine_directory/'quarantine-6.pgp.json').exists()
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+    assert all(b'plaintext-fixture-only' not in path.read_bytes() for path in quarantine_directory.iterdir())
+
+
+def test_incomplete_eof_latches_hold_and_no_later_promotion(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    raw=init_output(values)
+    root=base64.b64encode(values[5])
+    reader,writer=os.pipe()
+    try:
+        os.write(writer,raw[:raw.index(root)+3])
+    finally:
+        os.close(writer)
+    try:
+        with pytest.raises(ValueError):
+            executor.capture_owned_stream(state,capture,attempt,reader,
+                qualify_capture=lambda:capture,read_returncode=lambda:None,timeout=2)
+    finally:
+        os.close(reader)
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).is_file()
+    assert all((quarantine_directory/f'quarantine-{n}.pgp.json').exists() for n in range(1,6))
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,raw,returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()
+
+
+def test_capture_timeout_is_terminal(tmp_path,monkeypatch,external_directory,quarantine_directory):
+    import os
+    executor,state,capture,attempt,values=capture_fixture(tmp_path,monkeypatch,external_directory,quarantine_directory)
+    reader,writer=os.pipe()
+    try:
+        with pytest.raises(ValueError):
+            executor.capture_owned_stream(state,capture,attempt,reader,
+                qualify_capture=lambda:capture,read_returncode=lambda:0,timeout=1)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert (quarantine_directory/executor.CAPTURE_REFUSED).exists()
+    with pytest.raises(ValueError):
+        executor.capture_output(state,capture,attempt,init_output(values),returncode=0)
+    assert not (quarantine_directory/executor.CAPTURE_COMPLETE).exists()

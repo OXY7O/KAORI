@@ -25,6 +25,7 @@ PENDING='fresh-init-executor.pending.json'
 COMPLETE='fresh-init-executor.complete.json'
 CAPTURE_PENDING='quarantine.pending.json'
 CAPTURE_COMPLETE='quarantine.complete.json'
+CAPTURE_REFUSED='quarantine.refused.json'
 MAX_OUTPUT=32768
 WINDOW=timedelta(seconds=90)
 
@@ -88,34 +89,252 @@ def require_capture_ready(state,capture,attempt):
     return sha256(attempt).hexdigest()
 
 
-def capture_output(state,capture,attempt,raw,*,returncode):
-    """External daemon-owned capture callback: persist qualified packets before return.
+def _packet_names():
+    return {f'quarantine-{index}.pgp.json' for index in range(1,7)}
 
-    Capture must outlive the dispatch caller; the qualified external owner
-    supplies the independent durability proof. Even nonzero/ambiguous command
-    outcome may preserve complete native-encrypted output, without authority.
-    Unqualified raw bytes are never written. The actual independent transport
-    must qualify its crash/partial-output recovery before live dispatch.
-    """
-    try:
-        if type(capture) is not CaptureLease or (returncode is not None and type(returncode) is not int):
+
+def _capture_open(fd,capture,attempt):
+    names=set(os.listdir(fd))
+    if (CAPTURE_PENDING not in names or not names<={CAPTURE_PENDING,*_packet_names()}
+            or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt)):
+        raise _deny()
+
+
+def _terminal_locked(state,capture,attempt,fd):
+    """Denial only: latch exact interrupted attempt without claiming cessation."""
+    if delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt):
+        raise _deny()
+    custody._external_current(state,capture.target,fd)
+    if CAPTURE_COMPLETE in os.listdir(fd):
+        return
+    raw=public.canonical({'schema':'kaori.native_init_quarantine.refused.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),
+        'pending_sha256':sha256(_capture_marker(capture,attempt)).hexdigest(),
+        'native_cessation_verified':False,**public.FLAGS})
+    if CAPTURE_REFUSED not in os.listdir(fd):
+        delivery._create(fd,CAPTURE_REFUSED,raw)
+    if delivery._read(fd,CAPTURE_REFUSED)!=raw:
+        raise _deny()
+
+
+def refuse_capture(state,capture,attempt):
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    with custody._locked_external(state,capture.target) as fd:
+        _terminal_locked(state,capture,attempt,fd)
+
+
+def _preserve_packet(state,capture,attempt,fd,index,value):
+    if type(index) is not int or not 1<=index<=6 or len(capture.target.recipient_fingerprints)!=6:
+        raise _deny()
+    key=capture.target.recipient_fingerprints[index-1]
+    custody.inspect_ciphertext(value,key)
+    wire=public.canonical({'schema':'kaori.native_init_quarantine.recipient.v1',
+        'attempt_sha256':sha256(attempt).hexdigest(),'recipient_fingerprint':key,
+        'ciphertext_sha256':sha256(value).hexdigest(),'ciphertext_base64':base64.b64encode(value).decode('ascii')})
+    name=f'quarantine-{index}.pgp.json'
+    custody._external_current(state,capture.target,fd)
+    if name in os.listdir(fd):
+        if delivery._read(fd,name)!=wire:
             raise _deny()
-        values=parse_encrypted_init_output(raw,capture.target)
-        result=CapturedOutput(sha256(attempt).hexdigest(),sha256(raw).hexdigest(),returncode,
-            tuple(sha256(value).hexdigest() for value in values))
-        with custody._locked_external(state,capture.target) as fd:
-            if set(os.listdir(fd))!={CAPTURE_PENDING} or delivery._read(fd,CAPTURE_PENDING)!=_capture_marker(capture,attempt):
+    else:
+        delivery._create(fd,name,wire)
+    if delivery._read(fd,name)!=wire:
+        raise _deny()
+
+
+def _partial_packets(raw):
+    """Yield only complete native top-level ciphertext string tokens.
+
+    A truncated or malformed suffix can never manufacture completion.
+    No regex extraction from arbitrary nested JSON or unknown fields.
+    """
+    if type(raw) is not bytes or not 0<len(raw)<=MAX_OUTPUT:
+        raise _deny()
+    text=raw.decode('ascii')
+    decoder=json.JSONDecoder(object_pairs_hook=_unique)
+    length=len(text)
+    def ws(position):
+        while position<length and text[position] in ' \t\r\n':
+            position+=1
+        return position
+    def item(position):
+        try:
+            return decoder.raw_decode(text,position)
+        except json.JSONDecodeError:
+            return None
+    position=ws(0)
+    if position==length:
+        return
+    if text[position]!='{':
+        raise _deny()
+    position+=1
+    seen=set()
+    allowed={'unseal_keys_b64','unseal_keys_hex','unseal_shares','unseal_threshold','root_token',
+        'recovery_keys_b64','recovery_keys_hex','recovery_keys_shares','recovery_keys_threshold'}
+    while True:
+        position=ws(position)
+        if position==length or text[position]=='}':
+            return
+        pair=item(position)
+        if pair is None:
+            return
+        key,position=pair
+        if type(key) is not str or key not in allowed or key in seen:
+            raise _deny()
+        seen.add(key)
+        position=ws(position)
+        if position==length:
+            return
+        if text[position]!=':':
+            raise _deny()
+        position=ws(position+1)
+        if position==length:
+            return
+        if key=='unseal_keys_b64':
+            if text[position]!='[':
                 raise _deny()
-            for index,(value,key,digest) in enumerate(zip(values,capture.target.recipient_fingerprints,result.ciphertext_sha256,strict=True),1):
-                wire=public.canonical({'schema':'kaori.native_init_quarantine.recipient.v1',
-                    'attempt_sha256':result.attempt_sha256,'recipient_fingerprint':key,
-                    'ciphertext_sha256':digest,'ciphertext_base64':base64.b64encode(value).decode('ascii')})
-                custody._external_current(state,capture.target,fd)
-                delivery._create(fd,f'quarantine-{index}.pgp.json',wire)
+            position+=1
+            index=0
+            while True:
+                position=ws(position)
+                if position==length:
+                    return
+                if text[position]==']':
+                    if index!=5:
+                        raise _deny()
+                    position+=1
+                    break
+                entry=item(position)
+                if entry is None:
+                    return
+                value,position=entry
+                index+=1
+                if index>5:
+                    raise _deny()
+                yield index,_b64(value)
+                position=ws(position)
+                if position==length:
+                    return
+                if text[position]==']':
+                    if index!=5:
+                        raise _deny()
+                    position+=1
+                    break
+                if text[position]!=',':
+                    raise _deny()
+                position+=1
+        else:
+            entry=item(position)
+            if entry is None:
+                return
+            value,position=entry
+            if key=='root_token':
+                yield 6,_b64(value)
+        position=ws(position)
+        if position==length or text[position]=='}':
+            return
+        if text[position]!=',':
+            raise _deny()
+        position+=1
+
+
+def capture_partial_output(state,capture,attempt,raw):
+    """Preserve individually qualified ciphertext only, with no completion authority.
+
+    Called with a cumulative bounded output prefix by the independently
+    selected capture owner. Existing packets are immutable and must match.
+    """
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    preserved=[]
+    with custody._locked_external(state,capture.target) as fd:
+        try:
+            _capture_open(fd,capture,attempt)
+            for index,value in _partial_packets(raw):
+                _preserve_packet(state,capture,attempt,fd,index,value)
+                preserved.append(index)
+        except BaseException as exc:
+            _terminal_locked(state,capture,attempt,fd)
+            if not isinstance(exc,Exception):
+                raise
+            raise _deny() from None
+    return tuple(preserved)
+
+
+def capture_output(state,capture,attempt,raw,*,returncode):
+    """External capture callback; complete output is still not native authority."""
+    if type(capture) is not CaptureLease:
+        raise _deny()
+    with custody._locked_external(state,capture.target) as fd:
+        try:
+            _capture_open(fd,capture,attempt)
+            if returncode is not None and type(returncode) is not int:
+                raise _deny()
+            values=parse_encrypted_init_output(raw,capture.target)
+            result=CapturedOutput(sha256(attempt).hexdigest(),sha256(raw).hexdigest(),returncode,
+                tuple(sha256(value).hexdigest() for value in values))
+            for index,value in enumerate(values,1):
+                _preserve_packet(state,capture,attempt,fd,index,value)
+            custody._external_current(state,capture.target,fd)
+            if set(os.listdir(fd))!={CAPTURE_PENDING,*_packet_names()}:
+                raise _deny()
             delivery._create(fd,CAPTURE_COMPLETE,_capture_wire(result))
-        return result
-    except Exception:
+        except BaseException as exc:
+            _terminal_locked(state,capture,attempt,fd)
+            if not isinstance(exc,Exception):
+                raise
+            raise _deny() from None
+    return result
+
+
+def capture_owned_stream(state,capture,attempt,read_fd,*,qualify_capture,read_returncode,timeout=90):
+    """Bounded capture-owner-side pipe reader; no provider dispatch here.
+
+    A selected independent process must own the pipe and survive the
+    dispatcher. A partial/overflow/timeout stream preserves qualified
+    packets only and cannot write a complete capture receipt.
+    """
+    import selectors
+    import time
+
+    buffer=bytearray()
+    try:
+        if (type(read_fd) is not int or read_fd<0 or type(timeout) is not int or not 1<=timeout<=90
+                or not callable(qualify_capture) or not callable(read_returncode)
+                or qualify_capture()!=capture):
+            raise _deny()
+        require_capture_ready(state,capture,attempt)
+        deadline=time.monotonic()+timeout
+        with selectors.DefaultSelector() as selector:
+            selector.register(read_fd,selectors.EVENT_READ)
+            while time.monotonic()<deadline:
+                if qualify_capture()!=capture or not selector.select(max(0,deadline-time.monotonic())):
+                    raise _deny()
+                if qualify_capture()!=capture or time.monotonic()>=deadline:
+                    raise _deny()
+                chunk=os.read(read_fd,min(4096,MAX_OUTPUT+1-len(buffer)))
+                if not chunk:
+                    if qualify_capture()!=capture or time.monotonic()>=deadline:
+                        raise _deny()
+                    result=read_returncode()
+                    if qualify_capture()!=capture or time.monotonic()>=deadline:
+                        raise _deny()
+                    return capture_output(state,capture,attempt,bytes(buffer),returncode=result)
+                if len(buffer)+len(chunk)>MAX_OUTPUT:
+                    raise _deny()
+                buffer.extend(chunk)
+                if qualify_capture()!=capture:
+                    raise _deny()
+                capture_partial_output(state,capture,attempt,bytes(buffer))
+        raise _deny()
+    except BaseException as exc:
+        refuse_capture(state,capture,attempt)
+        if not isinstance(exc,Exception):
+            raise
         raise _deny() from None
+    finally:
+        buffer[:]=b'\0'*len(buffer)
 
 
 def _read_capture(state,capture,attempt,result):

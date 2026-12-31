@@ -484,3 +484,27 @@ cleaned and pre/post existing container and volume identity sets matched.
 This qualifies the pinned provider wire representation, not native
 controller authority, actual external escrow/capture durability, root
 retirement, stock setup, any X300 mutation or Kubespray Apply.
+
+## Independent capture-owner stream preservation
+
+Add bounded capture-owner pipe reading and incremental top-level native
+JSON token recognition. Only complete, structurally qualified ciphertext
+for the exact six admitted recipient fingerprints is persisted as
+create-only external quarantine packets. No raw output, unqualified root
+string, incomplete token or nested/unknown field is persisted. A later
+complete output must match every existing quarantined packet and all
+six exact ciphertexts before publishing a completion receipt; partial,
+timeout, conflicting, malformed or ambiguous results never confer
+authority. Actual POSIX pipe fixture demonstrates partial output arriving
+after the dispatcher process exits, with only verified ciphertext
+preserved and no completion; complete stream is independently reread
+after EOF. This is synthetic capture-owner lifetime evidence. The
+actual provider command/daemon ownership and durable external storage
+still need explicit qualification; no live provider repeat was performed.
+
+Capture terminal refusal correction: a conflicting/invalid packet, malformed
+full output, incomplete EOF or stream timeout durably latches the exact
+capture attempt in external quarantine. No later valid-looking output may
+promote that same attempt. Preserve qualified packet files; empty or
+uncertain capture does not imply native cessation. The normal incomplete
+prefix while the selected stream remains active can extend monotonically.
