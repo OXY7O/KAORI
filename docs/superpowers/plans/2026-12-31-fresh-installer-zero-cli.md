@@ -539,3 +539,26 @@ approval at the final boundary. Deterministic later-callback executable
 and dispatcher drift refuse before Popen. Actual read-only Docker server
 version through the pinned executable and null config passed, with no
 provider operation.
+
+## Independent daemon execution observation
+
+Read-only canonical local Docker socket observation binds exact socket
+device/inode/ownership, API version and daemon identity through pinned
+executable with null client config. Read only exact selected provider
+container and exec identifier; bounded retrospective event query is
+filtered to the provider and create/start/die events within the
+authorized attempt window. The unique exact command must have one
+create/start/die cohort, start during fresh approval and stop within
+bounded observation, with zero exit independently verified from exact
+daemon exec inspection (not CLI exit), exact original command args,
+provider container/image and running state. Capture/daemon evidence
+does not substitute for native seal observations, custody or grants.
+
+Actual disposable benign command (no provider initialization) verified
+Docker API v1.57 event framing: exec_create and exec_start carry exact
+command + execID, exec_die carries execID and exitCode, exact exec inspect
+contains entrypoint/args, no stdin, stdout and stopped zero. Test container
+was label-verified and removed. Synthetic negative cohorts reject missing,
+multiple, late, wrong provider/exec, nonzero/running and command drift.
+The real selected native provider/owner and daemon evidence must still
+be independently admitted before stock activation.
