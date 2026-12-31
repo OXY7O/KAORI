@@ -256,3 +256,38 @@ execution, and stock installer activation remain separate gates. Synthetic
 signed assertions and a synthetic HTTPS decrypt transport are not proof of
 live decryption or provider state. No real provider initialization or
 credential operations have occurred.
+
+## Recipient-side decrypt and guarded native unseal quorum
+
+The recipient-side POSIX GnuPG adapter uses only an independently qualified
+existing external key home and separate public claim directory, the exact
+encrypted envelope digest, selected original custodian (or initial-root
+recipient), full decryption/primary fingerprint, short-lived request and
+protected native sink. It refuses any new prompt or passphrase fallback;
+GnuPG writes the bounded integrity-qualified output to an anonymous
+memory-backed descriptor. Only the designated sink receives one ephemeral
+buffer, which is wiped after handoff. Public claim and delivery receipts
+contain no plaintext or plaintext hash. A failed/uncertain decrypt or sink
+cannot automatically be retried. The actual GnuPG integration fixture uses
+disposable synthetic external keys, including wrong-primary and replay
+refusals; it does not prove production key enrollment.
+
+The native quorum coordinator accepts exactly the three original ordered
+custodian slots from the qualified roster, purpose-bound external decrypt
+deliveries and short-lived native sink authorization. Before each one-use
+submission it requires exact durable custody/dispatch and prior phase
+records plus current provider observation. A progress change, nonce change,
+expired receipt, wrong slot, uncertain command, or unexpected cluster ID
+latches HOLD. The final cluster identity is accepted only from independent
+unsealed provider status. No combined original share buffer, private key,
+token or plaintext artifact enters KAORI state.
+
+Reference: https://openbao.org/docs/api/system/seal-status/ and
+https://gnupg.org/documentation/manuals/gnupg/GPG-Input-and-Output.html.
+The native status parser targets initialized 3-of-5 Shamir/PostgreSQL and
+the provider's real cluster UUID; actual pinned binary/API transition,
+independently enrolled authenticator, real recipient-managed key home,
+authenticated native sink, encrypted init executor, and stock launcher
+integration still require qualification. The unit fixture uses synthetic
+native observations/submission, not a live unseal; no provider or X300
+changes are authorized or performed.
