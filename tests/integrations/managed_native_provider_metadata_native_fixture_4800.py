@@ -677,7 +677,9 @@ def main():
     child = None
     source_children = {}
     all_sources = os.getenv('KAORI_QA_ALL_SOURCE_BATCH') == '1'
+    bootstrap_only = os.getenv('KAORI_QA_PROVIDER_KEY_BOOTSTRAP_ONLY') == '1'
     need(not all_sources or os.getenv('KAORI_QA_SOURCE_BATCH_ONLY') == '1')
+    need(not bootstrap_only or all_sources)
     custody_proc = None
     custody_name = None
     volume_created = network_id = None
@@ -784,20 +786,21 @@ def main():
                 need(result.returncode == 0)
                 return result.stdout
 
-            bao(['secrets', 'enable', '-path=' + mount, 'transit'])
             selected_purposes = sorted(registration.PURPOSES) if all_sources else [purpose]
             keys = {p: registration.PURPOSES[p] + '-source' for p in selected_purposes}
-            for k in sorted(set(keys.values()) | {'dns-source'}):
-                bao(
-                    [
-                        'write',
-                        '-format=json',
-                        mount + '/keys/' + k,
-                        'type=ed25519',
-                        'exportable=false',
-                        'allow_plaintext_backup=false',
-                    ]
-                )
+            if not all_sources:
+                bao(['secrets', 'enable', '-path=' + mount, 'transit'])
+                for k in sorted(set(keys.values()) | {'dns-source'}):
+                    bao(
+                        [
+                            'write',
+                            '-format=json',
+                            mount + '/keys/' + k,
+                            'type=ed25519',
+                            'exportable=false',
+                            'allow_plaintext_backup=false',
+                        ]
+                    )
             network_authority = None
             if all_sources:
                 # Three real isolated Linux containers, no network route to
@@ -877,6 +880,142 @@ print(json.dumps(asdict(b),sort_keys=True,separators=(',',':')))
 """
                 return json.loads(docker('exec', cid, 'python', '-B', '-c', script, p, asset))
 
+            owner = Ed25519PrivateKey.generate()
+            host_pin = owner.public_key().public_bytes_raw()
+            if all_sources:
+                bootstrap_now = datetime.now(UTC)
+
+                def source_snapshot():
+                    return {
+                        p: {
+                            asset: read_source_binding(p, asset)
+                            for asset in (('reference',) if p == 'independent_clock_reference' else ASSETS)
+                        }
+                        for p in selected_purposes
+                    }
+
+                public_bindings = source_snapshot()
+                public_packet = dict(
+                    scope=s,
+                    assets=ASSETS,
+                    owner=host_pin.hex(),
+                    authority=network_authority,
+                    bindings=public_bindings,
+                    issued=bootstrap_now.isoformat(),
+                    expires=(bootstrap_now + timedelta(minutes=10)).isoformat(),
+                )
+                bootstrap_script = """import sys,json
+from datetime import UTC,datetime
+from scripts.devcontainer import native_provider_key_bootstrap as keys
+from scripts.devcontainer.combined_linux_native_sources import LocalSourceBinding
+from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
+from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport,KV2TransportPolicy
+p=json.load(sys.stdin)
+scope=NativeWitnessScope(**p['scope']); owner=bytes.fromhex(p['owner'])
+a=p['authority']; authority=NetworkPolicyAuthority(bytes.fromhex(a['public_key']),a['authority_ref'],a['source_fingerprint'])
+clock=lambda:datetime.now(UTC)
+def plan():
+    return keys.prepare_provider_key_batch(scope=scope,assets=p['assets'],read_scope=lambda:scope,read_assets=lambda:p['assets'],read_owner_key=lambda:owner,read_binding=lambda purpose,asset:LocalSourceBinding(**p['bindings'][purpose][asset]),read_network_authority=lambda:authority,clock=clock,issued_at=datetime.fromisoformat(p['issued']),expires_at=datetime.fromisoformat(p['expires']))
+candidate=plan()
+if p.get('prepare') is True:
+    print(json.dumps(keys.provider_key_approval_payload(candidate)))
+    sys.exit(0)
+assert candidate.fingerprint==p['fingerprint']
+transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
+args=dict(transport=transport,root=p['root'],plan=candidate,read_current_plan=plan,read_owner_pin=lambda:owner,read_approval_wire=lambda:bytes.fromhex(p['wire']),clock=clock)
+rows=keys.provision_approved_provider_key_batch(**args)
+try:
+    keys.provision_approved_provider_key_batch(**args)
+except ValueError:
+    pass
+else:
+    raise ValueError('existing native cohort replay accepted')
+print(json.dumps(rows))
+"""
+                plan_run = subprocess.run(
+                    [
+                        'docker',
+                        'run',
+                        '--rm',
+                        '-i',
+                        '--network',
+                        'none',
+                        *common,
+                        '--user',
+                        '1000:1000',
+                        '--mount',
+                        f'type=bind,source={checkout},target={ROOT},readonly',
+                        '--workdir',
+                        str(ROOT),
+                        '--entrypoint',
+                        'python',
+                        tool,
+                        '-B',
+                        '-c',
+                        bootstrap_script,
+                    ],
+                    input=canonical(dict(public_packet, prepare=True)),
+                    capture_output=True,
+                    timeout=60,
+                )
+                need(plan_run.returncode == 0)
+                approval_body = json.loads(plan_run.stdout)
+                need(source_snapshot() == public_bindings)
+                approval_wire = canonical(
+                    dict(payload=approval_body, signature=owner.sign(canonical(approval_body)).hex())
+                )
+                boot_run = subprocess.run(
+                    [
+                        'docker',
+                        'run',
+                        '--rm',
+                        '-i',
+                        '--network',
+                        network,
+                        *common,
+                        '--user',
+                        '1000:1000',
+                        '--mount',
+                        f'type=bind,source={checkout},target={ROOT},readonly',
+                        '--mount',
+                        f'type=bind,source={provider.ca},target=/run/kaori/operator-ca.crt,readonly',
+                        '-e',
+                        'APP_ENV=development',
+                        '-e',
+                        'KAORI_LOCAL_RECOVERY_TARGET=' + project,
+                        '-e',
+                        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
+                        '-e',
+                        'INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt',
+                        '--workdir',
+                        str(ROOT),
+                        '--entrypoint',
+                        'python',
+                        tool,
+                        '-B',
+                        '-c',
+                        bootstrap_script,
+                    ],
+                    input=canonical(
+                        dict(
+                            public_packet,
+                            fingerprint=approval_body['plan_fingerprint'],
+                            wire=approval_wire.hex(),
+                            root=provider.root,
+                        )
+                    ),
+                    capture_output=True,
+                    timeout=120,
+                )
+                need(boot_run.returncode == 0)
+                bootstrap_rows = json.loads(boot_run.stdout)
+                need(source_snapshot() == public_bindings)
+                need(set(bootstrap_rows) == set(registration.PURPOSES))
+                print(
+                    'NATIVE_PROVIDER_KEY_BOOTSTRAP=PASS; four actual non-exportable keys; exact approval; replay refused',
+                    flush=True,
+                )
             sources = {p: {'state': 'unavailable'} for p in registration.PURPOSES}
             for p in selected_purposes:
                 observed = json.loads(bao(['read', '-format=json', mount + '/keys/' + keys[p]]))['data']
@@ -903,8 +1042,17 @@ print(json.dumps(asdict(b),sort_keys=True,separators=(',',':')))
                 )
             pin = sources[purpose]['public_key']
             print('NATIVE_METADATA_ACTUAL_SOURCE_BINDINGS=PASS; count=' + str(len(selected_purposes)), flush=True)
-            owner = Ed25519PrivateKey.generate()
-            host_pin = owner.public_key().public_bytes_raw()
+            if all_sources:
+                need(sources == bootstrap_rows)
+                if bootstrap_only:
+                    need(provider.bao(['token', 'revoke', '-self'], token=provider.root).returncode == 0)
+                    need(provider.bao(['token', 'lookup-self'], token=provider.root).returncode != 0)
+                    provider.root = None
+                    print(
+                        'NATIVE_PROVIDER_KEY_BOOTSTRAP_READBACK=PASS; four public catalog pins; root retired',
+                        flush=True,
+                    )
+                    return
             directory = home / '.kaori-deployment-signers' / identity
             directory.mkdir(parents=True, mode=0o700)
             directory.parent.chmod(0o700)
