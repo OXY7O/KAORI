@@ -299,6 +299,15 @@ def operator(project, volume, source, image, checkout, mode=None):
         cluster_id=s['cluster'],
         expires_at=(now + timedelta(minutes=12)).isoformat(),
     )
+    # The actual existing root-owned mailbox is prepared before any short-lived key offer.
+    prekey = mailbox.prepare_five_key_review_mailbox(
+        scope=s,
+        checkout=checkout,
+        read_scope=lambda: s,
+        clock=lambda: datetime.now(UTC),
+        expires_at=now + timedelta(minutes=10),
+    )
+    need(prekey['state'] == 'mailbox_prepared' and prekey['execution_authorized'] is False)
     first = mailbox.publish_current_review(
         prepared,
         result,
@@ -336,6 +345,46 @@ def operator(project, volume, source, image, checkout, mode=None):
     )
     need(not (state / 'combined-independent-witness/source-active-selection').exists())
     print('NATIVE_OWNER_REVIEW_MAILBOX=PASS; exact stable public offer, receipt replacement, no activation')
+    from uuid import UUID
+
+    from scripts.devcontainer import native_five_key_offer as key_offer
+
+    assets = [str(UUID(int=i + 1)) for i in range(3)]
+    independent = key_offer.independent_owner_ref(s, deployment)
+    # The private intent is produced in the App-capable qualified owner
+    # worker. This fixture exercises the actual stdlib operator projection.
+    key_intent = canonical(
+        dict(
+            schema='kaori.automation.native_five_key_intent.v1',
+            authority_plan_fingerprint='1' * 64,
+            scope=s,
+            independent_owner_ref=independent,
+            network_source_fingerprint='2' * 64,
+            assets=assets,
+            bindings=[
+                dict(purpose=p, asset=a, binding=dict(asset_id=a, purpose=p))
+                for p in key_offer.KEYS[1:]
+                for a in (['reference'] if p == 'independent_clock_reference' else assets)
+            ],
+            source_fingerprints={p: sha256(p.encode()).hexdigest() for p in key_offer.KEYS[1:]},
+            keys=list(key_offer.KEYS),
+            issued_at=now.isoformat(),
+            expires_at=(now + timedelta(minutes=10)).isoformat(),
+            **{f: False for f in key_offer.FLAGS},
+        )
+    )
+    key_ref = mailbox.publish_five_key_review(
+        key_intent,
+        checkout=checkout,
+        read_current_intent_wire=lambda: key_intent,
+        read_deployment=lambda: deployment,
+        clock=lambda: datetime.now(UTC),
+    )
+    key_data = key_offer.parse_key_offer((state / offer.RELATIVE / key_offer.FILE).read_bytes(), now=datetime.now(UTC))
+    need(key_data['intent_fingerprint'] == sha256(key_intent).hexdigest() and len(key_data['keys']) == 5)
+    need(key_ref == sha256((state / offer.RELATIVE / key_offer.FILE).read_bytes()).hexdigest())
+    print('NATIVE_FIVE_KEY_MAILBOX=PASS; protected public offer only, no native keys')
+
     # Synthetic independent active selection: actual native signed activation
     # was qualified in the separate TLS OpenBao stock fixture. This isolates
     # the stable display-copy behavior and actual mount/reader.
@@ -461,7 +510,13 @@ def web_review(project, volume):
         and display['execution_authorized'] is False
         and display['full_preflight_verified'] is False
     )
+    from app.infrastructure_automation import managed_native_key_review as key_review
+    from scripts.devcontainer import native_five_key_offer as key_offer
+
+    key_data = key_offer.parse_key_offer(key_review.read_current_offer(now=datetime.now(UTC)), now=datetime.now(UTC))
+    need(key_data['scope'] == data['scope'] and len(key_data['keys']) == 5 and not key_data['execution_authorized'])
     print('NATIVE_OWNER_REVIEW_WEB=PASS; actual nonroot stable read-only review and setup status mailbox')
+    print('NATIVE_FIVE_KEY_WEB_MAILBOX=PASS; actual root-owned read-only offer')
 
 
 def stock_outer_refusal(repo, checkout, project, volume, source, image, nonce):
@@ -710,7 +765,7 @@ print(hashlib.sha256(public).hexdigest())"""
     )
 
 
-def host_fixture(*, metadata_only=False, generation_only=False):
+def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only=False):
     need(os.getuid() == 1000 and Path(FILE).is_file())
     repo = Path.cwd().resolve()
     sys.path.insert(0, str(repo))
@@ -894,6 +949,8 @@ def host_fixture(*, metadata_only=False, generation_only=False):
                     volume,
                 )
             )
+            if key_mailbox_only:
+                return
             stock_outer_refusal(repo, checkout, project, volume, source, image, nonce)
         finally:
             if child:
@@ -915,6 +972,8 @@ if __name__ == '__main__':
         host_fixture(metadata_only=True)
     elif sys.argv[1:] == ['source-generation-only']:
         host_fixture(generation_only=True)
+    elif sys.argv[1:] == ['key-mailbox-only']:
+        host_fixture(key_mailbox_only=True)
     else:
         need(sys.argv[1] in ('seed', 'operator', 'web') and ROOT.is_dir())
         sys.path.insert(0, str(ROOT))
