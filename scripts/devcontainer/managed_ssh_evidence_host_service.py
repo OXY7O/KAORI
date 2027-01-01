@@ -217,6 +217,39 @@ class ManagedSSHHostService:
             raise _deny()
         return result
 
+    def rebind_idle(self):
+        """Read actual committed requests and non-admitting heartbeat, even if evidence expired."""
+        binding = self.runtime()
+        packet = dict(
+            schema='kaori.automation.managed_ssh_rebind_idle.v1',
+            project=self.issuer.project,
+            source=self.issuer.source_sha,
+            connection_id=self.issuer.connection_id,
+        )
+        args = [
+            'exec',
+            '-i',
+            '--user',
+            '1000:1000',
+            '--workdir',
+            '/workspace/kaori',
+            '-e',
+            'APP_ENV=development',
+            '-e',
+            'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1',
+            '-e',
+            'KAORI_MANAGED_SSH_REBIND_IDLE=1',
+            binding.workspace,
+            'python',
+            '-B',
+            '-m',
+            'scripts.devcontainer.managed_ssh_rebind_idle',
+        ]
+        result = self.invoke_json(args, packet, timeout=45)
+        if result != {'state': 'inactive'} or self.runtime() != binding:
+            raise _deny()
+        return result
+
     def status(self, observation, status):
         self.runtime()
         message = dict(

@@ -256,7 +256,14 @@ def perform(host, *, approved_project, approved_source):
     def idle(ssh):
         _need(host.prepared_idle())
         _need(ssh.runtime() == before)
-        observation = ssh.observe()
+        try:
+            observation = ssh.observe()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            # Expired publication evidence is not evidence of inactivity.
+            # Require an independent strict read of committed request history
+            # and non-admitting heartbeat, not a suppressed observe error.
+            _need(ssh.rebind_idle() == {'state': 'inactive'})
+            return None
         _need(observation['request'] is None)
         return observation
 
@@ -268,11 +275,16 @@ def perform(host, *, approved_project, approved_source):
         ssh = ssh_service(host)
         observation = idle(ssh)
         host.report_status('ATTENTION_REQUIRED')
-        ssh.status(observation, 'attention')
+        if observation is not None:
+            ssh.status(observation, 'attention')
         idle(ssh)
         quiesced = True
         control('stop', units)
-        idle(ssh)
+        host.report_status('ATTENTION_REQUIRED')
+        stopped_observation = idle(ssh)
+        if stopped_observation is not None:
+            ssh.status(stopped_observation, 'attention')
+        _need(ssh.rebind_idle() == {'state': 'inactive'})
         # Refuse if an SSH attempt-labelled child survived quiescence.
         owned = host.invoke(
             ['ps', '-a', '--filter', 'name=^/' + permit.project + '-managed-ssh-', '--format', '{{.ID}}']
@@ -304,7 +316,13 @@ def perform(host, *, approved_project, approved_source):
         )
         _need(host.qualify() == 'QUALIFIED')
         ssh = ssh_service(host)
-        _need(ssh.runtime() == after and ssh.observe()['request'] is None)
+        _need(ssh.runtime() == after)
+        try:
+            observation = ssh.observe()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            _need(ssh.rebind_idle() == {'state': 'inactive'})
+        else:
+            _need(observation['request'] is None)
         control('start', units)
         print(
             'MANAGED_WORKSPACE_REBIND=PASS; same workspace image, existing issuer and SSH roles, no recovery',
