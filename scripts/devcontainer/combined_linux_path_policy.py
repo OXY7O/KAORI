@@ -115,10 +115,15 @@ def classify_ipv4_path(raw, source_address, destination_address, protocol, port,
                 return 'unknown'  # other families may enforce independently
             if kind == 'table':
                 key = (family, item.get('name'))
+                # nft table owner/persist are lifetime/ownership metadata, not
+                # packet semantics. Dormant or any unknown flag stays unqualified.
+                flags = item.get('flags', [])
                 if (
                     any(type(v) is not str or not v for v in key)
                     or key in tables
-                    or item.get('flags') not in (None, [])
+                    or type(flags) is not list
+                    or any(type(flag) is not str or flag not in ('owner', 'persist') for flag in flags)
+                    or len(set(flags)) != len(flags)
                 ):
                     return 'unknown'
                 tables.add(key)

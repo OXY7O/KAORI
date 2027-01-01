@@ -105,3 +105,15 @@ def test_opaque_random_matches_never_correlate_and_preconntrack_state_unknown():
         rule('early', {'drop': None}),
     ]
     assert verdict(early) == 'unknown'
+
+
+def test_firewalld_table_lifetime_flags_do_not_change_packet_semantics():
+    for flags in ([], ['owner'], ['owner', 'persist'], ['persist']):
+        rows = firewall()
+        rows[0]['table']['flags'] = flags
+        assert verdict(rows) == 'allowed'
+        assert verdict(rows, source='10.22.33.12') == 'denied'
+    for flags in (['dormant'], ['owner', 'persist', 'dormant'], ['unknown'], ['owner', 'owner'], 'owner', [None], None):
+        rows = firewall()
+        rows[0]['table']['flags'] = flags
+        assert verdict(rows) == 'unknown'
