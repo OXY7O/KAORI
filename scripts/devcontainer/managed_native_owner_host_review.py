@@ -112,7 +112,13 @@ class ManagedNativeOwnerWorkspaceRead:
         return row['value']
 
     def read_deployment(self):
-        value = offer.qualify_deployment_context(self._read('deployment'), scope=self.scope, now=self.clock())
+        return self._read_deployment('deployment')
+
+    def read_key_deployment(self):
+        return self._read_deployment('key-deployment')
+
+    def _read_deployment(self, operation):
+        value = offer.qualify_deployment_context(self._read(operation), scope=self.scope, now=self.clock())
         permit = self.host.permit
         if (
             value['deployment_ref'] != permit.deployment_ref
@@ -271,7 +277,7 @@ def prepare_managed_five_key_mailbox(host, *, scope, read_scope, clock, issued_a
     from scripts.devcontainer.portable_native_setup_display import _utc
 
     with ManagedNativeOwnerWorkspaceRead(host, scope=scope, clock=clock) as workspace:
-        deployment = workspace.read_deployment()
+        deployment = workspace.read_key_deployment()
         request = dict(
             operation=pipe.PREPARE,
             scope=scope,
@@ -280,7 +286,7 @@ def prepare_managed_five_key_mailbox(host, *, scope, read_scope, clock, issued_a
             intent_wire=None,
         )
         return pipe.invoke_mailbox_operator(
-            request, read_scope=read_scope, read_deployment=workspace.read_deployment, read_prepared=None, clock=clock
+            request, read_scope=read_scope, read_deployment=workspace.read_key_deployment, read_prepared=None, clock=clock
         )
 
 
@@ -306,7 +312,7 @@ def publish_managed_five_key_review(
                 scope=scope,
                 read_scope=read_scope,
                 read_source=read_source,
-                read_deployment=workspace.read_deployment,
+                read_deployment=workspace.read_key_deployment,
                 read_deployment_owner=read_owner_pin,
                 read_assets=read_assets,
                 read_binding=read_binding,
@@ -327,7 +333,7 @@ def publish_managed_five_key_review(
         return pipe.invoke_mailbox_operator(
             request,
             read_scope=lambda: asdict(read_scope()),
-            read_deployment=workspace.read_deployment,
+            read_deployment=workspace.read_key_deployment,
             read_prepared=read_prepared,
             clock=clock,
         )
@@ -430,11 +436,11 @@ def prepare_public_five_key_source_selection(
             return observed
 
         with ManagedNativeOwnerWorkspaceRead(host, scope=asdict(scope), clock=clock) as workspace:
-            deployment = workspace.read_deployment()
+            deployment = workspace.read_key_deployment()
 
             def current_deployment():
                 current_scope()
-                refreshed = workspace.read_deployment()
+                refreshed = workspace.read_key_deployment()
                 if refreshed != deployment:
                     raise _deny()
                 return refreshed
@@ -739,11 +745,11 @@ def prepare_selected_five_key_review(
 
         current_scope()
         with ManagedNativeOwnerWorkspaceRead(host, scope=asdict(scope), clock=clock) as workspace:
-            deployment = workspace.read_deployment()
+            deployment = workspace.read_key_deployment()
 
             def current_deployment():
                 current_scope()
-                observed = workspace.read_deployment()
+                observed = workspace.read_key_deployment()
                 if observed != deployment:
                     raise _deny()
                 return observed

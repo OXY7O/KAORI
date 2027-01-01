@@ -28,6 +28,19 @@ from scripts.devcontainer.portable_native_setup_display import _utc
 _TARGET = 'automation_native_five_key_approval'
 _ACTION = 'automation.native_five_key_setup.approved'
 _SCHEMA = 'kaori.automation.native_five_key_actor_approval.v1'
+_OWNER_REQUIRED = frozenset(setup._REQUIRED)
+_CHECKER_REQUIRED = (_OWNER_REQUIRED - {'secrets_pki.request_credential_issuer'}) | {
+    'secrets_pki.approve_credential_issuer'
+}
+
+
+def lock_key_review_actor_permissions(owner_id, checker_id):
+    # Preserve the exact owner request boundary. The independent actor
+    # must possess the canonical approval permission, not the request permission.
+    if type(owner_id) is not int or type(checker_id) is not int or owner_id == checker_id:
+        return False
+    required = {owner_id: _OWNER_REQUIRED, checker_id: _CHECKER_REQUIRED}
+    return all(lock_explicit_permissions(actor_id, set(required[actor_id])) for actor_id in sorted(required))
 
 
 def _deny():
@@ -103,9 +116,8 @@ def _context(source, connection_id, now):
         raise _deny()
     ids = (data['source_owner_id'], data['checker_id'])
     # Stable lock order for the two independently authorized actors.
-    for actor_id in sorted(ids):
-        if not lock_explicit_permissions(actor_id, setup._REQUIRED):
-            raise _deny()
+    if not lock_key_review_actor_permissions(*ids):
+        raise _deny()
     maker, checker = (db.session.get(User, i, populate_existing=True, with_for_update={'of': User}) for i in ids)
     connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
     return qualify_context(

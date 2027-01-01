@@ -29,10 +29,10 @@ def qualify_request(value):
         type(value) is not dict
         or set(value) != {'schema', 'operation', 'scope', 'offer_fingerprint'}
         or value['schema'] != SCHEMA
-        or value['operation'] not in ('deployment', 'approval', 'key-approval')
+        or value['operation'] not in ('deployment', 'key-deployment', 'approval', 'key-approval')
         or (
             value['offer_fingerprint'] is not None
-            if value['operation'] == 'deployment'
+            if value['operation'] in ('deployment', 'key-deployment')
             else not _hex(value['offer_fingerprint'])
         )
     ):
@@ -77,8 +77,16 @@ def read(value, *, now):
             or deployment is None
             or deployment.transit.cluster_id != scope['cluster']
             or deployment.scope.provider_key != 'openbao'
-            or not lock_explicit_permissions(deployment.source_owner_id, review._REQUIRED)
         ):
+            return None
+        if value['operation'] == 'key-deployment':
+            from app.infrastructure_automation.managed_native_key_review import lock_key_review_actor_permissions
+
+            if not lock_key_review_actor_permissions(deployment.source_owner_id, deployment.checker_id):
+                return None
+            checker = db.session.get(User, deployment.checker_id, populate_existing=True, with_for_update={'of': User})
+            review._access(checker)
+        elif not lock_explicit_permissions(deployment.source_owner_id, review._REQUIRED):
             return None
         actor = db.session.get(User, deployment.source_owner_id, populate_existing=True, with_for_update={'of': User})
         review._access(actor)

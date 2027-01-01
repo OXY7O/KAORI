@@ -380,7 +380,7 @@ def test_installed_owner_only_dispatches_public_prekey_review(selection, monkeyp
         def _current(self):
             return None
 
-        def read_deployment(self):
+        def read_key_deployment(self):
             return deployment
 
     observed = []
@@ -495,7 +495,7 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         def _current(self):
             return None
 
-        def read_deployment(self):
+        def read_key_deployment(self):
             return deployment
 
     def observe(members, *, expected_implementation, expected_powershell_sha256):
@@ -645,7 +645,7 @@ def test_prepare_public_five_key_source_selection(selection, monkeypatch, fault)
         def _current(self):
             return None
 
-        def read_deployment(self):
+        def read_key_deployment(self):
             return deployment
 
     def read_members():

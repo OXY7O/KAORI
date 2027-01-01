@@ -377,7 +377,17 @@ def _active_local_plan_participant() -> bool:
 
 
 def _active_combined_review_participant(value: dict[str, object]) -> bool:
-    if value.get('purpose') in ('native_source_setup_review', 'native_five_key_review'):
+    if value.get('purpose') == 'native_five_key_review':
+        from app.infrastructure_automation.managed_native_key_review import _CHECKER_REQUIRED, _OWNER_REQUIRED
+        from app.infrastructure_automation.remote_job_review import review_enabled
+
+        # Preliminary identity step only. The exact guard and committed role
+        # are requalified by confirmation_ref and locked approval service.
+        return review_enabled() and any(
+            all(current_user.has_permission(key) for key in required)
+            for required in (_OWNER_REQUIRED, _CHECKER_REQUIRED)
+        )
+    if value.get('purpose') == 'native_source_setup_review':
         from app.infrastructure_automation.managed_native_setup_review import _REQUIRED
         from app.infrastructure_automation.remote_job_review import review_enabled
 
