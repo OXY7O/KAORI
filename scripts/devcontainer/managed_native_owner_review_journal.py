@@ -353,3 +353,117 @@ def read_owner_preparation(custody, request, *, now):
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def bind_completed_owner_review(custody, request, *, read_approval, clock):
+    """Read existing exact completed review; never create or replay a claim.
+
+    Every use requalifies the same immutable journal and the still-current
+    independently committed App approval. Completion is setup evidence only,
+    not combined deployment admission.
+    """
+    fd = None
+    try:
+        prefix, claim = _cycle(request)
+        request_wire = canonical(request)
+        fd = _folder(custody)
+        identity = (os.fstat(fd).st_dev, os.fstat(fd).st_ino)
+        pending_name, link_name = prefix + '.prepare.pending', prefix + '.prepare.review'
+        link = _read(fd, link_name, LIMIT)
+        data = json.loads(link)
+        if (
+            _read(fd, pending_name, LIMIT) != claim
+            or type(data) is not dict
+            or set(data) != {'schema', 'offer_fingerprint'}
+            or data['schema'] != SCHEMA
+            or canonical(data) != link
+            or not _hex(data['offer_fingerprint'])
+        ):
+            raise _deny()
+        ref = data['offer_fingerprint']
+        records = {pending_name: claim, link_name: link}
+        for name in (ref + '.review.json', ref + '.pending', ref + '.completed'):
+            records[name] = _read(fd, name, LIMIT)
+        os.close(fd)
+        fd = None
+        review = read_owner_review(custody, ref, now=clock())
+        if review.prepared_request != request_wire or _wire(review, clock()) != (ref, records[ref + '.review.json']):
+            raise _deny()
+        offered = offer.parse_review_offer(review.offer_wire, now=clock())
+        outcome = dict(
+            state='setup_recorded' if review.registered_count == 4 else 'setup_required',
+            registered_count=review.registered_count,
+            unavailable_count=review.unavailable_count,
+            **{flag: False for flag in offer.FLAGS},
+        )
+        completion = canonical(
+            dict(schema=SCHEMA, offer_fingerprint=ref, intent_fingerprint=review.intent_fingerprint, outcome=outcome)
+        )
+        if records[ref + '.completed'] != completion:
+            raise _deny()
+
+        def read_records(current_fd):
+            info = os.fstat(current_fd)
+            if (info.st_dev, info.st_ino) != identity or any(
+                _read(current_fd, name, LIMIT) != raw for name, raw in records.items()
+            ):
+                raise _deny()
+
+        def current():
+            owned = None
+            try:
+                if canonical(request) != request_wire:
+                    raise _deny()
+                owned = _folder(custody)
+                read_records(owned)
+                os.close(owned)
+                owned = None
+                approval = read_approval(ref)
+                if (
+                    type(approval) is not dict
+                    or approval.get('schema') != 'kaori.automation.native_source_owner_approval.v1'
+                    or approval.get('purpose') != offer.PURPOSE
+                    or approval.get('state') != 'approved'
+                    or approval.get('actor_id') != offered['source_owner_id']
+                    or approval.get('offer_fingerprint') != ref
+                    or any(
+                        approval.get(k) != offered[k]
+                        for k in (
+                            'scope',
+                            'catalog_fingerprint',
+                            'deployment_ref',
+                            'deployment_evidence_ref',
+                            'expires_at',
+                            'intent_fingerprint',
+                        )
+                    )
+                    or any(approval.get(flag) is not False for flag in offer.FLAGS)
+                    or records[ref + '.pending']
+                    != canonical(
+                        dict(
+                            schema=SCHEMA,
+                            offer_fingerprint=ref,
+                            intent_fingerprint=review.intent_fingerprint,
+                            approval_sha256=sha256(canonical(approval)).hexdigest(),
+                        )
+                    )
+                ):
+                    raise _deny()
+                owned = _folder(custody)
+                read_records(owned)
+                if canonical(request) != request_wire or _wire(review, clock()) != (ref, records[ref + '.review.json']):
+                    raise _deny()
+                return json.loads(canonical(approval))
+            except Exception:
+                raise _deny() from None
+            finally:
+                if owned is not None:
+                    os.close(owned)
+
+        current()
+        return review, current
+    except Exception:
+        raise _deny() from None
+    finally:
+        if fd is not None:
+            os.close(fd)

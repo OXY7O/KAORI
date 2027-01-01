@@ -1648,7 +1648,9 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     db.session.rollback()
     try:
         if action == 'request':
-            record = request_remote_runtime_activation(connection_id=connection_id, actor_id=actor_id, expected_selector=guard)
+            record = request_remote_runtime_activation(
+                connection_id=connection_id, actor_id=actor_id, expected_selector=guard
+            )
         elif action == 'acknowledge' and current is not None:
             record = acknowledge_remote_activation_request(
                 connection_id=connection_id,
@@ -1711,14 +1713,20 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                     'title': 'Runtime Preparation Recorded' if verified else 'Runtime Review Not Verified',
                     'message': (
                         'The current decision is recorded. Independent runtime admission remains required.'
-                        if verified else 'Check the current request before choosing another action; nothing is retried automatically.'
+                        if verified
+                        else 'Check the current request before choosing another action; nothing is retried automatically.'
                     ),
                 }
                 return (
                     render_template(
                         'infrastructure_automation/runtime_preparation.html',
-                        connection_id=connection_id, connection_name=name, posture=observed,
-                        form=form, fresh=fresh, confirm_ref=None, review_changed=False,
+                        connection_id=connection_id,
+                        connection_name=name,
+                        posture=observed,
+                        form=form,
+                        fresh=fresh,
+                        confirm_ref=None,
+                        review_changed=False,
                         feedback=feedback,
                     ),
                     200,
@@ -1935,11 +1943,13 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
         return redirect(modal_url)
     # The managed setup review is independent of the expiring access target.
     # Never attach its decision to the existing Full Preflight review guard.
+    from app.infrastructure_automation.managed_native_dns_policy_review import dns_policy_review_view
+    from app.infrastructure_automation.managed_native_full_artifact_review import full_artifact_review_view
     from app.infrastructure_automation.managed_native_key_review import key_review_view
     from app.infrastructure_automation.managed_native_setup_review import owner_review_view
     from app.infrastructure_automation.network_readiness_ui import read_network_readiness
 
-    owner_review = key_review = network_readiness = None
+    owner_review = key_review = dns_review = artifact_review = network_readiness = None
     if local_actor:
         setup_source = ui.read_combined_review_source()
         if setup_source is not None:
@@ -1947,6 +1957,12 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
                 source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
             )
             key_review = key_review_view(
+                source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
+            )
+            dns_review = dns_policy_review_view(
+                source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
+            )
+            artifact_review = full_artifact_review_view(
                 source=setup_source, connection_id=connection_id, actor_id=viewer_id, now=datetime.now(UTC)
             )
             network_readiness = read_network_readiness(
@@ -1959,6 +1975,8 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             posture=posture.presentation(),
             owner_review=owner_review,
             key_review=key_review,
+            dns_review=dns_review,
+            artifact_review=artifact_review,
             network_readiness=network_readiness,
             fresh=fresh,
             feedback=feedback,
@@ -2152,6 +2170,229 @@ def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
         return redirect(modal_url, code=303)
     if fragment:
         # The committed owner decision is independently read by this GET.
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation_hosts.combined_technical_review',
+                connection_id=connection_id,
+            ),
+            code=303,
+        )
+    return redirect(modal_url, code=303)
+
+
+@bp.post('/<int:connection_id>/native-dns-policy-approval')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@any_permission_required('secrets_pki.request_credential_issuer', 'secrets_pki.approve_credential_issuer')
+@permission_required('jobs.execute')
+@permission_required('jobs.view')
+def native_dns_policy_approval(connection_id: int) -> ResponseReturnValue:
+    """One exact Maker/Checker DNS policy decision; never dispatch a host job."""
+    from app.infrastructure_automation import managed_native_dns_policy_review as owner
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+
+    if not review_enabled() or not local_security_review_enabled():
+        abort(404)
+    operation = request.form.get('operation')
+    common = {'csrf_token', 'guard', 'operation'}
+    row_fields = {'asset_id', 'dns_name', 'expected_ipv4'}
+    expected = common | row_fields | {'provider_policy_reference'} if operation == 'declare' else common
+    if (
+        operation not in ('declare', 'confirm', 'refresh')
+        or set(request.form) != expected
+        or any(len(request.form.getlist(key)) != 1 for key in expected - row_fields)
+        or operation == 'declare'
+        and any(len(request.form.getlist(key)) != 3 for key in row_fields)
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['guard']) is None
+    ):
+        abort(400)
+    rows = None
+    reference = None
+    if operation == 'declare':
+        reference = request.form['provider_policy_reference']
+        rows = [
+            dict(asset_id=asset, name=name, expected_ipv4=ipv4 or None)
+            for asset, name, ipv4 in zip(
+                request.form.getlist('asset_id'),
+                request.form.getlist('dns_name'),
+                request.form.getlist('expected_ipv4'),
+                strict=True,
+            )
+        ]
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if (
+        connection is None
+        or connection.id != connection_id
+        or connection.environment != 'development'
+        or not is_source_only_inventory_preparation(connection)
+    ):
+        db.session.rollback()
+        abort(404)
+    if not current_user.is_active or current_user.auth_source != 'database':
+        db.session.rollback()
+        abort(403)
+    now = datetime.now(UTC)
+    actor_id = int(current_user.id)
+    generation = current_user.auth_session_version
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=now)
+    db.session.rollback()
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        technical_review='1',
+    )
+    fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
+    if not fresh:
+        if fragment:
+            return '', 403, {'X-Kaori-Combined-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Confirm your identity without signing out, then approve the current DNS policy review. Nothing was changed.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return redirect(modal_url, code=303)
+    try:
+        source = ui.read_combined_review_source()
+        if source is None:
+            raise ValueError('Current source unavailable')
+        if operation == 'refresh':
+            owner.request_dns_policy_refresh(
+                source=source,
+                connection_id=connection_id,
+                actor_id=actor_id,
+                guard_value=request.form['guard'],
+                auth_generation=generation,
+                now=now,
+            )
+        else:
+            owner.approve_dns_policy_review(
+                source=source,
+                connection_id=connection_id,
+                actor_id=actor_id,
+                guard_value=request.form['guard'],
+                auth_generation=generation,
+                provider_policy_reference=reference,
+                rows=rows,
+                now=now,
+            )
+    except Exception:
+        db.session.rollback()
+        if fragment:
+            return '', 409, {'X-Kaori-Combined-Review': 'review-changed', 'Cache-Control': 'no-store'}
+        queue_transient_feedback(
+            status='warning',
+            title='DNS Policy Review Needs Attention',
+            message='Check the current DNS policy review before choosing another action. Nothing is retried automatically.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return redirect(modal_url, code=303)
+    if fragment:
+        # The committed owner decision is independently read by this GET.
+        return redirect(
+            url_for(
+                'platform_operations.infrastructure_automation_hosts.combined_technical_review',
+                connection_id=connection_id,
+            ),
+            code=303,
+        )
+    return redirect(modal_url, code=303)
+
+
+@bp.post('/<int:connection_id>/native-full-artifact-approval')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@any_permission_required('secrets_pki.request_credential_issuer', 'secrets_pki.approve_credential_issuer')
+@permission_required('jobs.execute')
+@permission_required('jobs.view')
+def native_full_artifact_approval(connection_id: int) -> ResponseReturnValue:
+    """One exact current artifact preparation decision, never an operation."""
+    from app.infrastructure_automation import managed_native_full_artifact_review as artifact
+    from app.infrastructure_automation import remote_combined_technical_review_ui as ui
+
+    if not review_enabled() or not local_security_review_enabled():
+        abort(404)
+    if (
+        set(request.form) != {'csrf_token', 'guard'}
+        or any(len(request.form.getlist(k)) != 1 for k in request.form)
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['guard']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if (
+        connection is None
+        or connection.id != connection_id
+        or connection.environment != 'development'
+        or not is_source_only_inventory_preparation(connection)
+    ):
+        db.session.rollback()
+        abort(404)
+    if not current_user.is_active or current_user.auth_source != 'database':
+        db.session.rollback()
+        abort(403)
+    now = datetime.now(UTC)
+    actor_id = int(current_user.id)
+    generation = current_user.auth_session_version
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=now)
+    db.session.rollback()
+    modal_url = url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        technical_review='1',
+    )
+    fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
+    if not fresh:
+        if fragment:
+            return '', 403, {'X-Kaori-Combined-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
+        queue_transient_feedback(
+            status='warning',
+            title='Confirm Identity Required',
+            message='Confirm your identity before approving artifact preparation. Nothing was changed.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return redirect(modal_url, code=303)
+    try:
+        source = ui.read_combined_review_source()
+        if source is None:
+            raise ValueError('Current source unavailable')
+        artifact.approve_full_artifact_review(
+            source=source,
+            connection_id=connection_id,
+            actor_id=actor_id,
+            guard_value=request.form['guard'],
+            auth_generation=generation,
+            now=now,
+        )
+    except Exception:
+        db.session.rollback()
+        if fragment:
+            return '', 409, {'X-Kaori-Combined-Review': 'review-changed', 'Cache-Control': 'no-store'}
+        queue_transient_feedback(
+            status='warning',
+            title='Artifact Review Needs Attention',
+            message='Check the current artifact review before continuing; nothing is retried automatically.',
+            action_url=modal_url,
+            action_label='Open Technical Review',
+        )
+        return redirect(modal_url, code=303)
+    if fragment:
         return redirect(
             url_for(
                 'platform_operations.infrastructure_automation_hosts.combined_technical_review',

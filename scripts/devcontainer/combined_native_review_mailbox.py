@@ -72,7 +72,7 @@ _WRITE = """
 import hashlib,json,os,stat,sys
 from pathlib import Path
 target,volume,subpath,previous,digest,nonce,name=sys.argv[1:]
-assert name in ('review.json','status.json','key-review.json','key-review-staged.json','legacy-custody-selection.json')
+assert name in ('review.json','status.json','key-review.json','key-review-staged.json','legacy-custody-selection.json','dns-policy-input.json','dns-policy-input-staged.json','full-artifact-review.json','full-artifact-review-staged.json')
 rows=[r for line in Path('/proc/self/mountinfo').read_text(encoding='ascii').splitlines()
       if len(r:=line.split())>8 and (r[4]==target or r[4].startswith(target+'/'))]
 assert len(rows)==1 and rows[0][4]==target and rows[0][3].endswith('/volumes/'+volume+'/_data/'+subpath)
@@ -81,7 +81,7 @@ raw=sys.stdin.buffer.read(4097)
 assert 0<len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest
 body=json.loads(raw)
 assert json.dumps(body,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw
-schemas={'review.json':('kaori.automation.native_source_owner_review_offer.v1',),'status.json':('kaori.automation.combined_native_setup_status.v1',),'key-review.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'key-review-staged.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'legacy-custody-selection.json':('kaori.automation.existing_development_custody_selection.v1',)}
+schemas={'review.json':('kaori.automation.native_source_owner_review_offer.v1',),'status.json':('kaori.automation.combined_native_setup_status.v1',),'key-review.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'key-review-staged.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'legacy-custody-selection.json':('kaori.automation.existing_development_custody_selection.v1',),'dns-policy-input.json':('kaori.automation.native_dns_policy_input_offer.v1',),'dns-policy-input-staged.json':('kaori.automation.native_dns_policy_input_offer.v1',),'full-artifact-review.json':('kaori.automation.native_full_artifact_offer.v1',),'full-artifact-review-staged.json':('kaori.automation.native_full_artifact_offer.v1',)}
 assert body['schema'] in schemas[name]
 if name in ('key-review.json','key-review-staged.json','legacy-custody-selection.json'): assert body['provider_registration_authorized'] is False
 assert all(body[k] is False for k in ('execution_authorized','mutation_authorized','full_preflight_verified'))
@@ -90,7 +90,7 @@ try:
     i=os.fstat(fd)
     assert os.geteuid()==0 and i.st_uid==i.st_gid==0 and stat.S_IMODE(i.st_mode)==0o755
     names=os.listdir(fd)
-    assert set(names)<={'review.json','status.json','key-review.json','key-review-staged.json','legacy-custody-selection.json'}
+    assert set(names)<={'review.json','status.json','key-review.json','key-review-staged.json','legacy-custody-selection.json','dns-policy-input.json','dns-policy-input-staged.json','full-artifact-review.json','full-artifact-review-staged.json'}
     def current():
         try: child=os.open(name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=fd)
         except FileNotFoundError: return '-'
@@ -118,7 +118,17 @@ print('NATIVE_OWNER_REVIEW_MAILBOX=PASS')
 
 
 def _write_public(directory, scope, raw, name):
-    if name not in ('review.json', 'status.json', 'key-review.json', 'key-review-staged.json', 'legacy-custody-selection.json'):
+    if name not in (
+        'review.json',
+        'status.json',
+        'key-review.json',
+        'key-review-staged.json',
+        'legacy-custody-selection.json',
+        'dns-policy-input.json',
+        'dns-policy-input-staged.json',
+        'full-artifact-review.json',
+        'full-artifact-review-staged.json',
+    ):
         raise _deny()
     identity = _identity(directory, uid=0, mode=0o755)
     previous = _read(directory, name)
@@ -380,8 +390,9 @@ def prepare_five_key_review_mailbox(*, scope, checkout, read_scope, clock, expir
         raise _deny() from None
 
 
-def publish_five_key_review(intent_wire, *, checkout, read_current_context, clock, legacy_selection_wire=None,
-                            legacy_binding=None):
+def publish_five_key_review(
+    intent_wire, *, checkout, read_current_context, clock, legacy_selection_wire=None, legacy_binding=None
+):
     """Stock operator publishes exact redacted pre-key intent; no App/crypto imports."""
     from scripts.devcontainer import native_five_key_offer as key_offer
 
@@ -414,7 +425,9 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
         deployment = current()
         if (legacy_selection_wire is None) != (legacy_binding is None):
             raise _deny()
-        raw = key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock(), legacy_binding=legacy_binding)
+        raw = key_offer.build_key_offer_from_intent_wire(
+            intent_wire, deployment, now=clock(), legacy_binding=legacy_binding
+        )
         # Building the redacted canonical bytes above is pure. The full
         # native read immediately preceding it already qualifies this boundary.
         # Recheck local identity and time before staging; independently read
@@ -424,7 +437,10 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
             _identity(base, uid=1000, mode=0o700) != base_identity
             or _identity(directory, uid=0, mode=0o755) != identity
             or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
-            or key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock(), legacy_binding=legacy_binding) != raw
+            or key_offer.build_key_offer_from_intent_wire(
+                intent_wire, deployment, now=clock(), legacy_binding=legacy_binding
+            )
+            != raw
         ):
             raise _deny()
         # A tentative publication is not the browser's current offer.
@@ -433,6 +449,7 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
         staged = 'key-review-staged.json'
         if legacy_selection_wire is not None:
             from scripts.devcontainer import native_existing_custody_selection as legacy
+
             legacy.qualify_wire(legacy_selection_wire, raw, now=clock())
         digest = _write_public(directory, scope, raw, staged)
         if (
@@ -442,9 +459,12 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
         ):
             raise _deny()
         if legacy_selection_wire is not None:
-            if (_write_public(directory, scope, legacy_selection_wire, legacy.FILE) != sha256(legacy_selection_wire).hexdigest()
-                    or _read(directory, legacy.FILE) != legacy_selection_wire
-                    or current() != deployment):
+            if (
+                _write_public(directory, scope, legacy_selection_wire, legacy.FILE)
+                != sha256(legacy_selection_wire).hexdigest()
+                or _read(directory, legacy.FILE) != legacy_selection_wire
+                or current() != deployment
+            ):
                 raise _deny()
         if (
             _write_public(directory, scope, raw, key_offer.FILE) != digest
@@ -452,6 +472,81 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
             or (legacy_selection_wire is not None and _read(directory, legacy.FILE) != legacy_selection_wire)
         ):
             raise _deny()
+        return digest
+    except Exception:
+        raise _deny() from None
+
+
+def publish_dns_policy_input_offer(raw, *, checkout, read_current_offer, clock):
+    """Publish the exact independently requalified public DNS offer under the lifecycle locks."""
+    from scripts.devcontainer import native_dns_policy_input_offer as dns
+
+    try:
+        data = dns.parse_input_offer(raw, now=clock())
+        scope = data['scope']
+        state = host._require_host_context(scope, checkout)
+        base = state / 'combined-independent-witness'
+        directory = state / offer.RELATIVE
+        identities = (_identity(base, uid=1000, mode=0o700), _identity(directory, uid=0, mode=0o755))
+
+        def current():
+            host._locks(state)
+            if (
+                read_current_offer() != raw
+                or dns.parse_input_offer(raw, now=clock()) != data
+                or identities != (_identity(base, uid=1000, mode=0o700), _identity(directory, uid=0, mode=0o755))
+                or host._require_host_context(scope, checkout) != state
+            ):
+                raise _deny()
+
+        current()
+        staged = 'dns-policy-input-staged.json'
+        digest = sha256(raw).hexdigest()
+        if _write_public(directory, scope, raw, staged) != digest or _read(directory, staged) != raw:
+            raise _deny()
+        current()
+        if _write_public(directory, scope, raw, dns.FILE) != digest or _read(directory, dns.FILE) != raw:
+            raise _deny()
+        current()
+        return digest
+    except Exception:
+        raise _deny() from None
+
+
+def publish_full_artifact_offer(raw, *, checkout, read_current_offer, clock):
+    """Only an exact independently requalified public artifact offer, no admission."""
+    from scripts.devcontainer import native_full_artifact_admission as artifact
+
+    try:
+        data = artifact.parse_offer(raw, now=clock())
+        scope = data['scope']
+        state = host._require_host_context(scope, checkout)
+        base = state / 'combined-independent-witness'
+        directory = state / offer.RELATIVE
+        identities = (_identity(base, uid=1000, mode=0o700), _identity(directory, uid=0, mode=0o755))
+
+        def current():
+            host._locks(state)
+            status = _read(directory, 'status.json')
+            if (
+                read_current_offer() != raw
+                or artifact.parse_offer(raw, now=clock()) != data
+                or artifact.qualify_setup(status, now=clock())['scope'] != scope
+                or sha256(status).hexdigest() != data['setup_fingerprint']
+                or identities != (_identity(base, uid=1000, mode=0o700), _identity(directory, uid=0, mode=0o755))
+                or host._require_host_context(scope, checkout) != state
+            ):
+                raise _deny()
+
+        current()
+        digest = sha256(raw).hexdigest()
+        staged = 'full-artifact-review-staged.json'
+        if _write_public(directory, scope, raw, staged) != digest or _read(directory, staged) != raw:
+            raise _deny()
+        current()
+        if _write_public(directory, scope, raw, artifact.FILE) != digest or _read(directory, artifact.FILE) != raw:
+            raise _deny()
+        current()
         return digest
     except Exception:
         raise _deny() from None

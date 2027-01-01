@@ -1,0 +1,32 @@
+{% set review = artifact_review %}
+{% set endpoint = url_for('platform_operations.infrastructure_automation_hosts.native_full_artifact_approval', connection_id=connection_id) %}
+<section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card" data-kaori-native-full-artifact-review aria-label="Full Preflight Artifact Review">
+    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-4 py-3">
+        <div class="flex min-w-0 items-center gap-2.5">
+            <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="package-check" class="h-5 w-5"></i></span>
+            <div class="min-w-0"><h4 class="text-sm font-semibold text-content-primary">Full Preflight Artifact Review</h4><p class="text-xs text-content-secondary">Review the exact local Development gate and controller.</p></div>
+        </div>
+        {{ integration_status('info' if review.state == 'approved' else 'attention', {'owner_required':'Owner Review Required','checker_required':'Independent Review Required','approved':'Approval Recorded','held':'Review Needs Attention'}[review.state], display='indicator') }}
+    </header>
+    {% if review.guard and fresh %}
+    <form method="post" action="{{ endpoint }}" hx-post="{{ endpoint }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" hx-push-url="false">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="guard" value="{{ review.guard }}">
+    {% endif %}
+    <div class="space-y-3 px-4 py-3">
+        <div class="grid grid-cols-1 gap-2 rounded-lg border border-outline-subtle bg-surface-subtle p-3 sm:grid-cols-2">
+            {% for label,value,icon in [('Source Revision',review.source,'git-commit-horizontal'),('Plan Fingerprint',review.plan_fingerprint,'fingerprint'),('Network Gate',review.gate_image,'shield-check'),('Controller Tooling',review.controller_image,'package')] %}
+            <div class="flex min-w-0 items-start gap-2"><i data-lucide="{{ icon }}" class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i><div class="min-w-0"><p class="text-xs font-medium text-content-primary">{{ label }}</p><p class="break-all font-mono text-xs text-content-secondary" title="{{ value }}">{{ value }}</p></div></div>
+            {% endfor %}
+        </div>
+        {% if review.state == 'approved' %}<p class="text-xs text-content-secondary">The installer can prepare the exact readonly attachments. An independent technical review request is still required.</p>{% endif %}
+        <p class="flex items-start gap-1.5 text-xs leading-5 text-content-secondary"><i data-lucide="lock-keyhole" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-kaori-primary" aria-hidden="true"></i>Approval prepares artifacts only; no host access, worker run, or cluster mutation.</p>
+    </div>
+    <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle px-4 py-3">
+        <time datetime="{{ review.expires_at }}" class="text-xs text-content-secondary">Review Expires {{ review.expires_at|user_datetime }}</time>
+        {% if review.guard %}
+            {% if fresh %}<button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>{{ 'Approve Artifact Preparation' if review.role == 'owner' else 'Confirm Independent Review' }}</button>
+            {% else %}<div hx-boost="false"><a class="{{ action_button.classes('primary') }}" href="{{ url_for('auth.login', confirm_plan=connection_id, plan_ref=review.guard, review_kind='native-full-artifact') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>Confirm Identity</a></div>{% endif %}
+        {% else %}<button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }}"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i> Check Status</button>{% endif %}
+    </footer>
+    {% if review.guard and fresh %}</form>{% endif %}
+</section>

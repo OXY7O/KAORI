@@ -157,6 +157,16 @@ def prepare_tooling(plan: ControllerToolingPlan, dockerfile: bytes, checkout: Pa
     )
     if result.returncode != 0:
         raise _deny()
+    return qualify_existing_tooling(plan, checkout)
+
+
+def qualify_existing_tooling(plan: ControllerToolingPlan, checkout: Path) -> str:
+    """Qualify existing immutable local tooling without building or operational mounts."""
+    plan.validate()
+    base = _inspect(plan.workspace_ref)
+    portable = _inspect(plan.portable_ref)
+    if base['Id'] != plan.workspace_id or portable['Id'] != plan.portable_id:
+        raise _deny()
     observed = _inspect(plan.tag)
     if (
         not qualify_image(plan, base, observed)
@@ -203,7 +213,11 @@ def prepare_tooling(plan: ControllerToolingPlan, dockerfile: bytes, checkout: Pa
         [
             *args,
             image,
-            '--reuid=1000', '--regid=1000', '--groups=1000', '--no-new-privs', 'python',
+            '--reuid=1000',
+            '--regid=1000',
+            '--groups=1000',
+            '--no-new-privs',
+            'python',
             '-B',
             '-c',
             'import json, os, subprocess; import flask, sqlalchemy, cryptography; '
@@ -246,6 +260,28 @@ def prepare_exact_tooling(plan: ControllerToolingPlan, checkout: Path) -> str:
     if (checkout / relative).read_bytes() != raw:
         raise _deny()
     image = prepare_tooling(plan, raw, checkout)
+    if not current():
+        raise _deny()
+    return image
+
+
+def read_exact_tooling(plan: ControllerToolingPlan, checkout: Path) -> str:
+    plan.validate()
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(['git', '-C', str(checkout), *args], timeout=15)
+
+    def current():
+        return (
+            git('rev-parse', 'HEAD').decode().strip() == plan.source
+            and not git('status', '--porcelain', '--untracked-files=all')
+            and (checkout / '.devcontainer/Dockerfile.result-controller').read_bytes()
+            == git('show', plan.source + ':.devcontainer/Dockerfile.result-controller')
+        )
+
+    if not current():
+        raise _deny()
+    image = qualify_existing_tooling(plan, checkout)
     if not current():
         raise _deny()
     return image

@@ -44,7 +44,7 @@ def _deny():
 def _leaf(relative):
     return type(relative) is str and (
         relative in ('authority', 'evidence', 'owner-review-public')
-        or re.fullmatch(r'(?:installation|setup-status|policy)/[a-f0-9]{64}', relative) is not None
+        or re.fullmatch(r'(?:installation|setup-status|policy|full-selection)/[a-f0-9]{64}', relative) is not None
         or relative in {'providers/' + p for p in PURPOSES}
         or re.fullmatch(r'source-identity/[a-f0-9]{64}/[a-f0-9]{64}/(?:' + '|'.join(PURPOSES) + r')', relative)
         is not None
@@ -275,15 +275,26 @@ def _dir_identity(path, *, owner, mode):
 class ProtectedNativePublicMounts:
     """A single locked setup attempt with real local volume mount qualification."""
 
-    def __init__(self, request, *, checkout, ports, clock, source_generation=False):
+    def __init__(self, request, *, checkout, ports, clock, source_generation=False, full_selection=False):
         if (
             type(ports) is not host.ProtectedNativeSetupHostPorts
             or type(source_generation) is not bool
-            or request.get('phase') != ('prepare-package' if source_generation else 'publish-package')
+            or type(full_selection) is not bool
+            or source_generation
+            and full_selection
+            or request.get('phase')
+            != (
+                'prepare-package'
+                if source_generation
+                else 'prepare-full-selection'
+                if full_selection
+                else 'publish-package'
+            )
         ):
             raise _deny()
         validate_native_setup_request(request)
         self.source_generation = source_generation
+        self.full_selection = full_selection
         self.request = json.loads(canonical(request))
         self.source = request
         self.scope = self.request['scope']
@@ -303,6 +314,8 @@ class ProtectedNativePublicMounts:
         ) <= self.clock() < _time(self.request['expires_at']):
             raise _deny()
         host.require_current_context(self.request, self.ports)
+        if self.full_selection:
+            host.require_full_deployment(self.request, self.ports)
 
     def _record(self, path, *, owner, mode):
         value = _dir_identity(path, owner=owner, mode=mode)
@@ -379,7 +392,7 @@ class ProtectedNativePublicMounts:
         self._recheck()
 
     def prepare_public_directories(self, mounts):
-        if self.source_generation:
+        if self.source_generation or self.full_selection:
             raise _deny()
         expected = (
             validate_native_setup_request(self.request)[-1],
@@ -394,7 +407,7 @@ class ProtectedNativePublicMounts:
             self._prepare(relative)
 
     def install_public_role_mounts(self, plan):
-        if self.started or self.source_generation:
+        if self.started or self.source_generation or self.full_selection:
             raise _deny()
         self.started = True
         approved = qualify_public_role_plan(self.scope, plan)
@@ -410,7 +423,7 @@ class ProtectedNativePublicMounts:
         self.plan = approved
 
     def read_role_mounts(self):
-        if self.source_generation or self.plan is None:
+        if self.source_generation or self.full_selection or self.plan is None:
             raise _deny()
         self._recheck()
         return json.loads(canonical(self.plan))
@@ -446,3 +459,144 @@ def prepare_source_generation_directories_stock(request, *, checkout, ports, clo
         mutation_authorized=False,
         full_preflight_verified=False,
     )
+
+
+def prepare_approved_full_selection_stock(request, *, checkout, ports, clock):
+    """A separate stock phase; existing package installation is never replayed.
+
+    The protected deployment owner provides the independently admitted exact
+    plan reader. Merely installing a four-provider package is not admission.
+    Before allocating even a public directory, a networkless read phase must
+    qualify the signed active package, status, topology and deployment.
+    """
+    try:
+        validate_native_setup_request(request)
+        if request.get('phase') != 'prepare-full-selection' or type(ports) is not host.ProtectedNativeSetupHostPorts:
+            raise _deny()
+        approved = json.loads(canonical(request))
+        mounts = ProtectedNativePublicMounts(request, checkout=checkout, ports=ports, clock=clock, full_selection=True)
+
+        def current():
+            if canonical(request) != canonical(approved):
+                raise _deny()
+            mounts.current()
+
+        def run(phase):
+            current()
+            exact = dict(approved, phase=phase)
+            result = host.qualify_native_setup_result(
+                exact, host.launch_native_setup_phase(exact, checkout=checkout, ports=ports)
+            )
+            current()
+            return result
+
+        prepared = run('prepare-full-selection')
+        mounts._prepare('full-selection/' + approved['intent_fingerprint'])
+        current()
+        published = run('publish-full-selection')
+        if published['selection_fingerprint'] != prepared['selection_fingerprint']:
+            raise _deny()
+        mounts._recheck()
+        recorded = run('read-full-selection')
+        if recorded['selection_fingerprint'] != prepared['selection_fingerprint']:
+            raise _deny()
+        mounts._recheck()
+        return recorded
+    except Exception:
+        raise _deny() from None
+
+
+def prepare_approved_full_attachment_stock(request, *, checkout, ports, clock):
+    """Read existing selection and actual policy; return exact projections only.
+
+    This never applies Compose, launches a worker, or writes any new material.
+    The protected caller must already hold the lifecycle locks and selected
+    admitted deployment, and independently read the current App target context.
+    """
+    try:
+        validate_native_setup_request(request)
+        if request.get('phase') != 'read-full-attachment' or type(ports) is not host.ProtectedNativeSetupHostPorts:
+            raise _deny()
+        approved = json.loads(canonical(request))
+        scope = approved['scope']
+        state = host._require_host_context(scope, checkout)
+
+        def current():
+            host._locks(state)
+            if canonical(request) != canonical(approved) or not _time(approved['issued_at']) <= clock() < _time(
+                approved['expires_at']
+            ):
+                raise _deny()
+            host.require_current_context(approved, ports)
+            host.require_full_deployment(approved, ports)
+
+        current()
+        read_base = host.bind_current_full_base(approved, ports.read_full_base_context, clock=clock)
+        read_base()
+        guarded_ports = replace(ports, read_full_base_context=read_base)
+        result = host.launch_native_setup_phase(approved, checkout=checkout, ports=guarded_ports)
+        current()
+        result = host.qualify_full_attachment_result(approved, result, guarded_ports)
+        read_base()
+        current()
+        return result
+    except Exception:
+        raise _deny() from None
+
+
+def read_existing_full_role_mounts_stock(request, *, checkout, ports, clock):
+    """Independently probe the signed current topology, without recreating it."""
+    try:
+        # The full deployment plan is checked before/after ordinary package
+        # readback. This read cannot publish, activate or touch provider keys.
+        validate_native_setup_request(request)
+        if request['phase'] != 'read-full-attachment':
+            raise _deny()
+        host.require_full_deployment(request, ports)
+        full = json.loads(canonical(request))
+        prepared = {k: v for k, v in full.items() if k != 'policy_generation'}
+        prepared['phase'] = 'prepare-full-selection'
+        validate_native_setup_request(prepared)
+        mounts = ProtectedNativePublicMounts(prepared, checkout=checkout, ports=ports, clock=clock, full_selection=True)
+        package_request = {k: v for k, v in prepared.items() if k != 'deployment_fingerprint'}
+        package_request['phase'] = 'read-package'
+        mounts.current()
+        result = host.qualify_native_setup_result(
+            package_request, host.launch_native_setup_phase(package_request, checkout=checkout, ports=ports)
+        )
+        if result['registered_count'] != 4 or result['unavailable_count'] != 0:
+            raise _deny()
+        plan = qualify_public_role_plan(prepared['scope'], result['roles'])
+        if not all('provider-writer:' + p in plan for p in PURPOSES):
+            raise _deny()
+        policy = full.get('policy_generation')
+        if (
+            not host._hex(policy)
+            or _mount(prepared['scope'], 'policy/' + policy, READ_TARGETS['policy'], readonly=True)
+            not in plan['coordinator']
+        ):
+            raise _deny()
+        # Only qualify existing root-owned leaves and exact actual mounts;
+        # unlike initial setup, absence is refusal rather than creation.
+        for relative in sorted(public_role_leaves(prepared['scope'], plan)):
+            mounts._recheck()
+            path = mounts.base
+            for part in relative.split('/')[:-1]:
+                path /= part
+                mounts._record(path, owner=1000, mode=0o700)
+            mounts._record(mounts.base / relative, owner=0, mode=0o755)
+        for role in sorted(plan):
+            mounts._recheck()
+            _run(role_probe_command(prepared['scope'], role, plan), 'NATIVE_PUBLIC_ROLE_MOUNTS=PASS')
+        mounts._recheck()
+
+        def read():
+            mounts._recheck()
+            if canonical(request) != canonical(full):
+                raise _deny()
+            host.require_full_deployment(full, ports)
+            return json.loads(canonical(plan))
+
+        return read
+    except Exception:
+        raise _deny() from None

@@ -191,6 +191,255 @@ def operator(project, volume, source, image, checkout, mode=None):
             'STOCK_FIVE_KEY_LIFECYCLE=PASS; actual Docker workspace, verified public permit and both real locks; lost-lock refusal'
         )
         return
+    if mode == 'full-artifact-mailbox':
+        from scripts.devcontainer import combined_native_review_mailbox as mailbox
+        from scripts.devcontainer import native_full_artifact_admission as artifact
+        from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan
+        from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+        from scripts.devcontainer.native_dns_base_context import SCHEMA as BASE_SCHEMA
+        from scripts.devcontainer.native_full_artifact_offer_transport import run_stock_offer
+        from scripts.devcontainer.native_full_base_context import build_full_base
+        from scripts.devcontainer.result_live_launcher import LiveResultDeployment
+
+        mailbox.VOLUME = volume
+        expiry = now + timedelta(minutes=5)
+        directory = state / 'combined-independent-witness/owner-review-public'
+        mailbox.prepare_five_key_review_mailbox(
+            scope=s, checkout=checkout, read_scope=lambda: s, clock=lambda: datetime.now(UTC), expires_at=expiry
+        )
+        status = canonical(
+            dict(
+                schema='kaori.automation.combined_native_setup_status.v1',
+                scope=s,
+                intent_fingerprint='1' * 64,
+                package_fingerprint='2' * 64,
+                installation_fingerprint='3' * 64,
+                registry_fingerprint='4' * 64,
+                policy_generation='5' * 64,
+                registered=sorted(artifact.PURPOSES),
+                unavailable=[],
+                issued_at=now.isoformat(),
+                expires_at=expiry.isoformat(),
+                **{flag: False for flag in artifact.FLAGS},
+            )
+        )
+        mailbox._write_public(directory, s, status, 'status.json')
+        targets = [
+            dict(
+                alias='kaori-' + str(n),
+                asset_id=f'11111111-1111-4111-8111-{n:012d}',
+                role='control_plane' if n == 1 else 'worker',
+            )
+            for n in (1, 2, 3)
+        ]
+        members = [
+            dict(asset_id=t['asset_id'], role=t['role'], address=f'192.0.2.{idx + 1}', ssh_port=22)
+            for idx, t in enumerate(targets)
+        ]
+        base = dict(
+            schema=BASE_SCHEMA,
+            scope=s,
+            deployment=dict(
+                deployment_ref='a' * 64,
+                deployment_evidence_ref='b' * 64,
+                source_owner_id=12,
+                checker_id=13,
+                cluster_id=s['cluster'],
+                expires_at=expiry.isoformat(),
+            ),
+            context=dict(
+                connection_id=s['connection_id'],
+                target_authority_ref='c' * 64,
+                host_registry_fingerprint='d' * 64,
+                host_access_fingerprint='e' * 64,
+                inventory_store_binding='f' * 64,
+                members=members,
+                pod_cidr='10.244.0.0/16',
+                service_cidr='10.96.0.0/12',
+                dns_policy_ref=None,
+                dns_requirements=[],
+            ),
+            targets=targets,
+            fingerprint='a' * 64,
+            expires_at=expiry.isoformat(),
+            **{flag: False for flag in artifact.FLAGS},
+        )
+        full = build_full_base(base, inventory_source_revision='d' * 40)
+        plan = CombinedDeploymentPlan(
+            LiveResultDeployment(
+                project, s['connection_id'], source, 'sha256:' + '7' * 64, '8' * 64, 'sha256:' + '9' * 64
+            )
+        )
+        raw = artifact.build_offer(
+            plan=plan, setup_wire=status, base=full, issued_at=now, expires_at=expiry, now=datetime.now(UTC)
+        )
+        require_refusal(
+            lambda: run_stock_offer(
+                raw.hex(), checkout=checkout, read_owner=lambda *a: None, clock=lambda: datetime.now(UTC)
+            )
+        )
+        need(not (directory / artifact.FILE).exists())
+        result = run_stock_offer(
+            raw.hex(), checkout=checkout, read_owner=lambda *a: raw.hex(), clock=lambda: datetime.now(UTC)
+        )
+        need(result['state'] == 'artifact_review_required' and not result['execution_authorized'])
+        need(mailbox._read(directory, artifact.FILE) == raw)
+        path = directory / artifact.FILE
+        need(path.stat().st_uid == 0 and path.stat().st_mode & 0o777 == 0o444)
+        print('FULL_ARTIFACT_PUBLIC_MAILBOX=PASS; real protected stock writer, synthetic artifact plan/status/base')
+        return
+
+    if mode == 'full-selection-directories':
+        from dataclasses import replace
+
+        from scripts.devcontainer.combined_result_deployment import CombinedDeploymentPlan
+        from scripts.devcontainer.native_role_cleanup import require_setup_child_absent
+        from scripts.devcontainer.result_live_launcher import LiveResultDeployment
+
+        plan = CombinedDeploymentPlan(
+            LiveResultDeployment(
+                project, s['connection_id'], s['source'], 'sha256:' + '3' * 64, '4' * 64, 'sha256:' + '5' * 64
+            )
+        )
+        full = dict(request, phase='prepare-full-selection', package_wire=None, deployment_fingerprint=plan.fingerprint)
+        selection_ports = replace(ports, read_deployment=lambda: plan.encode())
+        base = state / 'combined-independent-witness'
+        leaf = base / 'full-selection' / full['intent_fingerprint']
+        # This fixture exercises physical directory claims and real locks;
+        # signed active package/child phase qualification is separately tested.
+        denied = replace(selection_ports, read_deployment=lambda: None)
+        require_refusal(
+            lambda: m.prepare_approved_full_selection_stock(
+                full, checkout=checkout, ports=denied, clock=lambda: datetime.now(UTC)
+            )
+        )
+        need(not leaf.exists())
+        gen = '2' * 64
+        policy = 'policy/' + gen
+
+        def public(relative, role, read_only):
+            return m._mount(s, relative, m.READ_TARGETS[role] + ('' if read_only else '-writer'), readonly=read_only)
+
+        roles = {
+            'authority-writer': [public('authority', 'authority', False), public('evidence', 'evidence', True)],
+            'evidence-writer': [public('evidence', 'evidence', False)],
+            'result-owner': [
+                public('authority', 'authority', True),
+                public('evidence', 'evidence', True),
+                public(policy, 'policy', True),
+            ],
+            'provider-reader': [
+                m._mount(s, 'providers/' + p, '/run/kaori/combined-native-provider-observation/' + p, readonly=True)
+                for p in sorted(launch.PURPOSES)
+            ],
+            'passive-worker': [],
+            'policy-writer': [public(policy, 'policy', False)],
+            'policy-reader': [public(policy, 'policy', True)],
+        }
+        roles['coordinator'] = roles['provider-reader'] + roles['result-owner']
+        for p in launch.PURPOSES:
+            roles['provider-writer:' + p] = [
+                m._mount(s, 'providers/' + p, '/run/kaori/combined-native-provider-writer/' + p, readonly=False)
+            ]
+        # Seed independently qualified synthetic earlier public role topology
+        # with the actual stock directory/mount operations. No key or data.
+        initial = m.ProtectedNativePublicMounts(
+            request, checkout=checkout, ports=ports, clock=lambda: datetime.now(UTC)
+        )
+        initial.install_public_role_mounts(roles)
+        before = {relative: (base / relative).stat().st_ino for relative in m.public_role_leaves(s, roles)}
+        calls = []
+        original = host.launch_native_setup_phase
+
+        def synthetic_child(request, *, checkout, ports):
+            phase = request['phase']
+            calls.append(phase)
+            host.require_current_context(request, ports)
+            if phase == 'read-package':
+                return dict(
+                    state='package_recorded',
+                    registered_count=4,
+                    unavailable_count=0,
+                    roles=roles,
+                    execution_authorized=False,
+                    mutation_authorized=False,
+                    full_preflight_verified=False,
+                )
+            host.require_full_deployment(request, ports)
+            need(ports.read_role_mounts() == roles)
+            return dict(
+                state={
+                    'prepare-full-selection': 'selection_prepared',
+                    'publish-full-selection': 'published',
+                    'read-full-selection': 'selection_recorded',
+                }[phase],
+                registered_count=4,
+                unavailable_count=0,
+                selection_fingerprint='6' * 64,
+                execution_authorized=False,
+                mutation_authorized=False,
+                full_preflight_verified=False,
+            )
+
+        try:
+            host.launch_native_setup_phase = synthetic_child
+            actual = m.read_existing_full_role_mounts_stock(
+                dict(full, phase='read-full-attachment', policy_generation=gen),
+                checkout=checkout,
+                ports=selection_ports,
+                clock=lambda: datetime.now(UTC),
+            )
+            need(actual() == roles and all((base / relative).stat().st_ino == ino for relative, ino in before.items()))
+            print('NATIVE_EXISTING_FULL_ROLE_MOUNTS=PASS; actual 4-provider fixed topology; no directory recreation')
+            result = m.prepare_approved_full_selection_stock(
+                full,
+                checkout=checkout,
+                ports=replace(selection_ports, read_role_mounts=actual),
+                clock=lambda: datetime.now(UTC),
+            )
+        finally:
+            host.launch_native_setup_phase = original
+        info = leaf.stat()
+        need(
+            result['state'] == 'selection_recorded'
+            and not result['full_preflight_verified']
+            and info.st_uid == info.st_gid == 0
+            and info.st_mode & 0o777 == 0o755
+            and not list(leaf.iterdir())
+            and calls == ['read-package', 'prepare-full-selection', 'publish-full-selection', 'read-full-selection']
+        )
+        print(
+            'NATIVE_FULL_SELECTION_DIRECTORY=PASS; real root-owned narrow mount, exact protected host locks; synthetic phase results'
+        )
+        child_nonce = secrets.token_hex(16)
+        child_name = 'kaori-native-source-setup-' + child_nonce
+        child = docker(
+            'run',
+            '-d',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--read-only',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges:true',
+            '--label',
+            host.LABEL + '=' + child_nonce,
+            '--name',
+            child_name,
+            '--entrypoint',
+            'sh',
+            image,
+            '-ec',
+            'sleep 120',
+        )
+        need(re.fullmatch(r'[a-f0-9]{64}', child) is not None)
+        require_refusal(lambda: require_setup_child_absent(nonce=child_nonce, image=image))
+        require_setup_child_absent(nonce=child_nonce, image=image)
+        print('NATIVE_SETUP_DAEMON_CESSATION=PASS; exact residual refused and removed')
+        return
     if mode == 'source-generation':
         from dataclasses import replace
 
@@ -903,7 +1152,15 @@ print(hashlib.sha256(public).hexdigest())"""
     )
 
 
-def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only=False, five_key_stock_only=False):
+def host_fixture(
+    *,
+    metadata_only=False,
+    generation_only=False,
+    key_mailbox_only=False,
+    five_key_stock_only=False,
+    full_selection_only=False,
+    artifact_mailbox_only=False,
+):
     need(os.getuid() == 1000 and Path(FILE).is_file())
     repo = Path.cwd().resolve()
     sys.path.insert(0, str(repo))
@@ -1115,6 +1372,10 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
                     *(
                         ['source-generation']
                         if generation_only
+                        else ['full-artifact-mailbox']
+                        if artifact_mailbox_only
+                        else ['full-selection-directories']
+                        if full_selection_only
                         else ['five-key-stock-lifecycle']
                         if five_key_stock_only
                         else []
@@ -1122,7 +1383,34 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
                     timeout=180,
                 )
             )
-            if generation_only or five_key_stock_only:
+            if artifact_mailbox_only:
+                print(
+                    docker(
+                        'run',
+                        '--rm',
+                        '--network',
+                        'none',
+                        *common,
+                        '--user',
+                        '1000:1000',
+                        '--mount',
+                        f'type=bind,source={repo},target={ROOT},readonly',
+                        '--mount',
+                        f'type=volume,source={volume},volume-subpath={project}/combined-independent-witness/owner-review-public,target=/run/kaori/combined-native-owner-review,readonly,volume-nocopy',
+                        '--workdir',
+                        str(ROOT),
+                        '--entrypoint',
+                        'python',
+                        image,
+                        '-B',
+                        FILE,
+                        'artifact-web',
+                        project,
+                        volume,
+                    )
+                )
+                return
+            if generation_only or five_key_stock_only or full_selection_only:
                 return
             print(
                 docker(
@@ -1165,6 +1453,20 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
             print('NATIVE_PUBLIC_MOUNT_FIXTURE_CLEANUP=PASS')
 
 
+def artifact_web(project, volume):
+    from app.security.authority_files import read_authority_file
+    from scripts.devcontainer import native_full_artifact_admission as artifact
+
+    directory = Path('/run/kaori/combined-native-owner-review')
+    need(os.geteuid() == 1000 and bool(os.statvfs(directory).f_flag & os.ST_RDONLY))
+    raw = read_authority_file(directory, artifact.FILE, max_bytes=artifact.LIMIT)
+    data = artifact.parse_offer(raw, now=datetime.now(UTC))
+    status = read_authority_file(directory, 'status.json', max_bytes=artifact.LIMIT)
+    need(data['scope']['project'] == project and sha256(status).hexdigest() == data['setup_fingerprint'])
+    need(data['execution_authorized'] is False)
+    print('FULL_ARTIFACT_PUBLIC_READONLY=PASS; actual nonroot reader, synthetic candidate')
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 1:
         host_fixture()
@@ -1174,9 +1476,15 @@ if __name__ == '__main__':
         host_fixture(generation_only=True)
     elif sys.argv[1:] == ['key-mailbox-only']:
         host_fixture(key_mailbox_only=True)
+    elif sys.argv[1:] == ['artifact-mailbox-only']:
+        host_fixture(artifact_mailbox_only=True)
+    elif sys.argv[1:] == ['full-selection-only']:
+        host_fixture(full_selection_only=True)
     elif sys.argv[1:] == ['five-key-stock-only']:
         host_fixture(five_key_stock_only=True)
     else:
-        need(sys.argv[1] in ('seed', 'operator', 'web') and ROOT.is_dir())
+        need(sys.argv[1] in ('seed', 'operator', 'web', 'artifact-web') and ROOT.is_dir())
         sys.path.insert(0, str(ROOT))
-        {'seed': seed, 'operator': operator, 'web': web_review}[sys.argv[1]](*sys.argv[2:])
+        {'seed': seed, 'operator': operator, 'web': web_review, 'artifact-web': artifact_web}[sys.argv[1]](
+            *sys.argv[2:]
+        )

@@ -269,6 +269,8 @@ def _valid_plan_confirmation(value: object) -> bool:
                     'combined_technical_review',
                     'native_source_setup_review',
                     'native_five_key_review',
+                    'native_dns_policy_review',
+                    'native_full_artifact_review',
                     'access_checker_review',
                     'runtime_preparation_review',
                     'preflight_prerequisite_review',
@@ -331,7 +333,12 @@ def _plan_return_url(value: dict[str, object]) -> str:
             connection_id=value['connection_id'],
             review_ref=value['fingerprint'],
         )
-    if value.get('purpose') in ('native_source_setup_review', 'native_five_key_review'):
+    if value.get('purpose') in (
+        'native_source_setup_review',
+        'native_five_key_review',
+        'native_dns_policy_review',
+        'native_full_artifact_review',
+    ):
         return url_for(
             'platform_operations.infrastructure_automation.index',
             tab='plans',
@@ -377,7 +384,7 @@ def _active_local_plan_participant() -> bool:
 
 
 def _active_combined_review_participant(value: dict[str, object]) -> bool:
-    if value.get('purpose') == 'native_five_key_review':
+    if value.get('purpose') in ('native_five_key_review', 'native_dns_policy_review', 'native_full_artifact_review'):
         from app.infrastructure_automation.managed_native_key_review import _CHECKER_REQUIRED, _OWNER_REQUIRED
         from app.infrastructure_automation.remote_job_review import review_enabled
 
@@ -411,6 +418,8 @@ def _plan_review_kind(value: dict[str, object]) -> str | None:
         'combined_technical_review': 'combined',
         'native_source_setup_review': 'native-setup',
         'native_five_key_review': 'native-keys',
+        'native_dns_policy_review': 'native-dns',
+        'native_full_artifact_review': 'native-full-artifact',
         'access_checker_review': 'access',
         'runtime_preparation_review': 'runtime',
         'host_access_reference_review': 'reference',
@@ -512,6 +521,14 @@ def _review_confirmation_matches(value: dict[str, object]) -> bool:
         from app.infrastructure_automation.ssh_import_review import import_confirmation_ref
 
         return import_confirmation_ref(value['connection_id'], value['import_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'native_full_artifact_review':
+        from app.infrastructure_automation.managed_native_full_artifact_review import confirmation_ref
+
+        return confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
+    if value.get('purpose') == 'native_dns_policy_review':
+        from app.infrastructure_automation.managed_native_dns_policy_review import confirmation_ref
+
+        return confirmation_ref(value['connection_id'], current_user) == value['fingerprint']
     if value.get('purpose') == 'native_five_key_review':
         from app.infrastructure_automation.managed_native_key_review import confirmation_ref
 
@@ -600,7 +617,13 @@ def _review_confirmation_changed(value: dict[str, object]):
             ),
             code=303,
         )
-    if value.get('purpose') in ('combined_technical_review', 'native_source_setup_review', 'native_five_key_review'):
+    if value.get('purpose') in (
+        'combined_technical_review',
+        'native_source_setup_review',
+        'native_five_key_review',
+        'native_dns_policy_review',
+        'native_full_artifact_review',
+    ):
         return redirect(
             url_for(
                 'platform_operations.infrastructure_automation.index',
@@ -659,6 +682,8 @@ def login():
             ['combined'],
             ['native-setup'],
             ['native-keys'],
+            ['native-dns'],
+            ['native-full-artifact'],
             ['access'],
             ['runtime'],
             ['reference'],
@@ -693,6 +718,8 @@ def login():
                 'combined': 'combined_technical_review',
                 'native-setup': 'native_source_setup_review',
                 'native-keys': 'native_five_key_review',
+                'native-dns': 'native_dns_policy_review',
+                'native-full-artifact': 'native_full_artifact_review',
                 'reference': 'host_access_reference_review',
                 'ssh-import': 'ssh_import_review',
                 'prerequisites': 'preflight_prerequisite_review',
@@ -1201,6 +1228,8 @@ def mfa_challenge():
                 'combined_technical_review',
                 'native_source_setup_review',
                 'native_five_key_review',
+                'native_dns_policy_review',
+                'native_full_artifact_review',
                 'access_checker_review',
                 'runtime_preparation_review',
                 'host_access_reference_review',

@@ -89,6 +89,14 @@ def native_source_service_unit(root: str, python: str) -> str:
     )
 
 
+def native_dns_review_service_unit(root: str, python: str) -> str:
+    return (
+        service_unit(root, python)
+        .replace('KAORI managed issuer evidence controller', 'KAORI managed DNS policy review controller')
+        .replace('--loop\n', '--native-dns-review-loop\n')
+    )
+
+
 class HostService:
     def __init__(self) -> None:
         portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
@@ -419,13 +427,37 @@ class HostService:
 
 
 def main() -> int:
-    if sys.argv[1:] not in (['--once'], ['--loop'], ['--qualify'], ['--native-source-once'], ['--native-source-loop']):
+    if sys.argv[1:] not in (
+        ['--once'],
+        ['--loop'],
+        ['--qualify'],
+        ['--native-source-once'],
+        ['--native-source-loop'],
+        ['--native-dns-review-once'],
+        ['--native-dns-review-loop'],
+    ):
         return 2
     try:
         service = HostService()
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         print('MANAGED_ISSUER_CONTROLLER=NOT_QUALIFIED', flush=True)
         return 1
+    if sys.argv[1] in ('--native-dns-review-once', '--native-dns-review-loop'):
+        from scripts.devcontainer.native_dns_review_controller import run_review_cycle
+
+        unit_content = native_dns_review_service_unit(str(ROOT), sys.executable)
+        last = None
+        while True:
+            try:
+                outcome = run_review_cycle(service, unit_content, clock=lambda: datetime.now(UTC)).upper()
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+                outcome = 'ATTENTION_REQUIRED'
+            if outcome != last:
+                print('MANAGED_NATIVE_DNS_REVIEW=' + outcome, flush=True)
+                last = outcome
+            if sys.argv[1] == '--native-dns-review-once':
+                return int(outcome not in ('DNS_POLICY_REVIEW_REQUIRED', 'DNS_POLICY_ADOPTED'))
+            time.sleep(10)
     if sys.argv[1] in ('--native-source-once', '--native-source-loop'):
         from scripts.devcontainer.managed_native_owner_registration import (
             native_owner_controller_active,
@@ -450,7 +482,7 @@ def main() -> int:
                 print('MANAGED_NATIVE_SOURCE_OWNER=' + outcome, flush=True)
                 last = outcome
             if sys.argv[1] == '--native-source-once':
-                return int(outcome in ('ATTENTION_REQUIRED', 'ATTEMPT_UNCERTAIN'))
+                return int(outcome in ('ATTENTION_REQUIRED', 'ATTEMPT_UNCERTAIN', 'DNS_POLICY_REQUIRED'))
             time.sleep(10)
     if sys.argv[1] == '--qualify':
         try:

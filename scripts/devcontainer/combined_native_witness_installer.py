@@ -546,3 +546,99 @@ def publish_native_dns_policy(
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def publish_preinstall_native_dns_policy(
+    *,
+    intent,
+    expected_generation,
+    read_current_intent,
+    read_signed,
+    read_context,
+    read_active_generation,
+    clock,
+):
+    """Deliver the exact native-signed policy before installation composition.
+
+    This public-only writer consumes a separately completed, independently
+    approved signer record and exact current owner/custody/source intent.
+    It never creates a fake installation, acquires a role or updates an
+    active generation. Partial or foreign content is preserved and refused.
+    """
+    from app.infrastructure_automation.remote_result_handoff import _timestamp
+    from scripts.devcontainer.combined_native_installation_package import _window
+    from scripts.devcontainer.native_preinstall_dns_policy_signer import (
+        NativePreinstallDnsPolicyIntent,
+        SignedPreinstallDnsPolicy,
+    )
+
+    fd = None
+    try:
+        if type(intent) is not NativePreinstallDnsPolicyIntent or not _digest(expected_generation):
+            raise _deny()
+        signed = read_signed()
+        if (
+            type(signed) is not SignedPreinstallDnsPolicy
+            or signed.intent_fingerprint != intent.fingerprint
+            or signed.generation != expected_generation
+            or type(signed.wire) is not bytes
+            or sha256(signed.wire).hexdigest() != expected_generation
+            or canonical_statement(json.loads(signed.wire)['payload']) != intent.review.statement
+        ):
+            raise _deny()
+        payload = json.loads(intent.review.statement)
+        issued, expires = _timestamp(payload['issued_at']), _timestamp(payload['expires_at'])
+        started = clock()
+        active = read_active_generation()
+        base_context, targets, scope_expires_at = read_context()
+        if (active is not None and not _digest(active)) or base_context.connection_id != intent.scope.connection_id:
+            raise _deny()
+        writing = False
+
+        def check():
+            if (
+                read_current_intent() != intent
+                or read_signed() != signed
+                or read_context() != (base_context, targets, scope_expires_at)
+                or read_active_generation() != active
+                or writing
+                and active == expected_generation
+            ):
+                raise _deny()
+            current = clock()
+            if not _window(issued, expires, current) or current < started:
+                raise _deny()
+            result = qualify_combined_dns_policy(
+                signed.wire,
+                root_public_key=intent.pin.public_key,
+                expected_fingerprint=expected_generation,
+                base_context=base_context,
+                targets=targets,
+                scope_expires_at=scope_expires_at,
+                now=current,
+            )
+            finished = clock()
+            if result != signed.policy or not _window(issued, expires, finished) or finished < current:
+                raise _deny()
+
+        check()
+        fd = _open_writer(intent.scope.project, 'policy', expected_generation)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        writing = not os.listdir(fd)
+        check()
+        prefix = f'connection-{base_context.connection_id}-'
+        return _write_batch(
+            fd,
+            '',
+            (
+                ('policy-root.pub', intent.pin.public_key),
+                (prefix + 'policy.json', signed.wire),
+                (prefix + 'pin', expected_generation.encode('ascii')),
+            ),
+            check,
+        )
+    except Exception:
+        raise _deny() from None
+    finally:
+        if fd is not None:
+            os.close(fd)

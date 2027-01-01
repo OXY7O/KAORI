@@ -21,6 +21,7 @@ from scripts.devcontainer.native_provider_source_signer_public import (
     SourceSignerContext,
     source_receipt_statement,
 )
+from scripts.devcontainer.native_role_cleanup import require_signer_child_absent
 from scripts.devcontainer.portable_worker_custody_setup import _job, _mount
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,54 +83,6 @@ def main():
         context=context, statement=statement, read_current=read_current, clock=lambda: datetime.now(UTC)
     )
     send({'signature': result.hex()})
-
-
-def require_signer_child_absent(*, docker_context, name, nonce, image):
-    """Read daemon inventory even after the attached CLI process exits."""
-    args = ['docker', '--context', docker_context]
-
-    def inventory():
-        result = subprocess.run(
-            [*args, 'ps', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}|{{.Names}}'],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-        if result.returncode != 0:
-            raise _deny()
-        return result.stdout.strip().splitlines() if result.stdout.strip() else []
-
-    rows = inventory()
-    if not rows:
-        return
-    if len(rows) != 1:
-        raise _deny()
-    ident, actual_name = rows[0].split('|')
-    if actual_name != name or re.fullmatch(r'[a-f0-9]{64}', ident) is None:
-        raise _deny()
-    probe = subprocess.run(
-        [
-            *args,
-            'inspect',
-            '--type',
-            'container',
-            '--format',
-            '{{.Name}}|{{.Image}}|{{.Id}}|{{index .Config.Labels "' + LABEL + '"}}',
-            ident,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    if probe.returncode != 0 or probe.stdout.strip().split('|') != ['/' + name, image, ident, nonce]:
-        raise _deny()
-    subprocess.run([*args, 'rm', '-f', ident], check=True, capture_output=True, timeout=30)
-    if inventory():
-        raise _deny()
-    # Cessation was restored, but the earlier result is uncertain.
-    raise _deny()
 
 
 def qualify_mounted_source(source):

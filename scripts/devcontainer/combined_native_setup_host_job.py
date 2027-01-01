@@ -23,6 +23,7 @@ from hashlib import sha256
 from scripts.devcontainer.combined_native_setup_launch import (
     CATALOG_PHASES,
     ENROLLMENT_PHASES,
+    FULL_SELECTION_PHASES,
     MAX_FRAME,
     PURPOSES,
     RENEWAL_PHASES,
@@ -50,6 +51,7 @@ WRITE_PHASES = {
     'publish-status',
     'activate-package',
     'select-package',
+    'publish-full-selection',
 }
 READ_OPS = {
     'current_context',
@@ -63,6 +65,8 @@ READ_OPS = {
     'intent_approval',
     'renewal_approval',
     'roles',
+    'deployment',
+    'full_base_context',
 }
 
 
@@ -186,8 +190,16 @@ def qualify_native_setup_result(request, value):
         'activate-package': {'activation_recorded'},
         'select-package': {'active'},
         'read-installed-package': {'setup_required', 'setup_recorded'},
+        'prepare-full-selection': {'selection_prepared'},
+        'publish-full-selection': {'published', 'already-recorded'},
+        'read-full-selection': {'selection_recorded'},
+        'read-full-attachment': {'attachment_prepared'},
     }
     extra = {'prepare-package': {'intent_wire', 'intent_fingerprint'}, 'read-package': {'roles'}}.get(phase, set())
+    if phase in FULL_SELECTION_PHASES:
+        extra = {'selection_fingerprint'}
+        if phase == 'read-full-attachment':
+            extra.add('attachment')
     if (
         type(value) is not dict
         or set(value)
@@ -209,6 +221,10 @@ def qualify_native_setup_result(request, value):
         or any(
             value[k] is not False for k in ('execution_authorized', 'mutation_authorized', 'full_preflight_verified')
         )
+    ):
+        raise _deny()
+    if phase in FULL_SELECTION_PHASES and (
+        value['registered_count'] != 4 or value['unavailable_count'] != 0 or not _hex(value['selection_fingerprint'])
     ):
         raise _deny()
     if phase == 'prepare-package':
@@ -237,6 +253,51 @@ def qualify_native_setup_result(request, value):
     return value
 
 
+def qualify_full_attachment_result(request, result, ports):
+    from scripts.devcontainer.combined_native_setup_host_mounts import qualify_public_role_plan
+    from scripts.devcontainer.combined_native_setup_launch import expected_full_attachment_layout
+
+    result = qualify_native_setup_result(request, result)
+    plan = qualify_public_role_plan(request['scope'], ports.read_role_mounts())
+    expected = expected_full_attachment_layout(request, plan['coordinator'])
+    if (
+        canonical(result['attachment']) != canonical(expected)
+        or validate_native_setup_request(request)[-1] not in plan['coordinator']
+        or len(expected['controller_public_mounts']) != len(set(expected['controller_public_mounts']))
+        or not all(m.endswith(',readonly') for m in expected['controller_public_mounts'])
+        or ports.read_policy_generation() != request['policy_generation']
+    ):
+        raise _deny()
+    return result
+
+
+def bind_current_full_base(request, read_base, *, clock):
+    """Pin the first independently read scope; moving expiry may only cover it."""
+    from scripts.devcontainer.native_full_base_context import freeze_full_base, qualify_full_base
+    from scripts.devcontainer.portable_native_setup_display import _utc
+
+    first = None
+
+    def current():
+        nonlocal first
+        if request['phase'] != 'read-full-attachment':
+            raise _deny()
+        try:
+            raw = read_base()
+            now = clock()
+            expected = raw['base']['deployment'] if first is None else first['base']['deployment']
+            value = qualify_full_base(raw, scope=request['scope'], deployment=expected, now=now)
+            if first is None:
+                first = value
+            elif freeze_full_base(value, until=_utc(first['base']['expires_at']), now=now) != first:
+                raise _deny()
+            return json.loads(canonical(first))
+        except Exception:
+            raise _deny() from None
+
+    return current
+
+
 def _no_context():
     return None
 
@@ -256,6 +317,36 @@ class ProtectedNativeSetupHostPorts:
     read_renewal_approval: Callable
     read_role_mounts: Callable
     read_current_context: Callable = _no_context
+    # Only an independently admitted, current exact combined deployment reader.
+    # Existing setup callers cannot implicitly select full mode.
+    read_deployment: Callable = _no_context
+    read_full_base_context: Callable = _no_context
+
+
+def require_full_deployment(request, ports):
+    from scripts.devcontainer.combined_result_deployment import decode_combined_plan
+
+    if request['phase'] not in FULL_SELECTION_PHASES:
+        raise _deny()
+    try:
+        raw = ports.read_deployment()
+        plan = decode_combined_plan(raw)
+        scope = request['scope']
+        artifact = plan.artifact
+        if plan.fingerprint != request['deployment_fingerprint'] or (
+            artifact.project,
+            artifact.connection_id,
+            artifact.source,
+        ) != (scope['project'], scope['connection_id'], scope['source']):
+            raise _deny()
+        if (
+            request['phase'] == 'read-full-attachment'
+            and ports.read_policy_generation() != request['policy_generation']
+        ):
+            raise _deny()
+        return raw.hex()
+    except Exception:
+        raise _deny() from None
 
 
 def require_current_context(request, ports):
@@ -324,31 +415,26 @@ class _Frames:
 
 
 def _stop_exact_child(process, nonce, image):
-    if process.poll() is not None:
-        return
+    from scripts.devcontainer.native_role_cleanup import require_setup_child_absent
+
+    # Attached Docker CLI exit is not evidence of daemon cessation. Always
+    # inspect exact name/image/nonce; a scoped residual is cleaned but refused.
+    if process.poll() is None:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    running = process.poll() is None
     try:
-        process.stdin.close()
-    except OSError:
-        pass
-    try:
-        process.wait(timeout=5)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    name = 'kaori-native-source-setup-' + nonce
-    result = subprocess.run(['docker', 'inspect', name], capture_output=True, check=False, timeout=10)
-    if result.returncode == 0:
-        rows = json.loads(result.stdout)
-        if (
-            len(rows) != 1
-            or rows[0]['Name'] != '/' + name
-            or rows[0]['Config']['Labels'].get(LABEL) != nonce
-            or rows[0]['Image'] != image
-            or not _hex(rows[0]['Id'])
-        ):
-            raise _deny()
-        subprocess.run(['docker', 'rm', '-f', rows[0]['Id']], check=True, capture_output=True, timeout=30)
-    process.wait(timeout=15)
+        require_setup_child_absent(nonce=nonce, image=image)
+    finally:
+        if running:
+            process.wait(timeout=15)
+            require_setup_child_absent(nonce=nonce, image=image)
 
 
 def _require_host_context(scope, checkout):
@@ -409,6 +495,7 @@ def launch_native_setup_phase(request, *, checkout, ports):
     the protected host callbacks. No credentials are sent down the pipe.
     """
     process = None
+    ceased = False
     nonce = secrets.token_hex(16)
     try:
         validate_native_setup_request(request)
@@ -419,9 +506,22 @@ def launch_native_setup_phase(request, *, checkout, ports):
         scope = request['scope']
         state = _require_host_context(scope, checkout)
 
+        full_selection = request['phase'] in FULL_SELECTION_PHASES
+        attachment = request['phase'] == 'read-full-attachment'
+        if attachment:
+            from datetime import UTC, datetime
+
+            read_full_base = bind_current_full_base(
+                request, ports.read_full_base_context, clock=lambda: datetime.now(UTC)
+            )
+            read_full_base()
+
         def current():
             _locks(state)
-            return require_current_context(request, ports)
+            context = require_current_context(request, ports)
+            if full_selection:
+                require_full_deployment(request, ports)
+            return context
 
         current()
         binding = (
@@ -481,6 +581,16 @@ def launch_native_setup_phase(request, *, checkout, ports):
                     raise _deny()
             elif op == 'roles':
                 value = _roles(ports.read_role_mounts(), scope)
+            elif op == 'full_base_context':
+                if request['phase'] != 'read-full-attachment':
+                    raise _deny()
+                value = read_full_base()
+                if type(value) is not dict or len(canonical(value)) > 16384:
+                    raise _deny()
+            elif op == 'deployment':
+                if not full_selection:
+                    raise _deny()
+                value = require_full_deployment(request, ports)
             elif op in context:
                 value = context[op]
             else:
@@ -500,12 +610,21 @@ def launch_native_setup_phase(request, *, checkout, ports):
             row = frames.receive()
             if type(row) is dict and set(row) == {'result'}:
                 result = qualify_native_setup_result(request, row['result'])
+                if attachment:
+                    qualify_full_attachment_result(request, result, ports)
+                    read_full_base()
                 current()
                 process.stdin.close()
                 if process.wait(timeout=15) != 0 or frames.buffer or process.stdout.read(1):
                     raise _deny()
+                _stop_exact_child(process, nonce, scope['image'])
+                ceased = True
                 current()
                 _require_host_context(scope, checkout)
+                if attachment:
+                    qualify_full_attachment_result(request, result, ports)
+                    read_full_base()
+                    current()
                 return result
             op, argument = qualify_host_read_request(row)
             frames.send({'value': response(op, argument)})
@@ -513,7 +632,10 @@ def launch_native_setup_phase(request, *, checkout, ports):
         raise _deny() from None
     finally:
         if process is not None:
-            _stop_exact_child(process, nonce, request['scope']['image'])
-            if process.stdin is not None and not process.stdin.closed:
-                process.stdin.close()
-            process.stdout.close()
+            try:
+                if not ceased:
+                    _stop_exact_child(process, nonce, request['scope']['image'])
+            finally:
+                if process.stdin is not None and not process.stdin.closed:
+                    process.stdin.close()
+                process.stdout.close()

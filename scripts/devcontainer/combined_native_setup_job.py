@@ -24,6 +24,7 @@ from scripts.devcontainer import combined_native_source_owner_job as owner_job
 from scripts.devcontainer.combined_native_setup_launch import (
     CATALOG_PHASES,
     ENROLLMENT_PHASES,
+    FULL_SELECTION_PHASES,
     MAX_FRAME,
     RENEWAL_PHASES,
     canonical,
@@ -427,6 +428,19 @@ def run_native_setup_phase(request, *, read_host, read_context=None, clock=lambd
         if phase == 'publish-status':
             return output(
                 status.install_native_setup_status(package_read_ports=package_ports, read_role_mounts=role_mounts)
+            )
+        if phase in FULL_SELECTION_PHASES:
+            from scripts.devcontainer.combined_native_setup_full_selection import run_stock_full_selection
+
+            current_ports = active.bind_active_source_package_read_ports(package_ports)
+            return run_stock_full_selection(
+                phase,
+                deployment_fingerprint=request['deployment_fingerprint'],
+                read_deployment_wire=lambda: read_host('deployment'),
+                read_full_base_context=lambda: read_host('full_base_context'),
+                policy_generation=request.get('policy_generation'),
+                package_read_ports=current_ports,
+                read_role_mounts=role_mounts,
             )
         predecessor = request['predecessor_fingerprint']
         initial = predecessor is None

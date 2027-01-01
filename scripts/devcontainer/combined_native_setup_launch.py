@@ -19,16 +19,23 @@ ENROLLMENT_PHASES = frozenset({'prepare-enrollment', 'read-enrollment'})
 RENEWAL_PHASES = frozenset({'prepare-renewal', 'read-renewal'})
 SOURCE_PHASES = ENROLLMENT_PHASES | RENEWAL_PHASES | {'publish-source-identity'}
 CATALOG_PHASES = SOURCE_PHASES | {'prepare-package'}
-PHASES = SOURCE_PHASES | frozenset(
-    {
-        'prepare-package',
-        'publish-package',
-        'read-package',
-        'publish-status',
-        'activate-package',
-        'select-package',
-        'read-installed-package',
-    }
+FULL_SELECTION_PHASES = frozenset(
+    {'prepare-full-selection', 'publish-full-selection', 'read-full-selection', 'read-full-attachment'}
+)
+PHASES = (
+    SOURCE_PHASES
+    | FULL_SELECTION_PHASES
+    | frozenset(
+        {
+            'prepare-package',
+            'publish-package',
+            'read-package',
+            'publish-status',
+            'activate-package',
+            'select-package',
+            'read-installed-package',
+        }
+    )
 )
 
 
@@ -150,6 +157,15 @@ def native_setup_phase_mounts(
             readonly=not writer,
         ),
     )
+    if phase in ('publish-full-selection', 'read-full-selection', 'read-full-attachment'):
+        writer = phase == 'publish-full-selection'
+        result += (
+            mount(
+                'full-selection/' + intent_fingerprint,
+                '/run/kaori/combined-native-full-selection' + ('-writer' if writer else ''),
+                readonly=not writer,
+            ),
+        )
     return result
 
 
@@ -187,7 +203,17 @@ def validate_native_setup_request(request):
     if type(request) is not dict or len(canonical(request)) > MAX_FRAME:
         raise _deny()
     source_receipt = request.get('phase') == 'publish-source-identity'
-    if set(request) != REQUEST_FIELDS | ({'source_purpose', 'source_receipt_wire'} if source_receipt else set()):
+    full_selection = request.get('phase') in FULL_SELECTION_PHASES
+    extra = {'source_purpose', 'source_receipt_wire'} if source_receipt else set()
+    if full_selection:
+        extra.add('deployment_fingerprint')
+        if request['phase'] == 'read-full-attachment':
+            extra.add('policy_generation')
+            if not _digest(request.get('policy_generation')):
+                raise _deny()
+        if not _digest(request.get('deployment_fingerprint')):
+            raise _deny()
+    if set(request) != REQUEST_FIELDS | extra:
         raise _deny()
     if source_receipt:
         _public_bytes(request['source_receipt_wire'], maximum=16384)
@@ -221,7 +247,56 @@ def validate_native_setup_request(request):
             raise _deny()
     elif request['package_wire'] is not None:
         raise _deny()
+    if phase == 'read-full-attachment':
+        result += (
+            f'type=volume,source={VOLUME},volume-subpath='
+            f'{private_subpath(request["scope"]["project"], "combined-independent-witness/policy/" + request["policy_generation"])},'
+            'volume-nocopy,target=/run/kaori/combined-provider-dns-policy,readonly',
+        )
     return result
+
+
+def expected_full_attachment_layout(request, coordinator_mounts):
+    from scripts.devcontainer.portable_docker import VOLUME_KEY
+
+    if request['phase'] != 'read-full-attachment':
+        raise _deny()
+    mounts = validate_native_setup_request(request)
+    project = request['scope']['project']
+
+    def workspace(relative, target):
+        return dict(
+            type='volume',
+            source=VOLUME_KEY,
+            target=target,
+            read_only=True,
+            volume=dict(nocopy=True, subpath=private_subpath(project, 'combined-independent-witness/' + relative)),
+        )
+
+    fragment = dict(
+        services={
+            'workspace': {
+                'volumes': [
+                    workspace(
+                        'setup-status/' + request['intent_fingerprint'], '/run/kaori/combined-native-setup-status'
+                    ),
+                    workspace('policy/' + request['policy_generation'], '/run/kaori/combined-provider-dns-policy'),
+                ]
+            }
+        },
+        volumes={VOLUME_KEY: {'external': True, 'name': VOLUME}},
+    )
+    # Source readers, journal and active marker are private controller mounts;
+    # no status writer, key, credential or broad directory is carried over.
+    controller = [mounts[4], mounts[-2], *coordinator_mounts, mounts[-3], mounts[-4], *mounts[:4]]
+    return dict(
+        mode='full_preparation',
+        workspace_fragment=fragment,
+        controller_public_mounts=controller,
+        execution_authorized=False,
+        mutation_authorized=False,
+        full_preflight_verified=False,
+    )
 
 
 def public_custody_readback(value):
