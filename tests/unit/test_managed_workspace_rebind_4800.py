@@ -186,7 +186,7 @@ def test_rebind_transaction_checks_actual_cohort_and_preserves_other_runtime(fau
         read_volumes=lambda: volumes[0],
         commit=commit,
     )
-    if fault:
+    if fault and fault != 'ssh-unavailable-stale':
         with pytest.raises(ValueError):
             rebind.execute_cohort(**args)
     else:
@@ -238,7 +238,8 @@ def test_editor_readback_mode_does_not_write_mutable_generated_file(monkeypatch,
 
 
 @pytest.mark.parametrize(
-    'fault', ['', 'issuer-busy', 'ssh-busy', 'pending-after-stop', 'native-active', 'commit-failed']
+    'fault', ['', 'issuer-busy', 'ssh-busy', 'pending-after-stop', 'native-active', 'commit-failed',
+              'ssh-unavailable-stale', 'ssh-unavailable-live', 'ssh-busy-after-commit']
 )
 def test_installed_rebind_quiesces_exact_existing_units_before_single_commit(existing, monkeypatch, tmp_path, fault):
     from dataclasses import asdict
@@ -288,10 +289,19 @@ def test_installed_rebind_quiesces_exact_existing_units_before_single_commit(exi
             return current[0]
 
         def observe(self):
-            return {'request': {} if fault == 'ssh-busy' else None}
+            if fault.startswith('ssh-unavailable'):
+                raise ValueError('publication selection unavailable')
+            return {'request': {} if fault == 'ssh-busy' or (
+                fault == 'ssh-busy-after-commit' and current[0] == new
+            ) else None}
 
         def status(self, observation, value):
             assert observation['request'] is None and value == 'attention'
+
+        def rebind_idle(self):
+            if fault == 'ssh-unavailable-live':
+                raise ValueError('live request')
+            return {'state': 'inactive'}
 
     host = Host()
 
@@ -362,16 +372,113 @@ def test_installed_rebind_quiesces_exact_existing_units_before_single_commit(exi
     monkeypatch.setattr(rebind, 'editor_config', lambda *a: (model, 'f' * 64))
     monkeypatch.setattr(rebind, 'rebind_model', lambda *a, **k: model)
     monkeypatch.setattr(rebind, 'require_mailbox', lambda *a: None)
-    if fault:
+    if fault and fault != 'ssh-unavailable-stale':
         with pytest.raises(ValueError):
             installer.perform(host, approved_project=PROJECT, approved_source=permit.source_sha)
     else:
         installer.perform(host, approved_project=PROJECT, approved_source=permit.source_sha)
-    if fault in ('issuer-busy', 'ssh-busy', 'native-active'):
+    if fault in ('issuer-busy', 'ssh-busy', 'native-active', 'ssh-unavailable-live'):
         assert controls == [] and composed == []
     elif fault == 'pending-after-stop':
         assert controls == ['stop', 'start'] and composed == []
-    elif fault == 'commit-failed':
+    elif fault in ('commit-failed', 'ssh-busy-after-commit'):
         assert controls == ['stop'] and len(composed) == 1
     else:
         assert controls == ['stop', 'start'] and len(composed) == 1
+
+
+@pytest.mark.parametrize(
+    'fault', ['', 'unexpired', 'future', 'malformed', 'fresh-ready', 'wrong-scope', 'future-heartbeat']
+)
+def test_independent_rebind_idle_proof_distinguishes_expired_request_from_live_admission(fault):
+    from datetime import UTC, datetime, timedelta
+
+    from app.common.credential_version_proof import canonical_statement
+    from scripts.devcontainer import managed_ssh_rebind_idle as idle
+
+    now = datetime(2027, 1, 1, 7, 18, tzinfo=UTC)
+    request = {
+        'schema': 'kaori.local.managed_ssh_evidence_request.v1',
+        'purpose': 'prepare-public-ssh-evidence',
+        'state': 'requested',
+        'connection_id': 2,
+        'requested_at': (now - timedelta(hours=1)).isoformat(),
+        'expires_at': (now - timedelta(minutes=50)).isoformat(),
+    }
+    status = {
+        'schema': 'kaori.local.managed_ssh_controller_status.v1',
+        'project': PROJECT,
+        'connection_id': 2,
+        'deployment_ref': 'd' * 64,
+        'key_sha256': 'e' * 64,
+        'plan_ref': 'f' * 64,
+        'install_ref': '1' * 64,
+        'source_sha': '2' * 40,
+        'job_image': IMAGE,
+        'status': 'idle',
+        'observed_at': (now - timedelta(hours=1)).isoformat(),
+    }
+    if fault == 'unexpired':
+        request['requested_at'] = (now - timedelta(minutes=1)).isoformat()
+        request['expires_at'] = (now + timedelta(minutes=9)).isoformat()
+    elif fault == 'future':
+        request['requested_at'] = (now + timedelta(minutes=1)).isoformat()
+        request['expires_at'] = (now + timedelta(minutes=9)).isoformat()
+    elif fault == 'malformed':
+        request.pop('expires_at')
+    elif fault == 'fresh-ready':
+        status['observed_at'] = now.isoformat()
+        status['status'] = 'ready'
+    elif fault == 'wrong-scope':
+        status['project'] = 'foreign'
+    elif fault == 'future-heartbeat':
+        status['observed_at'] = (now + timedelta(seconds=1)).isoformat()
+    kwargs = dict(events=[request], marker=canonical_statement(status), project=PROJECT, connection_id=2, now=now)
+    if fault and fault != 'ssh-unavailable-stale':
+        with pytest.raises(ValueError):
+            idle.require_inactive(**kwargs)
+    else:
+        assert idle.require_inactive(**kwargs) == {'state': 'inactive'}
+
+
+@pytest.mark.parametrize(('mode', 'locks', 'expected'), [
+    ('editor-config-readback', True, 0),
+    ('editor-config-readback', False, 1),
+    ('editor-config', False, 0),
+    ('config', False, 1),
+])
+def test_editor_readback_shell_guard_only_allows_sanitized_projection(tmp_path, mode, locks, expected):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'scripts/devcontainer/fresh-compose.sh'
+    wrapper = tmp_path / 'fresh-compose.sh'
+    wrapper.write_bytes(source.read_bytes())
+    state = tmp_path / '.kaori-dev/fresh' / PROJECT
+    state.mkdir(parents=True)
+    (state / 'web-port').write_text('5443')
+    (tmp_path / '.env').touch()
+    for lock in (state / 'lifecycle.lock', state.parent / 'lifecycle.lock'):
+        lock.touch()
+    (tmp_path / 'fresh-common.sh').write_text("""
+root="$HOME"
+image=fixture
+abort() { echo "$*" >&2; exit 1; }
+fresh_context() { project="$1"; state="$HOME/.kaori-dev/fresh/$project"; }
+require_native_target() { :; }
+require_native_db_credentials() { :; }
+docker_local() { printf 'SANITIZED_MODE=%s\n' "${KAORI_PORTABLE_EDITOR:-none}"; }
+""")
+    command = 'exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"; exec 9>"$HOME/.kaori-dev/fresh/$KAORI_PORTABLE_PROJECT/lifecycle.lock"; ' if locks else ''
+    command += 'exec bash "$1" "$KAORI_PORTABLE_PROJECT" "$2"'
+    run = subprocess.run(
+        ['bash', '-c', command, '_', str(wrapper), mode],
+        env={**os.environ, 'HOME': str(tmp_path), 'KAORI_PORTABLE_PROJECT': PROJECT, 'KAORI_PORTABLE_EDITOR': '2'},
+        capture_output=True, text=True,
+    )
+    assert run.returncode == expected
+    if not expected:
+        assert run.stdout.strip() == ('SANITIZED_MODE=2' if locks else 'SANITIZED_MODE=1')
+    else:
+        assert 'SANITIZED_MODE' not in run.stdout

@@ -212,7 +212,7 @@ case "$1" in
     ;;
   *) abort 'use a target-scoped command; no global flags or destructive teardown' ;;
 esac
-if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && -z "${KAORI_PORTABLE_PUBLISHER_PLAN:-}" && ( $# -ne 2 || "$2" != --quiet ) ]]; then
+if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && "${KAORI_PORTABLE_EDITOR:-}" != 2 && -z "${KAORI_PORTABLE_PUBLISHER_PLAN:-}" && ( $# -ne 2 || "$2" != --quiet ) ]]; then
   abort 'config is allowed only with --quiet; resolved ENV contains credentials'
 fi
 # Global target flags are excluded by the command allowlist. Only inspect
