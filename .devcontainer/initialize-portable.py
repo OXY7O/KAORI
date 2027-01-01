@@ -290,6 +290,10 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
+    distro = os.environ.get('WSL_DISTRO_NAME', '') if sys.platform.startswith('linux') else ''
+    if distro:
+        require(re.fullmatch(r'[A-Za-z0-9_.-]+', distro) is not None, 'unsupported WSL distribution identity')
+        args += ['--env', 'KAORI_PORTABLE_WSL_DISTRO=' + distro]
     if action in {'worker-remote-preflight','worker-combined-partial-preflight'}:
         # Only the controller's public material-plan verifier needs this existing authority.
         args += ['--mount', f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly']

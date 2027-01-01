@@ -750,17 +750,30 @@ def web_login_budget_overlap_fragment(project: str) -> dict:
 def qualify_wsl_editor_checkout_alias(previous: str, current: str, image: str) -> bool:
     """Requalify a Docker Desktop WSL alias after the daemon restarts.
 
-    Identical Git SHA alone is not checkout authority. Only same-distribution
-    opaque Docker bind aliases may differ; both must independently expose one
+    Identical Git SHA alone is not checkout authority. An opaque WSL bind alias
+    may differ from a same-distribution alias or the exact authenticated host
+    root. Both must independently expose one
     fresh synthetic marker through the stock read-only child and Compose
     path probe. No state volume, credentials, socket or service is changed.
     """
     pattern = r'/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/([A-Za-z0-9_.-]+)/[a-f0-9]{64}'
     old = re.fullmatch(pattern, previous)
     new = re.fullmatch(pattern, current)
-    if (old is None or new is None or old[1] != new[1] or
-            re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None):
+    if old is None or re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None:
         return False
+    if new is not None:
+        if old[1] != new[1]:
+            return False
+    else:
+        # Docker Desktop's daemon may resolve the fresh WSL checkout to the
+        # original host path (rather than another opaque alias). Bind this
+        # exception to the host-provided distro and exact preflight root;
+        # do not generalize it to other POSIX paths or another distribution.
+        host_root = os.environ.get('KAORI_PORTABLE_HOST_ROOT', '')
+        distro = os.environ.get('KAORI_PORTABLE_WSL_DISTRO', '')
+        if (distro != old[1] or not host_root.startswith('/') or windows_source(host_root)
+                or host_root != current or source_path(host_root, '.') != host_root):
+            return False
     fd, filename = tempfile.mkstemp(prefix='.kaori-path-probe-', dir=ROOT)
     marker = Path(filename)
     try:
