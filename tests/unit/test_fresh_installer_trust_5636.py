@@ -25,6 +25,10 @@ def test_windows_readonly_probe_requires_exact_leaf_and_strict_tls(monkeypatch,t
             return real_run(args,**kwargs)
         seen.append(args)
         script=args[-1]
+        assert "$env:PSModulePath=Join-Path $PSHOME 'Modules'" in script
+        assert "Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1" in script
+        assert script.index('Import-Module') < script.index('Get-Item -LiteralPath')
+        assert 'ExecutionPolicy' not in script and 'SetEnvironmentVariable' not in script
         assert 'Cert:\\CurrentUser\\' in script and 'Get-Item -LiteralPath' in script
         assert 'AuthenticateAsClient' in script and 'RemoteCertificate' in script
         assert 'Import-Certificate' not in script and 'SkipCertificateCheck' not in script

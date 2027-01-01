@@ -57,6 +57,32 @@ def qualify_producer_read(frame, purpose, assets):
     raise _deny()
 
 
+
+def guarded_producer_reply(row, purpose, assets, packet, *, current, read_pin, read_binding, read_network_authority, sign):
+    """Return one bounded reply, current immediately before transmission.
+
+    Scope, owner and catalog values are immutable packet fields. They need
+    one currentness check after local lookup, not identical checks around
+    an operation with no external effects. Every native read or signing
+    operation retains gates before and after the external call.
+    """
+    op, arg = qualify_producer_read(row, purpose, assets)
+    if op in ('scope', 'owner', 'catalog', 'catalog_fingerprint'):
+        value = packet[op]
+    else:
+        current()
+        if op == 'pin':
+            value = read_pin(arg)
+        elif op == 'binding':
+            value = read_binding(purpose, arg)
+        elif op == 'network-authority':
+            value = read_network_authority()
+        else:
+            value = sign(arg)
+    current()
+    return value
+
+
 def _assets(value):
     if (
         type(value) not in (tuple, list)
@@ -271,8 +297,8 @@ def invoke_registered_source_receipt_producer(
         signed = None
         for _ in range(256):
             row = frames.receive()
-            current()
             if type(row) is dict and set(row) == {'wire'}:
+                current()
                 wire = bytes.fromhex(row['wire'])
                 if signed is None or len(wire) > 4096:
                     raise _deny()
@@ -290,16 +316,8 @@ def invoke_registered_source_receipt_producer(
                 current()
                 signer_job.qualify_mounted_source(scope['source'])
                 return wire
-            op, arg = qualify_producer_read(row, purpose, assets)
-            if op in ('scope', 'owner', 'catalog', 'catalog_fingerprint'):
-                value = packet[op]
-            elif op == 'pin':
-                value = readers.read_pin(arg)
-            elif op == 'binding':
-                value = read_binding(purpose, arg)
-            elif op == 'network-authority':
-                value = read_network_authority()
-            else:
+            def sign_statement(arg):
+                nonlocal signed
                 if signed is not None:
                     raise _deny()
                 statement = bytes.fromhex(arg)
@@ -311,8 +329,13 @@ def invoke_registered_source_receipt_producer(
                     host, selected, purpose, statement, readers=readers, clock=clock
                 )
                 signed = (statement, signature)
-                value = signature.hex()
-            current()
+                return signature.hex()
+
+            value = guarded_producer_reply(
+                row, purpose, assets, packet, current=current,
+                read_pin=readers.read_pin, read_binding=read_binding,
+                read_network_authority=read_network_authority, sign=sign_statement,
+            )
             frames.send({'value': value})
         raise _deny()
     except Exception:

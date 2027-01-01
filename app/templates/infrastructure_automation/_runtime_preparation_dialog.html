@@ -20,6 +20,16 @@
                 <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
             </button>
         </header>
+        <div data-kaori-runtime-preparation-progress hidden role="status" aria-live="polite"
+             class="shrink-0 border-b border-outline-subtle bg-surface-card px-4 py-3 sm:px-5">
+            <div class="flex items-center gap-3 rounded-lg border border-outline-subtle bg-kaori-soft px-3 py-2.5 text-kaori-primary dark:text-kaori-accent">
+                <i data-lucide="loader-circle" class="h-5 w-5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true"></i>
+                <div class="min-w-0">
+                    <p class="text-xs font-semibold" data-kaori-runtime-preparation-progress-label>Checking current review…</p>
+                    <p class="text-xs text-content-secondary">Please wait for the current request to finish.</p>
+                </div>
+            </div>
+        </div>
         <div id="automation-runtime-preparation-slot"
              {% if runtime_review_open|default(false) %}
              hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id, runtime_review_ref=runtime_review_ref|default(none)) }}"
@@ -34,9 +44,24 @@
         <template data-kaori-runtime-preparation-state="loading">
             <p role="status" class="rounded-xl border border-outline-subtle bg-surface-card p-4 text-sm text-content-secondary">Loading runtime review…</p>
         </template>
-        <template data-kaori-runtime-preparation-state="error">
-            {{ operational_callout.render('Runtime Review Unavailable', 'Close and reopen to check the current request.', icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
-        </template>
+        {% for state, title, message in [
+            ('error', 'Runtime Review Unavailable', 'The request could not be verified. Check the current review; nothing is retried automatically.'),
+            ('review-changed', 'Review Needs Attention', 'Check the current review before choosing another action. Nothing is retried automatically.'),
+            ('identity-required', 'Confirm Identity Required', 'Confirm your current identity before approving the review. Nothing was changed.')
+        ] %}
+            <template data-kaori-runtime-preparation-state="{{ state }}">
+                <div data-kaori-runtime-preparation-feedback role="alert" class="space-y-3">
+                    {{ operational_callout.render(title, message, icon='triangle-alert', tone='warning', variant='semantic', compact_message=true) }}
+                    <div class="flex justify-end">
+                        <button type="button" class="{{ action_button.classes('secondary') }}"
+                                hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) }}"
+                                hx-target="#automation-runtime-preparation-slot" hx-swap="innerHTML" hx-sync="#automation-runtime-preparation-slot:drop">
+                            <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i> Check Current Review
+                        </button>
+                    </div>
+                </div>
+            </template>
+        {% endfor %}
         <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
             <p class="text-xs text-content-muted">No execution is authorized by this review.</p>
             <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>

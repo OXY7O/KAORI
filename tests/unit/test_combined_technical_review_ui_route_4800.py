@@ -132,9 +132,11 @@ def test_exact_review_fragment_guards_and_commit_readback(monkeypatch, mode):
             response = unwrap(routes.combined_technical_review)(2)
             if mode == 'stale-direct':
                 assert response.status_code == 303 and response.location == '/plans'
+                assert 'feedback' in calls
             else:
-                assert response[1] == 204 and response[2]['HX-Redirect'] == '/plans'
-            assert 'feedback' in calls and 'stage' not in calls and 'commit' not in calls
+                assert response[1] == 403 and response[2]['X-Kaori-Combined-Review'] == 'recent-sign-in-required'
+                assert 'HX-Redirect' not in response[2] and 'feedback' not in calls
+            assert 'stage' not in calls and 'commit' not in calls
         else:
             response = unwrap(routes.combined_technical_review)(2)
             assert response[0] == 'fragment' and response[2]['Cache-Control'] == 'no-store'

@@ -443,7 +443,7 @@ def test_fixed_host_signer_session_one_shot_and_no_generic_signature(dispatch_ca
     assert len(list(tmp_path.glob('native-five-key-host-*.pending'))) >= 1
 
 
-@pytest.mark.parametrize('fault', ['none', 'unapproved', 'wrong-subject', 'stock', 'cleanup'])
+@pytest.mark.parametrize('fault', ['none', 'unapproved', 'wrong-subject', 'client-prepare', 'stock', 'cleanup'])
 def test_existing_development_temporary_browser_preparation_after_real_pair_read(
     dispatch_case, tmp_path, monkeypatch, fault
 ):
@@ -512,6 +512,8 @@ def test_existing_development_temporary_browser_preparation_after_real_pair_read
     def create(ref, subject, *, clock, current):
         current()
         calls.append('client-prepare')
+        if fault == 'client-prepare':
+            raise ValueError('fixture-private-diagnostic-never-expose')
         return SimpleNamespace(thumbprint='C' * 40)
 
     def retire(client):
@@ -561,11 +563,21 @@ def test_existing_development_temporary_browser_preparation_after_real_pair_read
         assert calls.index('read-pair') < calls.index('client-prepare') < calls.index('native-dispatch')
         assert calls[-2:] == ['client-retire', 'visible-complete']
     else:
-        with pytest.raises(ValueError):
+        expected_stage = {
+            'unapproved': 'approval-readback',
+            'wrong-subject': 'local-profile',
+            'client-prepare': 'temporary-client',
+            'stock': 'stock-dispatch',
+            'cleanup': 'client-retirement',
+        }[fault]
+        with pytest.raises(ValueError, match=rf'stage={expected_stage}; no automatic retry') as failure:
             installer.run_existing_development_approved_installer(host, **kwargs)
+        assert 'fixture-private' not in str(failure.value)
         assert 'visible-complete' not in calls
         if fault in ('unapproved', 'wrong-subject'):
             assert 'client-prepare' not in calls and 'native-dispatch' not in calls
+        elif fault == 'client-prepare':
+            assert 'native-dispatch' not in calls and 'client-retire' not in calls
         else:
             assert calls.count('client-retire') == 1
 

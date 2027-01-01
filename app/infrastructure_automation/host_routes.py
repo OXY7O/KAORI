@@ -1635,6 +1635,8 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         if current_user.auth_source != 'database' or not current_user.is_active:
             abort(403)
         db.session.rollback()
+        if fragment:
+            return '', 403, {'X-Kaori-Runtime-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Confirm Identity Required',
@@ -1642,26 +1644,26 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Runtime Preparation',
         )
-        if fragment:
-            return '', 204, {'HX-Redirect': modal_url}
         return redirect(modal_url, code=303)
     db.session.rollback()
     try:
         if action == 'request':
-            request_remote_runtime_activation(connection_id=connection_id, actor_id=actor_id, expected_selector=guard)
+            record = request_remote_runtime_activation(connection_id=connection_id, actor_id=actor_id, expected_selector=guard)
         elif action == 'acknowledge' and current is not None:
-            acknowledge_remote_activation_request(
+            record = acknowledge_remote_activation_request(
                 connection_id=connection_id,
                 maker_id=current['requested_by'],
                 checker_id=actor_id,
                 request_fingerprint=guard,
             )
         elif action == 'withdraw':
-            revoke_remote_activation_acknowledgement(
+            record = revoke_remote_activation_acknowledgement(
                 connection_id=connection_id, actor_id=actor_id, acknowledgement_fingerprint=guard
             )
     except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
         db.session.rollback()
+        if fragment:
+            return '', 409, {'X-Kaori-Runtime-Review': 'review-changed', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Runtime preparation not recorded',
@@ -1671,6 +1673,61 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             action_label='Open Runtime Preparation',
         )
     else:
+        if fragment:
+            # A fresh authorized posture must independently verify the exact
+            # committed decision before a success callout is shown in the modal.
+            try:
+                begin_security_review_transaction()
+                observed = review_activation_handoff(
+                    connection_id=connection_id, actor_id=actor_id, now=datetime.now(UTC)
+                )
+                observed_request = observed.get('request') or {}
+                handoff = observed.get('handoff') or {}
+                if action == 'request':
+                    verified = (
+                        record.get('request_fingerprint') is not None
+                        and observed_request.get('request_fingerprint') == record['request_fingerprint']
+                        and observed_request.get('requested_by') == actor_id
+                    )
+                elif action == 'acknowledge':
+                    observed_ack = handoff.get('acknowledgement') or {}
+                    verified = (
+                        record.get('acknowledgement_fingerprint') is not None
+                        and observed_ack.get('acknowledgement_fingerprint') == record['acknowledgement_fingerprint']
+                        and observed_ack.get('request_fingerprint') == guard
+                        and observed_ack.get('acknowledged_by') == actor_id
+                    )
+                else:
+                    prior_ack = record.get('acknowledgement') or {}
+                    verified = (
+                        record.get('status') == 'revoked'
+                        and prior_ack.get('acknowledgement_fingerprint') == guard
+                        and observed.get('withdrawal') is None
+                        and not handoff
+                        and observed_request.get('request_fingerprint') == prior_ack.get('request_fingerprint')
+                    )
+                feedback = {
+                    'tone': 'success' if verified else 'warning',
+                    'title': 'Runtime Preparation Recorded' if verified else 'Runtime Review Not Verified',
+                    'message': (
+                        'The current decision is recorded. Independent runtime admission remains required.'
+                        if verified else 'Check the current request before choosing another action; nothing is retried automatically.'
+                    ),
+                }
+                return (
+                    render_template(
+                        'infrastructure_automation/runtime_preparation.html',
+                        connection_id=connection_id, connection_name=name, posture=observed,
+                        form=form, fresh=fresh, confirm_ref=None, review_changed=False,
+                        feedback=feedback,
+                    ),
+                    200,
+                    {'Cache-Control': 'no-store'},
+                )
+            except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError, ValueError):
+                return '', 409, {'X-Kaori-Runtime-Review': 'review-changed', 'Cache-Control': 'no-store'}
+            finally:
+                db.session.rollback()
         queue_transient_feedback(
             status='success',
             title='Runtime preparation recorded',
@@ -1683,11 +1740,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Runtime Preparation',
         )
-    return redirect(
-        url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
-        if fragment
-        else modal_url
-    )
+    return redirect(modal_url)
 
 
 @bp.route('/<int:connection_id>/combined-technical-review', methods=['GET', 'POST'])
@@ -1793,6 +1846,8 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
         }
         if ref is None or current.guard != guard or not allowed[operation]:
             abort(409)
+        if fragment:
+            return '', 403, {'X-Kaori-Combined-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Confirm Identity Required',
@@ -1800,8 +1855,6 @@ def combined_technical_review(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Technical Review',
         )
-        if fragment:
-            return '', 204, {'HX-Redirect': modal_url}
         return redirect(modal_url, code=303)
 
     if request.method == 'POST':
@@ -1967,6 +2020,8 @@ def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
     )
     fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
     if not fresh:
+        if fragment:
+            return '', 403, {'X-Kaori-Combined-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Confirm Identity Required',
@@ -1974,7 +2029,7 @@ def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Technical Review',
         )
-        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+        return redirect(modal_url, code=303)
     try:
         source = ui.read_combined_review_source()
         if source is None:
@@ -1989,6 +2044,8 @@ def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
         )
     except Exception:
         db.session.rollback()
+        if fragment:
+            return '', 409, {'X-Kaori-Combined-Review': 'review-changed', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Setup Review Needs Attention',
@@ -1996,7 +2053,7 @@ def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Technical Review',
         )
-        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+        return redirect(modal_url, code=303)
     if fragment:
         # The committed owner decision is independently read by this GET.
         return redirect(
@@ -2059,6 +2116,8 @@ def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
     )
     fragment = is_htmx_request() and htmx_target() == 'automation-combined-review-slot'
     if not fresh:
+        if fragment:
+            return '', 403, {'X-Kaori-Combined-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Confirm Identity Required',
@@ -2066,7 +2125,7 @@ def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Technical Review',
         )
-        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+        return redirect(modal_url, code=303)
     try:
         source = ui.read_combined_review_source()
         if source is None:
@@ -2081,6 +2140,8 @@ def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
         )
     except Exception:
         db.session.rollback()
+        if fragment:
+            return '', 409, {'X-Kaori-Combined-Review': 'review-changed', 'Cache-Control': 'no-store'}
         queue_transient_feedback(
             status='warning',
             title='Key Review Needs Attention',
@@ -2088,7 +2149,7 @@ def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
             action_url=modal_url,
             action_label='Open Technical Review',
         )
-        return ('', 204, {'HX-Redirect': modal_url}) if fragment else redirect(modal_url, code=303)
+        return redirect(modal_url, code=303)
     if fragment:
         # The committed owner decision is independently read by this GET.
         return redirect(

@@ -21,7 +21,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from scripts.devcontainer.fresh_installer_trust import _windows_executable
+from scripts.devcontainer.fresh_installer_trust import _windows_executable, stock_windows_certificate_script
 from scripts.devcontainer.native_existing_development_custody import ClientIdentity, qualify_client_identity
 
 _SUBJECT = r"""
@@ -66,7 +66,7 @@ try {{
 
 def _run(script):
     result = subprocess.run(
-        [_windows_executable(), '-NoProfile', '-NonInteractive', '-Command', script],
+        [_windows_executable(), '-NoProfile', '-NonInteractive', '-Command', stock_windows_certificate_script(script)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
