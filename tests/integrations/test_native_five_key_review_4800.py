@@ -264,3 +264,340 @@ def test_single_owner_decision_cannot_create_five_key_permit(selection):
             clock=ports['clock'],
         )
     assert transport.writes == []
+
+
+def test_current_prekey_offer_derives_exact_deployment_and_rechecks_native_sources(selection):
+    from dataclasses import asdict
+
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    transport, args, state = selection
+    original = args['plan']
+    ports = _ports(selection)
+    deployment = dict(
+        deployment_ref='a' * 64,
+        deployment_evidence_ref='b' * 64,
+        source_owner_id=12,
+        checker_id=13,
+        cluster_id=original.scope.cluster,
+        expires_at=original.expires_at.isoformat(),
+    )
+    current_deployment = [deployment]
+    source = [original.source]
+    bound = dict(
+        scope=original.scope,
+        read_scope=lambda: original.scope,
+        read_source=lambda: source[0],
+        read_deployment=lambda: current_deployment[0],
+        read_deployment_owner=lambda: original.deployment_owner,
+        read_assets=ports['read_assets'],
+        read_binding=ports['read_binding'],
+        clock=ports['clock'],
+        issued_at=original.issued_at,
+        expires_at=original.expires_at,
+    )
+    prepared = cohort.prepare_current_five_key_offer(**bound)
+    public = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
+    assert public['scope'] == asdict(original.scope)
+    assert public['independent_owner_ref'] == offer.independent_owner_ref(asdict(original.scope), deployment)
+    assert prepared.intent.fingerprint == public['intent_fingerprint']
+    assert prepared.offer_wire == cohort.prepare_current_five_key_offer(**bound).offer_wire
+    assert not any(public[k] for k in offer.FLAGS)
+    assert not transport.writes
+
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+
+    packet = dict(
+        operation=pipe.PUBLISH,
+        scope=public['scope'],
+        issued_at=public['issued_at'],
+        expires_at=public['expires_at'],
+        intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
+    )
+    reader = pipe.owner_reader(
+        packet,
+        read_scope=lambda: asdict(original.scope),
+        read_deployment=lambda: current_deployment[0],
+        read_prepared=lambda: cohort.prepare_current_five_key_offer(**bound),
+        clock=ports['clock'],
+    )
+    assert reader('scope', None) == packet['scope']
+    assert reader('deployment', None) == deployment
+    assert reader('key-intent', None) == packet['intent_wire']
+    for op, arg in (('sign', None), ('create-keys', None), ('key-intent', 'unexpected')):
+        with pytest.raises(ValueError):
+            reader(op, arg)
+    current_deployment[0] = dict(deployment, deployment_evidence_ref='c' * 64)
+    with pytest.raises(ValueError):
+        reader('key-intent', None)
+
+    current_deployment[0] = dict(deployment, checker_id=12)
+    with pytest.raises(ValueError):
+        cohort.prepare_current_five_key_offer(**bound)
+    current_deployment[0] = deployment
+
+    reads = [0]
+
+    def changed_source():
+        reads[0] += 1
+        return original.source if reads[0] == 1 else replace(original.source, source_fingerprint='0' * 64)
+
+    with pytest.raises(ValueError):
+        cohort.prepare_current_five_key_offer(**dict(bound, read_source=changed_source))
+    assert not transport.writes
+
+
+def test_installed_owner_only_dispatches_public_prekey_review(selection, monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+
+    transport, args, _ = selection
+    original = args['plan']
+    ports = _ports(selection)
+    deployment = dict(
+        deployment_ref='a' * 64,
+        deployment_evidence_ref='b' * 64,
+        source_owner_id=12,
+        checker_id=13,
+        cluster_id=original.scope.cluster,
+        expires_at=original.expires_at.isoformat(),
+    )
+    scope = asdict(original.scope)
+
+    class WorkspaceBoundary:
+        def __init__(self, host, *, scope, clock):
+            assert scope == asdict(original.scope)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _current(self):
+            return None
+
+        def read_deployment(self):
+            return deployment
+
+    observed = []
+
+    def public_only(request, *, read_scope, read_deployment, read_prepared, clock):
+        reader = pipe.owner_reader(
+            request, read_scope=read_scope, read_deployment=read_deployment, read_prepared=read_prepared, clock=clock
+        )
+        assert reader('scope', None) == scope
+        assert reader('deployment', None) == deployment
+        observed.append(request['operation'])
+        if request['operation'] == pipe.PUBLISH:
+            assert reader('key-intent', None) == request['intent_wire']
+            return {'state': 'approval_required'}
+        assert request['intent_wire'] is None
+        return {'state': 'mailbox_prepared'}
+
+    monkeypatch.setattr(managed, 'ManagedNativeOwnerWorkspaceRead', WorkspaceBoundary)
+    monkeypatch.setattr(pipe, 'invoke_mailbox_operator', public_only)
+    h = SimpleNamespace(pin=original.deployment_owner)
+    timing = dict(clock=ports['clock'], issued_at=original.issued_at, expires_at=original.expires_at)
+    assert (
+        managed.prepare_managed_five_key_mailbox(h, scope=scope, read_scope=lambda: scope, **timing)['state']
+        == 'mailbox_prepared'
+    )
+    assert (
+        managed.publish_managed_five_key_review(
+            h,
+            scope=original.scope,
+            read_scope=lambda: original.scope,
+            read_source=lambda: original.source,
+            read_assets=ports['read_assets'],
+            read_binding=ports['read_binding'],
+            **timing,
+        )['state']
+        == 'approval_required'
+    )
+    assert observed == [pipe.PREPARE, pipe.PUBLISH]
+    assert not transport.writes
+
+
+def test_installer_prepares_and_publishes_one_current_native_selection(selection, monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer import combined_vmware_network_source as vmware
+    from scripts.devcontainer import managed_issuer_installer as installer
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    transport, args, _ = selection
+    original = args['plan']
+    ports = _ports(selection)
+    scope = asdict(original.scope)
+    owner_key = Ed25519PrivateKey.generate()
+    pin = owner_key.public_key().public_bytes_raw()
+    deployment = dict(
+        deployment_ref='a' * 64,
+        deployment_evidence_ref='b' * 64,
+        source_owner_id=12,
+        checker_id=13,
+        cluster_id=original.scope.cluster,
+        expires_at=original.expires_at.isoformat(),
+    )
+    permit = SimpleNamespace(
+        project=original.scope.project,
+        cluster_id=original.scope.cluster,
+        source_sha=original.scope.source,
+        workspace_image=original.scope.image,
+        connection_id=original.scope.connection_id,
+        evidence_ref='d' * 64,
+        expires_at=original.expires_at,
+    )
+    host = SimpleNamespace(pin=pin, permit=permit)
+    payload = dict(
+        schema='kaori.automation.native_five_key_source_selection.v1',
+        scope=scope,
+        permit_evidence_ref=permit.evidence_ref,
+        members=[asdict(m) for m in original.source.members],
+        vmware_implementation='5' * 64,
+        powershell_sha256='6' * 64,
+        network_source_fingerprint=original.source.source_fingerprint,
+        source_fingerprints=dict(cohort.prepare_five_key_review(**ports).source_fingerprints),
+        issued_at=original.issued_at.isoformat(),
+        expires_at=original.expires_at.isoformat(),
+        **{f: False for f in offer.FLAGS},
+    )
+
+    def signed(body):
+        return cohort.canonical(dict(payload=body, signature=owner_key.sign(cohort.canonical(body)).hex()))
+
+    selected = [signed(payload)]
+    native_source = [original.source]
+    observed = []
+    entered = []
+    native_reads = []
+
+    class Workspace:
+        def __init__(self, actual, *, scope, clock):
+            assert actual is host and scope == asdict(original.scope)
+
+        def __enter__(self):
+            entered.append(True)
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _current(self):
+            return None
+
+        def read_deployment(self):
+            return deployment
+
+    def observe(members, *, expected_implementation, expected_powershell_sha256):
+        assert members == original.source.members
+        assert (expected_implementation, expected_powershell_sha256) == ('5' * 64, '6' * 64)
+        native_reads.append(True)
+        return native_source[0]
+
+    def public_only(request, *, read_scope, read_deployment, read_prepared, clock):
+        reader = pipe.owner_reader(
+            request, read_scope=read_scope, read_deployment=read_deployment, read_prepared=read_prepared, clock=clock
+        )
+        actual = pipe._current(request, reader, clock)
+        observed.append(request['operation'])
+        return pipe.expected_result(request, actual[1])
+
+    monkeypatch.setattr(managed, 'ManagedNativeOwnerWorkspaceRead', Workspace)
+    monkeypatch.setattr(vmware, 'read_vmware_source', observe)
+    monkeypatch.setattr(pipe, 'invoke_mailbox_operator', public_only)
+    call = dict(
+        read_selection=lambda: selected[0],
+        read_scope=lambda: original.scope,
+        read_assets=ports['read_assets'],
+        read_binding=ports['read_binding'],
+        clock=ports['clock'],
+    )
+    result = installer.prepare_managed_native_key_review(host, **call)
+    assert result['state'] == 'approval_required'
+    assert not any(result[f] for f in offer.FLAGS)
+    assert observed == [pipe.PREPARE, pipe.PUBLISH] and len(entered) == 1 and native_reads
+    assert not transport.writes
+
+    observed.clear()
+    selected[0] = b'{}'
+    with pytest.raises(ValueError):
+        installer.prepare_managed_native_key_review(host, **call)
+    assert observed == []
+
+    selected[0] = signed(dict(payload, network_source_fingerprint='f' * 64))
+    with pytest.raises(ValueError):
+        installer.prepare_managed_native_key_review(host, **call)
+    assert observed == []
+
+    selected[0] = signed(payload)
+    native_source[0] = replace(original.source, source_fingerprint='f' * 64)
+    with pytest.raises(ValueError):
+        installer.prepare_managed_native_key_review(host, **call)
+    assert observed == []
+
+    native_source[0] = original.source
+
+    def drift_after_prepare(request, **kwargs):
+        result = public_only(request, **kwargs)
+        selected[0] = signed(dict(payload, expires_at=(original.expires_at.replace(second=1)).isoformat()))
+        return result
+
+    monkeypatch.setattr(pipe, 'invoke_mailbox_operator', drift_after_prepare)
+    with pytest.raises(ValueError):
+        installer.prepare_managed_native_key_review(host, **call)
+    assert observed == [pipe.PREPARE]
+    assert not transport.writes
+
+
+@pytest.mark.parametrize('fault', ['absent', 'owned', 'foreign', 'inventory-error', 'still-present'])
+def test_mailbox_cleanup_qualifies_daemon_even_after_cli_exits(monkeypatch, fault):
+    import subprocess
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer.combined_native_setup_owner_transport import LABEL
+
+    name = 'kaori-portable-operator-' + 'a' * 16
+    ident = 'b' * 64
+    nonce = 'c' * 32
+    image = 'sha256:' + 'd' * 64
+    present = [fault != 'absent']
+    removed = []
+
+    def daemon(args, **kwargs):
+        if 'ps' in args:
+            assert 'name=^/' + name + '$' in args
+            return SimpleNamespace(
+                returncode=1 if fault == 'inventory-error' else 0,
+                stdout=ident + '|' + name + '\n' if present[0] else '',
+            )
+        if 'inspect' in args:
+            assert args[-1] == ident and any(LABEL in arg for arg in args)
+            return SimpleNamespace(
+                returncode=0,
+                stdout='|'.join(('/' + name, image, ident, 'e' * 32 if fault == 'foreign' else nonce)),
+            )
+        assert args[-3:] == ['rm', '-f', ident]
+        removed.append(ident)
+        if fault != 'still-present':
+            present[0] = False
+        return SimpleNamespace(returncode=0, stdout='')
+
+    monkeypatch.setattr(subprocess, 'run', daemon)
+    process = SimpleNamespace(poll=lambda: 0)
+    if fault == 'absent':
+        pipe.cleanup_mailbox_operator(process, context='fixture', name=name, nonce=nonce, image=image)
+    else:
+        with pytest.raises(ValueError):
+            pipe.cleanup_mailbox_operator(process, context='fixture', name=name, nonce=nonce, image=image)
+    assert removed == ([ident] if fault in ('owned', 'still-present') else [])

@@ -297,19 +297,51 @@ def prepare_five_key_review_mailbox(*, scope, checkout, read_scope, clock, expir
     projection. No key offer, approval, native credential or service action.
     """
     try:
+        scope = dict(scope)
         state = host._require_host_context(scope, checkout)
+        state_identity = _identity(state, uid=1000, mode=0o700)
         base = state / 'combined-independent-witness'
-        base_identity = _identity(base, uid=1000, mode=0o700)
         directory = state / offer.RELATIVE
 
-        def current():
+        def current_state():
             host._locks(state)
             if (
                 read_scope() != scope
                 or clock() >= expires_at
-                or _identity(base, uid=1000, mode=0o700) != base_identity
+                or _identity(state, uid=1000, mode=0o700) != state_identity
                 or host._require_host_context(scope, checkout) != state
             ):
+                raise _deny()
+
+        # Existing recovered installations may not have a combined witness
+        # namespace yet. Prepare only its private empty parent under both
+        # lifecycle locks; never adopt a symlink or repair an existing path.
+        current_state()
+        if not os.path.lexists(base):
+            fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino, info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != state_identity:
+                    raise _deny()
+                current_state()
+                os.mkdir(base.name, mode=0o700, dir_fd=fd)
+                child = os.open(base.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    info = os.fstat(child)
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 1000 or info.st_gid != 1000:
+                        raise _deny()
+                    os.fchmod(child, 0o700)
+                    os.fsync(child)
+                finally:
+                    os.close(child)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        base_identity = _identity(base, uid=1000, mode=0o700)
+
+        def current():
+            current_state()
+            if _identity(base, uid=1000, mode=0o700) != base_identity:
                 raise _deny()
 
         current()

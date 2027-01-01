@@ -313,6 +313,26 @@ def main() -> int:
         return 1
 
 
+def prepare_managed_native_key_review(host, *, read_selection, read_scope, read_assets, read_binding, clock):
+    """Installed owner's public-only five-key review preparation.
+
+    The protected installer supplies its already authenticated native selection
+    and native binding readers, not App-provided fingerprints or an approval.
+    The owner service independently re-reads the current deployment and VMware
+    selection before the public mailbox is touched. No root/key/grant access.
+    """
+    from scripts.devcontainer.managed_native_owner_host_review import prepare_selected_five_key_review
+
+    return prepare_selected_five_key_review(
+        host,
+        read_selection=read_selection,
+        read_scope=read_scope,
+        read_assets=read_assets,
+        read_binding=read_binding,
+        clock=clock,
+    )
+
+
 def prepare_registered_native_source_receipts(
     host, *, read_assets, read_binding, read_network_authority, read_excluded_keys, clock
 ):
