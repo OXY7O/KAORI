@@ -76,7 +76,7 @@ _WORKER_CUSTODY_PURPOSES = ('review', 'measurement', 'admission', 'transition') 
 _WORKER_CUSTODY_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-(?:' + '|'.join(_WORKER_CUSTODY_PURPOSES) + r')-custodian')
 _SSH_BROKER_AUTHORITY = re.compile(r'worker-[a-f0-9]{16}-ssh-broker-[a-f0-9]{32}')
 _NATIVE_PROVIDER_METADATA_AUTHORITY = re.compile(
-    r'native-provider-[a-f0-9]{16}-(?:dns|network|privilege|clock)-metadata'
+    r'native-provider-[a-f0-9]{16}-(?:dns|network|privilege|clock)-(?:metadata|signer)'
 )
 _MANAGED_SSH_AUTHORITY = re.compile(r'managed-ssh-(?:sign|inspect|metadata)-[a-f0-9]{64}')
 _WORKER_CUSTODY_PROJECT = re.compile(r'kaori-dev-fresh-vscode-([a-f0-9]{16})')

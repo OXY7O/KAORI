@@ -261,6 +261,7 @@ def invoke_native_setup_operator(
     read_deployment=None,
     metadata_purpose=None,
     metadata_read_only=False,
+    workload_kind='metadata',
     prepare_generation=False,
 ):
     """Fixed installed operator from the exact existing trusted host checkout.
@@ -287,7 +288,11 @@ def invoke_native_setup_operator(
             raise _deny()
         if prepare_generation:
             generation = source_generation_expected(request, ports.read_owner_authorities()[0], now=clock())
-        if type(metadata_read_only) is not bool or (metadata_read_only and metadata_purpose is None):
+        if (
+            type(metadata_read_only) is not bool
+            or workload_kind not in ('metadata', 'signer')
+            or ((metadata_read_only or workload_kind != 'metadata') and metadata_purpose is None)
+        ):
             raise _deny()
         if metadata_purpose is not None:
             if read_deployment is not None:
@@ -358,7 +363,12 @@ def invoke_native_setup_operator(
             frames.send({'request': request, 'prepare_generation': True})
         elif metadata is not None:
             frames.send(
-                {'request': request, 'metadata_purpose': metadata_purpose, 'metadata_read_only': metadata_read_only}
+                {
+                    'request': request,
+                    'metadata_purpose': metadata_purpose,
+                    'metadata_read_only': metadata_read_only,
+                    **({'workload_kind': 'signer'} if workload_kind == 'signer' else {}),
+                }
             )
         else:
             frames.send(request if deployment is None else {'request': request, 'publish_review': True})

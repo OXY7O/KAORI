@@ -294,3 +294,225 @@ def register_renewed_provider_metadata(host, prepared, *, read_preparation_appro
     return registration.install_native_owner_registration(
         host, current.registration_payload, read_approval=read_registration_approval, clock=clock
     )
+
+
+SIGNER_PREFIX = 'native-provider-signer-cohort-'
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedSigners:
+    packet: dict
+    presentation: dict
+
+
+def signer_preparation_fingerprint(prepared):
+    """Exact separate local workload preparation, no native role authorization."""
+    if type(prepared) is not PreparedMetadata:
+        raise _deny()
+    return sha256(
+        canonical(
+            dict(
+                schema='kaori.automation.native_source_signer_preparation.v1',
+                selection=prepared.selection,
+                metadata_cohort_fingerprint=prepared.presentation['cohort_fingerprint'],
+                execution_authorized=False,
+                mutation_authorized=False,
+            )
+        )
+    ).hexdigest()
+
+
+def prepare_managed_source_signers(
+    host, prepared, *, read_preparation_approval, read_signer_preparation_approval, clock
+):
+    """Create stock protected signer identities under the exact existing catalog.
+
+    Each separate private leaf is placed by the fixed portable operator under
+    the same host/project lifecycle lock; metadata workload is never reused.
+    """
+    from scripts.devcontainer.native_provider_source_signer_public import derive_signer_public
+
+    if type(prepared) is not PreparedMetadata or prepared.selection['predecessor_fingerprint'] is not None:
+        raise _deny()
+    current_metadata = prepare_managed_provider_metadata(
+        host, prepared.selection, read_approval=read_preparation_approval, clock=clock
+    )
+    if current_metadata != prepared:
+        raise _deny()
+    fd = issuer._directory_fd(host.directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        host.runtime()
+        value = registration.qualify_catalog_selection(
+            host, prepared.selection, fd, clock(), schema=SCHEMA, extra_fields=set()
+        )
+        if value.request != prepared.packet['request']:
+            raise _deny()
+        approval = signer_preparation_fingerprint(prepared)
+        prefix = SIGNER_PREFIX + prepared.selection['catalog_fingerprint']
+        claim = canonical(
+            dict(
+                schema='kaori.automation.native_source_signer_preparation.v1',
+                approval=approval,
+                metadata_cohort_fingerprint=prepared.presentation['cohort_fingerprint'],
+            )
+        )
+
+        def current():
+            if (
+                read_signer_preparation_approval() != approval
+                or read_preparation_approval() != sha256(canonical(prepared.selection)).hexdigest()
+                or issuer._pin(fd) != host.pin
+                or value.request != prepared.packet['request']
+                or not _time(prepared.selection['issued_at'])
+                <= clock()
+                < _time(prepared.selection['expires_at'])
+                <= host.permit.expires_at
+                or any(issuer._read(fd, name, 4096) != raw for name, raw in value.files)
+            ):
+                raise _deny()
+            host.runtime()
+
+        current()
+        pending = journal._optional(fd, prefix + '.pending')
+        recorded = journal._optional(fd, prefix + '.json')
+        verified = journal._optional(fd, prefix + '.verified')
+        new = pending is None
+        if new:
+            if recorded is not None or verified is not None:
+                raise _deny()
+            journal._create(fd, prefix + '.pending', claim)
+        elif pending != claim or recorded is None or verified != sha256(recorded).hexdigest().encode('ascii'):
+            raise _deny()
+
+        def read(result):
+            current()
+            if issuer._read(fd, prefix + '.pending', journal.LIMIT) != claim:
+                raise _deny()
+            return result
+
+        ports = host_job.ProtectedNativeSetupHostPorts(
+            read_scope=lambda: read(value.request['scope']),
+            read_owner_authorities=lambda: read((host.pin, ())),
+            read_native_pin=lambda _: (_ for _ in ()).throw(_deny()),
+            read_policy_generation=lambda: None,
+            read_catalog_fingerprint=lambda: read(prepared.selection['catalog_fingerprint']),
+            read_catalog_approval=lambda: read(prepared.selection['catalog_fingerprint']),
+            read_intent_approval=lambda: None,
+            read_package_fingerprint=lambda: None,
+            read_renewal_approval=lambda: read(value.renewal_approval),
+            read_role_mounts=lambda: (_ for _ in ()).throw(_deny()),
+        )
+        signers = {}
+        for purpose in sorted(prepared.packet['workloads']):
+            current()
+            signers[purpose] = transport.invoke_native_setup_operator(
+                value.request,
+                ports=ports,
+                clock=clock,
+                metadata_purpose=purpose,
+                metadata_read_only=not new,
+                workload_kind='signer',
+            )
+        packet = dict(metadata=prepared.packet, metadata_presentation=prepared.presentation, signers=signers)
+        public = derive_signer_public(packet, now=clock())
+        body = canonical(dict(packet=packet, presentation=public))
+        current()
+        if new:
+            journal._create(fd, prefix + '.json', body)
+            current()
+            journal._create(fd, prefix + '.verified', sha256(body).hexdigest().encode('ascii'))
+        elif recorded != body:
+            raise _deny()
+        current()
+        return PreparedSigners(packet, public)
+    except Exception:
+        raise _deny() from None
+    finally:
+        os.close(fd)
+
+
+def claim_signer_admin_enrollment(
+    host, prepared, signers, *, read_preparation_approval, read_signer_preparation_approval, read_admin_approval, clock
+):
+    """One exact independently signed native workload-role enrollment approval."""
+    from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
+    from scripts.devcontainer.native_provider_source_signer_public import derive_signer_public, signer_admin_payload
+
+    if type(signers) is not PreparedSigners:
+        raise _deny()
+    current = prepare_managed_source_signers(
+        host,
+        prepared,
+        read_preparation_approval=read_preparation_approval,
+        read_signer_preparation_approval=read_signer_preparation_approval,
+        clock=clock,
+    )
+    if current != signers:
+        raise _deny()
+    public = derive_signer_public(signers.packet, now=clock())
+    payload = signer_admin_payload(signers.packet, public, now=clock())
+    exact = canonical(payload)
+    approval = sha256(exact).hexdigest()
+    fd = issuer._directory_fd(host.directory)
+    prefix = SIGNER_PREFIX + prepared.selection['catalog_fingerprint'] + '.admin'
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def qualify():
+            host.runtime()
+            if (
+                issuer._pin(fd) != host.pin
+                or read_admin_approval() != approval
+                or read_signer_preparation_approval() != signer_preparation_fingerprint(prepared)
+                or read_preparation_approval() != sha256(canonical(prepared.selection)).hexdigest()
+                or not _time(prepared.selection['issued_at']) <= clock() < _time(prepared.selection['expires_at'])
+                or canonical(signer_admin_payload(signers.packet, public, now=clock())) != exact
+            ):
+                raise _deny()
+            value = registration.qualify_catalog_selection(
+                host, prepared.selection, fd, clock(), schema=SCHEMA, extra_fields=set()
+            )
+            if value.request != prepared.packet['request']:
+                raise _deny()
+            body = canonical(dict(packet=signers.packet, presentation=signers.presentation))
+            base = prefix.removesuffix('.admin')
+            if (
+                issuer._read(fd, base + '.json', journal.LIMIT) != body
+                or issuer._read(fd, base + '.verified', 64) != sha256(body).hexdigest().encode('ascii')
+                or issuer._pin(fd) != host.pin
+                or read_admin_approval() != approval
+                or read_signer_preparation_approval() != signer_preparation_fingerprint(prepared)
+                or read_preparation_approval() != sha256(canonical(prepared.selection)).hexdigest()
+                or any(issuer._read(fd, name, 4096) != raw for name, raw in value.files)
+                or not _time(prepared.selection['issued_at']) <= clock() < _time(prepared.selection['expires_at'])
+            ):
+                raise _deny()
+
+        qualify()
+        if any(journal._optional(fd, prefix + suffix) is not None for suffix in ('.pending', '.approval', '.verified')):
+            raise _deny()
+        claim = canonical(dict(approval=approval, cohort_fingerprint=public['cohort_fingerprint']))
+        journal._create(fd, prefix + '.pending', claim)
+        qualify()
+        if (
+            issuer._read(fd, prefix + '.pending', journal.LIMIT) != claim
+            or read_admin_approval() != approval
+            or issuer._pin(fd) != host.pin
+            or not _time(prepared.selection['issued_at']) <= clock() < _time(prepared.selection['expires_at'])
+        ):
+            raise _deny()
+        signature = issuer.sign_with_existing_host_key(host.directory, exact, host.pin)
+        wire = canonical(dict(payload=payload, signature=signature.hex()))
+        qualify()
+        if _verify_envelope(wire, host.pin) != payload:
+            raise _deny()
+        journal._create(fd, prefix + '.approval', wire)
+        qualify()
+        journal._create(fd, prefix + '.verified', sha256(wire).hexdigest().encode('ascii'))
+        qualify()
+        return wire
+    except Exception:
+        raise _deny() from None
+    finally:
+        os.close(fd)
