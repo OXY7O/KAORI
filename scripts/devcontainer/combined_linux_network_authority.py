@@ -25,6 +25,7 @@ from scripts.devcontainer.combined_linux_native_sources import (
 from scripts.devcontainer.combined_linux_read_transport import _canonical as canonical_statement
 
 SCHEMA = 'kaori.native-network-authority-policy.v1'
+PATH_SCHEMA = 'kaori.native-network-authority-policy.v2'
 STATES = frozenset({'allowed', 'denied', 'unknown'})
 
 
@@ -84,7 +85,7 @@ def _state(local, candidate, qualified):
     return qualified
 
 
-def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_before, not_after):
+def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_before, not_after, inventory=None):
     """Requalify exact native endpoint observations and the independent signature.
 
     The caller supplies the independently selected authority and exact
@@ -124,7 +125,7 @@ def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_
                 'execution_authorized',
                 'mutation_authorized',
             }
-            or body['schema'] != SCHEMA
+            or body['schema'] not in (SCHEMA, PATH_SCHEMA)
             or body['scope'] != scope
             or body['authority'] != authority.public_payload()
             or body['execution_authorized'] is not False
@@ -144,6 +145,10 @@ def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_
         ):
             raise _deny()
         proof_ref = sha256(wire).hexdigest()
+        if body['schema'] == PATH_SCHEMA:
+            return _verify_exact_paths(body, proof_ref, endpoints, paths, inventory)
+        if any(value.path_candidates for value in endpoints.values()):
+            raise _deny()  # no v1 downgrade of exact-path evidence
         effective = {}
         for asset, observed in endpoints.items():
             row = body['endpoints'][asset]
@@ -160,8 +165,14 @@ def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_
             qualify_binding_shape(observed.binding, 'network_path_policy')
             effective[asset] = replace(
                 observed,
-                ingress=_state(observed.ingress, observed.candidate_ingress, row['ingress']),
-                egress=_state(observed.egress, observed.candidate_egress, row['egress']),
+                # Legacy global claims remain diagnostic only; an independent
+                # exact per-path v2 proof is mandatory for positive preflight.
+                ingress='denied'
+                if _state(observed.ingress, observed.candidate_ingress, row['ingress']) == 'denied'
+                else 'unknown',
+                egress='denied'
+                if _state(observed.egress, observed.candidate_egress, row['egress']) == 'denied'
+                else 'unknown',
                 evidence_ref=sha256(
                     canonical_statement(
                         {
@@ -210,3 +221,95 @@ def verify_network_policy(wire, *, authority, scope, endpoints, paths, now, not_
         return effective, external
     except Exception:
         raise _deny() from None
+
+
+def _verify_exact_paths(body, proof_ref, endpoints, paths, inventory):
+    """Authorize only the independently signed complete policy for each exact path."""
+    from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, packets_for_asset
+
+    candidates = {}
+    for asset, observed in endpoints.items():
+        row = body['endpoints'][asset]
+        if (
+            type(observed) is not EndpointPolicyObservation
+            or observed.binding.asset_id != asset
+            or observed.ingress not in ('unknown', 'denied')
+            or observed.egress not in ('unknown', 'denied')
+            or not _hex(observed.evidence_ref)
+            or type(row) is not dict
+            or set(row) != {'observation', 'completeness_evidence_ref'}
+            or canonical_statement(row['observation']) != canonical_statement(asdict(observed))
+            or not _hex(row['completeness_evidence_ref'])
+            or type(observed.path_candidates) is not tuple
+            or tuple(c.packet for c in observed.path_candidates) != packets_for_asset(inventory, paths, asset)
+        ):
+            raise _deny()
+        qualify_binding_shape(observed.binding, 'network_path_policy')
+        for value in observed.path_candidates:
+            direction = 'egress' if value.packet.source_asset == asset else 'ingress'
+            if (
+                type(value) is not NativePathCandidate
+                or value.qualify(source_only=True) != value
+                or (getattr(observed, direction) == 'denied' and value.candidate != 'denied')
+            ):
+                raise _deny()
+            candidates[asset, value.packet.key()] = value
+    expected = {_path(path) for path in paths}
+    if len(expected) != 10 or type(body['paths']) is not list or len(body['paths']) != 10:
+        raise _deny()
+    external = {}
+    qualified = {}
+    for row in body['paths']:
+        if type(row) is not dict or set(row) != {
+            'kind',
+            'source_asset',
+            'destination_asset',
+            'protocol',
+            'port',
+            'state',
+            'native_evidence_ref',
+            'source_egress',
+            'destination_ingress',
+        }:
+            raise _deny()
+        path = (row['kind'], row['source_asset'], row['destination_asset'], row['protocol'], row['port'])
+        if (
+            path not in expected
+            or path in external
+            or type(row['port']) is not int
+            or row['state'] not in STATES
+            or not _hex(row['native_evidence_ref'])
+        ):
+            raise _deny()
+        src = candidates[path[1], path]
+        dst = candidates[path[2], path]
+        if src.packet != dst.packet:
+            raise _deny()
+        for asset, c, value in ((path[1], src, row['source_egress']), (path[2], dst, row['destination_ingress'])):
+            local = 'denied' if c.candidate == 'denied' else 'unknown'
+            qualified[asset, path] = replace(c, qualified=_state(local, c.candidate, value)).qualify()
+        external[path] = ExternalPathObservation(
+            path,
+            row['state'],
+            sha256(
+                canonical_statement(dict(authority_policy=proof_ref, native_forwarding=row['native_evidence_ref']))
+            ).hexdigest(),
+        )
+    if set(external) != expected or set(qualified) != set(candidates):
+        raise _deny()
+    effective = {}
+    for asset, observed in endpoints.items():
+        effective[asset] = replace(
+            observed,
+            path_candidates=tuple(qualified[asset, c.packet.key()] for c in observed.path_candidates),
+            evidence_ref=sha256(
+                canonical_statement(
+                    dict(
+                        native=observed.evidence_ref,
+                        authority_policy=proof_ref,
+                        complete_enforcement=body['endpoints'][asset]['completeness_evidence_ref'],
+                    )
+                )
+            ).hexdigest(),
+        )
+    return effective, external

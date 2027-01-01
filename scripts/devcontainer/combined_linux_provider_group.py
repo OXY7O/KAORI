@@ -14,6 +14,7 @@ import ssl
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -463,3 +464,218 @@ class _DeferredRole:
             self.close,
             lambda req: self._read(req, 'close_wire'),
         )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PublicEndpointDelivery:
+    ca_cert: bytes
+    server_cert: bytes
+    deployment: bytes
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedOwnerTransportCohort:
+    manifest: str
+    digests: dict
+    deliveries: dict
+
+
+def _qualify_owner_attempt_time(request):
+    now = datetime.fromtimestamp(transport._now() / 1000, UTC)
+    if not request.not_before <= now < request.not_after:
+        raise _deny()
+
+
+def owner_transport_offer_fingerprint(request, registration, offers, *, network_authority=None):
+    """Exact already enrolled source, attempt and authenticated endpoint CSR cohort."""
+    from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+    from scripts.devcontainer import combined_linux_endpoint_credentials as tls
+    from scripts.devcontainer.combined_linux_path_policy import packets_for_asset
+    from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
+
+    if (
+        type(request) is not NativeProviderRequest
+        or type(registration) is not NativeProviderRegistration
+        or registration.installation_fingerprint != request.installation.fingerprint
+        or registration.pin != dict(request.installation.pins).get('provider:' + registration.purpose)
+        or registration.purpose not in PURPOSES
+        or type(offers) is not dict
+    ):
+        raise _deny()
+    _qualify_owner_attempt_time(request)
+    _qualified_targets(request.targets)
+    purpose = registration.purpose
+    scope = read_scope(request, purpose)
+    inventory = request.context.inventory()
+    assets = {'reference'} if purpose == 'independent_clock_reference' else set(inventory)
+    if set(offers) != assets or (purpose == 'network_path_policy') != (network_authority is not None):
+        raise _deny()
+    paths = assess_technical_topology(inventory, request.context.topology()).peer_paths
+    refs = {}
+    for asset, offer in sorted(offers.items()):
+        refs[asset] = tls.offer_fingerprint(offer)
+        selection = offer.selection
+        names = (
+            tuple(sorted(r.name for r in request.context.dns_requirements if r.asset_id == asset))
+            if purpose == 'dns_resolution'
+            else ()
+        )
+        if (
+            selection.scope != scope
+            or selection.binding.asset_id != asset
+            or selection.binding.purpose != purpose
+            or selection.expires_ms > int(request.not_after.timestamp() * 1000)
+            or selection.dns_names != names
+            or (purpose != 'independent_clock_reference' and selection.address[0] != inventory[asset]['address'])
+            or (
+                purpose == 'independent_clock_reference'
+                and selection.address[0] in {v['address'] for v in inventory.values()}
+            )
+            or (purpose == 'privileged_identity' and selection.policy_reader_uid is None)
+            or selection.network_paths
+            != (packets_for_asset(inventory, paths, asset) if purpose == 'network_path_policy' else ())
+        ):
+            raise _deny()
+    if (
+        source_manifest_fingerprint(
+            purpose,
+            tuple(inventory),
+            lambda asset: offers[asset].selection.binding,
+            network_authority=network_authority,
+        )
+        != registration.source_fingerprint
+    ):
+        raise _deny()
+    _qualify_owner_attempt_time(request)
+    return sha256(
+        transport._canonical(
+            dict(
+                schema='kaori.native-owner-transport-offer.v1',
+                installation=request.installation.fingerprint,
+                source=registration.source_fingerprint,
+                scope=scope,
+                offers=refs,
+                execution_authorized=False,
+                mutation_authorized=False,
+            )
+        )
+    ).hexdigest()
+
+
+def prepare_owner_transport_cohort(
+    request,
+    registration,
+    offers,
+    *,
+    root,
+    read_current,
+    read_approval,
+    read_registration,
+    read_owner_pin,
+    sign,
+    read_network_authority=None,
+):
+    """Stock protected owner preparation after exact independent transcript approval.
+
+    Prepare public deliveries for existing authenticated endpoints, private
+    client material in the owner directory and signed exact current manifest.
+    No service launch, grant, provider key or execution permission is created.
+    """
+    from scripts.devcontainer import combined_linux_endpoint_credentials as tls
+
+    try:
+        authority = read_network_authority() if callable(read_network_authority) else None
+        expected = owner_transport_offer_fingerprint(request, registration, offers, network_authority=authority)
+        owner = request.installation.deployment_root
+        identity = tls._protected(root)
+        snapshot = dict(offers)
+
+        def current():
+            if (
+                read_current() != snapshot
+                or read_approval() != expected
+                or read_registration() != registration
+                or read_owner_pin() != owner
+                or tls._protected(root) != identity
+                or (callable(read_network_authority) and read_network_authority() != authority)
+                or owner_transport_offer_fingerprint(request, registration, snapshot, network_authority=authority)
+                != expected
+            ):
+                raise _deny()
+
+        current()
+        if list(root.iterdir()):
+            raise _deny()
+        materials = {}
+        clients = {}
+        for asset, offer in sorted(snapshot.items()):
+            current()
+            directory = root / asset
+            directory.mkdir(mode=0o700, exist_ok=False)
+
+            def read_offer():
+                current()
+                return snapshot[asset]
+
+            def approved_offer():
+                current()
+                return tls.offer_fingerprint(offer)
+
+            material = tls.prepare_owner_tls_material(
+                offer, directory, read_current=read_offer, read_approval=approved_offer
+            )
+            materials[asset] = material
+            clients[asset] = transport.ReadClient(
+                material.admission,
+                directory / 'ca.crt',
+                directory / 'client.crt',
+                directory / 'client.key',
+                offer.selection.address,
+            )
+        current()
+        manifest = transport_manifest_fingerprint(request, registration.purpose, clients, network_authority=authority)
+        deliveries = {}
+        digests = {}
+        for asset, offer in sorted(snapshot.items()):
+            current()
+            material = materials[asset]
+            args = dict(
+                installation_fingerprint=request.installation.fingerprint,
+                provider_source_fingerprint=registration.source_fingerprint,
+                manifest_fingerprint=manifest,
+            )
+            statement = tls.owner_deployment_statement(offer, material, **args)
+            approval = sha256(statement).hexdigest()
+
+            def read_exact():
+                current()
+                if (
+                    transport_manifest_fingerprint(request, registration.purpose, clients, network_authority=authority)
+                    != manifest
+                ):
+                    raise _deny()
+                _qualify_owner_attempt_time(request)
+                return offer, material
+
+            def approve_exact():
+                read_exact()
+                return approval
+
+            wire = tls.sign_owner_endpoint_deployment(
+                offer,
+                material,
+                **args,
+                owner_pin=owner,
+                read_current=read_exact,
+                read_approval=approve_exact,
+                sign=sign,
+            )
+            current()
+            directory = root / asset
+            tls._create(directory, 'deployment.json', wire, tls._protected(directory))
+            digests[asset] = sha256(wire).hexdigest()
+            deliveries[asset] = PublicEndpointDelivery(material.ca_cert, material.server_cert, wire)
+        current()
+        return PreparedOwnerTransportCohort(manifest, digests, deliveries)
+    except Exception:
+        raise _deny() from None

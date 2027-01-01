@@ -56,6 +56,10 @@ def group_fixture(prepared, monkeypatch):
     def clock():
         return state['now']
 
+    from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, packets_for_asset
+
+    inventory = request.context.inventory()
+    paths = assess_technical_topology(inventory, request.context.topology()).peer_paths
     authority_key = Ed25519PrivateKey.generate()
     authority = NetworkPolicyAuthority(authority_key.public_key().public_bytes_raw(), 'a' * 64, 'b' * 64)
     endpoints = {
@@ -64,22 +68,20 @@ def group_fixture(prepared, monkeypatch):
             'unknown',
             'unknown',
             sha256(t.asset_id.encode()).hexdigest(),
-            candidate_ingress='allowed',
-            candidate_egress='allowed',
+            path_candidates=tuple(
+                NativePathCandidate(p, 'allowed') for p in packets_for_asset(inventory, paths, t.asset_id)
+            ),
         )
         for t in _TARGETS
     }
     policy = dict(
-        schema='kaori.native-network-authority-policy.v1',
+        schema='kaori.native-network-authority-policy.v2',
         scope=read_scope(request, 'network_path_policy'),
         authority=authority.public_payload(),
         issued_at=_NOW.isoformat(),
         expires_at=min(request.not_after, _NOW + timedelta(seconds=30)).isoformat(),
         endpoints={
-            asset: dict(
-                observation=asdict(row), ingress='allowed', egress='allowed', completeness_evidence_ref='c' * 64
-            )
-            for asset, row in endpoints.items()
+            asset: dict(observation=asdict(row), completeness_evidence_ref='c' * 64) for asset, row in endpoints.items()
         },
         paths=[
             dict(
@@ -90,8 +92,10 @@ def group_fixture(prepared, monkeypatch):
                 port=path.port,
                 state='allowed',
                 native_evidence_ref='d' * 64,
+                source_egress='allowed',
+                destination_ingress='allowed',
             )
-            for path in assess_technical_topology(request.context.inventory(), request.context.topology()).peer_paths
+            for path in paths
         ],
         execution_authorized=False,
         mutation_authorized=False,
@@ -166,6 +170,7 @@ def group_fixture(prepared, monkeypatch):
                     int(req.not_after.timestamp() * 1000),
                     names,
                     policy_reader_uid=0 if p == 'privileged_identity' else None,
+                    network_paths=packets_for_asset(inventory, paths, asset) if p == 'network_path_policy' else (),
                 )
                 clients[asset] = client
             network = p == 'network_path_policy'
@@ -380,3 +385,81 @@ def test_owner_signed_endpoint_selection_loads_real_tls_and_refuses_drift(group_
     state['selection'] = (manifest, bad_digests)
     with pytest.raises(AutomationPilotDenied):
         read_selected_linux_transport(req, registration, **{**args, 'expected_endpoints': bad_digests})
+
+
+def test_stock_owner_prepares_exact_transport_cohort_without_manual_certificate_files(
+    group_fixture, tmp_path, monkeypatch
+):
+    from scripts.devcontainer import combined_linux_endpoint_credentials as tls
+    from scripts.devcontainer.combined_linux_provider_group import (
+        owner_transport_offer_fingerprint,
+        prepare_owner_transport_cohort,
+        read_selected_linux_transport,
+    )
+
+    f, req, current, _, _, factory, _ = group_fixture
+    purpose = 'independent_clock_reference'
+    registration = factory.roles[purpose].registration
+    src = tmp_path / 'source'
+    src.mkdir(mode=0o700)
+    claims = tmp_path / 'claims'
+    claims.mkdir(mode=0o700)
+    root = tmp_path / 'protected-client'
+    root.mkdir(mode=0o700)
+    binding = binding_for(purpose, 'reference')
+    monkeypatch.setattr(native, 'qualify_local_binding', lambda b, p: None)
+    selection = tls.EndpointCsrSelection(
+        binding,
+        read_scope(req, purpose),
+        ('127.0.0.1', 18446),
+        int(req.not_after.timestamp() * 1000),
+        (),
+        None,
+        (),
+        str(src),
+        str(claims),
+    )
+    ref = tls.selection_fingerprint(selection)
+    offer = tls.prepare_endpoint_csr(selection, read_current=lambda: selection, read_approval=lambda: ref)
+    offers = {'reference': offer}
+    approval = owner_transport_offer_fingerprint(req, registration, offers)
+    with monkeypatch.context() as m:
+        m.setattr(transport, '_now', lambda: int(req.not_before.timestamp() * 1000) - 1)
+        with pytest.raises(ValueError):
+            owner_transport_offer_fingerprint(req, registration, offers)
+    kw = dict(
+        root=root,
+        read_current=lambda: offers,
+        read_approval=lambda: approval,
+        read_registration=lambda: registration,
+        read_owner_pin=lambda: req.installation.deployment_root,
+        sign=f['deployment'].sign,
+    )
+    with pytest.raises(ValueError):
+        prepare_owner_transport_cohort(req, registration, offers, **dict(kw, read_approval=lambda: None))
+    assert not list(root.iterdir())
+    result = prepare_owner_transport_cohort(req, registration, offers, **kw)
+    selected = read_selected_linux_transport(
+        req,
+        registration,
+        root=root,
+        expected_manifest=result.manifest,
+        expected_endpoints=result.digests,
+        read_current_selection=lambda: (result.manifest, result.digests),
+        read_owner_key=kw['read_owner_pin'],
+    )
+    native_delivery = result.deliveries['reference']
+    endpoint = tls.finalize_endpoint_tls(
+        offer,
+        native_delivery.server_cert,
+        native_delivery.ca_cert,
+        native_delivery.deployment,
+        owner_pin=req.installation.deployment_root,
+        expected_digest=result.digests['reference'],
+        read_current=lambda: selection,
+        read_approval=lambda: result.digests['reference'],
+    )
+    assert endpoint.admission == selected.clients['reference'].admission
+    assert not list(claims.iterdir())
+    with pytest.raises(ValueError):
+        prepare_owner_transport_cohort(req, registration, offers, **kw)

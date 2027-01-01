@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from scripts.devcontainer import combined_linux_native_sources as native
 from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority, verify_network_policy
+from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, PeerPacket, packets_for_asset
 from scripts.devcontainer.combined_linux_read_transport import _canonical as canonical_statement
 
 
@@ -132,7 +133,7 @@ def complete_fixture_enforcement(interfaces):
     return sha256(canonical_statement(native_state)).hexdigest()
 
 
-def endpoint(asset):
+def endpoint(asset, packets):
     interfaces = sorted(row['ifname'] for row in decode(run('/usr/sbin/ip', '-j', 'link', 'show')))
     need(interfaces == ['eth0', 'lo'], 'endpoint-links')
     binding = native.LocalSourceBinding(
@@ -142,13 +143,15 @@ def endpoint(asset):
         native._implementation_fingerprint(),
         network_namespace_ref=native._network_namespace_fingerprint(),
     )
-    first = native.observe_endpoint_policy(binding)
+    first = native.observe_endpoint_policy(binding, packets)
     complete = complete_fixture_enforcement(interfaces)
-    second = native.observe_endpoint_policy(binding)
+    second = native.observe_endpoint_policy(binding, packets)
     need(
         first == second
         and first.ingress == first.egress == 'unknown'
-        and first.candidate_ingress == first.candidate_egress == 'allowed',
+        and first.candidate_ingress == first.candidate_egress == 'unknown'
+        and tuple(c.packet for c in first.path_candidates) == packets
+        and all(c.candidate == 'allowed' and c.qualified is None for c in first.path_candidates),
         'supported-nft-candidate-only',
     )
     print(
@@ -173,6 +176,25 @@ def main(outer_net, outer_mnt):
             run('/usr/sbin/ip', 'link', 'set', 'kfixture', 'up')
             run('/usr/sbin/ip', 'link', 'set', 'lo', 'up')
             assets = [str(uuid4()) for _ in range(3)]
+            inventory = {
+                asset: dict(address=f'10.88.170.{i + 2}', role='control_plane' if i == 0 else 'worker', ssh_port=22)
+                for i, asset in enumerate(assets)
+            }
+            cp, *workers = assets
+            paths = [
+                SimpleNamespace(kind='api', source_asset=w, destination_asset=cp, protocol='tcp', port=6443)
+                for w in workers
+            ]
+            paths += [
+                SimpleNamespace(kind='kubelet', source_asset=cp, destination_asset=w, protocol='tcp', port=10250)
+                for w in workers
+            ]
+            paths += [
+                SimpleNamespace(kind='vxlan', source_asset=a, destination_asset=b, protocol='udp', port=4789)
+                for a in assets
+                for b in assets
+                if a != b
+            ]
             observed = {}
             complete = {}
             for i, asset in enumerate(assets):
@@ -219,13 +241,20 @@ def main(outer_net, outer_mnt):
                 ns(child.pid, '/usr/sbin/ip', 'addr', 'add', f'10.88.170.{i + 2}/24', 'dev', 'eth0')
                 ns(child.pid, '/usr/sbin/ip', 'link', 'set', 'eth0', 'up')
                 ns(child.pid, '/usr/sbin/ip', 'link', 'set', 'lo', 'up')
-                ns(
-                    child.pid,
-                    '/usr/sbin/nft',
-                    '-f',
-                    '-',
-                    data=b'add table inet kaori_fixture\nadd chain inet kaori_fixture input { type filter hook input priority 0; policy accept; }\nadd chain inet kaori_fixture output { type filter hook output priority 0; policy accept; }\n',
-                )
+                packets = packets_for_asset(inventory, paths, asset)
+                statements = [
+                    'add table inet kaori_fixture',
+                    'add chain inet kaori_fixture input { type filter hook input priority 0; policy drop; }',
+                    'add chain inet kaori_fixture output { type filter hook output priority 0; policy accept; }',
+                    'add chain inet kaori_fixture exact_peers',
+                    'add rule inet kaori_fixture input jump exact_peers',
+                ]
+                for packet in packets:
+                    if packet.destination_asset == asset:
+                        statements.append(
+                            f'add rule inet kaori_fixture exact_peers ip saddr {packet.source_address} {packet.protocol} dport {packet.port} accept'
+                        )
+                ns(child.pid, '/usr/sbin/nft', '-f', '-', data=('\n'.join(statements) + '\n').encode())
                 raw = ns(
                     child.pid,
                     '/usr/bin/env',
@@ -236,10 +265,19 @@ def main(outer_net, outer_mnt):
                     'tests.integrations.combined_linux_network_policy_native_fixture_4800',
                     '--endpoint',
                     asset,
+                    '--packets',
+                    json.dumps([asdict(packet) for packet in packets], separators=(',', ':')),
                 )
                 row = json.loads(raw)
                 b = native.LocalSourceBinding(**row['observation']['binding'])
-                data = dict(row['observation'], binding=b)
+                data = dict(
+                    row['observation'],
+                    binding=b,
+                    path_candidates=tuple(
+                        NativePathCandidate(PeerPacket(**c['packet']), c['candidate'], c['qualified'])
+                        for c in row['observation']['path_candidates']
+                    ),
+                )
                 observed[asset] = native.EndpointPolicyObservation(**data)
                 complete[asset] = row['completeness_evidence_ref']
                 print(
@@ -291,25 +329,10 @@ def main(outer_net, outer_mnt):
             authority = NetworkPolicyAuthority(
                 owner.public_key().public_bytes_raw(), sha256(parent.encode()).hexdigest(), forwarding
             )
-            cp, *workers = assets
-            paths = [
-                SimpleNamespace(kind='api', source_asset=w, destination_asset=cp, protocol='tcp', port=6443)
-                for w in workers
-            ]
-            paths += [
-                SimpleNamespace(kind='kubelet', source_asset=cp, destination_asset=w, protocol='tcp', port=10250)
-                for w in workers
-            ]
-            paths += [
-                SimpleNamespace(kind='vxlan', source_asset=a, destination_asset=b, protocol='udp', port=4789)
-                for a in assets
-                for b in assets
-                if a != b
-            ]
             now = datetime.now(UTC)
             scope = sha256(canonical_statement(dict(namespace=parent, assets=assets))).hexdigest()
             body = dict(
-                schema='kaori.native-network-authority-policy.v1',
+                schema='kaori.native-network-authority-policy.v2',
                 scope=scope,
                 authority=authority.public_payload(),
                 issued_at=now.isoformat(),
@@ -317,13 +340,20 @@ def main(outer_net, outer_mnt):
                 endpoints={
                     a: dict(
                         observation=asdict(o),
-                        ingress='allowed',
-                        egress='allowed',
                         completeness_evidence_ref=complete[a],
                     )
                     for a, o in observed.items()
                 },
-                paths=[dict(**vars(p), state='allowed', native_evidence_ref=forwarding) for p in paths],
+                paths=[
+                    dict(
+                        **vars(p),
+                        state='allowed',
+                        native_evidence_ref=forwarding,
+                        source_egress='allowed',
+                        destination_ingress='allowed',
+                    )
+                    for p in paths
+                ],
                 execution_authorized=False,
                 mutation_authorized=False,
             )
@@ -334,6 +364,7 @@ def main(outer_net, outer_mnt):
                 scope=scope,
                 endpoints=observed,
                 paths=paths,
+                inventory=inventory,
                 now=datetime.now(UTC),
                 not_before=now,
                 not_after=now + timedelta(seconds=30),
@@ -361,8 +392,9 @@ if __name__ == '__main__':
     parser.add_argument('--outer-net')
     parser.add_argument('--outer-mnt')
     parser.add_argument('--endpoint')
+    parser.add_argument('--packets')
     args = parser.parse_args()
     if args.endpoint:
-        endpoint(args.endpoint)
+        endpoint(args.endpoint, tuple(PeerPacket(**p).qualify() for p in json.loads(args.packets)))
     else:
         main(args.outer_net, args.outer_mnt)

@@ -25,6 +25,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from scripts.devcontainer import combined_linux_native_sources as source
+from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, PeerPacket
 
 LIMIT = 16384
 WINDOW_MS = 15000
@@ -77,6 +78,7 @@ class ReadAdmission:
     # Owner-signed selected deployment and transport cohort admission only.
     # This binds an EXISTING local policy-list reader, not a sudo grant.
     policy_reader_uid: int | None = None
+    network_paths: tuple[PeerPacket, ...] = ()
 
     def qualify(self):
         source.qualify_binding_shape(self.binding, self.binding.purpose)
@@ -94,6 +96,16 @@ class ReadAdmission:
                 for name in self.dns_names
             )
             or bool(self.dns_names) != (self.binding.purpose == 'dns_resolution')
+            or type(self.network_paths) is not tuple
+            or len(self.network_paths) > 10
+            or (bool(self.network_paths) and self.binding.purpose != 'network_path_policy')
+            or any(
+                type(p) is not PeerPacket
+                or p.qualify() != p
+                or self.binding.asset_id not in (p.source_asset, p.destination_asset)
+                for p in self.network_paths
+            )
+            or len({p.key() for p in self.network_paths}) != len(self.network_paths)
             or (
                 self.policy_reader_uid is not None
                 and (
@@ -286,7 +298,7 @@ class ReadServer:
             value = asdict(source.observe_dns(binding, query, admitted_resolver_ref=binding.resolver_fingerprint))
         elif binding.purpose == 'network_path_policy':
             try:
-                value = asdict(source.observe_endpoint_policy(binding))
+                value = asdict(source.observe_endpoint_policy(binding, self.admission.network_paths))
             except source.SourceRefused:
                 value = asdict(
                     source.EndpointPolicyObservation(
@@ -294,6 +306,7 @@ class ReadServer:
                         'unknown',
                         'unknown',
                         _digest(_canonical({'binding': asdict(binding), 'state': 'unavailable'})),
+                        path_candidates=tuple(NativePathCandidate(p, 'unknown') for p in self.admission.network_paths),
                     )
                 )
         elif binding.purpose == 'privileged_identity':
@@ -430,9 +443,10 @@ class ReadClient:
 
     def endpoint(self):
         value = self.read(make_request(self.admission, None))
+        required = {'binding', 'ingress', 'egress', 'evidence_ref', 'candidate_ingress', 'candidate_egress'}
         if (
             self.admission.binding.purpose != 'network_path_policy'
-            or set(value) != {'binding', 'ingress', 'egress', 'evidence_ref', 'candidate_ingress', 'candidate_egress'}
+            or set(value) not in (required, required | {'path_candidates'})
             or any(value[k] not in ('unknown', 'denied') for k in ('ingress', 'egress'))
             or any(
                 value['candidate_' + direction] not in (None, 'allowed', 'denied', 'unknown')
@@ -442,6 +456,19 @@ class ReadClient:
             or not _hex(value['evidence_ref'])
         ):
             raise _deny()
+        candidates = value.get('path_candidates', [])
+        if type(candidates) is not list:
+            raise _deny()
+        try:
+            path_rows = tuple(
+                NativePathCandidate(PeerPacket(**r['packet']), r['candidate'], r['qualified']).qualify(source_only=True)
+                for r in candidates
+                if type(r) is dict and set(r) == {'packet', 'candidate', 'qualified'}
+            )
+            if len(path_rows) != len(candidates) or tuple(c.packet for c in path_rows) != self.admission.network_paths:
+                raise _deny()
+        except Exception:
+            raise _deny() from None
         return source.EndpointPolicyObservation(
             self.admission.binding,
             value['ingress'],
@@ -449,6 +476,7 @@ class ReadClient:
             value['evidence_ref'],
             value['candidate_ingress'],
             value['candidate_egress'],
+            path_rows,
         )
 
     def privilege(self):

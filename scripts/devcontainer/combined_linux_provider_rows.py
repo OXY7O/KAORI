@@ -21,6 +21,7 @@ from scripts.devcontainer.combined_linux_native_sources import (
     qualify_path,
 )
 from scripts.devcontainer.combined_linux_network_authority import verify_network_policy
+from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, packets_for_asset
 
 
 def _deny():
@@ -97,6 +98,17 @@ def network_rows(
         ):
             raise _deny()
         paths = assess_technical_topology(inventory, context.topology()).peer_paths
+        if any(o.path_candidates for o in first.values()):
+            for asset, o in first.items():
+                if (
+                    type(o.path_candidates) is not tuple
+                    or any(
+                        type(c) is not NativePathCandidate or c.qualify(source_only=True) != c
+                        for c in o.path_candidates
+                    )
+                    or tuple(c.packet for c in o.path_candidates) != packets_for_asset(inventory, paths, asset)
+                ):
+                    raise _deny()
         configured = (read_authority, read_policy, scope, clock, not_before, not_after)
         if any(v is not None for v in configured):
             if any(v is None for v in configured) or not all(callable(v) for v in (read_authority, read_policy, clock)):
@@ -108,6 +120,7 @@ def network_rows(
                 scope=scope,
                 endpoints=first,
                 paths=paths,
+                inventory=inventory,
                 not_before=not_before,
                 not_after=not_after,
             )
