@@ -142,6 +142,12 @@ def _admission(row):
     fields = dict(row)
     fields['binding'] = source.LocalSourceBinding(**fields['binding'])
     fields['dns_names'] = tuple(fields['dns_names'])
+    if 'network_paths' in fields:
+        from scripts.devcontainer.combined_linux_path_policy import PeerPacket
+
+        if type(fields['network_paths']) is not list:
+            raise _deny()
+        fields['network_paths'] = tuple(PeerPacket(**p) for p in fields['network_paths'])
     value = transport.ReadAdmission(**fields)
     value.qualify()
     return value

@@ -11,8 +11,10 @@ from dataclasses import asdict
 from hashlib import sha256
 
 from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
 from scripts.devcontainer.combined_linux_native_sources import PURPOSES, ReferenceClockCapture
 from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
+from scripts.devcontainer.combined_linux_path_policy import packets_for_asset
 from scripts.devcontainer.combined_linux_provider_port import LinuxProviderReadPorts
 from scripts.devcontainer.combined_linux_read_transport import ReadClient
 from scripts.devcontainer.combined_native_provider_session import NativeProviderRequest
@@ -67,7 +69,18 @@ def transport_manifest_fingerprint(request, purpose, clients, *, network_authori
             or tuple(sorted(admission.dns_names)) != names
         ):
             raise _deny()
+        if purpose == 'network_path_policy' and admission.network_paths:
+            inventory = request.context.inventory()
+            paths = assess_technical_topology(inventory, request.context.topology()).peer_paths
+            if admission.network_paths != packets_for_asset(inventory, paths, asset):
+                raise _deny()
         identities[asset] = {'admission': asdict(admission), 'address': list(client.address)}
+    if (
+        purpose == 'network_path_policy'
+        and any(c.admission.network_paths for c in clients.values())
+        and not all(c.admission.network_paths for c in clients.values())
+    ):
+        raise _deny()
     if len({c.admission.server_pin for c in clients.values()}) != len(clients):
         raise _deny()
     server_keys = {c.admission.server_spki for c in clients.values()}

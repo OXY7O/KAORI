@@ -274,3 +274,18 @@ def test_stock_capture_refuses_drift_and_ineligible_privilege(monkeypatch):
         native.capture_local_binding(
             'privileged_identity', 'lab', expected_implementation='2' * 64, principal='lab', uid=1001
         )
+
+
+def test_composite_native_implementation_refuses_classifier_drift(monkeypatch):
+    original = native._read_regular
+
+    def changed(path, limit, *, owners=(0,)):
+        raw = original(path, limit, owners=owners)
+        if path.name == 'combined_linux_path_policy.py':
+            return raw + b'\n# unexpected'
+        return raw
+
+    assert native._implementation_fingerprint() == native._LOADED_IMPLEMENTATION
+    monkeypatch.setattr(native, '_read_regular', changed)
+    with pytest.raises(native.SourceRefused):
+        native._implementation_fingerprint()

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import socket
 import ssl
@@ -9,6 +10,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.devcontainer import combined_linux_native_sources as sources
 from scripts.devcontainer import combined_linux_read_transport as transport
@@ -99,7 +101,7 @@ class TransportTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def session(self, purpose, **fields):
+    def session(self, purpose, *, network_paths=(), **fields):
         binding = sources.LocalSourceBinding(
             purpose, 'asset-one', sources._machine_fingerprint(), sources._implementation_fingerprint(), **fields
         )
@@ -112,6 +114,7 @@ class TransportTest(unittest.TestCase):
             transport.spki_pin(ssl.PEM_cert_to_DER_cert(self.server_cert.read_text())),
             int(time.time() * 1000) + 120000,
             ('example.com',) if purpose == 'dns_resolution' else (),
+            network_paths=network_paths,
         )
         claim = self.root / ('claims-' + str(time.monotonic_ns()))
         claim.mkdir(mode=0o700)
@@ -287,6 +290,25 @@ class TransportTest(unittest.TestCase):
         admit, server = self.session('privileged_identity', principal='root', uid=0)
         result = self.exchange(admit, server, lambda c: c.privilege())
         self.assertEqual(result.state, 'unknown')
+
+    def test_exact_path_candidates_traverse_real_mtls_without_authority_promotion(self):
+        from test_combined_linux_path_policy_4800 import firewall
+
+        from scripts.devcontainer.combined_linux_path_policy import PeerPacket
+
+        packet = PeerPacket('api', 'asset-two', 'asset-one', '10.22.33.11', '10.22.33.10', 'tcp', 6443)
+        admit, server = self.session(
+            'network_path_policy',
+            network_paths=(packet,),
+            network_namespace_ref=sources._network_namespace_fingerprint(),
+        )
+        raw = json.dumps({'nftables': firewall()}).encode()
+        with patch.object(sources, '_command', return_value=(0, raw)):
+            outcome = self.exchange(admit, server, lambda c: c.endpoint())
+        self.assertEqual(outcome.ingress, 'unknown')
+        self.assertEqual(outcome.path_candidates[0].packet, packet)
+        self.assertEqual(outcome.path_candidates[0].candidate, 'allowed')
+        self.assertIsNone(outcome.path_candidates[0].qualified)
 
 
 if __name__ == '__main__':

@@ -126,3 +126,27 @@ def test_distinct_leafs_same_server_spki_refused(prepared, monkeypatch):
     second.admission = replace(second.admission, server_spki=first.admission.server_spki)
     with pytest.raises(ValueError):
         transport_manifest_fingerprint(request, 'dns_resolution', clients)
+
+
+def test_owner_transport_manifest_binds_exact_network_packets(prepared, monkeypatch):
+    from app.infrastructure_automation.kubernetes.technical_topology_intent import assess_technical_topology
+    from scripts.devcontainer.combined_linux_path_policy import packets_for_asset
+
+    request = _request(prepared)
+    monkeypatch.setattr(transport, '_now', lambda: int(_NOW.timestamp() * 1000) + 1000)
+    clients = _clients(request, 'network_path_policy')
+    inventory = request.context.inventory()
+    paths = assess_technical_topology(inventory, request.context.topology()).peer_paths
+    for asset, c in clients.items():
+        c.admission = replace(c.admission, network_paths=packets_for_asset(inventory, paths, asset))
+    original = transport_manifest_fingerprint(request, 'network_path_policy', clients)
+    assert len(original) == 64
+    selected = next(iter(clients.values()))
+    before = selected.admission
+    altered = replace(before.network_paths[0], source_address='10.9.8.7')
+    selected.admission = replace(before, network_paths=(altered, *before.network_paths[1:]))
+    with pytest.raises(ValueError):
+        transport_manifest_fingerprint(request, 'network_path_policy', clients)
+    selected.admission = replace(before, network_paths=())
+    with pytest.raises(ValueError):
+        transport_manifest_fingerprint(request, 'network_path_policy', clients)

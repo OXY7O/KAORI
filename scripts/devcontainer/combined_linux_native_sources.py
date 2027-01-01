@@ -16,12 +16,14 @@ import selectors
 import stat
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import wraps
 from hashlib import sha256
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Lock
+
+from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, PeerPacket, classify_ipv4_path
 
 PURPOSES = frozenset({'dns_resolution', 'network_path_policy', 'privileged_identity', 'independent_clock_reference'})
 _DIGEST = re.compile(r'[a-f0-9]{64}')
@@ -82,14 +84,33 @@ def _machine_fingerprint() -> str:
 # bounded implementation read at import and refuse any later file drift.
 _IMPLEMENTATION_FILE = Path(__file__).resolve(strict=True)
 _IMPLEMENTATION_OWNER = _IMPLEMENTATION_FILE.stat().st_uid
-_LOADED_IMPLEMENTATION = _digest(_read_regular(_IMPLEMENTATION_FILE, 2 * 1024 * 1024, owners=(_IMPLEMENTATION_OWNER,)))
+_IMPLEMENTATION_NAMES = (
+    'combined_linux_native_sources.py',
+    'combined_linux_path_policy.py',
+    'combined_linux_read_transport.py',
+    'combined_linux_endpoint_launcher.py',
+    'combined_linux_binding_capture.py',
+    'combined_linux_endpoint_credentials.py',
+)
+
+
+def _implementation_digest():
+    hashes = {}
+    for name in _IMPLEMENTATION_NAMES:
+        path = _IMPLEMENTATION_FILE.parent / name
+        if path.resolve(strict=True) != path:
+            raise _deny()
+        hashes[name] = _digest(_read_regular(path, 2 * 1024 * 1024, owners=(_IMPLEMENTATION_OWNER,)))
+    return _digest(
+        b'kaori-native-implementation-v2\0' + json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()
+    )
+
+
+_LOADED_IMPLEMENTATION = _implementation_digest()
 
 
 def _implementation_fingerprint() -> str:
-    if (
-        _digest(_read_regular(_IMPLEMENTATION_FILE, 2 * 1024 * 1024, owners=(_IMPLEMENTATION_OWNER,)))
-        != _LOADED_IMPLEMENTATION
-    ):
+    if _implementation_digest() != _LOADED_IMPLEMENTATION:
         raise _deny()
     return _LOADED_IMPLEMENTATION
 
@@ -432,17 +453,56 @@ class EndpointPolicyObservation:
     # required to qualify an allowed candidate.
     candidate_ingress: str | None = None
     candidate_egress: str | None = None
+    path_candidates: tuple[NativePathCandidate, ...] = ()
 
 
-def observe_endpoint_policy(binding: LocalSourceBinding) -> EndpointPolicyObservation:
+def observe_endpoint_policy(
+    binding: LocalSourceBinding, paths: tuple[PeerPacket, ...] = ()
+) -> EndpointPolicyObservation:
     qualify_local_binding(binding, 'network_path_policy')
+    if (
+        type(paths) is not tuple
+        or len(paths) > 10
+        or len(set(paths)) != len(paths)
+        or any(
+            type(p) is not PeerPacket
+            or p.qualify() != p
+            or binding.asset_id not in (p.source_asset, p.destination_asset)
+            for p in paths
+        )
+    ):
+        raise _deny()
     code, raw = _command(('/usr/sbin/nft', '-j', 'list', 'ruleset'))
     qualify_local_binding(binding, 'network_path_policy')
     candidates = ('unknown', 'unknown') if code else endpoint_policy(raw)
     # An nft ACCEPT alone cannot certify all local enforcement layers. Keep
     # the exact native candidate separate from the fail-closed policy state.
     states = tuple('unknown' if x == 'allowed' else x for x in candidates)
-    return EndpointPolicyObservation(binding, *states, _digest(str(code).encode() + b'\0' + raw), *candidates)
+    path_rows = tuple(
+        NativePathCandidate(
+            p,
+            'unknown'
+            if code
+            else classify_ipv4_path(
+                raw,
+                p.source_address,
+                p.destination_address,
+                p.protocol,
+                p.port,
+                'egress' if p.source_asset == binding.asset_id else 'ingress',
+            ),
+        )
+        for p in paths
+    )
+    evidence = _digest(str(code).encode() + b'\0' + raw)
+    if paths:
+        evidence = _digest(
+            evidence.encode()
+            + b'\0'
+            + json.dumps([asdict(p) for p in paths], sort_keys=True, separators=(',', ':')).encode()
+        )
+    qualify_local_binding(binding, 'network_path_policy')
+    return EndpointPolicyObservation(binding, *states, evidence, *candidates, path_rows)
 
 
 def privilege_metadata(passwd: bytes, policy: bytes, *, principal: str, expected_uid: int) -> str:
@@ -610,7 +670,24 @@ def qualify_path(
         raise _deny()
     qualify_binding_shape(source.binding, 'network_path_policy')
     qualify_binding_shape(destination.binding, 'network_path_policy')
-    effective = (source.egress, destination.ingress, external.state if external else 'unknown')
+    if source.path_candidates or destination.path_candidates:
+
+        def exact(observed):
+            values = [v.qualify() for v in observed.path_candidates if v.packet.key() == path]
+            if len(values) != 1:
+                raise _deny()
+            return values[0]
+
+        src, dst = exact(source), exact(destination)
+        if src.packet != dst.packet:
+            raise _deny()
+
+        def state(value):
+            return value.qualified or ('denied' if value.candidate == 'denied' else 'unknown')
+
+        effective = (state(src), state(dst), external.state if external else 'unknown')
+    else:
+        effective = (source.egress, destination.ingress, external.state if external else 'unknown')
     state = 'denied' if 'denied' in effective else 'allowed' if all(x == 'allowed' for x in effective) else 'unknown'
     refs = (source.evidence_ref, destination.evidence_ref, external.evidence_ref if external else 'unavailable')
     return state, _digest(

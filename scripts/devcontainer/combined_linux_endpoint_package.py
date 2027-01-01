@@ -21,9 +21,11 @@ SOURCES = tuple(
     'scripts/devcontainer/' + name + '.py'
     for name in (
         'combined_linux_native_sources',
+        'combined_linux_path_policy',
         'combined_linux_binding_capture',
         'combined_linux_read_transport',
         'combined_linux_endpoint_launcher',
+        'combined_linux_endpoint_credentials',
     )
 )
 PACKAGES = ('cffi', 'cryptography', 'pycparser')
@@ -73,6 +75,11 @@ def _files(sources, pins, wheels):
     }
 
 
+def implementation_fingerprint(files):
+    hashes = {Path(name).name: _digest(files[name]) for name in SOURCES}
+    return _digest(b'kaori-native-implementation-v2\0' + _canonical(hashes))
+
+
 def build_package(tree, sources, pins, wheels):
     if type(tree) is not str or re.fullmatch(r'[a-f0-9]{40}', tree) is None:
         raise _deny()
@@ -82,6 +89,7 @@ def build_package(tree, sources, pins, wheels):
         tree=tree,
         platform='linux-x86_64-python3.12',
         pins=pins,
+        implementation_fingerprint=implementation_fingerprint(files),
         files={name: _digest(raw) for name, raw in sorted(files.items())},
     )
     files['manifest.json'] = _canonical(manifest)
@@ -182,6 +190,7 @@ def extract_verified_package(raw, *, expected_sha256, expected_tree, destination
             tree=expected_tree,
             platform='linux-x86_64-python3.12',
             pins=manifest['pins'],
+            implementation_fingerprint=implementation_fingerprint(files),
             files={name: _digest(data) for name, data in sorted(files.items())},
         ) or files != _files(
             {name: files[name] for name in SOURCES},
