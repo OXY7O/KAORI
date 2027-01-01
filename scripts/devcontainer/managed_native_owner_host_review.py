@@ -13,6 +13,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import TYPE_CHECKING
 
 from scripts.devcontainer import combined_native_review_offer as offer
 from scripts.devcontainer import combined_native_setup_owner_service as owner
@@ -26,9 +27,47 @@ from scripts.devcontainer.managed_issuer_host_controller import (
 )
 from scripts.devcontainer.managed_issuer_host_service import HostService
 
+if TYPE_CHECKING:
+    from scripts.devcontainer.native_five_key_review import PreparedFiveKeyOffer
+
 
 def _deny():
     return ValueError('Installed managed native owner review unavailable; preserve attempt')
+
+
+def _qualify_approved_key_context(value, *, scope, fingerprint, now):
+    from scripts.devcontainer import native_five_key_offer as key_offer
+
+    try:
+        if (
+            type(value) is not dict or set(value) != {'offer_wire', 'approval'}
+            or not key_offer._hex(fingerprint)
+            or type(value['offer_wire']) is not str
+            or not 0 < len(value['offer_wire']) <= key_offer.LIMIT * 2
+        ):
+            raise _deny()
+        raw = bytes.fromhex(value['offer_wire'])
+        data = key_offer.parse_key_offer(raw, now=now)
+        decision = value['approval']
+        if (
+            raw.hex() != value['offer_wire']
+            or sha256(raw).hexdigest() != fingerprint or data['scope'] != scope
+            or type(decision) is not dict
+            or set(decision) != {
+                'scope', 'offer_fingerprint', 'intent_fingerprint', 'independent_owner_ref',
+                'owner_decision', 'checker_decision', *key_offer.FLAGS
+            }
+            or decision['scope'] != scope or decision['offer_fingerprint'] != fingerprint
+            or decision['intent_fingerprint'] != data['intent_fingerprint']
+            or decision['independent_owner_ref'] != data['independent_owner_ref']
+            or not all(key_offer._hex(decision[k]) for k in ('owner_decision', 'checker_decision'))
+            or decision['owner_decision'] == decision['checker_decision']
+            or any(decision[k] is not False for k in key_offer.FLAGS)
+        ):
+            raise _deny()
+        return raw, decision
+    except Exception:
+        raise _deny() from None
 
 
 class ManagedNativeOwnerWorkspaceRead:
@@ -164,6 +203,14 @@ class ManagedNativeOwnerWorkspaceRead:
         ):
             raise _deny()
         return value
+
+    def read_key_approved_context(self, fingerprint):
+        value = self._read('key-approved-context', fingerprint)
+        if value is None:
+            return None
+        return _qualify_approved_key_context(
+            value, scope=self.scope, fingerprint=fingerprint, now=self.clock()
+        )
 
     def __exit__(self, exc_type, exc, tb):
         process = self.process
@@ -849,5 +896,134 @@ def prepare_selected_five_key_review(
             if result != pipe.expected_result(publish_request, prepared.offer_wire) or read_prepared() != prepared:
                 raise _deny()
             return result
+    except Exception:
+        raise _deny() from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ManagedApprovedFiveKeyReview:
+    prepared: PreparedFiveKeyOffer
+    approval_wire: bytes
+
+
+def prepare_managed_approved_five_key_review(
+    host, *, scope, offer_fingerprint, read_scope, read_members, read_vmware_pins,
+    read_assets, read_binding, clock, parallel_bindings=False,
+):
+    """Read-only bridge from committed dual review to exact current native intent.
+
+    The old public source selection is not an approval and is not replayed.
+    A fixed protected workspace read returns the actual canonical offer and
+    exact two committed actor decisions, or nothing. Re-derive the native
+    cohort with that offer's fixed clock. No signing, key creation, or dispatch.
+    """
+    from dataclasses import asdict
+
+    from scripts.devcontainer import combined_vmware_network_source as vmware
+    from scripts.devcontainer import native_five_key_offer as key_offer
+    from scripts.devcontainer import native_five_key_review as cohort
+    from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+    from scripts.devcontainer.native_public_review_primitives import _scope_valid
+    from scripts.devcontainer.portable_native_setup_display import _utc
+
+    try:
+        permit, pin = host.permit, host.pin
+        if (
+            not _scope_valid(scope) or not key_offer._hex(offer_fingerprint)
+            or type(pin) is not bytes or len(pin) != 32
+            or (scope.project, scope.cluster, scope.source, scope.image, scope.connection_id)
+            != (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
+            or not clock() < permit.expires_at or read_scope() != scope
+        ):
+            raise _deny()
+        scope_wire = asdict(scope)
+        with ManagedNativeOwnerWorkspaceRead(host, scope=scope_wire, clock=clock) as workspace:
+            approved = workspace.read_key_approved_context(offer_fingerprint)
+            if approved is None:
+                return None
+            raw, decision = _qualify_approved_key_context(
+                dict(offer_wire=approved[0].hex(), approval=approved[1]),
+                scope=scope_wire, fingerprint=offer_fingerprint, now=clock(),
+            )
+            decision_wire = canonical(decision)
+            data = key_offer.parse_key_offer(raw, now=clock())
+            issued, expires = _utc(data['issued_at']), _utc(data['expires_at'])
+            members = vmware._members(read_members())
+            pins = read_vmware_pins()
+            if (
+                data['deployment_ref'] != permit.deployment_ref
+                or data['source_owner_id'] != permit.source_owner_id
+                or data['checker_id'] != permit.checker_id
+                or expires > permit.expires_at
+                or type(pins) is not tuple or len(pins) != 2
+                or not all(key_offer._hex(v) for v in pins)
+            ):
+                raise _deny()
+
+            def current_scope():
+                if (
+                    host.permit != permit or host.pin != pin or read_scope() != scope
+                    or vmware._members(read_members()) != members or read_vmware_pins() != pins
+                    or not issued <= clock() < expires <= permit.expires_at
+                ):
+                    raise _deny()
+                return scope
+
+            deployment = workspace.read_key_deployment()
+            if (
+                any(data[k] != deployment[k] for k in (
+                    'deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id'
+                ))
+                or expires > _utc(deployment['expires_at'])
+            ):
+                raise _deny()
+
+            def current_deployment():
+                current_scope()
+                value = workspace.read_key_deployment()
+                if value != deployment:
+                    raise _deny()
+                return value
+
+            def owner_pin():
+                workspace._current()
+                current_scope()
+                return pin
+
+            def current_assets():
+                current_scope()
+                assets = tuple(sorted(read_assets()))
+                if assets != tuple(m.asset_id for m in members):
+                    raise _deny()
+                return assets
+
+            def current_source():
+                current_scope()
+                source = vmware.read_vmware_source(
+                    members, expected_implementation=pins[0], expected_powershell_sha256=pins[1]
+                )
+                if (
+                    type(source) is not vmware.VMwareSource or source.members != members
+                    or source.source_fingerprint != data['network_source_fingerprint']
+                    or source.forwarding != 'unknown' or source.complete_enforcement is not False
+                ):
+                    raise _deny()
+                current_scope()
+                return source
+
+            prepared = cohort.prepare_current_five_key_offer(
+                scope=scope, read_scope=current_scope, read_source=current_source,
+                read_deployment=current_deployment, read_deployment_owner=owner_pin,
+                read_assets=current_assets, read_binding=read_binding, clock=clock,
+                issued_at=issued, expires_at=expires, parallel_bindings=parallel_bindings,
+            )
+            latest = workspace.read_key_approved_context(offer_fingerprint)
+            if (
+                prepared.offer_wire != raw or prepared.intent.fingerprint != data['intent_fingerprint']
+                or latest is None or latest[0] != raw or canonical(latest[1]) != decision_wire
+                or current_deployment() != deployment or current_scope() != scope
+            ):
+                raise _deny()
+            return ManagedApprovedFiveKeyReview(prepared, decision_wire)
     except Exception:
         raise _deny() from None

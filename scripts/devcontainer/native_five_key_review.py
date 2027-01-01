@@ -98,11 +98,7 @@ def _binding_pass(assets, read_binding, *, parallel):
     from concurrent.futures import ThreadPoolExecutor
 
     def read_machine(asset):
-        return {
-            (purpose, member): read_binding(purpose, member)
-            for purpose, member in keys
-            if member == asset
-        }
+        return {(purpose, member): read_binding(purpose, member) for purpose, member in keys if member == asset}
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         groups = tuple(executor.map(read_machine, (*assets, 'reference')))
@@ -218,8 +214,11 @@ def prepare_current_five_key_offer(
             )
 
         intent = prepare_five_key_review(
-            read_authority_plan=read_plan, read_assets=read_assets, read_binding=read_binding,
-            clock=clock, parallel_bindings=parallel_bindings,
+            read_authority_plan=read_plan,
+            read_assets=read_assets,
+            read_binding=read_binding,
+            clock=clock,
+            parallel_bindings=parallel_bindings,
         )
         raw = offer.build_key_offer(intent, current_deployment(), now=clock())
         if (
@@ -261,6 +260,124 @@ def five_key_approval_payload(intent):
     )
 
 
+class _FiveKeyNativeBoundaryTransport:
+    """Fixed create-only sequence. Requalify actual sources at physical writes.
+
+    Scalar callbacks inside the lower pure plan derivations may return the last
+    exact approved immutable cohort under the local claim. They cannot mutate:
+    every native POST crosses this dedicated boundary independently.
+    """
+
+    def __init__(self, transport, root, plan, *, local, before_write, before_commit, after_write):
+        from app.integrations.secrets_management.secrets_pki.providers.openbao import (
+            native_provider_metadata_identity as metadata,
+        )
+
+        self._transport, self._root = transport, root
+        self.endpoint, self.namespace = transport.endpoint, transport.namespace
+        self._local = local
+        self._before_write, self._before_commit, self._after_write = before_write, before_commit, after_write
+        self._cluster_id = plan.scope.cluster
+        self._uncertain = False
+        key_payload = dict(
+            type='ed25519', exportable=False, allow_plaintext_backup=False, derived=False, auto_rotate_period=0
+        )
+        contracts = [metadata.provider_metadata_contract(plan.scope.project, purpose) for purpose in sorted(PURPOSES)]
+        mounts = {row[2] for row in contracts}
+        if len(mounts) != 1:
+            raise _deny()
+        provider_mount = next(iter(mounts))
+        if provider_mount == plan.mount:
+            raise _deny()
+        self._writes = (
+            ('/v1/sys/mounts/' + plan.mount, {'type': 'transit'}),
+            (f'/v1/{plan.mount}/keys/{authority.KEY}', key_payload),
+            ('/v1/sys/mounts/' + provider_mount, {'type': 'transit'}),
+            *((f'/v1/{mount}/keys/{key}', key_payload) for _, _, mount, key in contracts),
+        )
+        if len({path for path, _ in self._writes}) != 7:
+            raise _deny()
+        self._reads = {
+            '/v1/sys/health',
+            '/v1/sys/audit',
+            '/v1/sys/mounts',
+            '/v1/auth/token/lookup-self',
+            *(path for path, _ in self._writes if '/keys/' in path),
+        }
+        self._index = 0
+
+    def _request(self, path, token=None, method='GET', payload=None):
+        self._local()
+        if self._uncertain or self.endpoint != self._transport.endpoint or self.namespace != self._transport.namespace:
+            raise _deny()
+        if method == 'GET':
+            if (
+                path not in self._reads
+                or payload is not None
+                or (token is not None if path == '/v1/sys/health' else token != self._root)
+            ):
+                raise _deny()
+            result = self._transport._request(path, token=token, method=method, payload=payload)
+            self._local()
+            return result
+        if (
+            method != 'POST'
+            or token != self._root
+            or self._index >= len(self._writes)
+            or (path, payload) != self._writes[self._index]
+        ):
+            raise _deny()
+        # No cached source/actor approval crosses a physical mutation.
+        from scripts.devcontainer import native_provider_key_bootstrap as provider
+
+        self._before_write()
+        # The full independent cohort read can take time. Re-read the exact
+        # active native cluster/audit/root and fresh create-only absence after
+        # that read, immediately before the physical mutation.
+        provider._require_current_cluster(self, cluster_id=self._cluster_id)
+        provider.require_native_audit(self, self._root)
+        identity = provider.bootstrap._data(self, self._root, '/v1/auth/token/lookup-self')
+        if type(identity) is not dict or identity.get('policies') != ['root']:
+            raise _deny()
+        mounts = provider.bootstrap._read_metadata(self, self._root, '/v1/sys/mounts')
+        if path.startswith('/v1/sys/mounts/'):
+            if mounts.get(path.rsplit('/', 1)[1] + '/') is not None:
+                raise _deny()
+        else:
+            mount = mounts.get(path.split('/')[2] + '/')
+            if type(mount) is not dict or mount.get('type') != 'transit':
+                raise _deny()
+            if provider.bootstrap._data(self, self._root, path) is not None:
+                raise _deny()
+        # Native readbacks may themselves take time. The committed actor
+        # decisions and current permit must still match after those reads.
+        self._before_commit()
+        self._local()
+        self._index += 1  # A partial/uncertain physical mutation is never replayed.
+        self._uncertain = True
+        result = self._transport._request(path, token=token, method=method, payload=payload)
+        if result[0] not in (200, 204):
+            raise _deny()
+        self._after_write()
+        self._uncertain = False
+        return result
+
+    def complete(self):
+        self._local()
+        if self._uncertain or self._index != len(self._writes):
+            raise _deny()
+
+
+def _current_review_pair(ref, raw, *, read_current_review, read_current_offer, read_dual_approval):
+    """Prefer the fixed atomic App offer+approval read, never fall back on refusal."""
+    result = (
+        read_current_review(ref) if read_current_review is not None else (read_current_offer(), read_dual_approval(ref))
+    )
+    if type(result) is not tuple or len(result) != 2 or result[0] != raw or type(result[1]) is not dict:
+        raise _deny()
+    return result[1]
+
+
 def execute_approved_five_key_batch(
     *,
     intent,
@@ -278,6 +395,8 @@ def execute_approved_five_key_batch(
     require_native_lifecycle,
     sign_owner_phase,
     clock,
+    read_current_review=None,
+    protected_lifecycle=None,
 ):
     """Restricted protected native consumer. Requires actual root and installer lock.
 
@@ -297,7 +416,41 @@ def execute_approved_five_key_batch(
         from scripts.devcontainer import native_five_key_offer as offer
 
         scope = asdict(p.scope)
-        state = host_job._require_host_context(scope, checkout)
+        if protected_lifecycle is None:
+            state = host_job._require_host_context(scope, checkout)
+
+            def local_host():
+                host_job._locks(state)
+
+            def current_host():
+                local_host()
+                if host_job._require_host_context(scope, checkout) != state:
+                    raise _deny()
+        else:
+            # The native root-holding process never has the host Docker
+            # socket. Accept only the signed exact private lifecycle, not
+            # an arbitrary replacement callback or a detached token.
+            from scripts.devcontainer.native_five_key_dispatch_native import ProtectedNativeLifecycle
+
+            if type(protected_lifecycle) is not ProtectedNativeLifecycle or checkout is not None:
+                raise _deny()
+            client = protected_lifecycle._client
+            if (
+                getattr(read_current_review, '__self__', None) is not client
+                or getattr(read_approval_wire, '__self__', None) is not client
+                or getattr(sign_owner_phase, '__self__', None) is not client
+            ):
+                raise _deny()
+            state = protected_lifecycle.require_exact(intent=intent, scope=scope, offer_wire=offer_wire)
+
+            def local_host():
+                if protected_lifecycle.local() != state:
+                    raise _deny()
+
+            def current_host():
+                if protected_lifecycle.current() != state:
+                    raise _deny()
+
         public = offer.parse_key_offer(offer_wire, now=clock())
         offer_ref = sha256(offer_wire).hexdigest()
         if (
@@ -308,7 +461,17 @@ def execute_approved_five_key_batch(
             or public['network_source_fingerprint'] != p.source.source_fingerprint
         ):
             raise _deny()
-        approval = read_dual_approval(offer_ref)
+
+        def review():
+            return _current_review_pair(
+                offer_ref,
+                offer_wire,
+                read_current_review=read_current_review,
+                read_current_offer=read_current_offer,
+                read_dual_approval=read_dual_approval,
+            )
+
+        approval = review()
         if (
             type(approval) is not dict
             or approval.get('scope') != scope
@@ -321,11 +484,9 @@ def execute_approved_five_key_batch(
         ):
             raise _deny()
 
-        def current():
+        def current(*, deep):
             require_native_lifecycle()
-            host_job._locks(state)
-            if host_job._require_host_context(scope, checkout) != state:
-                raise _deny()
+            current_host()
             pin = read_owner_pin()
             wire = read_approval_wire()
             body, sig = _envelope(wire, 4096)
@@ -334,77 +495,100 @@ def execute_approved_five_key_batch(
                 or body != expected
                 or not _valid_signature(body, sig, pin, clock())
                 or read_independent_owner_ref() != p.independent_owner_ref
-                or read_current_intent() != intent
-                or read_current_offer() != offer_wire
-                or read_dual_approval(offer_ref) != approval
+                or review() != approval
                 or read_owner_pin() != pin
                 or read_approval_wire() != wire
                 or read_independent_owner_ref() != p.independent_owner_ref
                 or not p.issued_at <= clock() < p.expires_at
             ):
                 raise _deny()
-            if read_current_offer() != offer_wire or read_current_intent() != intent:
+            if deep and read_current_intent() != intent:
                 raise _deny()
-            host_job._locks(state)
+            if (
+                review() != approval
+                or read_owner_pin() != pin
+                or read_approval_wire() != wire
+                or read_independent_owner_ref() != p.independent_owner_ref
+            ):
+                raise _deny()
+            local_host()
             offer.parse_key_offer(offer_wire, now=clock())
             if not p.issued_at <= clock() < p.expires_at:
                 raise _deny()
 
-        current()
+        current(deep=False)
         fd = host_signer._directory_fd(directory)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         claim_name = 'native-five-key-' + sha256(canonical(asdict(p.scope))).hexdigest() + '.pending'
         result_name = claim_name.removesuffix('.pending') + '.json'
         claim = canonical(dict(schema=SCHEMA, scope=asdict(p.scope), intent_fingerprint=intent.fingerprint))
 
-        def bound():
-            current()
-            if host_signer._pin(fd) != p.deployment_owner or journal._optional(fd, claim_name) != claim:
+        def bound_local():
+            local_host()
+            if (
+                host_signer._pin(fd) != p.deployment_owner
+                or journal._optional(fd, claim_name) != claim
+                or not p.issued_at <= clock() < p.expires_at
+            ):
                 raise _deny()
+
+        def bound(*, deep):
+            bound_local()
+            current(deep=deep)
+            bound_local()
 
         if journal._optional(fd, claim_name) is not None or journal._optional(fd, result_name) is not None:
             raise _deny()
-        current()
+        current(deep=True)
         if host_signer._pin(fd) != p.deployment_owner:
             raise _deny()
         journal._create(fd, claim_name, claim)
-        bound()
+        bound(deep=False)
+        native = _FiveKeyNativeBoundaryTransport(
+            transport,
+            root,
+            p,
+            local=bound_local,
+            before_write=lambda: bound(deep=True),
+            before_commit=lambda: bound(deep=False),
+            after_write=lambda: bound(deep=False),
+        )
 
         def sign_phase(payload):
-            bound()
+            bound(deep=False)
             signature = sign_owner_phase(canonical(payload))
             if not _valid_signature(payload, signature, p.deployment_owner, clock()):
                 raise _deny()
-            bound()
+            bound(deep=False)
             return canonical(dict(payload=payload, signature=signature.hex()))
 
         authority_wire = sign_phase(authority.authority_key_approval_payload(p))
         selected = authority.provision_approved_vmware_authority_key(
-            transport=transport,
+            transport=native,
             root=root,
             plan=p,
-            read_current_plan=lambda: (bound(), p)[1],
-            read_owner_pin=read_owner_pin,
-            read_approval_wire=lambda: (bound(), authority_wire)[1],
-            read_independent_owner_ref=read_independent_owner_ref,
+            read_current_plan=lambda: (bound_local(), p)[1],
+            read_owner_pin=lambda: (bound_local(), p.deployment_owner)[1],
+            read_approval_wire=lambda: (bound_local(), authority_wire)[1],
+            read_independent_owner_ref=lambda: (bound_local(), p.independent_owner_ref)[1],
             clock=clock,
         )
         rows = {(purpose, asset): b for purpose, asset, b in intent.bindings}
 
         def read_binding(purpose, asset):
-            bound()
+            bound_local()
             return rows[purpose, asset]
 
         def provider_plan():
-            bound()
+            bound_local()
             return provider.prepare_provider_key_batch(
                 scope=p.scope,
                 assets=intent.assets,
-                read_scope=lambda: (bound(), p.scope)[1],
-                read_assets=lambda: (bound(), intent.assets)[1],
-                read_owner_key=read_owner_pin,
+                read_scope=lambda: (bound_local(), p.scope)[1],
+                read_assets=lambda: (bound_local(), intent.assets)[1],
+                read_owner_key=lambda: (bound_local(), p.deployment_owner)[1],
                 read_binding=read_binding,
-                read_network_authority=lambda: (bound(), selected)[1],
+                read_network_authority=lambda: (bound_local(), selected)[1],
                 issued_at=p.issued_at,
                 expires_at=p.expires_at,
                 clock=clock,
@@ -422,15 +606,16 @@ def execute_approved_five_key_batch(
             raise _deny()
         provider_wire = sign_phase(provider.provider_key_approval_payload(q))
         keys = provider.provision_approved_provider_key_batch(
-            transport=transport,
+            transport=native,
             root=root,
             plan=q,
             read_current_plan=provider_plan,
-            read_owner_pin=read_owner_pin,
-            read_approval_wire=lambda: (bound(), provider_wire)[1],
+            read_owner_pin=lambda: (bound_local(), p.deployment_owner)[1],
+            read_approval_wire=lambda: (bound_local(), provider_wire)[1],
             clock=clock,
         )
-        bound()
+        native.complete()
+        bound(deep=True)
         result = canonical(
             dict(
                 schema='kaori.automation.native_five_key_result.v1',
@@ -444,7 +629,7 @@ def execute_approved_five_key_batch(
             )
         )
         journal._create(fd, result_name, result)
-        bound()
+        bound(deep=False)
         if journal._optional(fd, result_name) != result:
             raise _deny()
         return result
@@ -467,10 +652,12 @@ def sign_current_five_key_approval(
     read_owner_pin,
     sign_owner,
     clock,
+    read_current_review=None,
 ):
     """Protected owner signs only a current, committed two-actor key review."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
     from scripts.devcontainer import native_five_key_offer as offer
-    from scripts.devcontainer.combined_native_witness_producer import _valid_signature
 
     try:
         expected = five_key_approval_payload(intent)
@@ -484,7 +671,17 @@ def sign_current_five_key_approval(
             or data['network_source_fingerprint'] != plan.source.source_fingerprint
         ):
             raise _deny()
-        first = read_dual_approval(ref)
+
+        def review():
+            return _current_review_pair(
+                ref,
+                offer_wire,
+                read_current_review=read_current_review,
+                read_current_offer=read_current_offer,
+                read_dual_approval=read_dual_approval,
+            )
+
+        first = review()
 
         def current():
             if (
@@ -497,13 +694,15 @@ def sign_current_five_key_approval(
                 or first['owner_decision'] == first['checker_decision']
                 or any(first.get(k) is not False for k in offer.FLAGS)
                 or read_owner_pin() != plan.deployment_owner
-                or read_current_offer() != offer_wire
+                or review() != first
                 or read_current_intent() != intent
-                or read_dual_approval(ref) != first
                 or not plan.issued_at <= clock() < plan.expires_at
             ):
                 raise _deny()
-            if read_current_offer() != offer_wire or read_current_intent() != intent:
+            # The independently derived full intent just completed. Check
+            # the exact current committed pair and pin again, rather than
+            # perform the same complete cohort read twice at this boundary.
+            if review() != first or read_owner_pin() != plan.deployment_owner:
                 raise _deny()
             offer.parse_key_offer(offer_wire, now=clock())
             if not plan.issued_at <= clock() < plan.expires_at:
@@ -511,8 +710,12 @@ def sign_current_five_key_approval(
 
         current()
         signature = sign_owner(canonical(expected))
-        if not _valid_signature(expected, signature, plan.deployment_owner, clock()):
+        # Public host signer runs outside Flask/App. The exact typed plan
+        # fixes canonical bytes and the UTC validity, and the existing
+        # public owner pin verifies this precise signature.
+        if type(signature) is not bytes or len(signature) != 64 or not plan.issued_at <= clock() < plan.expires_at:
             raise _deny()
+        Ed25519PublicKey.from_public_bytes(plan.deployment_owner).verify(signature, canonical(expected))
         current()
         return canonical(dict(payload=expected, signature=signature.hex()))
     except Exception:

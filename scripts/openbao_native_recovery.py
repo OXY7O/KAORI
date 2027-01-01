@@ -41,6 +41,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 
 if TYPE_CHECKING:
     from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
+    from scripts.devcontainer.native_five_key_dispatch_native import NativeFiveKeyRecovery
     from scripts.issuer_native_recovery import IssuerRecovery
     from scripts.managed_issuer_upgrade_recovery import ManagedIssuerUpgradeRecovery
     from scripts.managed_ssh_evidence_install_recovery import ManagedSSHInstallRecovery
@@ -888,11 +889,36 @@ def prove_quorum(
     issuer_recovery: IssuerRecovery | ManagedIssuerUpgradeRecovery | ManagedSSHInstallRecovery | None = None,
     ssh_evidence: SSHEvidenceDelegation | None = None,
     worker_custody: WorkerCustodyRecovery | BrokerRecovery | None = None,
+    five_key_recovery: NativeFiveKeyRecovery | None = None,
 ) -> SSHEnrollmentReceipt | None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
     require(not negative_proof or certificate_fingerprints is not None)
+    if five_key_recovery is not None:
+        from scripts.devcontainer.native_five_key_dispatch_native import NativeFiveKeyRecovery
+
+        require(
+            type(five_key_recovery) is NativeFiveKeyRecovery
+            and verify_identity
+            and five_key_recovery.cluster == cluster_id
+            and all(
+                value is None
+                for value in (
+                    inventory_enrollment,
+                    ssh_enrollment,
+                    ssh_metadata,
+                    issuer_recovery,
+                    ssh_evidence,
+                    worker_custody,
+                    startup_references,
+                    certificate_fingerprints,
+                    external_source,
+                )
+            )
+            and not negative_proof
+        )
+        five_key_recovery.validate()
     if worker_custody is not None:
         require(
             verify_identity
@@ -989,6 +1015,8 @@ def prove_quorum(
     )
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     print('Verifying independent recovery with OpenBao...', flush=True)
+    if five_key_recovery is not None:
+        five_key_recovery.validate()
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
     nonce = started.get('nonce')
     require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
@@ -1004,6 +1032,8 @@ def prove_quorum(
         )
         for index, raw in enumerate(shares, start=1):
             _require_current_cluster(transport, cluster_id=cluster_id)
+            if five_key_recovery is not None:
+                five_key_recovery.validate()
             result = data(
                 transport, UPDATE, token=operator_token, method='POST', payload={'key': raw.hex(), 'nonce': nonce}
             )
@@ -1050,6 +1080,8 @@ def prove_quorum(
             ssh_evidence.enroll(transport, generated)
         if worker_custody is not None:
             worker_custody.enroll(transport, generated)
+        if five_key_recovery is not None:
+            five_key_recovery.enroll(transport, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)

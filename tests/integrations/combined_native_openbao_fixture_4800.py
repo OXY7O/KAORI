@@ -7,6 +7,7 @@ root token goes only to the disposable create-only enrollment helper.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
@@ -20,7 +21,7 @@ from tests.integrations.worker_authority_custody_native_6460 import CONFIG, IMAG
 
 
 class DisposableNativeProvider:
-    def __init__(self, project, network):
+    def __init__(self, project, network, *, quorum=False):
         require(
             re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is not None
             and network == project + '_default'
@@ -30,6 +31,8 @@ class DisposableNativeProvider:
         self.directory = None
         self.cid = None
         self.root = None
+        self.quorum = quorum
+        self.shares = ()
         self.cluster = None
         self.image = None
 
@@ -131,17 +134,24 @@ class DisposableNativeProvider:
             time.sleep(0.5)
         else:
             raise ValueError('Disposable native provider startup refused')
-        result = self.bao(['operator', 'init', '-key-shares=1', '-key-threshold=1', '-format=json'])
+        count = 3 if self.quorum else 1
+        result = self.bao(['operator', 'init', f'-key-shares={count}', f'-key-threshold={count}', '-format=json'])
         require(result.returncode == 0)
         generated = json.loads(result.stdout)
         self.root = generated['root_token']
         require(bool(self.root))
-        result = self.bao(
-            ['write', '-format=json', 'sys/unseal', '-'],
-            payload=json.dumps({'key': generated['unseal_keys_b64'][0]}).encode('ascii'),
-        )
-        require(result.returncode == 0)
-        del generated
+        shares = tuple(generated['unseal_keys_b64'])
+        require(len(shares) == count)
+        for share in shares:
+            result = self.bao(
+                ['write', '-format=json', 'sys/unseal', '-'],
+                payload=json.dumps({'key': share}).encode('ascii'),
+            )
+            require(result.returncode == 0)
+        if self.quorum:
+            # Test-only memory; never serialized to output or a persistent file.
+            self.shares = tuple(base64.b64decode(v, validate=True) for v in shares)
+        del generated, shares
         result = self.bao(['status', '-format=json'])
         require(result.returncode == 0)
         state = json.loads(result.stdout)
@@ -226,6 +236,7 @@ class DisposableNativeProvider:
 
     def close(self):
         self.root = None
+        self.shares = ()
         if self.cid:
             r = json.loads(docker('inspect', '--type', 'container', self.cid))[0]
             require(r['Id'] == self.cid and r['Image'] == self.image and r['Config']['Labels'][LABEL] == self.project)
