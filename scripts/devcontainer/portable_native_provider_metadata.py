@@ -58,10 +58,11 @@ def _public(fd):
         os.close(key)
 
 
-def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create=True):
+def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create=True, workload_kind='metadata'):
     """Prepare once, preserve completed workload for same-source catalog renewals."""
     if (
-        type(expected) is not dict
+        workload_kind not in ('metadata', 'signer')
+        or type(expected) is not dict
         or set(expected) != {'scope', 'purpose', 'catalog_fingerprint', 'source'}
         or expected['purpose'] not in PURPOSES
         or not host._hex(expected['catalog_fingerprint'])
@@ -78,7 +79,9 @@ def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create
     frozen = canonical(expected)
     state = host._require_host_context(expected['scope'], checkout)
     base = state / 'combined-independent-witness'
-    parent = base / 'provider-metadata'
+    role_directory = 'provider-' + workload_kind
+    schema = SCHEMA if workload_kind == 'metadata' else 'kaori.automation.native_provider_signer_workload.v1'
+    parent = base / role_directory
     leaf = parent / expected['purpose']
     basefd = parentfd = rolefd = None
 
@@ -92,7 +95,7 @@ def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create
         basefd = _open_dir(base)
         if allow_create:
             try:
-                os.mkdir('provider-metadata', mode=0o700, dir_fd=basefd)
+                os.mkdir(role_directory, mode=0o700, dir_fd=basefd)
                 os.fsync(basefd)
             except FileExistsError:
                 pass
@@ -107,7 +110,7 @@ def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create
                 pass
         rolefd = _open_dir(leaf)
         current()
-        binding = dict(schema=SCHEMA, scope=expected['scope'], purpose=expected['purpose'], source=expected['source'])
+        binding = dict(schema=schema, scope=expected['scope'], purpose=expected['purpose'], source=expected['source'])
         if created:
             claim = canonical(dict(binding, initial_catalog_fingerprint=expected['catalog_fingerprint']))
             journal._create(rolefd, 'pending', claim)
@@ -134,7 +137,7 @@ def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create
                 'verified',
                 canonical(
                     dict(
-                        schema=SCHEMA,
+                        schema=schema,
                         claim_sha256=sha256(claim).hexdigest(),
                         workload_public_sha256=digest,
                         public_sha256=sha256(public).hexdigest(),
@@ -157,7 +160,7 @@ def prepare_metadata_workload(expected, *, checkout, read_approved, allow_create
             or issuer._read(rolefd, 'verified', 4096)
             != canonical(
                 dict(
-                    schema=SCHEMA,
+                    schema=schema,
                     claim_sha256=sha256(claim).hexdigest(),
                     workload_public_sha256=digest,
                     public_sha256=sha256(public).hexdigest(),

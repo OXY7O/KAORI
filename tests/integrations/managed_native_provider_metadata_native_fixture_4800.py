@@ -65,7 +65,6 @@ def source_generation(
     provider,
     transit_mount,
     keys,
-    sign_tokens,
     read_binding,
     network_authority,
     custody,
@@ -474,22 +473,13 @@ print(json.dumps({'result':value}),flush=True)
                                 and payload['execution_authorized'] is False
                                 and payload['mutation_authorized'] is False
                             )
-                            response = provider.bao(
-                                [
-                                    'write',
-                                    '-format=json',
-                                    transit_mount + '/sign/' + keys[purpose],
-                                    'input=' + base64.b64encode(statement).decode('ascii'),
-                                    'key_version=1',
-                                ],
-                                token=sign_tokens[purpose],
-                            )
-                            need(response.returncode == 0)
-                            encoded = json.loads(response.stdout)['data']['signature']
-                            need(encoded.startswith('vault:v1:'))
-                            signature = base64.b64decode(encoded.removeprefix('vault:v1:'), validate=True)
-                            need(len(signature) == 64)
-                            value = signature.hex()
+                            from scripts.devcontainer import managed_native_source_signing as managed_signing
+                            from scripts.devcontainer import native_provider_source_signer_job as signer_job
+
+                            signer_job.ROOT = checkout
+                            value = managed_signing.sign_registered_source_receipt(
+                                service, registered, purpose, statement, readers=readers, clock=clock
+                            ).hex()
                             signs.add(purpose)
                         else:
                             raise ValueError('unexpected fixture read')
@@ -1127,7 +1117,7 @@ print(json.dumps(rows))
             factory.__globals__['ROOT'] = checkout
             factory.__globals__['STATE_VOLUME'] = volume
 
-            def stock(request, *, ports, clock, metadata_purpose, metadata_read_only):
+            def stock(request, *, ports, clock, metadata_purpose, metadata_read_only, workload_kind='metadata'):
                 command = factory('/var/run/docker.sock', identity, operator_image, 'native-source-owner-setup')
                 index = command.index(operator_image)
                 command[index:index] = ['--entrypoint', 'bash', '--label', LABEL + '=' + nonce, '--log-driver', 'none']
@@ -1145,6 +1135,7 @@ print(json.dumps(rows))
                                 'request': request,
                                 'metadata_purpose': metadata_purpose,
                                 'metadata_read_only': metadata_read_only,
+                                **({'workload_kind': 'signer'} if workload_kind == 'signer' else {}),
                             }
                         )
                         result = None
@@ -1256,32 +1247,69 @@ print(json.dumps(provision_approved_metadata_cohort(p['packet'],transport=transp
                 '-c',
                 provision_script,
             ]
-            # Fixture-only separate signer. Metadata role cannot sign; the
-            # networkless issuance child asks the parent for one exact statement.
-            sign_tokens = {}
-            for p in selected_purposes:
-                policy = 'fixture-source-sign-' + registration.PURPOSES[p]
-                bao(
-                    ['policy', 'write', policy, '-'],
-                    (
-                        f'path "{mount}/sign/{keys[p]}" {{ capabilities = ["update"] }}'
-                        + '\npath "auth/token/revoke-self" { capabilities = ["update"] }'
-                    ).encode(),
+            # Stock signer private identities use independent canonical purpose leaves.
+            from scripts.devcontainer import native_provider_source_signer_public as source_signer
+
+            signer_preparation = preparation.signer_preparation_fingerprint(prepared)
+            prepared_signers = preparation.prepare_managed_source_signers(
+                service,
+                prepared,
+                read_preparation_approval=lambda: approval,
+                read_signer_preparation_approval=lambda: signer_preparation,
+                clock=clock,
+            )
+            signer_plan = source_signer.derive_signer_public(prepared_signers.packet, now=clock())
+            signer_admin = sha256(
+                canonical(source_signer.signer_admin_payload(prepared_signers.packet, signer_plan, now=clock()))
+            ).hexdigest()
+            signer_wire = preparation.claim_signer_admin_enrollment(
+                service,
+                prepared,
+                prepared_signers,
+                read_preparation_approval=lambda: approval,
+                read_signer_preparation_approval=lambda: signer_preparation,
+                read_admin_approval=lambda: signer_admin,
+                clock=clock,
+            )
+            signer_script = """import json,sys
+from datetime import UTC,datetime
+from pathlib import Path
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport,KV2TransportPolicy
+from scripts.devcontainer.native_provider_source_signer import provision_approved_signer_cohort
+p=json.load(sys.stdin)
+transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
+kw=dict(transport=transport,root=p['root'],read_current_packet=lambda:p['packet'],read_owner_pin=lambda:bytes.fromhex(Path('/fixture-owner.pub').read_text().strip()),read_approval_wire=lambda:bytes.fromhex(p['approval_wire']),clock=lambda:datetime.now(UTC))
+result=provision_approved_signer_cohort(p['packet'],**kw)
+try:
+    provision_approved_signer_cohort(p['packet'],**kw)
+except ValueError:
+    pass
+else:
+    raise ValueError('source signer role replay accepted')
+print(json.dumps(result))
+"""
+            signer_args = args[:-1]
+            idx = signer_args.index('--entrypoint')
+            signer_args[idx:idx] = ['-e', 'APP_ENV=development', '-e', 'KAORI_LOCAL_RECOVERY_TARGET=' + project]
+            signer_args += [signer_script]
+            signer_receipt = json.loads(
+                invoke(
+                    signer_args,
+                    canonical(
+                        dict(packet=prepared_signers.packet, root=provider.root, approval_wire=signer_wire.hex())
+                    ),
+                    180,
                 )
-                sign_tokens[p] = json.loads(
-                    bao(
-                        [
-                            'token',
-                            'create',
-                            '-format=json',
-                            '-orphan',
-                            '-no-default-policy',
-                            '-policy=' + policy,
-                            '-ttl=10m',
-                            '-explicit-max-ttl=10m',
-                        ]
-                    )
-                )['auth']['client_token']
+            )
+            need(
+                signer_receipt['cohort_fingerprint'] == signer_plan['cohort_fingerprint']
+                and signer_receipt['roles'] == signer_plan['roles']
+                and signer_receipt['execution_authorized'] is False
+            )
+            print(
+                'NATIVE_PROVIDER_SIGNER_COHORT=PASS; stock purpose identities and exact native JWT roles; replay refused',
+                flush=True,
+            )
             root = provider.root
             receipt = json.loads(
                 invoke(
@@ -1474,7 +1502,6 @@ except Exception as exc:
                 provider,
                 mount,
                 keys,
-                sign_tokens,
                 read_source_binding,
                 network_authority,
                 custody,
@@ -1483,9 +1510,7 @@ except Exception as exc:
             audit = run('docker', 'exec', provider.cid, 'wc', '-c', '/openbao/audit/audit.jsonl')
             need(re.fullmatch(r'[0-9]+ /openbao/audit/audit.jsonl', audit))
             print('NATIVE_REGISTERED_SOURCE_AUDIT_BYTES=' + audit.split()[0], flush=True)
-            for sign_token in sign_tokens.values():
-                need(provider.bao(['token', 'revoke', '-self'], token=sign_token).returncode == 0)
-            del sign_tokens
+            print('NATIVE_PROVIDER_SIGNER_WORKLOADS=PASS; no fixture root-issued signing tokens', flush=True)
             need(registration.run_registered_native_owner_cycle(service, clock=clock) == 'disabled')
         finally:
             if custody_proc is not None:

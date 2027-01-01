@@ -71,3 +71,41 @@ def test_read_only_workload_refuses_missing_role_without_creating(tmp_path, monk
             expected, checkout='/fixture/KAORI', read_approved=lambda: expected, allow_create=False
         )
     assert not list(base.iterdir())
+
+
+def test_signer_workload_is_separate_from_metadata_with_same_source(tmp_path, monkeypatch):
+    state = tmp_path / SCOPE['project']
+    state.mkdir(mode=0o700)
+    base = state / 'combined-independent-witness'
+    base.mkdir(mode=0o700)
+    monkeypatch.setattr(prepare.host, '_require_host_context', lambda *a: state)
+    monkeypatch.setattr(prepare.host, '_locks', lambda *a: None)
+    source = dict(
+        state='registered',
+        public_key='a' * 64,
+        authority_ref=prepare.provider_reference(SCOPE, PURPOSE),
+        source_fingerprint='c' * 64,
+    )
+    expected = dict(scope=SCOPE, purpose=PURPOSE, catalog_fingerprint='e' * 64, source=source)
+    metadata = prepare.prepare_metadata_workload(expected, checkout='/fixture/KAORI', read_approved=lambda: expected)
+    signer = prepare.prepare_metadata_workload(
+        expected, checkout='/fixture/KAORI', read_approved=lambda: expected, workload_kind='signer'
+    )
+    assert signer != metadata
+    leaf = base / 'provider-signer' / PURPOSE
+    assert (leaf / 'identity.pem').stat().st_mode & 0o777 == 0o600
+    assert (
+        prepare.prepare_metadata_workload(
+            expected,
+            checkout='/fixture/KAORI',
+            read_approved=lambda: expected,
+            workload_kind='signer',
+            allow_create=False,
+        )
+        == signer
+    )
+    assert b'native_provider_signer_workload.v1' in (leaf / 'pending').read_bytes()
+    with pytest.raises(ValueError):
+        prepare.prepare_metadata_workload(
+            expected, checkout='/fixture/KAORI', read_approved=lambda: expected, workload_kind='other'
+        )

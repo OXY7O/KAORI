@@ -236,7 +236,9 @@ def run_owner_request(request, *, project, checkout, read_owner, clock, publish_
             metadata.close()
 
 
-def run_metadata_workload_request(request, purpose, *, project, checkout, read_owner, clock, read_only=False):
+def run_metadata_workload_request(
+    request, purpose, *, project, checkout, read_owner, clock, read_only=False, workload_kind='metadata'
+):
     from scripts.devcontainer.combined_native_setup_owner_transport import (
         metadata_workload_expected,
         qualify_metadata_workload_result,
@@ -244,7 +246,13 @@ def run_metadata_workload_request(request, purpose, *, project, checkout, read_o
     from scripts.devcontainer.portable_native_provider_metadata import prepare_metadata_workload
 
     _qualify_request(request)
-    if request['scope']['project'] != project or not checkout or os.geteuid() != 1000 or type(read_only) is not bool:
+    if (
+        request['scope']['project'] != project
+        or not checkout
+        or os.geteuid() != 1000
+        or type(read_only) is not bool
+        or workload_kind not in ('metadata', 'signer')
+    ):
         raise _deny()
     _locks(project)
 
@@ -273,6 +281,7 @@ def run_metadata_workload_request(request, purpose, *, project, checkout, read_o
         checkout=checkout,
         read_approved=current,
         allow_create=not read_only and request['predecessor_fingerprint'] is None,
+        **({'workload_kind': 'signer'} if workload_kind == 'signer' else {}),
     )
     if current() != expected:
         raise _deny()
@@ -378,12 +387,14 @@ def main(project):
     if type(request) is dict and set(request) in (
         {'request', 'metadata_purpose'},
         {'request', 'metadata_purpose', 'metadata_read_only'},
+        {'request', 'metadata_purpose', 'metadata_read_only', 'workload_kind'},
     ):
         result = run_metadata_workload_request(
             request['request'],
             request['metadata_purpose'],
             project=project,
             read_only=request.get('metadata_read_only', False),
+            workload_kind=request.get('workload_kind', 'metadata'),
             checkout=os.environ.get('KAORI_PORTABLE_SOURCE'),
             read_owner=read_owner,
             clock=lambda: datetime.now(UTC),
