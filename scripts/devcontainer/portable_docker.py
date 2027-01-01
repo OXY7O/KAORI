@@ -786,6 +786,19 @@ def qualify_wsl_editor_checkout_alias(previous: str, current: str, image: str) -
         marker.unlink()
 
 
+def editor_binding_observation(raw: str):
+    """Compare every mount's complete identity, independent of daemon list order."""
+    ident, image, owner, service, status, encoded = raw.split('|', 5)
+    mounts = json.loads(encoded)
+    require(type(mounts) is list and all(
+        type(mount) is dict and type(mount.get('Destination')) is str
+        and mount['Destination'].startswith('/') for mount in mounts
+    ), 'unqualified current editor mount inventory')
+    require(len({mount['Destination'] for mount in mounts}) == len(mounts),
+            'ambiguous current editor mount inventory')
+    return ident, image, owner, service, status, sorted(mounts, key=lambda m: m['Destination'])
+
+
 def _current_native_editor_binding(project: str, source: str):
     from scripts.devcontainer.portable_worker_custody_setup import _read_private
 
@@ -823,17 +836,17 @@ def _current_native_editor_binding(project: str, source: str):
              rows[0]], text=True, timeout=10
         ).strip()
 
-    raw = observe()
-    ident, image, owner, service, status, mounts = raw.split('|', 5)
+    observed = editor_binding_observation(observe())
+    ident, image, owner, service, status, mounts = observed
     require(ident == rows[0] and owner == project and service == 'workspace'
             and status in ('running', 'exited') and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None,
             'current editor identity changed')
-    checkout = [m for m in json.loads(mounts) if m.get('Destination') == str(ROOT)]
+    checkout = [m for m in mounts if m.get('Destination') == str(ROOT)]
     require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True,
             'native setup editor checkout changed')
     if not same_source(checkout[0]['Source'], source):
         require(qualify_wsl_editor_checkout_alias(checkout[0]['Source'], source, image)
-                and observe() == raw
+                and editor_binding_observation(observe()) == observed
                 and subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
                                             text=True, timeout=10).strip() == current
                 and not subprocess.check_output(
