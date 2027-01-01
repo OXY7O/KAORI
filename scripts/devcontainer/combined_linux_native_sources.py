@@ -157,6 +157,45 @@ def qualify_local_binding(binding: LocalSourceBinding, purpose: str) -> None:
         raise _deny()
 
 
+def capture_local_binding(purpose, asset_id, *, expected_implementation, principal=None, uid=None):
+    """Read public binding from an exact independently selected native installation.
+
+    The protected installer must authenticate the source host and supply its
+    selected asset, role and implementation digest. No key, grant, endpoint
+    listener, command execution, or network path decision is created here.
+    """
+    try:
+        if (
+            purpose not in PURPOSES
+            or type(expected_implementation) is not str
+            or _DIGEST.fullmatch(expected_implementation) is None
+            or _implementation_fingerprint() != expected_implementation
+            or (purpose == 'independent_clock_reference') != (asset_id == 'reference')
+            or (purpose != 'privileged_identity' and (principal is not None or uid is not None))
+        ):
+            raise _deny()
+        machine = _machine_fingerprint()
+        extra = {}
+        if purpose == 'dns_resolution':
+            extra['resolver_fingerprint'] = resolver_policy_fingerprint()
+        elif purpose == 'network_path_policy':
+            extra['network_namespace_ref'] = _network_namespace_fingerprint()
+        elif purpose == 'privileged_identity':
+            extra.update(principal=principal, uid=uid)
+        binding = LocalSourceBinding(purpose, asset_id, machine, expected_implementation, **extra)
+        qualify_local_binding(binding, purpose)
+        if purpose == 'dns_resolution' and resolver_policy_fingerprint() != binding.resolver_fingerprint:
+            raise _deny()
+        if purpose == 'privileged_identity' and observe_privilege_policy(binding, principal, uid).state != 'eligible':
+            raise _deny()
+        if purpose == 'independent_clock_reference':
+            observe_reference_clock(binding)  # A real synchronized independent source, not worker time.
+        qualify_local_binding(binding, purpose)
+        return binding
+    except Exception:
+        raise _deny() from None
+
+
 def _command(argv: tuple[str, ...]) -> tuple[int, bytes]:
     """Fixed callers only: bounded output, no shell, no target command execution."""
     proc = None
