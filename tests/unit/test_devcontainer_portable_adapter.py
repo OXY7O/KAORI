@@ -2033,3 +2033,21 @@ def test_portable_docker_local_retains_wsl_identity_but_not_ambient_environment(
         env=env, capture_output=True, text=True, check=True,
     )
     assert result.stdout.strip() == 'Ubuntu|/home/owner/projects/KAORI/Application|absent'
+
+
+def test_native_editor_inspection_compares_mount_identity_not_daemon_serialization_order():
+    from scripts.devcontainer import portable_docker as portable
+
+    prefix = '|'.join(('a' * 64, 'sha256:' + 'b' * 64, PROJECT, 'workspace', 'running'))
+    a = {'Destination': '/workspace/kaori', 'Type': 'bind', 'Source': SOURCE, 'RW': True}
+    b = {'Destination': '/run/kaori/issuer-authority', 'Type': 'volume', 'Name': 'existing', 'RW': False}
+
+    def raw(mounts, identity=prefix):
+        return identity + '|' + json.dumps(mounts)
+
+    baseline = portable.editor_binding_observation(raw([a, b]))
+    assert portable.editor_binding_observation(raw([dict(reversed(list(b.items()))), a])) == baseline
+    assert portable.editor_binding_observation(raw([dict(a, Source='/different'), b])) != baseline
+    assert portable.editor_binding_observation(raw([a, dict(b, RW=True)])) != baseline
+    with pytest.raises(ValueError):
+        portable.editor_binding_observation(raw([a, b, dict(a)]))

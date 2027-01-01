@@ -372,6 +372,22 @@ def main(project):
         return row['value']
 
     request = receive()
+    if type(request) is dict and set(request) == {'workspace_rebind'}:
+        from scripts.devcontainer.managed_workspace_rebind import qualify_packet, run_stock_rebind
+
+        def clock():
+            return datetime.now(UTC)
+
+        packet = request['workspace_rebind']
+        qualify_packet(packet, now=clock())
+        if packet['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+        result = run_stock_rebind(
+            packet, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), read_owner=read_owner, clock=clock
+        )
+        send({'result': result})
+        return
     if type(request) is dict and set(request) == {'five_key_review'}:
         from scripts.devcontainer.native_five_key_mailbox_transport import qualify_request, run_mailbox_request
 
