@@ -497,7 +497,6 @@ def issue_public_five_key_source_selection(host, review, *, read_approval, **por
             type(review) is not PublicFiveKeySourceSelection
             or sha256(review.statement).hexdigest() != review.fingerprint
             or read_approval() != review.fingerprint
-            or prepare_public_five_key_source_selection(host, **ports) != review
         ):
             raise _deny()
         pin, directory, permit = host.pin, host.directory, host.permit
@@ -531,6 +530,8 @@ def issue_public_five_key_source_selection(host, review, *, read_approval, **por
                 raise _deny()
             fresh()
 
+        # The first complete cohort qualification must be under this exact
+        # signer lock. An additional unlocked full read is redundant.
         bound(full=True)
         prefix = 'native-five-key-selection-' + review.fingerprint
         pending, receipt, verified = prefix + '.pending', prefix + '.json', prefix + '.verified'
@@ -647,7 +648,7 @@ def prepare_selected_five_key_review(
     observed through the fixed native implementation; neither a supplied
     observation nor arbitrary App data may stand in for that read.
     """
-    from dataclasses import asdict
+    from dataclasses import asdict, replace
     from datetime import timedelta
 
     from scripts.devcontainer import combined_vmware_network_source as vmware
@@ -798,7 +799,7 @@ def prepare_selected_five_key_review(
                 read_prepared=None,
                 clock=clock,
             )
-            if prepared_mailbox != pipe.expected_result(request, None) or prepare_for(issued, expires) != prepared:
+            if prepared_mailbox != pipe.expected_result(request, None):
                 raise _deny()
 
             # Native selection/signing and mailbox preparation do not consume
@@ -813,7 +814,23 @@ def prepare_selected_five_key_review(
             def read_prepared():
                 return prepare_for(review_issued, review_expires)
 
-            prepared = read_prepared()
+            # The fresh independently derived timed review also performs the
+            # post-mailbox qualification. Compare every original untimed
+            # cohort field instead of repeating a full read just to recreate
+            # the obsolete preparation clock.
+            refreshed = read_prepared()
+            before, after = prepared.intent, refreshed.intent
+            if (
+                replace(
+                    before.authority_plan,
+                    issued_at=after.authority_plan.issued_at,
+                    expires_at=after.authority_plan.expires_at,
+                    fingerprint=after.authority_plan.fingerprint,
+                ) != after.authority_plan
+                or replace(before, authority_plan=after.authority_plan, fingerprint=after.fingerprint) != after
+            ):
+                raise _deny()
+            prepared = refreshed
             public = key_offer.parse_key_offer(prepared.offer_wire, now=clock())
             publish_request = dict(
                 request,
