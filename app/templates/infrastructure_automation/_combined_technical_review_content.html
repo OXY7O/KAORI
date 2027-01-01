@@ -21,6 +21,12 @@
                 {{ integration_status('info' if key_setup.state == 'approved' else 'attention', {'owner_required':'Owner Approval Required','checker_required':'Independent Review Required','approved':'Approval Recorded','held':'Review Needs Attention'}[key_setup.state], display='indicator') }}
             </header>
             <div class="p-4">
+                {% if key_setup.legacy_custody_mode|default(false) %}
+                    <div class="mb-3 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5">
+                        <div class="flex items-center gap-2 text-xs font-semibold text-content-primary"><i data-lucide="shield-check" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i> One-Time Existing Development Custody</div>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">Approve the selected local operator ({{ key_setup.legacy_operator_hint }}) to enter three original recovery shares and the existing recovery password privately. Fresh-install custody rules remain unchanged.</p>
+                    </div>
+                {% endif %}
                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div class="flex items-center justify-between gap-2 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5"><span class="flex items-center gap-2 text-xs font-medium text-content-primary"><i data-lucide="network" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i> Network Authority</span><span class="text-sm font-semibold tabular-nums text-content-primary">1 Key</span></div>
                     <div class="flex items-center justify-between gap-2 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5"><span class="flex items-center gap-2 text-xs font-medium text-content-primary"><i data-lucide="layers" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i> Independent Providers</span><span class="text-sm font-semibold tabular-nums text-content-primary">4 Keys</span></div>
@@ -36,7 +42,7 @@
                         {% if fresh %}
                             <form method="post" action="{{ url_for('platform_operations.infrastructure_automation_hosts.native_provider_key_approval', connection_id=connection_id) }}" hx-post="{{ url_for('platform_operations.infrastructure_automation_hosts.native_provider_key_approval', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" hx-push-url="false">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="guard" value="{{ key_setup.guard }}">
-                                <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> {{ 'Approve Key Setup' if key_setup.role == 'owner' else 'Confirm Independent Review' }}</button>
+                                <button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> {{ ('Approve Existing Custody' if key_setup.role == 'owner' else 'Confirm Existing Custody') if key_setup.legacy_custody_mode|default(false) else ('Approve Key Setup' if key_setup.role == 'owner' else 'Confirm Independent Review') }}</button>
                             </form>
                         {% else %}
                             <div hx-boost="false"><a class="{{ action_button.classes('primary') }}" href="{{ url_for('auth.login', confirm_plan=connection_id, plan_ref=key_setup.guard, review_kind='native-keys') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> Confirm Identity</a></div>

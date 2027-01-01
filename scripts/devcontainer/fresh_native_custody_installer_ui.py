@@ -63,6 +63,7 @@ class InstallerUI:
         self.native_proof_approval = None
         self.protected_input = None
         self.protected_previous = None
+        self.existing_development = False
         self.server = HTTPServer(('127.0.0.1', 0), Handler)
         self.server.wizard = self
         self.server.timeout = 0.4
@@ -74,6 +75,15 @@ class InstallerUI:
 
     def __exit__(self, *_):
         self.server.server_close()
+
+    def begin_existing_development(self, gate):
+        from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+
+        if self.phase != 'selection' or self.opened or self.decision is not None or type(gate) is not ExistingDevelopmentCustodyGate:
+            raise ValueError('Existing Development custody is not current')
+        gate.require_current()
+        self.existing_development = True
+        self.phase = 'preparing'
 
     def await_exact(self, fingerprint):
         if self.phase != 'preparing' or re.fullmatch(r'[a-f0-9]{64}', fingerprint) is None:
@@ -272,6 +282,19 @@ class InstallerUI:
                 except ValueError:
                     heading='Independent Custody Requires Review'
                     detail='The selected enrollment is no longer qualified. Protected input remains locked.'
+        if self.existing_development:
+            hero_title = 'Existing Development Custody'
+            hero_detail = 'One-time protected key setup'
+            if self.phase == 'preparing':
+                heading = 'Prepare Secure Input'
+                detail = 'KAORI verifies the existing approval, local connection and original recovery custody.'
+                cards = '<div class="details"><div class="detail"><small>Recovery Shares</small><strong>3 Original Shares</strong></div><div class="detail"><small>Recovery Password</small><strong>Existing Operator</strong></div></div>'
+            elif self.phase == 'complete':
+                heading = 'Protected Key Setup Complete'
+                detail = 'The exact key setup and temporary authority retirement were verified. You may close this tab.'
+            elif self.phase == 'failed':
+                heading = 'Protected Key Setup Stopped'
+                detail = 'No automatic retry. Return to KAORI for the next verified step.'
         form = f'<form method="post" action="/"><input type="hidden" name="csrf" value="{csrf}"><div class="actions">{buttons}</div></form>' if buttons else ''
         if self.phase == 'protected-input':
             protected = self.protected_input

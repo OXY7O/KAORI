@@ -22,9 +22,7 @@ def key_context(context, monkeypatch):
 
     # Real X300 policy: Maker can request, independent Checker can approve.
     # Neither actor receives the other's role-specific permission.
-    required = (setup._REQUIRED - {'secrets_pki.request_credential_issuer'}) | {
-        'secrets_pki.approve_credential_issuer'
-    }
+    required = (setup._REQUIRED - {'secrets_pki.request_credential_issuer'}) | {'secrets_pki.approve_credential_issuer'}
     with db.session.begin():
         role = Role(name='fixture-key-checker-' + uuid4().hex, display_name='Fixture key checker')
         db.session.add(role)
@@ -70,8 +68,9 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
 
     first = view(mid)
     assert first['state'] == 'owner_required' and first['guard'] and view(oid)['guard'] is None
-    preflight = dict(schema=job.SCHEMA, operation='key-deployment',
-                     scope=state['key_offer']['scope'], offer_fingerprint=None)
+    preflight = dict(
+        schema=job.SCHEMA, operation='key-deployment', scope=state['key_offer']['scope'], offer_fingerprint=None
+    )
     qualified = job.read(preflight, now=now)
     assert qualified['source_owner_id'] == mid and qualified['checker_id'] == oid
     with pytest.raises(ValueError):
@@ -87,8 +86,12 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
     )
     fingerprint = sha256(canonical(state['key_offer'])).hexdigest()
     assert review.current_five_key_approval(connection_id=cid, offer_fingerprint=fingerprint, now=now) is None
-    packet = dict(schema=job.SCHEMA, operation='key-approved-context',
-                  scope=state['key_offer']['scope'], offer_fingerprint=fingerprint)
+    packet = dict(
+        schema=job.SCHEMA,
+        operation='key-approved-context',
+        scope=state['key_offer']['scope'],
+        offer_fingerprint=fingerprint,
+    )
     assert job.read(packet, now=now) is None
     second = view(oid)
     assert second['state'] == 'checker_required' and second['guard'] and view(mid)['guard'] is None
@@ -110,6 +113,7 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
     assert job.read(packet, now=now) == dict(offer_wire=canonical(state['key_offer']).hex(), approval=result)
     assert job.read(dict(packet, offer_fingerprint='0' * 64), now=now) is None
     from datetime import timedelta
+
     assert job.read(packet, now=now + timedelta(hours=25)) is None
     with db.session.begin():
         count = list(
@@ -136,9 +140,10 @@ def test_changed_offer_refuses_stale_guard(key_context):
         )
 
 
-
-@pytest.mark.parametrize('actor_role,missing', [('owner', 'secrets_pki.request_credential_issuer'),
-                                                 ('checker', 'secrets_pki.approve_credential_issuer')])
+@pytest.mark.parametrize(
+    'actor_role,missing',
+    [('owner', 'secrets_pki.request_credential_issuer'), ('checker', 'secrets_pki.approve_credential_issuer')],
+)
 def test_missing_role_specific_permission_refuses_both_views(key_context, actor_role, missing):
     from app.models.rbac import Permission, RolePermission
     from app.models.user import User
@@ -150,14 +155,98 @@ def test_missing_role_specific_permission_refuses_both_views(key_context, actor_
     with db.session.begin():
         role_id = db.session.get(User, mid if actor_role == 'owner' else oid).role_id
         permission = db.session.scalar(select(Permission).where(Permission.key == missing))
-        binding = db.session.scalar(select(RolePermission).where(
-            RolePermission.role_id == role_id, RolePermission.permission_id == permission.id
-        ))
+        binding = db.session.scalar(
+            select(RolePermission).where(
+                RolePermission.role_id == role_id, RolePermission.permission_id == permission.id
+            )
+        )
         db.session.delete(binding)
     for actor in (mid, oid):
         assert review.key_review_view(source=source, connection_id=cid, actor_id=actor, now=now) is None
-    assert job.read(dict(schema=job.SCHEMA, operation='key-deployment',
-                         scope=state['key_offer']['scope'], offer_fingerprint=None), now=now) is None
+    assert (
+        job.read(
+            dict(
+                schema=job.SCHEMA, operation='key-deployment', scope=state['key_offer']['scope'], offer_fingerprint=None
+            ),
+            now=now,
+        )
+        is None
+    )
     with pytest.raises(ValueError):
-        review.approve_key_review(source=source, connection_id=cid, actor_id=mid,
-                                  guard_value=first['guard'], auth_generation=1, now=now)
+        review.approve_key_review(
+            source=source, connection_id=cid, actor_id=mid, guard_value=first['guard'], auth_generation=1, now=now
+        )
+
+
+def test_explicit_legacy_selection_changes_guard_and_must_be_approved_by_both_actors(key_context, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.secrets_pki import issuer_authority
+    from scripts.devcontainer import combined_native_owner_review_workspace_job as job
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+
+    db, source, cid, mid, oid, _, state, now = key_context
+    raw = canonical(state['key_offer'])
+    fingerprint = sha256(raw).hexdigest()
+    signer = Ed25519PrivateKey.generate()
+    pin = signer.public_key().public_bytes_raw()
+    current = [None]
+
+    def make(subject):
+        return legacy.signed_selection(
+            raw, permit_ref='3' * 64, owner_pin=pin, subject_ref=subject, now=now, sign=signer.sign
+        )
+
+    monkeypatch.setattr(
+        review, 'read_authority_file', lambda directory, name, **kw: current[0] if name == legacy.FILE else None
+    )
+    monkeypatch.setattr(issuer_authority, '_read_authority_file', lambda name: pin.hex().encode() + b'\n')
+    monkeypatch.setattr(review.setup, '_mount', lambda project: True)
+
+    def view(actor):
+        return review.key_review_view(source=source, connection_id=cid, actor_id=actor, now=now)
+
+    ordinary = view(mid)
+    state['key_offer'].update(
+        schema=offer.LEGACY_SCHEMA,
+        purpose=offer.LEGACY_PURPOSE,
+        legacy_custody_binding=dict(
+            mode=offer.LEGACY_MODE, permit_ref='3' * 64, operator_subject_ref='a' * 64, subject_approval_ref='4' * 64
+        ),
+    )
+    raw = canonical(state['key_offer'])
+    fingerprint = sha256(raw).hexdigest()
+    assert view(mid) is None  # canonical legacy mode cannot fall back when selection is absent
+    current[0] = b'{}'
+    assert view(mid) is None
+    current[0] = make('a' * 64)
+    first = view(mid)
+    assert first['legacy_custody_mode'] is True and first['legacy_operator_hint'] == 'a' * 12
+    assert first['guard'] != ordinary['guard']
+    with pytest.raises(ValueError):
+        review.approve_key_review(
+            source=source, connection_id=cid, actor_id=mid, guard_value=ordinary['guard'], auth_generation=1, now=now
+        )
+    review.approve_key_review(
+        source=source, connection_id=cid, actor_id=mid, guard_value=first['guard'], auth_generation=1, now=now
+    )
+    request = dict(
+        schema=job.SCHEMA,
+        operation='legacy-approved-context',
+        scope=state['key_offer']['scope'],
+        offer_fingerprint=fingerprint,
+    )
+    assert job.read(request, now=now) is None
+    second = view(oid)
+    assert second['state'] == 'checker_required' and second['legacy_custody_mode']
+    review.approve_key_review(
+        source=source, connection_id=cid, actor_id=oid, guard_value=second['guard'], auth_generation=1, now=now
+    )
+    approved = job.read(request, now=now)
+    assert approved['legacy_selection_wire'] == current[0].hex()
+    assert approved['approval']['owner_decision'] != approved['approval']['checker_decision']
+    assert job.read(dict(request, operation='key-approved-context'), now=now) is None
+    current[0] = None
+    assert job.read(request, now=now) is None
+    assert job.read(dict(request, operation='key-approved-context'), now=now) is None
+    assert view(mid) is None

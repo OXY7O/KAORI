@@ -488,6 +488,41 @@ def operator(project, volume, source, image, checkout, mode=None):
     need(key_ref == sha256((state / offer.RELATIVE / key_offer.FILE).read_bytes()).hexdigest())
     print('NATIVE_FIVE_KEY_MAILBOX=PASS; protected public offer only, no native keys')
 
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+
+    legacy_binding = dict(
+        mode=key_offer.LEGACY_MODE, operator_subject_ref='b' * 64, permit_ref='f' * 64, subject_approval_ref='c' * 64
+    )
+    key_wire = key_offer.build_key_offer_from_intent_wire(
+        key_intent, deployment, now=datetime.now(UTC), legacy_binding=legacy_binding
+    )
+    selected = legacy.payload(
+        key_wire, permit_ref='f' * 64, owner_pin=bytes.fromhex('a' * 64), subject_ref='b' * 64, now=datetime.now(UTC)
+    )
+    # The stock operator is intentionally stdlib-only. This is a synthetic
+    # display-only envelope, not a cryptographic approval; the App and native
+    # host exact signed-selection tests independently reject false signatures.
+    legacy_wire = canonical(
+        dict(schema=legacy.SCHEMA, payload=selected, signature='0' * 128, **{flag: False for flag in key_offer.FLAGS})
+    )
+    legacy_packet = dict(
+        packet,
+        operation=prekey_transport.PUBLISH_LEGACY,
+        legacy_selection_wire=legacy_wire.hex(),
+        legacy_binding=legacy_binding,
+    )
+
+    def legacy_reader(op, arg):
+        return legacy_wire.hex() if op == 'legacy-selection' else read_owner(op, arg)
+
+    legacy_result = prekey_transport.run_mailbox_request(
+        legacy_packet, checkout=checkout, read_owner=legacy_reader, clock=lambda: datetime.now(UTC)
+    )
+    need(legacy_result['legacy_selection_ref'] == sha256(legacy_wire).hexdigest())
+    need((state / offer.RELATIVE / legacy.FILE).read_bytes() == legacy_wire)
+    need((state / offer.RELATIVE / key_offer.FILE).read_bytes() == key_wire)
+    print('NATIVE_EXISTING_CUSTODY_MAILBOX=PASS; fixed explicit selection, read-only public display only')
+
     # Synthetic independent active selection: actual native signed activation
     # was qualified in the separate TLS OpenBao stock fixture. This isolates
     # the stable display-copy behavior and actual mount/reader.

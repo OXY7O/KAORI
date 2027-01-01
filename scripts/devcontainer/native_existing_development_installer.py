@@ -1,0 +1,264 @@
+"""Installed one-shot existing Development custody browser factory.
+
+The native installer prepares an exact local client identity after the committed
+dual review and requires explicit prequalified server leaf trust. This entry consumes neither an arbitrary web session nor a
+fresh custody roster; the actual stock coordinator independently qualifies the
+committed pair and source before calling it. No certificate-store mutation,
+host access or general recovery command.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from contextlib import ExitStack
+from dataclasses import asdict
+from hashlib import sha256
+
+from scripts.devcontainer import fresh_credential_launcher as launcher
+from scripts.devcontainer import fresh_installer_https as https
+from scripts.devcontainer import fresh_installer_trust as trust
+from scripts.devcontainer import native_existing_custody_selection as legacy
+from scripts.devcontainer import native_existing_custody_windows as windows
+from scripts.devcontainer import native_five_key_offer as offer
+from scripts.devcontainer.fresh_native_custody_host_exchange import _open_browser
+from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
+from scripts.devcontainer.managed_issuer_host_controller import read_controller_permit, read_existing_host_pin
+from scripts.devcontainer.managed_issuer_host_service import HostService
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.managed_native_owner_host_review import ManagedNativeOwnerWorkspaceRead
+from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+from scripts.devcontainer.native_five_key_installer_dispatch import (
+    FiveKeyProtectedInputs,
+    invoke_stock_five_key_installer,
+)
+from scripts.devcontainer.portable_native_setup_display import _utc
+
+
+def _deny():
+    return ValueError('Existing Development protected installer unavailable; no automatic retry')
+
+
+class ExistingDevelopmentUIFactory:
+    """One host-owned browser ceremony, never a public App route that handles secrets."""
+
+    def __init__(self, host, tls, *, thumbprint, subject_ref, selection, selection_ref, clock):
+        if type(host) is not HostService or type(tls) is not https.LocalTLS or not callable(clock):
+            raise _deny()
+        self.host, self.tls, self.clock = host, tls, clock
+        self.thumbprint, self.subject_ref = thumbprint, subject_ref
+        if not offer._hex(selection_ref) or selection['operator_subject_ref'] != subject_ref:
+            raise _deny()
+        self.selection, self.selection_ref = selection, selection_ref
+        self.permit, self.pin = host.permit, host.pin
+        self._stack = ExitStack()
+        self._public = None
+        self._used = False
+        self._entered = False
+        self._completed = False
+
+    def _owner_current(self):
+        host, permit, pin = self.host, self.permit, self.pin
+        if (
+            host.permit != permit
+            or host.pin != pin
+            or read_existing_host_pin(host.directory) != pin
+            or read_controller_permit(
+                host.directory, project=permit.project, source=permit.source_sha, now=self.clock()
+            )
+            != permit
+            or not self.clock() < permit.expires_at
+        ):
+            raise _deny()
+
+    def _identity(self):
+        self._owner_current()
+        return windows.qualify_windows_client(self.thumbprint, self.subject_ref, now=self.clock())
+
+    def __enter__(self):
+        if self._entered:
+            raise _deny()
+        self._entered = True
+        self._owner_current()
+        self.host.runtime()
+        https._context(self.tls, self.tls.fingerprint)
+        self.identity = self._identity()
+        return self
+
+    def __call__(self, context):
+        if not self._entered or self._used:
+            raise _deny()
+        self._used = True
+        self._owner_current()
+        permit, pin = self.permit, self.pin
+        scope = context['scope']
+        if (
+            (scope['project'], scope['cluster'], scope['source'], scope['image'], scope['connection_id'])
+            != (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
+            or context['project'] != permit.project
+            or context['owner_pin'] != pin.hex()
+            or context['permit_ref'] != permit.evidence_ref
+            or any(
+                context[k] != self.selection[k]
+                for k in ('scope', 'offer_fingerprint', 'owner_pin', 'permit_ref', 'expires_at')
+            )
+            or not self.clock() < _utc(context['expires_at']) <= permit.expires_at
+            or self._identity() != self.identity
+        ):
+            raise _deny()
+        gate = ExistingDevelopmentCustodyGate(
+            context,
+            self.identity,
+            legacy_selection_ref=self.selection_ref,
+            read_identity=self._identity,
+            clock=self.clock,
+        )
+        public = self._stack.enter_context(InstallerUI())
+        secure = self._stack.enter_context(https.ProtectedInstallerUI(self.tls, self.tls.fingerprint, public.origin))
+        self._public = public
+
+        def refresh_trust():
+            # The strict Windows TLS reader must connect to this exact listener.
+            # Serve only the non-secret, unpaired TLS handshake until it returns.
+            stop = threading.Event()
+
+            def poll():
+                while not stop.is_set():
+                    secure.server.handle_request()
+
+            worker = threading.Thread(target=poll, daemon=True)
+            worker.start()
+            try:
+                gate.require_current()
+                readback = trust.qualify_windows_tls(self.tls, secure.origin)
+            finally:
+                stop.set()
+                worker.join(7)
+                if worker.is_alive():
+                    raise _deny()
+            gate.require_current()
+            if public.opened:
+                raise _deny()
+            _open_browser(public.url)
+            remaining = (_utc(context['expires_at']) - self.clock()).total_seconds()
+            if remaining <= 0:
+                raise _deny()
+            launcher.serve_browser_trust(
+                public,
+                secure,
+                readback,
+                gate.session_nonce,
+                deadline=time.monotonic() + min(120, remaining),
+                live=gate.require_live,
+            )
+
+        return FiveKeyProtectedInputs(public, secure, gate, refresh_trust=refresh_trust)
+
+    def finish(self, result):
+        if (
+            self._public is None
+            or type(result) is not dict
+            or set(result) != {'state', 'result_fingerprint', *offer.FLAGS}
+            or result['state'] != 'private-recovery-retired'
+            or not offer._hex(result['result_fingerprint'])
+            or any(result[f] is not False for f in offer.FLAGS)
+        ):
+            raise _deny()
+        self._completed = True
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if self._public is not None and self._public.opened:
+                self._public.phase = 'complete' if self._completed and exc is None else 'failed'
+                self._public.wait(lambda: self._public.final_seen, time.monotonic() + 4)
+        finally:
+            self._stack.close()
+
+
+def run_existing_development_approved_installer(host, *, tls, **ports):
+    """Actual private installer entry: no caller-created custodian or browser key.
+
+    The current installed App pair authorizes the exact five-key operation.
+    A temporary Windows CurrentUser client leaf is only a local browser
+    authenticator, not an OpenBao key or a provider credential. Retire it
+    after the one ceremony; uncertainty is a preserved failed attempt.
+    """
+    if type(host) is not HostService or type(tls) is not https.LocalTLS:
+        raise _deny()
+    scope, ref, clock = ports['scope'], ports['offer_fingerprint'], ports['clock']
+    scoped = asdict(scope)
+    permit, pin = host.permit, host.pin
+    if not offer._hex(ref):
+        raise _deny()
+    prepared = None
+    try:
+        with ManagedNativeOwnerWorkspaceRead(host, scope=scoped, clock=clock) as reader:
+            approved = reader.read_existing_development_custody_approval(ref)
+            if approved is None:
+                raise _deny()
+            public = offer.parse_key_offer(approved[0], now=clock())
+            selection_wire = approved[2]
+            selection = legacy.verify_selection(
+                selection_wire, approved[0], owner_pin=pin, permit_ref=permit.evidence_ref, now=clock()
+            )
+            selection_ref = sha256(selection_wire).hexdigest()
+            subject = selection['operator_subject_ref']
+            if (
+                public['scope'] != scoped
+                or public['deployment_ref'] != permit.deployment_ref
+                or (public['source_owner_id'], public['checker_id']) != (permit.source_owner_id, permit.checker_id)
+                or not clock() < _utc(public['expires_at']) <= permit.expires_at
+            ):
+                raise _deny()
+
+            def current():
+                if (
+                    host.permit != permit
+                    or host.pin != pin
+                    or ports['read_scope']() != scope
+                    or reader.read_existing_development_custody_approval(ref) != approved
+                    or not clock() < _utc(public['expires_at']) <= permit.expires_at
+                ):
+                    raise _deny()
+
+            current()
+            https._context(tls, tls.fingerprint)
+            if windows.current_windows_subject_ref() != subject:
+                raise _deny()
+            temporary_ref = sha256(
+                canonical(
+                    dict(
+                        schema='kaori.automation.existing_development_browser_client.v1',
+                        scope=scoped,
+                        offer_fingerprint=ref,
+                        permit_ref=permit.evidence_ref,
+                        operator_subject_ref=subject,
+                        legacy_selection_ref=selection_ref,
+                    )
+                )
+            ).hexdigest()
+            prepared = windows.prepare_windows_client(temporary_ref, subject, clock=clock, current=current)
+            current()
+        with ExistingDevelopmentUIFactory(
+            host,
+            tls,
+            thumbprint=prepared.thumbprint,
+            subject_ref=subject,
+            selection=selection,
+            selection_ref=selection_ref,
+            clock=clock,
+        ) as factory:
+            result = invoke_stock_five_key_installer(
+                host, private_ui_factory=factory, legacy_selection_wire=selection_wire, **ports
+            )
+            temporary = prepared
+            prepared = None
+            windows.retire_windows_client(temporary)
+            factory.finish(result)
+            return result
+    except (Exception, KeyboardInterrupt):
+        if prepared is not None:
+            temporary = prepared
+            prepared = None
+            windows.retire_windows_client(temporary)
+        raise _deny() from None

@@ -474,7 +474,8 @@ def test_installed_owner_only_dispatches_public_prekey_review(selection, monkeyp
     assert not transport.writes
 
 
-@pytest.mark.parametrize("timing", ["unchanged", "late", "permit-cap", "deployment-cap", "expired-prepare", "expired-publish"])
+@pytest.mark.parametrize("timing", ["unchanged", "late", "permit-cap", "deployment-cap", "expired-prepare", "expired-publish",
+                                   "legacy", "legacy-unapproved", "legacy-subject-changed"])
 def test_installer_prepares_and_publishes_one_current_native_selection(selection, monkeypatch, timing):
     from dataclasses import asdict
     from datetime import timedelta
@@ -513,7 +514,7 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         evidence_ref='d' * 64,
         expires_at=permit_expiry,
     )
-    host = SimpleNamespace(pin=pin, permit=permit)
+    host = SimpleNamespace(pin=pin, permit=permit, directory='fixture-custody')
     payload = dict(
         schema='kaori.automation.native_five_key_source_selection.v1',
         scope=scope,
@@ -570,15 +571,23 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         native_reads.append(True)
         return native_source[0]
 
-    def public_only(request, *, read_scope, read_deployment, read_prepared, clock):
+    def public_only(request, *, read_scope, read_deployment, read_prepared, clock, read_legacy_selection=None):
         reader = pipe.owner_reader(
-            request, read_scope=read_scope, read_deployment=read_deployment, read_prepared=read_prepared, clock=clock
+            request, read_scope=read_scope, read_deployment=read_deployment, read_prepared=read_prepared, clock=clock,
+            read_legacy_selection=read_legacy_selection,
         )
         actual = pipe._current(request, reader, clock)
         observed.append(request['operation'])
         if request['operation'] == pipe.PUBLISH:
             reviewed.append(request['intent_wire'])
-        if timing != "unchanged":
+        if timing.startswith("legacy"):
+            if request['operation'] == pipe.PUBLISH_LEGACY:
+                from scripts.devcontainer import native_existing_custody_selection as legacy
+                raw = bytes.fromhex(request['legacy_selection_wire'])
+                assert legacy.verify_selection(raw, actual[1], owner_pin=pin, permit_ref=permit.evidence_ref,
+                                                now=clock())['operator_subject_ref'] == 'a'*64
+                reviewed.append(raw)
+        elif timing != "unchanged":
             if request['operation'] == pipe.PREPARE:
                 state['now'] = original.issued_at + timedelta(minutes=10 if timing == "expired-prepare" else 8)
             else:
@@ -597,6 +606,34 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         read_binding=ports['read_binding'],
         clock=ports['clock'],
     )
+    if timing.startswith("legacy"):
+        from scripts.devcontainer import managed_issuer_host_controller as issuer
+        from scripts.devcontainer import native_existing_custody_selection as legacy
+        from scripts.devcontainer import native_existing_custody_windows as windows
+
+        subject_ref = 'a'*64
+        approval = legacy.subject_approval_ref(scope=scope, permit_ref=permit.evidence_ref,
+                                               source_selection_wire=selected[0], subject_ref=subject_ref)
+        monkeypatch.setattr(windows, 'current_windows_subject_ref',
+                            lambda: 'b'*64 if timing == 'legacy-subject-changed' else subject_ref)
+        signatures = []
+        def sign(directory, body, actual_pin):
+            assert directory == host.directory and actual_pin == pin
+            signatures.append(body)
+            return owner_key.sign(body)
+        monkeypatch.setattr(issuer, 'sign_with_existing_host_key', sign)
+        call.update(legacy_subject_ref=subject_ref,
+                    read_legacy_subject_approval=lambda: '0'*64 if timing == 'legacy-unapproved' else approval)
+        if timing == 'legacy':
+            result = managed.prepare_selected_five_key_review(host, **call)
+            assert observed == [pipe.PREPARE, pipe.PUBLISH_LEGACY] and len(signatures) == 1
+            assert result['legacy_selection_ref'] == sha256(reviewed[0]).hexdigest()
+        else:
+            with pytest.raises(ValueError):
+                managed.prepare_selected_five_key_review(host, **call)
+            assert observed == [pipe.PREPARE] and not signatures
+        assert not transport.writes
+        return
     if timing.startswith("expired"):
         with pytest.raises(ValueError):
             installer.prepare_managed_native_key_review(host, **call)

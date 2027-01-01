@@ -18,13 +18,21 @@ def _deny():
     return ValueError('Protected installer bridge refused; preserve target')
 
 
-def _serve(public, secure, channel, request, *, qualify, live, deadline, authenticate, delivery, custodian_gate):
+def _serve(public, secure, channel, request, *, qualify, live, deadline, authenticate, delivery, custodian_gate,
+           existing_gate=None):
     try:
         if type(public) is not InstallerUI or type(secure) is not ProtectedInstallerUI or type(channel) is not NativeInputServer:
             raise _deny()
         if secure.public_origin != public.origin or time.monotonic() >= deadline:
             raise _deny()
-        if request.sequence!=0:
+        if existing_gate is not None:
+            from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest
+            from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+            if (type(existing_gate) is not ExistingDevelopmentCustodyGate or type(request) is not FiveKeyInputRequest
+                    or custodian_gate is not None or delivery or authenticate is None):
+                raise _deny()
+            secure.require_browser_trust(request.session_nonce)
+        elif request.sequence!=0:
             if type(custodian_gate) is not CustodianGate:
                 raise _deny()
             secure.require_browser_trust(request.session_nonce)
@@ -38,7 +46,11 @@ def _serve(public, secure, channel, request, *, qualify, live, deadline, authent
             qualify(peer, offered)
         def collect(offered, share=None):
             live()
-            if offered.sequence!=0:
+            if existing_gate is not None:
+                if share is not None:
+                    raise _deny()
+                secure.prepare_existing_development(offered,existing_gate)
+            elif offered.sequence!=0:
                 secure.prepare_bound(offered,custodian_gate,share=share)
             elif delivery:
                 secure.prepare_share_delivery(offered.ordinal,share)
@@ -84,3 +96,15 @@ def serve_protected_share(public: InstallerUI, secure: ProtectedInstallerUI, cha
         raise _deny()
     _serve(public,secure,channel,request,qualify=qualify,live=live,deadline=deadline,
            authenticate=authenticate,delivery=True,custodian_gate=custodian_gate)
+
+
+def serve_existing_development_input(public, secure, channel, request, *, qualify, live, deadline,
+                                     authenticate, existing_gate):
+    """Named one-time existing Development gate; no fresh or unbound fallback."""
+    from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest
+    from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+    if (type(request) is not FiveKeyInputRequest or type(existing_gate) is not ExistingDevelopmentCustodyGate
+            or authenticate is None):
+        raise _deny()
+    _serve(public, secure, channel, request, qualify=qualify, live=live, deadline=deadline,
+           authenticate=authenticate, delivery=False, custodian_gate=None, existing_gate=existing_gate)

@@ -177,7 +177,8 @@ def qualify_dispatch_packet(packet, *, scope, owner_pin, offer_fingerprint, life
         presentation.update(cluster_id=scope.cluster, expires_at=public['expires_at'])
         if (
             cohort.public_intent_wire(intent) != typed_wire
-            or offer.build_key_offer(intent, presentation, now=now) != raw
+            or offer.build_key_offer(intent, presentation, now=now, legacy_binding=public.get('legacy_custody_binding'))
+            != raw
         ):
             raise _deny()
         return NativeFiveKeyDispatch(

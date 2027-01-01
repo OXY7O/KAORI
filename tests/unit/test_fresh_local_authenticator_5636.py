@@ -60,7 +60,7 @@ def test_signed_local_enrollment_rejects_foreign_session_and_duplicate_native_ui
     assert local.qualify_cohort(tuple(verified)) == tuple(verified)
 
 
-def _signer(path, uid, gid, pipe, fault):
+def _signer(path, uid, gid, pipe, fault, wait_seconds=30):
     import json
     import os
     import socket
@@ -76,7 +76,7 @@ def _signer(path, uid, gid, pipe, fault):
         listener.listen(1)
         info = path.stat()
         pipe.send((key.public_key().public_bytes_raw().hex(), info.st_dev, info.st_ino))
-        if not pipe.poll(30) or pipe.recv() != 'serve':
+        if not pipe.poll(wait_seconds) or pipe.recv() != 'serve':
             return
         listener.settimeout(10)
         try:
@@ -102,8 +102,17 @@ def _signer(path, uid, gid, pipe, fault):
             native._send_frame(connection, signed, 4096)
 
 
-@pytest.mark.parametrize('fault', ['none', 'wrong-signer', 'foreign-peer', 'refused'])
-def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize(
+    'fault,five_key',
+    [
+        ('none', False),
+        ('wrong-signer', False),
+        ('foreign-peer', False),
+        ('refused', False),
+        ('none', True),
+    ],
+)
+def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, fault, five_key):
     import multiprocessing
     import os
     import ssl
@@ -151,7 +160,14 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                 parent, child = mp.Pipe()
                 proc = mp.Process(
                     target=_signer,
-                    args=(endpoint, actual_uid, actual_uid, child, fault if index == selected else 'none'),
+                    args=(
+                        endpoint,
+                        actual_uid,
+                        actual_uid,
+                        child,
+                        fault if index == selected else 'none',
+                        120 if five_key else 30,
+                    ),
                     daemon=True,
                 )
                 proc.start()
@@ -243,9 +259,13 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                 ca_file.chmod(0o600)
                 owner_key, owner_cert = _client(tmp_path, ca, ca_key, 'owner')
                 recipient_key, recipient_cert = _client(tmp_path, ca, ca_key, 'recipient')
+                clients = {0: (owner_key, owner_cert), selected: (recipient_key, recipient_cert)}
+                if five_key:
+                    for index in (1, 5, 6):
+                        clients[index] = _client(tmp_path, ca, ca_key, 'recipient-' + str(index))
                 for index, entry in enumerate(entries):
                     role, slot = entry.principal.role, entry.principal.slot
-                    cert = owner_cert if index == 0 else recipient_cert if index == selected else None
+                    cert = clients[index][1] if index in clients else None
                     client_pin = (
                         sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
                         if cert
@@ -313,6 +333,81 @@ def test_actual_native_peer_approval_via_protected_https(tmp_path, monkeypatch, 
                         == 303
                     )
                     ui.take_browser_trust(nonce)
+                    if five_key:
+                        from scripts.devcontainer.native_five_key_credential_sequence import FiveKeyCredentialSequence
+                        from tests.unit.test_native_five_key_credential_sequence_4800 import scope
+
+                        sequence = FiveKeyCredentialSequence(
+                            scope(), offer_fingerprint='f' * 64, lifecycle_ref=nonce + '7' * 32
+                        )
+                        controller_conn = conn
+                        for index in (3, 5, 6, 1):
+                            request = sequence.begin()
+                            ui.prepare_bound(request, gate)
+                            conn = controller_conn
+                            assert post('/pair', {'claim': ui.claim}, origin=ui.public_origin)[0] == 403
+                            recipient_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                            recipient_ctx.load_verify_locations(cafile=str(tls.certificate))
+                            key, certificate = clients[index]
+                            recipient_ctx.load_cert_chain(certificate, key)
+                            conn = HTTPSConnection(url.hostname, url.port, context=recipient_ctx, timeout=20)
+                            cookie = pair()
+                            # Knowing a valid cookie cannot compensate for the wrong enrolled client.
+                            controller_conn.request('GET', '/', headers={'Cookie': cookie})
+                            response = controller_conn.getresponse()
+                            assert response.status == 403
+                            response.read()
+                            conn.request('GET', '/', headers={'Cookie': cookie})
+                            response = conn.getresponse()
+                            markup = response.read()
+                            assert response.status == 200 and b'Confirm Designated Identity' in markup
+                            assert b'type="password"' not in markup
+                            exchanges[index].send('serve')
+                            assert (
+                                post(
+                                    '/native-identity',
+                                    {'csrf': ui.csrf, 'prompt': ui.prompt_nonce, 'action': 'verify'},
+                                    cookie,
+                                )[0]
+                                == 303
+                            )
+                            exchanges[index].send('approve')
+                            import time
+
+                            until = time.monotonic() + 5
+                            while ui.phase == 'identity-review' and time.monotonic() < until:
+                                time.sleep(0.02)
+                            assert ui.phase == 'input'
+                            value = (
+                                'VEVTVC1PTkxZLVNIQVJF' if request.kind == 'custodian-share' else 'fixture-only-password'
+                            )
+                            fields = {'csrf': ui.csrf, 'prompt': ui.prompt_nonce, 'value': value}
+                            controller_conn.request(
+                                'POST',
+                                '/submit',
+                                urlencode(fields),
+                                {
+                                    'Origin': ui.origin,
+                                    'Cookie': cookie,
+                                    'Content-Type': 'application/x-www-form-urlencoded',
+                                },
+                            )
+                            response = controller_conn.getresponse()
+                            assert response.status == 403
+                            response.read()
+                            assert post('/submit', fields, cookie)[0] == 303
+                            assert post('/submit', fields, cookie)[0] == 409
+                            conn.request('GET', '/', headers={'Cookie': cookie})
+                            response = conn.getresponse()
+                            assert response.status == 200 and value.encode() not in response.read()
+                            received = ui.take(request.kind, request.ordinal)
+                            assert received == bytearray(value.encode())
+                            received[:] = b'\0' * len(received)
+                            sequence.complete(request)
+                            conn.close()
+                        assert sequence.complete_all
+                        controller_conn.close()
+                        return
                     ui.next_share_delivery = 2
                     ui.prepare_bound(req, gate, share=material)
                     if browser_cohort:

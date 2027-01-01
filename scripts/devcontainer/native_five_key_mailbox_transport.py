@@ -15,6 +15,7 @@ from scripts.devcontainer.portable_native_setup_display import _scope, _utc
 
 PREPARE = 'prepare-five-key-mailbox'
 PUBLISH = 'publish-five-key-review'
+PUBLISH_LEGACY = 'publish-existing-development-five-key-review'
 
 
 def _deny():
@@ -25,8 +26,12 @@ def qualify_request(request, *, now):
     try:
         if (
             type(request) is not dict
-            or set(request) != {'operation', 'scope', 'issued_at', 'expires_at', 'intent_wire'}
-            or request['operation'] not in (PREPARE, PUBLISH)
+            or request.get('operation') not in (PREPARE, PUBLISH, PUBLISH_LEGACY)
+            or set(request)
+            != (
+                {'operation', 'scope', 'issued_at', 'expires_at', 'intent_wire'}
+                | ({'legacy_selection_wire', 'legacy_binding'} if request['operation'] == PUBLISH_LEGACY else set())
+            )
         ):
             raise _deny()
         _scope(request['scope'])
@@ -46,6 +51,11 @@ def qualify_request(request, *, now):
             data = json.loads(raw)
             if canonical(data) != raw or any(data[k] != request[k] for k in ('scope', 'issued_at', 'expires_at')):
                 raise _deny()
+        if request['operation'] == PUBLISH_LEGACY:
+            offer.qualify_legacy_binding(request['legacy_binding'])
+            value = request['legacy_selection_wire']
+            if type(value) is not str or not 0 < len(value) <= 8192 or bytes.fromhex(value).hex() != value:
+                raise _deny()
         return json.loads(canonical(request))
     except Exception:
         raise _deny() from None
@@ -59,10 +69,18 @@ def _current(request, read_owner, clock):
     )
     if _utc(request['expires_at']) > _utc(deployment['expires_at']):
         raise _deny()
-    if request['operation'] == PUBLISH:
+    if request['operation'] in (PUBLISH, PUBLISH_LEGACY):
         if read_owner('key-intent', None) != request['intent_wire']:
             raise _deny()
-        raw = offer.build_key_offer_from_intent_wire(bytes.fromhex(request['intent_wire']), deployment, now=clock())
+        raw = offer.build_key_offer_from_intent_wire(
+            bytes.fromhex(request['intent_wire']), deployment, now=clock(), legacy_binding=request.get('legacy_binding')
+        )
+        if request['operation'] == PUBLISH_LEGACY:
+            from scripts.devcontainer import native_existing_custody_selection as legacy
+
+            if read_owner('legacy-selection', None) != request['legacy_selection_wire']:
+                raise _deny()
+            legacy.qualify_wire(bytes.fromhex(request['legacy_selection_wire']), raw, now=clock())
     else:
         raw = None
     return deployment, raw
@@ -72,7 +90,14 @@ def expected_result(request, raw):
     if request['operation'] == PREPARE:
         return dict(state='mailbox_prepared', execution_authorized=False, mutation_authorized=False)
     return dict(
-        state='approval_required', offer_fingerprint=sha256(raw).hexdigest(), **{flag: False for flag in offer.FLAGS}
+        state='approval_required',
+        offer_fingerprint=sha256(raw).hexdigest(),
+        **{flag: False for flag in offer.FLAGS},
+        **(
+            {'legacy_selection_ref': sha256(bytes.fromhex(request['legacy_selection_wire'])).hexdigest()}
+            if request['operation'] == PUBLISH_LEGACY
+            else {}
+        ),
     )
 
 
@@ -112,6 +137,14 @@ def run_mailbox_request(request, *, checkout, read_owner, clock):
                 checkout=checkout,
                 read_current_context=read_context,
                 clock=clock,
+                **(
+                    {
+                        'legacy_selection_wire': bytes.fromhex(request['legacy_selection_wire']),
+                        'legacy_binding': request['legacy_binding'],
+                    }
+                    if request['operation'] == PUBLISH_LEGACY
+                    else {}
+                ),
             )
             if digest != sha256(raw).hexdigest():
                 raise _deny()
@@ -121,15 +154,19 @@ def run_mailbox_request(request, *, checkout, read_owner, clock):
         raise _deny() from None
 
 
-def owner_reader(request, *, read_scope, read_deployment, read_prepared, clock):
+def owner_reader(request, *, read_scope, read_deployment, read_prepared, clock, read_legacy_selection=None):
     """Host pipe readback; only the typed freshly prepared private intent may cross."""
     request = qualify_request(request, now=clock())
-    if request['operation'] == PREPARE and read_prepared is not None:
+    if (
+        request['operation'] == PREPARE
+        and read_prepared is not None
+        or (request['operation'] == PUBLISH_LEGACY) != callable(read_legacy_selection)
+    ):
         raise _deny()
     deployment = dict(offer.qualify_deployment_context(read_deployment(), scope=request['scope'], now=clock()))
 
     def reader(op, arg):
-        if arg is not None or op not in ('scope', 'deployment', 'key-intent'):
+        if arg is not None or op not in ('scope', 'deployment', 'key-intent', 'legacy-selection'):
             raise _deny()
         if (
             qualify_request(request, now=clock()) != request
@@ -142,7 +179,14 @@ def owner_reader(request, *, read_scope, read_deployment, read_prepared, clock):
             return dict(request['scope'])
         if op == 'deployment':
             return dict(deployment)
-        if request['operation'] != PUBLISH or not callable(read_prepared):
+        if op == 'legacy-selection':
+            if (
+                request['operation'] != PUBLISH_LEGACY
+                or read_legacy_selection().hex() != request['legacy_selection_wire']
+            ):
+                raise _deny()
+            return request['legacy_selection_wire']
+        if request['operation'] not in (PUBLISH, PUBLISH_LEGACY) or not callable(read_prepared):
             raise _deny()
         from scripts.devcontainer.native_five_key_review import PreparedFiveKeyOffer, public_intent_wire
 
@@ -152,7 +196,10 @@ def owner_reader(request, *, read_scope, read_deployment, read_prepared, clock):
         raw = public_intent_wire(prepared.intent)
         if (
             raw.hex() != request['intent_wire']
-            or offer.build_key_offer_from_intent_wire(raw, deployment, now=clock()) != prepared.offer_wire
+            or offer.build_key_offer_from_intent_wire(
+                raw, deployment, now=clock(), legacy_binding=request.get('legacy_binding')
+            )
+            != prepared.offer_wire
             or read_scope() != request['scope']
             or read_deployment() != deployment
         ):
@@ -224,7 +271,7 @@ def cleanup_mailbox_operator(process, *, context, name, nonce, image):
         raise _deny() from None
 
 
-def invoke_mailbox_operator(request, *, read_scope, read_deployment, read_prepared, clock):
+def invoke_mailbox_operator(request, *, read_scope, read_deployment, read_prepared, clock, read_legacy_selection=None):
     """Use only the stock source-bound, networkless portable operator pipe."""
     import os
     import runpy
@@ -242,7 +289,12 @@ def invoke_mailbox_operator(request, *, read_scope, read_deployment, read_prepar
             raise _deny()
         request = qualify_request(request, now=clock())
         read_owner = owner_reader(
-            request, read_scope=read_scope, read_deployment=read_deployment, read_prepared=read_prepared, clock=clock
+            request,
+            read_scope=read_scope,
+            read_deployment=read_deployment,
+            read_prepared=read_prepared,
+            clock=clock,
+            read_legacy_selection=read_legacy_selection,
         )
         baseline = _current(request, read_owner, clock)
         portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))

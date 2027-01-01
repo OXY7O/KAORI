@@ -190,6 +190,8 @@ def open_managed_five_key_dispatch(
     read_native_authority,
     read_lifecycle_ref,
     clock,
+    read_existing_custody_audit=None,
+    expected_legacy_selection_ref=None,
 ):
     """Reserve one exact protected native dispatch; no recovery or keys here.
 
@@ -225,6 +227,28 @@ def open_managed_five_key_dispatch(
         fd = issuer._directory_fd(directory)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         prefix = 'native-five-key-host-' + sha256(canonical(asdict(scope))).hexdigest()
+
+        if (read_existing_custody_audit is None) != (expected_legacy_selection_ref is None):
+            raise _deny()
+        if expected_legacy_selection_ref is not None and not offer._hex(expected_legacy_selection_ref):
+            raise _deny()
+
+        def read_custody():
+            if read_existing_custody_audit is None:
+                return None
+            from scripts.devcontainer.native_existing_development_custody import qualify_custody_audit
+
+            return qualify_custody_audit(
+                read_existing_custody_audit(),
+                scope=asdict(scope),
+                offer_fingerprint=offer_fingerprint,
+                lifecycle_ref=lifecycle_ref,
+                owner_pin=pin.hex(),
+                permit_ref=permit.evidence_ref,
+                legacy_selection_ref=expected_legacy_selection_ref,
+            )
+
+        custody = read_custody()
         claim = canonical(
             dict(
                 schema=SCHEMA,
@@ -235,6 +259,7 @@ def open_managed_five_key_dispatch(
                 approval_fingerprint=sha256(decoded.approval_wire).hexdigest(),
                 lifecycle_ref=lifecycle_ref,
                 expires_at=public['expires_at'],
+                **({'existing_development_custody': custody} if custody is not None else {}),
             )
         )
 
@@ -304,6 +329,8 @@ def open_managed_five_key_dispatch(
         # Check actual dual approval before claiming. No automatic retry even
         # with a new offer for the same exact scope after a partial ceremony.
         deep()
+        if read_custody() != custody:
+            raise _deny()
         if any(name.startswith(prefix + '.') for name in os.listdir(fd)):
             raise _deny()
         journal._create(fd, prefix + '.pending', claim)

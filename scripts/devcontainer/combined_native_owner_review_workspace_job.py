@@ -29,7 +29,15 @@ def qualify_request(value):
         type(value) is not dict
         or set(value) != {'schema', 'operation', 'scope', 'offer_fingerprint'}
         or value['schema'] != SCHEMA
-        or value['operation'] not in ('deployment', 'key-deployment', 'approval', 'key-approval', 'key-approved-context')
+        or value['operation']
+        not in (
+            'deployment',
+            'key-deployment',
+            'approval',
+            'key-approval',
+            'key-approved-context',
+            'legacy-approved-context',
+        )
         or (
             value['offer_fingerprint'] is not None
             if value['operation'] in ('deployment', 'key-deployment')
@@ -52,6 +60,15 @@ def read(value, *, now):
     from app.models.user import User
 
     scope = qualify_request(value)['scope']
+    if value['operation'] == 'legacy-approved-context':
+        from app.infrastructure_automation.managed_native_key_review import (
+            current_existing_development_custody_approval,
+        )
+
+        current = current_existing_development_custody_approval(
+            connection_id=scope['connection_id'], offer_fingerprint=value['offer_fingerprint'], now=now
+        )
+        return current if current is not None and current['approval']['scope'] == scope else None
     if value['operation'] == 'key-approved-context':
         from app.infrastructure_automation.managed_native_key_review import current_five_key_approved_context
 
