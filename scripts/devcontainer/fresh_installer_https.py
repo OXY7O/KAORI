@@ -371,10 +371,10 @@ class ProtectedInstallerUI:
 
     def prepare_bound(self,request,gate,*,share=None):
         from scripts.devcontainer.fresh_custodian_identity import CustodianGate
-        from scripts.devcontainer.fresh_installer_native_input import Request, _wire
+        from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest, Request, _wire
 
         with self.lock:
-            if type(request) is not Request or request.sequence==0 or type(gate) is not CustodianGate:
+            if type(request) not in (Request, FiveKeyInputRequest) or request.sequence==0 or type(gate) is not CustodianGate:
                 raise _deny()
             _wire(request)
             self.require_browser_trust(request.session_nonce)
