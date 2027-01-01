@@ -13,23 +13,10 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from app.common.credential_version_proof import canonical_statement
-from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
-    TransitIssuerBinding,
-    _decode_canonical,
-    qualify_transit_public_key,
-)
-from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
-from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
-from scripts.devcontainer.combined_native_witness_producer import (
-    NativeWitnessScope,
-    _envelope,
-    _scope_valid,
-    _valid_signature,
-)
 from scripts.devcontainer.combined_vmware_network_source import VMwareSource, _hex, _members
-from scripts.devcontainer.native_provider_key_bootstrap import require_native_audit
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement
+from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope, _scope_valid
 
 KEY = 'vmware-network-policy-v1'
 SCHEMA = 'kaori.automation.native_vmware_authority_key_plan.v1'
@@ -193,6 +180,16 @@ def provision_approved_vmware_authority_key(
     clock,
 ):
     """One create-only isolated native Transit mount+key, no sign/grant."""
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
+        TransitIssuerBinding,
+        _decode_canonical,
+        qualify_transit_public_key,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+    from scripts.devcontainer.combined_native_witness_producer import _envelope, _valid_signature
+    from scripts.devcontainer.native_provider_key_bootstrap import require_native_audit
+
     try:
         expected = authority_key_approval_payload(plan)
 

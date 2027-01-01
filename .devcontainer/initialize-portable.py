@@ -192,6 +192,49 @@ def prepare_operator(context: str, sha: str) -> str:
     return image
 
 
+def prepare_existing_operator(context: str, sha: str) -> str:
+    """Build exact committed operator bytes for an existing Development installation.
+
+    No volume creation, service start or current working-tree build is allowed
+    in rebind. A missing or foreign existing state volume remains held.
+    """
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact operator source required')
+
+    def require_state():
+        observed = docker(
+            context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}', STATE_VOLUME],
+            capture_output=True, text=True, timeout=15,
+        )
+        require(
+            observed.returncode == 0 and observed.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+            'existing portable state volume unavailable; preserve it',
+        )
+
+    require_state()
+    tag = 'kaori-dev-portable-operator:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True, timeout=20)
+    if existing.returncode:
+        with tempfile.TemporaryFile() as archive:
+            exported = subprocess.run(
+                ['git', 'archive', sha + ':.devcontainer'], cwd=ROOT, stdout=archive, check=False,
+            )
+            require(exported.returncode == 0, 'exact operator Git source unavailable')
+            archive.seek(0)
+            built = docker(context, [
+                'build', '--label', 'org.opencontainers.image.revision=' + sha, '--tag', tag,
+                '--file', 'Dockerfile.portable-operator', '-',
+            ], stdin=archive)
+            require(built.returncode == 0, 'exact portable operator build failed')
+        existing = docker(context, check, capture_output=True, text=True, timeout=20)
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(existing.returncode == 0 and observed is not None and observed.group(2) == sha,
+            'portable operator image revision differs')
+    require_state()
+    assert observed is not None
+    return observed.group(1)
+
+
 def prepare_native_transition_image(context: str, sha: str) -> str:
     """Prepare only the exact Development editor dependency image; never start a target."""
     require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact transition source required')

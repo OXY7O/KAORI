@@ -94,7 +94,7 @@ def test_optional_ssh_phase_never_constructs_native_installer_on_absent_history(
         assert 'REFUSED' in result.err and 'PASS' not in result.out
 
 
-@pytest.mark.parametrize('failure', [None, 'issuer-timeout', 'issuer-unqualified', 'ssh-timeout'])
+@pytest.mark.parametrize('failure', [None, 'issuer-timeout', 'issuer-unqualified', 'ssh-timeout', 'operator-refused'])
 def test_rebind_main_reports_issuer_and_ssh_phase_truthfully(monkeypatch, capsys, failure):
     from types import SimpleNamespace
 
@@ -124,7 +124,18 @@ def test_rebind_main_reports_issuer_and_ssh_phase_truthfully(monkeypatch, capsys
         ],
     )
     monkeypatch.setattr(module.os, 'getuid', lambda: 1000)
-    monkeypatch.setattr(module.runpy, 'run_path', lambda _: {'preflight': lambda: ('fixture', None, identity, after)})
+    def operator(context, source):
+        assert context == 'fixture' and source == after
+        assert activated
+        calls.append('operator')
+        if failure == 'operator-refused':
+            raise RuntimeError('fixture')
+        return 'sha256:' + 'a' * 64
+
+    monkeypatch.setattr(module.runpy, 'run_path', lambda _: {
+        'preflight': lambda: ('fixture', None, identity, after),
+        'prepare_existing_operator': operator,
+    })
     monkeypatch.setattr(
         module,
         'git',
@@ -171,11 +182,16 @@ def test_rebind_main_reports_issuer_and_ssh_phase_truthfully(monkeypatch, capsys
         assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' in output.err
         assert 'MANAGED_ISSUER_SOURCE_REBIND=PASS' not in output.out
     else:
-        assert calls == ['issuer', 'ssh']
+        assert calls == (['issuer', 'ssh'] if failure == 'ssh-timeout' else ['issuer', 'ssh', 'operator'])
         assert 'MANAGED_ISSUER_SOURCE_REBIND=PASS' in output.out
         if failure == 'ssh-timeout':
             assert 'MANAGED_SSH_SOURCE_REBIND=REFUSED' in output.err
             assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' not in output.err
+        elif failure == 'operator-refused':
+            assert 'MANAGED_NATIVE_REVIEW_OPERATOR=REFUSED' in output.err
+            assert 'MANAGED_ISSUER_SOURCE_REBIND=REFUSED' not in output.err
+        else:
+            assert 'MANAGED_NATIVE_REVIEW_OPERATOR=PASS' in output.out
 
 
 @pytest.mark.parametrize(

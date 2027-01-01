@@ -16,7 +16,6 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from hashlib import sha256
-from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -39,7 +38,7 @@ from app.infrastructure_automation.remote_technical_independent_witness import _
 from app.infrastructure_automation.remote_technical_result_key import qualify_attempt_window
 from app.infrastructure_automation.remote_technical_stream import RemoteTechnicalReview
 from app.infrastructure_automation.source import AutomationPilotDenied
-from scripts.devcontainer.portable_docker import PROJECT
+from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope, _scope_valid
 
 INSTALL_SCHEMA = 'kaori.automation.combined_native_witness_installation.v1'
 PROVIDER_SCHEMA = 'kaori.automation.combined_native_provider_observation.v1'
@@ -47,18 +46,6 @@ PROVIDER_START_SCHEMA = 'kaori.automation.combined_native_provider_observation_s
 _REQUIRED_ROLES = {'appointment', 'dns-policy'} | {f'witness:{purpose}' for purpose in PURPOSES}
 _ROLES = _REQUIRED_ROLES | {f'provider:{purpose}' for purpose in PURPOSES}
 _SIG = re.compile(r'[a-f0-9]{128}')
-_EE = re.compile(r'sha256:[a-f0-9]{64}')
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class NativeWitnessScope:
-    project: str
-    cluster: str
-    source: str
-    image: str
-    connection_id: int
-    source_review_fingerprint: str
-    ee_digest: str
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -86,24 +73,6 @@ class ProducedNativeWitnessBundle:
 
 def _deny():
     return AutomationPilotDenied('Native technical witness production unavailable or unqualified')
-
-
-def _scope_valid(scope):
-    return (
-        type(scope) is NativeWitnessScope
-        and type(scope.project) is str
-        and PROJECT.fullmatch(scope.project) is not None
-        and str(UUID(scope.cluster)) == scope.cluster
-        and type(scope.source) is str
-        and re.fullmatch(r'[a-f0-9]{40}', scope.source) is not None
-        and type(scope.image) is str
-        and _EE.fullmatch(scope.image) is not None
-        and type(scope.connection_id) is int
-        and scope.connection_id > 0
-        and _digest(scope.source_review_fingerprint)
-        and type(scope.ee_digest) is str
-        and _EE.fullmatch(scope.ee_digest) is not None
-    )
 
 
 def _pin_valid(pin):

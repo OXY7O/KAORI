@@ -83,20 +83,18 @@ def run_mailbox_request(request, *, checkout, read_owner, clock):
         deployment, raw = _current(request, read_owner, clock)
 
         def current():
-            if _current(request, read_owner, clock) != (deployment, raw):
+            observed = _current(request, read_owner, clock)
+            if observed != (deployment, raw):
                 raise _deny()
+            return observed
 
         def read_scope():
             current()
             return request['scope']
 
-        def read_deployment():
-            current()
-            return deployment
-
-        def read_intent():
-            current()
-            return bytes.fromhex(request['intent_wire'])
+        def read_context():
+            refreshed_deployment, _ = current()
+            return bytes.fromhex(request['intent_wire']), refreshed_deployment
 
         if request['operation'] == PREPARE:
             result = mailbox.prepare_five_key_review_mailbox(
@@ -110,10 +108,9 @@ def run_mailbox_request(request, *, checkout, read_owner, clock):
                 raise _deny()
         else:
             digest = mailbox.publish_five_key_review(
-                read_intent(),
+                bytes.fromhex(request['intent_wire']),
                 checkout=checkout,
-                read_current_intent_wire=read_intent,
-                read_deployment=read_deployment,
+                read_current_context=read_context,
                 clock=clock,
             )
             if digest != sha256(raw).hexdigest():

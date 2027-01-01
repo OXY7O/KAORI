@@ -379,7 +379,7 @@ def prepare_five_key_review_mailbox(*, scope, checkout, read_scope, clock, expir
         raise _deny() from None
 
 
-def publish_five_key_review(intent_wire, *, checkout, read_current_intent_wire, read_deployment, clock):
+def publish_five_key_review(intent_wire, *, checkout, read_current_context, clock):
     """Stock operator publishes exact redacted pre-key intent; no App/crypto imports."""
     from scripts.devcontainer import native_five_key_offer as key_offer
 
@@ -396,14 +396,18 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_intent_wire, 
 
         def current():
             host._locks(state)
+            # One independently requalified intent + deployment at this
+            # boundary. Adjacent getters must not repeat the entire native
+            # read; the before/after-write checks below remain independent.
+            observed_intent, observed_deployment = read_current_context()
             if (
-                read_current_intent_wire() != intent_wire
+                observed_intent != intent_wire
                 or _identity(base, uid=1000, mode=0o700) != base_identity
                 or _identity(directory, uid=0, mode=0o755) != identity
                 or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
             ):
                 raise _deny()
-            return offer.qualify_deployment_context(read_deployment(), scope=scope, now=clock())
+            return offer.qualify_deployment_context(observed_deployment, scope=scope, now=clock())
 
         deployment = current()
         raw = key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock())
