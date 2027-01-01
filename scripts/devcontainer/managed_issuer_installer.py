@@ -49,7 +49,7 @@ def install_unit_definition(directory: Path, project: str, content: str, *, kind
     if re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project) is None:
         raise _deny()
     _owned_directory(directory)
-    if kind not in ('issuer', 'ssh-evidence', 'native-source-owner'):
+    if kind not in ('issuer', 'ssh-evidence', 'native-source-owner', 'native-dns-review'):
         raise _deny()
     name = 'kaori-managed-' + kind + '-' + project[-16:] + '.service'
     expected = content.encode('utf-8')
@@ -93,7 +93,10 @@ def install_wsl_identity(directory: Path, unit: str, distro: str) -> Path | None
     if not distro:
         return None
     if (
-        re.fullmatch(r'kaori-managed-(?:issuer|ssh-evidence|native-source-owner)-[a-f0-9]{16}\.service', unit) is None
+        re.fullmatch(
+            r'kaori-managed-(?:issuer|ssh-evidence|native-source-owner|native-dns-review)-[a-f0-9]{16}\.service', unit
+        )
+        is None
         or re.fullmatch(r'[A-Za-z0-9_.-]+', distro) is None
     ):
         raise _deny()
@@ -320,12 +323,14 @@ def prepare_managed_native_key_review_selection(host, **ports):
     return prepare_public_five_key_source_selection(host, **ports)
 
 
-def publish_managed_native_key_review_selection(host, review, *, read_approval, legacy_subject_ref=None,
-                                                read_legacy_subject_approval=None, **ports):
+def publish_managed_native_key_review_selection(
+    host, review, *, read_approval, legacy_subject_ref=None, read_legacy_subject_approval=None, **ports
+):
     """Sign exact public source evidence, then publish the separate dual-review offer."""
     from scripts.devcontainer import managed_native_owner_host_review as managed
 
     wire = managed.issue_public_five_key_source_selection(host, review, read_approval=read_approval, **ports)
+
     def read_selection():
         current = managed.read_committed_five_key_source_selection(
             host, review, read_approval=read_approval, clock=ports['clock']
@@ -335,12 +340,18 @@ def publish_managed_native_key_review_selection(host, review, *, read_approval, 
         return current
 
     return managed.prepare_selected_five_key_review(
-        host, read_selection=read_selection,
-        read_scope=ports['read_scope'], read_assets=ports['read_assets'],
-        read_binding=ports['read_binding'], clock=ports['clock'],
+        host,
+        read_selection=read_selection,
+        read_scope=ports['read_scope'],
+        read_assets=ports['read_assets'],
+        read_binding=ports['read_binding'],
+        clock=ports['clock'],
         parallel_bindings=ports.get('parallel_bindings', False),
-        **({'legacy_subject_ref': legacy_subject_ref, 'read_legacy_subject_approval': read_legacy_subject_approval}
-           if legacy_subject_ref is not None or read_legacy_subject_approval is not None else {}),
+        **(
+            {'legacy_subject_ref': legacy_subject_ref, 'read_legacy_subject_approval': read_legacy_subject_approval}
+            if legacy_subject_ref is not None or read_legacy_subject_approval is not None
+            else {}
+        ),
     )
 
 
@@ -407,6 +418,70 @@ def prepare_registered_native_owner_sources(host, receipts, *, read_approval, cl
     from scripts.devcontainer.managed_native_owner_registration import prepare_registered_source_batch
 
     return prepare_registered_source_batch(host, receipts, read_approval=read_approval, clock=clock)
+
+
+def prepare_registered_native_dns_review_unit(host, *, root, unit_directory, reload, clock):
+    """Prepare dedicated review-only unit, never the package/owner service."""
+    from scripts.devcontainer.managed_issuer_host_service import native_dns_review_service_unit
+    from scripts.devcontainer.managed_native_owner_registration import read_registered_native_owner
+    from scripts.devcontainer.native_dns_review_controller import review_activation_fingerprint
+
+    selected = read_registered_native_owner(host, now=clock())
+    if selected is None:
+        raise _deny()
+    content = native_dns_review_service_unit(str(root), sys.executable)
+    fingerprint = review_activation_fingerprint(host, selected, content, now=clock())
+    unit = install_unit_definition(unit_directory, host.permit.project, content, kind='native-dns-review')
+    install_wsl_identity(unit_directory, unit, os.getenv('WSL_DISTRO_NAME', ''))
+    reload()
+    if review_activation_fingerprint(host, selected, content, now=clock()) != fingerprint:
+        raise _deny()
+    return dict(
+        unit=unit,
+        activation_fingerprint=fingerprint,
+        execution_authorized=False,
+        mutation_authorized=False,
+        package_activation_authorized=False,
+    )
+
+
+def activate_registered_native_dns_review_unit(host, *, root, unit_directory, read_approval, start, active, clock):
+    """Explicit installer startup approval solely for public DNS review/delivery."""
+    from scripts.devcontainer.managed_issuer_host_service import native_dns_review_service_unit
+    from scripts.devcontainer.native_dns_review_controller import activate_review_controller
+
+    content = native_dns_review_service_unit(str(root), sys.executable)
+    unit = 'kaori-managed-native-dns-review-' + host.permit.project[-16:] + '.service'
+    if not (unit_directory / unit).is_file() or (unit_directory / unit).is_symlink():
+        raise _deny()
+    if install_unit_definition(unit_directory, host.permit.project, content, kind='native-dns-review') != unit:
+        raise _deny()
+    activate_review_controller(
+        host, content, read_approval=read_approval, start=lambda: start(unit), active=lambda: active(unit), clock=clock
+    )
+    return unit
+
+
+def prepare_registered_native_dns_policy_review(host, *, clock):
+    """Explicit installer public review after existing source enrollment, not activation."""
+    from scripts.devcontainer.managed_native_owner_registration import read_registered_native_owner
+    from scripts.devcontainer.native_dns_policy_stock_review import prepare_registered_dns_policy_input_review
+
+    selected = read_registered_native_owner(host, now=clock())
+    if selected is None:
+        raise _deny()
+    return prepare_registered_dns_policy_input_review(host, selected, clock=clock)
+
+
+def complete_registered_native_dns_policy_review(host, *, offer_fingerprint, clock):
+    """Complete only exact independently approved DNS policy before owner activation."""
+    from scripts.devcontainer.managed_native_owner_registration import read_registered_native_owner
+    from scripts.devcontainer.native_dns_policy_stock_review import complete_registered_dns_policy_review
+
+    selected = read_registered_native_owner(host, now=clock())
+    if selected is None:
+        raise _deny()
+    return complete_registered_dns_policy_review(host, selected, offer_fingerprint=offer_fingerprint, clock=clock)
 
 
 def prepare_registered_native_owner_unit(host, *, root, unit_directory, reload, clock):

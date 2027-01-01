@@ -168,17 +168,18 @@ def test_unregistered_controller_does_nothing(selected):
     assert registration.run_registered_native_owner_cycle(service, clock=clock) == 'disabled'
 
 
-def test_native_service_once_uses_separate_controller(monkeypatch, capsys):
+@pytest.mark.parametrize(('outcome', 'exit_code'), [('approval_required', 0), ('dns_policy_required', 1)])
+def test_native_service_once_uses_separate_controller(monkeypatch, capsys, outcome, exit_code):
     from scripts.devcontainer import managed_issuer_host_service as service
 
     fake = SimpleNamespace(directory=None, permit=None, cycle=lambda: pytest.fail('issuer service called'))
     monkeypatch.setattr(service, 'HostService', lambda: fake)
     monkeypatch.setattr(service, 'controller_activation_ready', lambda *a: True)
     monkeypatch.setattr(registration, 'native_owner_controller_active', lambda *a: True)
-    monkeypatch.setattr(registration, 'run_registered_native_owner_cycle', lambda *a, **kw: 'approval_required')
+    monkeypatch.setattr(registration, 'run_registered_native_owner_cycle', lambda *a, **kw: outcome)
     monkeypatch.setattr(service.sys, 'argv', ['fixture', '--native-source-once'])
-    assert service.main() == 0
-    assert 'MANAGED_NATIVE_SOURCE_OWNER=APPROVAL_REQUIRED' in capsys.readouterr().out
+    assert service.main() == exit_code
+    assert 'MANAGED_NATIVE_SOURCE_OWNER=' + outcome.upper() in capsys.readouterr().out
 
 
 def test_registration_rotates_only_exact_signed_successor(selected, host, monkeypatch):
@@ -716,3 +717,42 @@ def test_controller_refuses_approval_drift_after_claim_before_start(selected, mo
         )
     assert calls == []
     assert not registration.native_owner_controller_active(service, content)
+
+
+def test_active_dns_source_waits_for_policy_before_one_shot_owner_claim(selected, monkeypatch):
+    service, payload, wire, clock = selected
+    scope = payload['scope']
+    # Exact active selection projection containing a DNS source but no
+    # independently adopted policy generation. The registration itself
+    # is outside this controller-gate test.
+    catalog = {
+        'sources': {
+            **{p: {'state': 'unavailable'} for p in registration.PURPOSES},
+            'dns_resolution': dict(
+                state='registered',
+                public_key='b' * 64,
+                authority_ref=registration.provider_reference(scope, 'dns_resolution'),
+                source_fingerprint='d' * 64,
+            ),
+        }
+    }
+    value = registration.RegisteredNativeOwner(
+        payload, {'scope': scope, 'predecessor_fingerprint': None}, catalog, None, (), wire
+    )
+    monkeypatch.setattr(registration, 'read_registered_native_owner', lambda *a, **kw: value)
+    # Registration persistence is outside this gate-only fixture. The new
+    # stock reader's real signed registration and durable adoption are
+    # independently exercised in test_native_dns_stock_approval_4800.
+    monkeypatch.setattr(registration, 'require_registered_current', lambda *a, **kw: None)
+    monkeypatch.setattr(registration, 'native_owner_controller_active', lambda *a, **kw: True)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('missing DNS policy must not reach native reader or one-shot owner claim')
+
+    monkeypatch.setattr(registration, 'NativeProviderMetadataReaders', unexpected)
+    assert (
+        registration.run_registered_native_owner_cycle(service, clock=clock, unit_content='fixture')
+        == 'dns_policy_required'
+    )
+    with pytest.raises(ValueError, match='DNS policy'):
+        registration.qualify_source_package_readiness(service, value, clock=clock)

@@ -28,7 +28,7 @@ from scripts.devcontainer.fresh_native_custody_exchange import _time
 ROOT = Path(__file__).resolve().parents[2]
 LABEL = 'org.kaori.native-source-owner-setup'
 PHASES = CATALOG_PHASES | {'publish-package'}
-READS = host.READ_OPS - {'custody', 'roles'}
+READS = host.READ_OPS - {'custody', 'roles', 'deployment', 'full_base_context'}
 
 
 def _deny():

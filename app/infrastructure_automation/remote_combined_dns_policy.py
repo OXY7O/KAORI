@@ -48,6 +48,113 @@ def _deny():
     return AutomationPilotDenied('Provider-owned combined DNS policy unavailable or unqualified')
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class CombinedDnsPolicyReview:
+    """Exact unsigned policy review; not a provider signature or authorization."""
+
+    statement: bytes
+    fingerprint: str
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
+
+
+def prepare_combined_dns_policy_review(*, read_context, read_provider_policy, issued_at, expires_at, clock):
+    """Derive public canonical policy bytes from independently authenticated readers.
+
+    The protected caller must read the current base target and source-owner
+    policy from their established authorities. No resolver observation, user
+    input, repository default or self-reported policy is promoted here.
+    This function does not approve, sign, publish or initiate a request.
+    """
+    try:
+        now = clock()
+        target = read_context()
+        provider = read_provider_policy()
+        if type(target) is not tuple or len(target) != 3 or type(provider) is not tuple or len(provider) != 2:
+            raise _deny()
+        base_context, targets, scope_expires_at = target
+        policy_ref, requirements = provider
+        if (
+            type(base_context) is not TechnicalReviewContext
+            or base_context.dns_policy_ref is not None
+            or base_context.dns_requirements != ()
+            or type(targets) is not tuple
+            or not _digest(policy_ref)
+            or any(type(v) is not datetime for v in (issued_at, expires_at, scope_expires_at, now))
+            or any(_timestamp(v.isoformat()) != v for v in (issued_at, expires_at, scope_expires_at, now))
+            or not issued_at <= now < expires_at <= scope_expires_at
+        ):
+            raise _deny()
+        reference = base_context.fingerprint(targets)
+        rows = validated_technical_dns_rows(policy_ref, requirements, set(base_context.inventory()))
+        if any(row['expected_ipv4'] is not None and IPv4Address(row['expected_ipv4']).is_loopback for row in rows):
+            raise _deny()
+        statement = canonical_statement(
+            {
+                'schema': _SCHEMA,
+                'purpose': 'independently_reviewed_provider_dns_policy',
+                'connection_id': base_context.connection_id,
+                'base_context_fingerprint': reference,
+                'provider_policy_ref': policy_ref,
+                'requirements': rows,
+                'issued_at': issued_at.isoformat(),
+                'expires_at': expires_at.isoformat(),
+                'execution_authorized': False,
+                'mutation_authorized': False,
+            }
+        )
+        if not 0 < len(statement) <= 16000 or read_context() != target or read_provider_policy() != provider:
+            raise _deny()
+        latest = clock()
+        if type(latest) is not datetime or _timestamp(latest.isoformat()) != latest or not now <= latest < expires_at:
+            raise _deny()
+        return CombinedDnsPolicyReview(statement, sha256(statement).hexdigest())
+    except Exception:
+        raise _deny() from None
+
+
+def read_approved_combined_dns_policy_statement(review, *, read_approval, **ports):
+    """Expose exact approved bytes to a narrow native DNS policy custodian.
+
+    The approval reader is the protected committed owner/checker authority,
+    never a fingerprint echoed from the UI. Rebuild before and after reading
+    that decision, then check the decision and time once more. A protected
+    signer must independently requalify this contract immediately before and
+    after signing in its current authority context; this is not a commit or
+    a lease. Missing/changing/revoked decisions remain held, no retry.
+    """
+    try:
+        started = ports['clock']()
+        if (
+            type(started) is not datetime
+            or _timestamp(started.isoformat()) != started
+            or not ports['issued_at'] <= started < ports['expires_at']
+        ):
+            raise _deny()
+        if (
+            type(review) is not CombinedDnsPolicyReview
+            or review.execution_authorized is not False
+            or review.mutation_authorized is not False
+            or prepare_combined_dns_policy_review(**ports) != review
+            or read_approval() != review.fingerprint
+            or prepare_combined_dns_policy_review(**ports) != review
+            or read_approval() != review.fingerprint
+            or prepare_combined_dns_policy_review(**ports) != review
+            or read_approval() != review.fingerprint
+        ):
+            raise _deny()
+        finished = ports['clock']()
+        if (
+            type(finished) is not datetime
+            or _timestamp(finished.isoformat()) != finished
+            or not started <= finished < ports['expires_at']
+        ):
+            raise _deny()
+        return review.statement
+    except Exception:
+        raise _deny() from None
+
+
 def qualify_combined_dns_policy(
     wire: bytes,
     *,

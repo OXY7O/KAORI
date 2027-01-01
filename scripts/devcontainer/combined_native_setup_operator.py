@@ -148,17 +148,32 @@ class StockTechnicalMetadata:
                     process.stdin.close()
                 if process.wait(timeout=15) != 0 or frames.buffer or process.stdout.read(1):
                     raise _deny()
+                host._stop_exact_child(process, nonce, self.scope['image'])
             except Exception as exc:
                 error = exc
-                host._stop_exact_child(process, nonce, self.scope['image'])
+                try:
+                    host._stop_exact_child(process, nonce, self.scope['image'])
+                except Exception as cleanup:
+                    error = cleanup
             finally:
                 process.stdout.close()
         if error is not None:
             raise _deny() from None
 
 
-def run_owner_request(request, *, project, checkout, read_owner, clock, publish_review=False, stock_metadata=False):
-    _qualify_request(request)
+def run_owner_request(
+    request, *, project, checkout, read_owner, clock, publish_review=False, stock_metadata=False, full_preparation=False
+):
+    if type(full_preparation) is not bool:
+        raise _deny()
+    if full_preparation:
+        from scripts.devcontainer.native_full_preparation_transport import qualify_full_request
+
+        qualify_full_request(request)
+        if publish_review or not stock_metadata:
+            raise _deny()
+    else:
+        _qualify_request(request)
     if type(publish_review) is not bool or (publish_review and request['phase'] != 'prepare-package'):
         raise _deny()
     if request['scope']['project'] != project or not checkout or os.geteuid() != 1000:
@@ -171,7 +186,12 @@ def run_owner_request(request, *, project, checkout, read_owner, clock, publish_
     )
 
     def read(op, arg=None):
-        qualify_owner_read({'op': op, 'argument': arg})
+        if full_preparation:
+            from scripts.devcontainer.native_full_preparation_transport import qualify_full_read
+
+            qualify_full_read({'op': op, 'argument': arg})
+        else:
+            qualify_owner_read({'op': op, 'argument': arg})
         return read_owner(op, arg)
 
     def owner():
@@ -206,8 +226,28 @@ def run_owner_request(request, *, project, checkout, read_owner, clock, publish_
         read_renewal_approval=lambda: read('renewal_approval'),
         read_role_mounts=lambda: {},  # Actual stock installation replaces this port with independently probed local mounts.
         read_current_context=lambda: read('current_context'),
+        read_deployment=lambda: bytes.fromhex(read('full_deployment')),
+        read_full_base_context=lambda: read('full_base_context'),
     )
     try:
+        if full_preparation:
+            from dataclasses import replace
+
+            from scripts.devcontainer.combined_native_setup_host_mounts import (
+                prepare_approved_full_attachment_stock,
+                prepare_approved_full_selection_stock,
+                read_existing_full_role_mounts_stock,
+            )
+
+            roles = read_existing_full_role_mounts_stock(request, checkout=checkout, ports=ports, clock=clock)
+            qualified = replace(ports, read_role_mounts=roles)
+            selection = {k: v for k, v in request.items() if k != 'policy_generation'}
+            selection['phase'] = 'prepare-full-selection'
+            selected = prepare_approved_full_selection_stock(selection, checkout=checkout, ports=qualified, clock=clock)
+            attached = prepare_approved_full_attachment_stock(request, checkout=checkout, ports=qualified, clock=clock)
+            if selected['selection_fingerprint'] != attached['selection_fingerprint']:
+                raise _deny()
+            return attached
         if request['phase'] in CATALOG_PHASES:
             result = host.launch_native_setup_phase(request, checkout=checkout, ports=ports)
         else:
@@ -372,6 +412,34 @@ def main(project):
         return row['value']
 
     request = receive()
+    if type(request) is dict and set(request) == {'full_artifact_review_offer'}:
+        from scripts.devcontainer.native_full_artifact_admission import parse_offer
+        from scripts.devcontainer.native_full_artifact_offer_transport import run_stock_offer
+
+        data = parse_offer(bytes.fromhex(request['full_artifact_review_offer']), now=datetime.now(UTC))
+        if data['scope']['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+        result = run_stock_offer(
+            request['full_artifact_review_offer'],
+            checkout=os.environ.get('KAORI_PORTABLE_SOURCE'),
+            read_owner=read_owner,
+            clock=lambda: datetime.now(UTC),
+        )
+        send({'result': result})
+        return
+    if type(request) is dict and set(request) == {'full_native_preparation'}:
+        result = run_owner_request(
+            request['full_native_preparation'],
+            project=project,
+            checkout=os.environ.get('KAORI_PORTABLE_SOURCE'),
+            read_owner=read_owner,
+            clock=lambda: datetime.now(UTC),
+            stock_metadata=True,
+            full_preparation=True,
+        )
+        send({'result': result})
+        return
     if type(request) is dict and set(request) == {'workspace_rebind'}:
         from scripts.devcontainer.managed_workspace_rebind import qualify_packet, run_stock_rebind
 
@@ -415,6 +483,37 @@ def main(project):
 
         result = run_stock_five_key_install(
             begin, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), exchange=exchange, clock=clock
+        )
+        send({'result': result})
+        return
+    if type(request) is dict and set(request) == {'dns_policy_approved_delivery'}:
+        from scripts.devcontainer.native_dns_policy_stock_review import qualify_request
+        from scripts.devcontainer.native_dns_stock_role import run_stock_approved_delivery
+
+        def clock():
+            return datetime.now(UTC)
+
+        review = qualify_request(request['dns_policy_approved_delivery'], now=clock())
+        if review['scope']['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+        result = run_stock_approved_delivery(
+            review, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), read_owner=read_owner, clock=clock
+        )
+        send({'result': result})
+        return
+    if type(request) is dict and set(request) == {'dns_policy_review'}:
+        from scripts.devcontainer.native_dns_policy_stock_review import qualify_request, run_stock_offer
+
+        def clock():
+            return datetime.now(UTC)
+
+        review = qualify_request(request['dns_policy_review'], now=clock())
+        if review['scope']['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+        result = run_stock_offer(
+            review, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), read_owner=read_owner, clock=clock
         )
         send({'result': result})
         return

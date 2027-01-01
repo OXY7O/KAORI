@@ -504,6 +504,14 @@ def qualify_readers(host, selected, *, clock):
             readers.read_pin('provider:' + purpose)
 
 
+def _dns_policy_required(selected):
+    registered = selected.catalog['sources']['dns_resolution']['state'] == 'registered'
+    generation = selected.payload['policy_generation']
+    if not registered and generation is not None:
+        raise _deny()
+    return registered and generation is None
+
+
 def run_registered_native_owner_cycle(host, *, clock, unit_content=None):
     """Existing host service entrypoint; absent activation is an entirely read-only no-op."""
     from scripts.devcontainer.managed_native_owner_host_review import advance_managed_owner_review
@@ -511,45 +519,109 @@ def run_registered_native_owner_cycle(host, *, clock, unit_content=None):
     selected = read_registered_native_owner(host, now=clock())
     if selected is None or unit_content is None or not native_owner_controller_active(host, unit_content):
         return 'disabled'
-    with NativeProviderMetadataReaders(host, selected, clock, unit_content=unit_content) as readers:
-        if selected.request['predecessor_fingerprint'] is not None:
-            from scripts.devcontainer import managed_native_owner_review_journal as review_journal
+    from scripts.devcontainer.native_dns_stock_adoption import registered_dns_policy_port
 
-            state, _ = review_journal.read_owner_preparation(host.directory, selected.request, now=clock())
-            if state not in ('completed', 'attempt_uncertain'):
-                # Do not consume the one-shot owner preparation/approval on
-                # incomplete adoption or a no-longer-current predecessor.
-                read_registered_source_renewal(host, selected, clock=clock)
-            readers.current()
+    # A source registration is not independent DNS policy approval. In
+    # particular a running controller must leave the one-shot owner
+    # preparation unclaimed while this prerequisite is absent.
+    with registered_dns_policy_port(host, selected, clock=clock) as read_policy:
+        if selected.catalog['sources']['dns_resolution']['state'] == 'registered' and read_policy() is None:
+            return 'dns_policy_required'
+        with NativeProviderMetadataReaders(host, selected, clock, unit_content=unit_content) as readers:
+            if selected.request['predecessor_fingerprint'] is not None:
+                from scripts.devcontainer import managed_native_owner_review_journal as review_journal
 
-        def current(value):
-            readers.current()
-            return value
+                state, _ = review_journal.read_owner_preparation(host.directory, selected.request, now=clock())
+                if state not in ('completed', 'attempt_uncertain'):
+                    # Do not consume the one-shot owner preparation/approval on
+                    # incomplete adoption or a no-longer-current predecessor.
+                    read_registered_source_renewal(host, selected, clock=clock)
+                readers.current()
 
-        ports = host_job.ProtectedNativeSetupHostPorts(
-            read_scope=lambda: current(selected.request['scope']),
-            read_owner_authorities=lambda: current(
-                (host.pin, ())
-            ),  # stock operator independently reads prior custody roots
-            read_native_pin=readers.read_pin,
-            read_policy_generation=lambda: current(selected.payload['policy_generation']),
-            read_catalog_fingerprint=lambda: current(selected.request['catalog_fingerprint']),
-            read_catalog_approval=lambda: current(selected.request['catalog_fingerprint']),
-            read_intent_approval=lambda: None,
-            read_package_fingerprint=lambda: None,
-            read_renewal_approval=lambda: current(selected.renewal_approval),
-            read_role_mounts=lambda: {},
-        )
-        return advance_managed_owner_review(
-            host,
-            selected.request,
-            ports=ports,
-            read_catalog=lambda: current(bytes.fromhex(selected.request['catalog_wire'])),
-            clock=clock,
-        )
+            def current(value):
+                readers.current()
+                return value
+
+            ports = host_job.ProtectedNativeSetupHostPorts(
+                read_scope=lambda: current(selected.request['scope']),
+                read_owner_authorities=lambda: current(
+                    (host.pin, ())
+                ),  # stock operator independently reads prior custody roots
+                read_native_pin=readers.read_pin,
+                read_policy_generation=lambda: current(read_policy()),
+                read_catalog_fingerprint=lambda: current(selected.request['catalog_fingerprint']),
+                read_catalog_approval=lambda: current(selected.request['catalog_fingerprint']),
+                read_intent_approval=lambda: None,
+                read_package_fingerprint=lambda: None,
+                read_renewal_approval=lambda: current(selected.renewal_approval),
+                read_role_mounts=lambda: {},
+            )
+            return advance_managed_owner_review(
+                host,
+                selected.request,
+                ports=ports,
+                read_catalog=lambda: current(bytes.fromhex(selected.request['catalog_wire'])),
+                clock=clock,
+            )
 
 
 SERVICE_ACTIVATION = 'native-source-owner-controller.activation'
+
+
+def prepare_registered_full_attachment(host, *, clock, unit_content):
+    return _registered_full_owner_operation(host, clock=clock, unit_content=unit_content, review_only=False)
+
+
+def prepare_registered_full_artifact_review(host, *, clock, unit_content):
+    return _registered_full_owner_operation(host, clock=clock, unit_content=unit_content, review_only=True)
+
+
+def _registered_full_owner_operation(host, *, clock, unit_content, review_only):
+    """Explicit private entry after installed owner setup; never auto-called by the service loop."""
+    from scripts.devcontainer.managed_native_owner_host_review import (
+        prepare_managed_full_artifact_review,
+        prepare_managed_full_attachment,
+    )
+    from scripts.devcontainer.native_dns_stock_adoption import registered_dns_policy_port
+
+    selected = read_registered_native_owner(host, now=clock())
+    if (
+        selected is None
+        or unit_content is None
+        or not native_owner_controller_active(host, unit_content)
+        or any(selected.catalog['sources'][p]['state'] != 'registered' for p in PURPOSES)
+    ):
+        raise _deny()
+    with registered_dns_policy_port(host, selected, clock=clock) as read_policy:
+        if read_policy() is None:
+            raise _deny()
+        with NativeProviderMetadataReaders(host, selected, clock, unit_content=unit_content) as readers:
+
+            def current(value):
+                readers.current()
+                return value
+
+            ports = host_job.ProtectedNativeSetupHostPorts(
+                read_scope=lambda: current(selected.request['scope']),
+                read_owner_authorities=lambda: current((host.pin, ())),
+                read_native_pin=readers.read_pin,
+                read_policy_generation=lambda: current(read_policy()),
+                read_catalog_fingerprint=lambda: current(selected.request['catalog_fingerprint']),
+                read_catalog_approval=lambda: current(selected.request['catalog_fingerprint']),
+                read_intent_approval=lambda: None,
+                read_package_fingerprint=lambda: None,
+                read_renewal_approval=lambda: current(selected.renewal_approval),
+                read_role_mounts=lambda: {},
+            )
+            inputs = dict(
+                ports=ports, read_catalog=lambda: current(bytes.fromhex(selected.request['catalog_wire'])), clock=clock
+            )
+            if review_only:
+                result = prepare_managed_full_artifact_review(host, selected.request, **inputs)
+            else:
+                result = prepare_managed_full_attachment(host, selected.request, **inputs)
+            readers.current()
+            return result
 
 
 def controller_activation_statement(host, unit_content):
@@ -593,44 +665,48 @@ def qualify_source_package_readiness(host, selected, *, clock):
     leaving the signed catalog and preparation attempt available for repair.
     """
     from scripts.devcontainer.combined_native_setup_owner_service import prepare_owner_package_review
+    from scripts.devcontainer.native_dns_stock_adoption import registered_dns_policy_port
 
-    if selected.request['predecessor_fingerprint'] is None:
-        read_registered_source_enrollment(host, selected, clock=clock)
-    else:
-        read_registered_source_renewal(host, selected, clock=clock)
-    with NativeProviderMetadataReaders(host, selected, clock) as readers:
+    with registered_dns_policy_port(host, selected, clock=clock) as read_policy:
+        if selected.catalog['sources']['dns_resolution']['state'] == 'registered' and read_policy() is None:
+            raise ValueError('Protected DNS policy generation required before native owner activation')
+        if selected.request['predecessor_fingerprint'] is None:
+            read_registered_source_enrollment(host, selected, clock=clock)
+        else:
+            read_registered_source_renewal(host, selected, clock=clock)
+        with NativeProviderMetadataReaders(host, selected, clock) as readers:
 
-        def current(value):
-            readers.current()
-            return value
+            def current(value):
+                readers.current()
+                return value
 
-        ports = host_job.ProtectedNativeSetupHostPorts(
-            read_scope=lambda: current(selected.request['scope']),
-            read_owner_authorities=lambda: current((host.pin, ())),
-            read_native_pin=readers.read_pin,
-            read_policy_generation=lambda: current(selected.payload['policy_generation']),
-            read_catalog_fingerprint=lambda: current(selected.request['catalog_fingerprint']),
-            read_catalog_approval=lambda: current(selected.request['catalog_fingerprint']),
-            read_intent_approval=lambda: None,
-            read_package_fingerprint=lambda: None,
-            read_renewal_approval=lambda: current(selected.renewal_approval),
-            read_role_mounts=lambda: {},
-        )
-        result = prepare_owner_package_review(
-            selected.request,
-            ports=ports,
-            read_catalog=lambda: current(bytes.fromhex(selected.request['catalog_wire'])),
-            clock=clock,
-        )
-        count = sum(row['state'] == 'registered' for row in selected.catalog['sources'].values())
-        if (
-            result.offer_wire is not None
-            or result.prepared_request != canonical(selected.request)
-            or (result.registered_count, result.unavailable_count) != (count, len(PURPOSES) - count)
-        ):
-            raise _deny()
-        current(None)
-        return result
+            ports = host_job.ProtectedNativeSetupHostPorts(
+                read_scope=lambda: current(selected.request['scope']),
+                read_owner_authorities=lambda: current((host.pin, ())),
+                read_native_pin=readers.read_pin,
+                read_policy_generation=lambda: current(read_policy()),
+                read_catalog_fingerprint=lambda: current(selected.request['catalog_fingerprint']),
+                read_catalog_approval=lambda: current(selected.request['catalog_fingerprint']),
+                read_intent_approval=lambda: None,
+                read_package_fingerprint=lambda: None,
+                read_renewal_approval=lambda: current(selected.renewal_approval),
+                read_role_mounts=lambda: {},
+            )
+            result = prepare_owner_package_review(
+                selected.request,
+                ports=ports,
+                read_catalog=lambda: current(bytes.fromhex(selected.request['catalog_wire'])),
+                clock=clock,
+            )
+            count = sum(row['state'] == 'registered' for row in selected.catalog['sources'].values())
+            if (
+                result.offer_wire is not None
+                or result.prepared_request != canonical(selected.request)
+                or (result.registered_count, result.unavailable_count) != (count, len(PURPOSES) - count)
+            ):
+                raise _deny()
+            current(None)
+            return result
 
 
 def activate_registered_controller(host, unit_content, *, read_approval, start, active, clock):

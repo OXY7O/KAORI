@@ -37,10 +37,27 @@ def qualify_request(value):
             'key-approval',
             'key-approved-context',
             'legacy-approved-context',
+            'dns-approved-context',
+            'dns-base-context',
+            'full-attachment-base-context',
+            'full-artifact-offer',
+            'full-artifact-approval',
+            'full-artifact-status',
+            'dns-input-offer',
+            'dns-refresh-request',
+            'dns-registration-offer',
         )
         or (
             value['offer_fingerprint'] is not None
-            if value['operation'] in ('deployment', 'key-deployment')
+            if value['operation']
+            in (
+                'deployment',
+                'key-deployment',
+                'dns-base-context',
+                'full-attachment-base-context',
+                'full-artifact-offer',
+                'full-artifact-status',
+            )
             else not _hex(value['offer_fingerprint'])
         )
     ):
@@ -60,6 +77,45 @@ def read(value, *, now):
     from app.models.user import User
 
     scope = qualify_request(value)['scope']
+    if value['operation'] == 'dns-registration-offer':
+        from app.infrastructure_automation.managed_native_dns_policy_review import current_dns_offer_for_registration
+
+        return current_dns_offer_for_registration(
+            scope=scope, registration_fingerprint=value['offer_fingerprint'], now=now
+        )
+    if value['operation'] == 'dns-refresh-request':
+        from app.infrastructure_automation.managed_native_dns_policy_review import current_dns_refresh_request
+
+        return current_dns_refresh_request(scope=scope, prior_offer_fingerprint=value['offer_fingerprint'], now=now)
+    if value['operation'] == 'dns-input-offer':
+        from app.infrastructure_automation.managed_native_dns_policy_review import current_dns_input_offer
+
+        return current_dns_input_offer(scope=scope, offer_fingerprint=value['offer_fingerprint'], now=now)
+    if value['operation'] in ('full-artifact-offer', 'full-artifact-approval', 'full-artifact-status'):
+        from app.infrastructure_automation import managed_native_full_artifact_review as artifact
+
+        if value['operation'] == 'full-artifact-offer':
+            return artifact.current_full_artifact_offer(scope=scope, now=now)
+        if value['operation'] == 'full-artifact-status':
+            return artifact.current_full_artifact_status(scope=scope, now=now)
+        return artifact.current_full_artifact_approval(
+            scope=scope, offer_fingerprint=value['offer_fingerprint'], now=now
+        )
+    if value['operation'] == 'full-attachment-base-context':
+        from app.infrastructure_automation.managed_native_dns_policy_review import read_full_attachment_base_context
+
+        return read_full_attachment_base_context(scope=scope, now=now)
+    if value['operation'] == 'dns-base-context':
+        from app.infrastructure_automation.managed_native_dns_policy_review import read_dns_base_context
+
+        return read_dns_base_context(scope=scope, now=now)
+    if value['operation'] == 'dns-approved-context':
+        from app.infrastructure_automation.managed_native_dns_policy_review import current_dns_policy_approved_context
+
+        current = current_dns_policy_approved_context(
+            connection_id=scope['connection_id'], offer_fingerprint=value['offer_fingerprint'], now=now
+        )
+        return current if current is not None and current['approval']['scope'] == scope else None
     if value['operation'] == 'legacy-approved-context':
         from app.infrastructure_automation.managed_native_key_review import (
             current_existing_development_custody_approval,

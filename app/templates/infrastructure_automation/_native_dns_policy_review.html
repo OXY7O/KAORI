@@ -1,0 +1,74 @@
+{% import "components/form_field.html" as form_field %}
+{% set review = dns_review %}
+{% set endpoint = url_for('platform_operations.infrastructure_automation_hosts.native_dns_policy_approval', connection_id=connection_id) %}
+<section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card" data-kaori-native-dns-policy-review aria-label="DNS Policy Review">
+    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-4 py-3">
+        <div class="flex min-w-0 items-center gap-2.5">
+            <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="globe" class="h-5 w-5"></i></span>
+            <div class="min-w-0"><h4 class="text-sm font-semibold text-content-primary">DNS Policy Review</h4><p class="text-xs text-content-secondary">Declare expected DNS records independently of observed host results.</p></div>
+        </div>
+        {{ integration_status('info' if review.state == 'approved' else 'attention', {'owner_required':'Source Owner Required','checker_required':'Independent Review Required','approved':'Approval Recorded','held':'Review Needs Attention','expired':'Review Expired','refresh_requested':'Fresh Review Requested'}[review.state], display='indicator') }}
+    </header>
+    {% if review.guard and fresh %}
+        <form method="post" action="{{ endpoint }}" hx-post="{{ endpoint }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" hx-push-url="false">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="guard" value="{{ review.guard }}">
+            <input type="hidden" name="operation" value="{{ 'refresh' if review.state == 'expired' else ('declare' if review.role == 'owner' else 'confirm') }}">
+    {% endif %}
+    <div class="space-y-3 px-4 py-3">
+        {% if review.state == 'expired' %}
+            <p class="text-xs text-content-secondary">The previous review expired. The installer checks whether delivery already started before preparing a new review.</p>
+        {% elif review.state == 'refresh_requested' %}
+            <p class="text-xs text-content-secondary">The installer checks the previous attempt and current prerequisites. A new review is prepared only if safe.</p>
+        {% elif review.role == 'owner' and review.guard and fresh %}
+            <div>
+                <label for="dns-policy-reference">{{ form_field.label_row("Source Policy Reference") }}</label>
+                <input id="dns-policy-reference" name="provider_policy_reference" type="text" required maxlength="128" class="{{ form_field.input_classes() }}" autocomplete="off">
+                <p class="mt-1 text-xs text-content-secondary">Enter an approved DNS policy, zone, or change reference. Do not enter a token or password.</p>
+            </div>
+            <div class="overflow-hidden rounded-lg border border-outline-subtle">
+                <div class="flex items-center justify-between gap-2 bg-surface-subtle px-3 py-2 text-xs font-semibold text-content-primary">
+                    <span class="flex items-center gap-2"><i data-lucide="server" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i>Selected Hosts</span>
+                    {{ integration_status('info', review.targets|length ~ ' Hosts', display='indicator') }}
+                </div>
+                <div class="divide-y divide-outline-subtle">
+                    {% for target in review.targets %}
+                        <div class="grid min-w-0 grid-cols-1 gap-3 p-3 sm:grid-cols-3" data-kaori-dns-target-row>
+                            <div class="flex min-w-0 items-center gap-2 text-xs text-content-primary">
+                                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary"><i data-lucide="server" class="h-4 w-4" aria-hidden="true"></i></span>
+                                <div class="min-w-0"><div class="font-semibold">{{ target.role_label|default(target.alias) }}</div><div class="text-xs tabular-nums text-content-secondary">{{ target.address|default(target.alias) }}</div></div>
+                            </div>
+                            <input name="asset_id" value="{{ target.asset_id }}" type="hidden">
+                            <label class="min-w-0">{{ form_field.label_row("Expected DNS Name") }}<input name="dns_name" required maxlength="253" class="{{ form_field.input_classes() }}" autocomplete="off"></label>
+                            <label class="min-w-0">{{ form_field.label_row("Expected IPv4 (Optional)") }}<input name="expected_ipv4" maxlength="15" class="{{ form_field.input_classes() }}" autocomplete="off"></label>
+                        </div>
+                    {% endfor %}
+                </div>
+            </div>
+        {% elif review.rows %}
+            <div class="text-xs text-content-secondary break-words">Source Policy Reference: <span class="font-medium text-content-primary">{{ review.provider_policy_reference }}</span></div>
+            <div class="divide-y divide-outline-subtle rounded-lg border border-outline-subtle">
+                {% for row in review.rows %}
+                    <div class="grid grid-cols-1 gap-1 px-3 py-2 text-xs sm:grid-cols-2">
+                        <span class="break-all font-medium text-content-primary">{{ row.name }}</span>
+                        <span class="text-content-secondary">{{ row.expected_ipv4 or 'Resolution Required' }}</span>
+                        {% for target in review.targets if target.asset_id == row.asset_id %}<span class="text-content-secondary sm:col-span-2">{{ target.role_label|default(target.alias) }}{% if target.address|default(none) %} · {{ target.address }}{% endif %}</span>{% endfor %}
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="text-xs text-content-secondary">Wait for the current source owner declaration before continuing.</p>
+        {% endif %}
+        {% if review.state == 'approved' %}<p class="text-xs text-content-secondary">The protected installer can now verify and deliver this exact policy. Package activation remains separate.</p>{% endif %}
+        <p class="flex items-start gap-1.5 text-xs leading-5 text-content-secondary"><i data-lucide="lock-keyhole" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-kaori-primary" aria-hidden="true"></i>This policy review does not grant host access or authorize execution.</p>
+    </div>
+    <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle px-4 py-3">
+        <time datetime="{{ review.expires_at }}" class="text-xs text-content-secondary">{{ 'Previous Review Expired' if review.state in ('expired','refresh_requested') else 'Review Expires' }} {{ review.expires_at|user_datetime }}</time>
+        {% if review.guard %}
+            {% if fresh %}<button type="submit" class="{{ action_button.classes('primary') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> {{ 'Request Fresh Review' if review.state == 'expired' else ('Record DNS Policy' if review.role == 'owner' else 'Confirm Independent DNS Review') }}</button>
+            {% else %}<div hx-boost="false"><a class="{{ action_button.classes('primary') }}" href="{{ url_for('auth.login', confirm_plan=connection_id, plan_ref=review.guard, review_kind='native-dns') }}"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i> Confirm Identity</a></div>{% endif %}
+        {% elif review.state in ('approved','held','refresh_requested','expired') %}
+            <button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }}"><i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i> Check Status</button>
+        {% endif %}
+    </footer>
+    {% if review.guard and fresh %}</form>{% endif %}
+</section>

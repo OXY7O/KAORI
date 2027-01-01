@@ -114,6 +114,13 @@ def prepare_gate_candidate(plan: GateArtifactPlan, dockerfile: bytes) -> GateArt
     )
     if result.returncode != 0:
         raise _deny()
+    return qualify_existing_gate_candidate(plan)
+
+
+def qualify_existing_gate_candidate(plan: GateArtifactPlan) -> GateArtifact:
+    """Inspect exact already-built local gate and read package evidence; never build."""
+    plan.validate()
+    base = _inspect(BASE)
     image = _inspect(plan.tag)
     if not qualify_gate_image(plan, base, image):
         raise _deny()
@@ -164,3 +171,25 @@ def prepare_exact_gate_candidate(plan: GateArtifactPlan, checkout: Path) -> Gate
     if not current():
         raise _deny()
     return prepared
+
+
+def read_exact_gate_candidate(plan: GateArtifactPlan, checkout: Path) -> GateArtifact:
+    plan.validate()
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(['git', '-C', str(checkout), *args], timeout=15)
+
+    def current():
+        return (
+            git('rev-parse', 'HEAD').decode().strip() == plan.source
+            and not git('status', '--porcelain', '--untracked-files=all')
+            and (checkout / '.devcontainer/Dockerfile.result-network-gate').read_bytes()
+            == git('show', plan.source + ':.devcontainer/Dockerfile.result-network-gate')
+        )
+
+    if not current():
+        raise _deny()
+    artifact = qualify_existing_gate_candidate(plan)
+    if not current():
+        raise _deny()
+    return artifact

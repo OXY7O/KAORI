@@ -20,7 +20,7 @@ from hashlib import sha256
 from tests.integrations.combined_prepared_roles_native_4800 import require
 
 
-def custody_service():
+def custody_service(*, dns_policy_fixture=False):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -150,6 +150,29 @@ def custody_service():
         prior_roots=prior_roots,
         pins=[[p, role_pins[r].public_key.hex(), role_pins[r].authority_ref] for r, p in _ROLE_PURPOSES.items()],
     )
+    if dns_policy_fixture:
+        # Test-only workload identity for a separate read-only native role
+        # container. OpenBao Transit private material is never exported.
+        import stat
+        from pathlib import Path
+
+        directory = Path('/fixture-dns')
+        require(os.geteuid() == 1000 and directory.resolve(strict=True) == directory)
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o700)
+        files = {
+            'technical-dns-policy.pem': keys['technical-dns-policy'].private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ),
+            'intake.json': technical_intake,
+            'public-pins.json': technical_proof,
+        }
+        for name, value in files.items():
+            fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(value)
+                stream.flush()
+                os.fsync(stream.fileno())
     print(json.dumps(public, separators=(',', ':')), flush=True)
     for line in sys.stdin:
         role = line.strip()
@@ -357,6 +380,8 @@ def stock_native_fixture(volume):
 if __name__ == '__main__':
     if sys.argv[1:] == ['custody']:
         custody_service()
+    elif sys.argv[1:] == ['custody-dns-policy-fixture']:
+        custody_service(dns_policy_fixture=True)
     elif len(sys.argv) == 3 and sys.argv[1] == 'stock-native':
         stock_native_fixture(sys.argv[2])
     else:
