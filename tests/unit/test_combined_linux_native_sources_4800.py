@@ -232,3 +232,45 @@ def test_authselect_refuses_indirect_symlink_even_if_it_resolves_to_expected(tmp
     origin.symlink_to(intermediate)
     with pytest.raises(native.SourceRefused):
         native._read_nsswitch_policy(origin, expected)
+
+
+def test_stock_capture_uses_exact_installed_implementation_and_native_binding(monkeypatch):
+    monkeypatch.setattr(native, '_machine_fingerprint', lambda: '1' * 64)
+    monkeypatch.setattr(native, '_implementation_fingerprint', lambda: '2' * 64)
+    monkeypatch.setattr(native, 'resolver_policy_fingerprint', lambda: '3' * 64)
+    monkeypatch.setattr(native, '_network_namespace_fingerprint', lambda: '4' * 64)
+    assert native.capture_local_binding('dns_resolution', 'lab-asset', expected_implementation='2' * 64) == (
+        native.LocalSourceBinding('dns_resolution', 'lab-asset', '1' * 64, '2' * 64, resolver_fingerprint='3' * 64)
+    )
+    assert (
+        native.capture_local_binding(
+            'network_path_policy', 'lab-asset', expected_implementation='2' * 64
+        ).network_namespace_ref
+        == '4' * 64
+    )
+    with pytest.raises(native.SourceRefused):
+        native.capture_local_binding('dns_resolution', 'lab-asset', expected_implementation='9' * 64)
+    with pytest.raises(native.SourceRefused):
+        native.capture_local_binding(
+            'dns_resolution', 'lab-asset', expected_implementation='2' * 64, principal='lab', uid=1001
+        )
+    with pytest.raises(native.SourceRefused):
+        native.capture_local_binding('independent_clock_reference', 'lab-asset', expected_implementation='2' * 64)
+
+
+def test_stock_capture_refuses_drift_and_ineligible_privilege(monkeypatch):
+    monkeypatch.setattr(native, '_machine_fingerprint', lambda: '1' * 64)
+    monkeypatch.setattr(native, '_implementation_fingerprint', lambda: '2' * 64)
+    resolver = iter(('3' * 64, '4' * 64))
+    monkeypatch.setattr(native, 'resolver_policy_fingerprint', lambda: next(resolver))
+    with pytest.raises(native.SourceRefused):
+        native.capture_local_binding('dns_resolution', 'lab', expected_implementation='2' * 64)
+    monkeypatch.setattr(
+        native,
+        'observe_privilege_policy',
+        lambda binding, principal, uid: native.PrivilegeObservation(binding, 'unknown', 'a' * 64),
+    )
+    with pytest.raises(native.SourceRefused):
+        native.capture_local_binding(
+            'privileged_identity', 'lab', expected_implementation='2' * 64, principal='lab', uid=1001
+        )
