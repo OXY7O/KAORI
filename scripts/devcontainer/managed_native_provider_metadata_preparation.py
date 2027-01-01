@@ -516,3 +516,146 @@ def claim_signer_admin_enrollment(
         raise _deny() from None
     finally:
         os.close(fd)
+
+
+def bind_prepared_native_role_admin(host, prepared, signers, *, clock):
+    """Bind both already claimed role approvals to a live protected read port.
+
+    This port returns public data only. A separate native credential consumer
+    must own administrator acquisition and retirement; no host root token
+    crosses this read port.
+    """
+    from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
+    from scripts.devcontainer.native_provider_metadata_cohort_public import (
+        admin_approval_payload,
+        qualify_admin_approval,
+    )
+    from scripts.devcontainer.native_provider_source_signer_public import derive_signer_public, signer_admin_payload
+
+    try:
+        if type(prepared) is not PreparedMetadata or type(signers) is not PreparedSigners:
+            raise _deny()
+        host.runtime()
+        fd = issuer._directory_fd(host.directory)
+        try:
+            value = registration.qualify_catalog_selection(
+                host, prepared.selection, fd, clock(), schema=SCHEMA, extra_fields=set()
+            )
+            if (
+                value.request != prepared.packet['request']
+                or signers.packet['metadata'] != prepared.packet
+                or signers.packet['metadata_presentation'] != prepared.presentation
+                or derive_signer_public(signers.packet, now=clock()) != signers.presentation
+            ):
+                raise _deny()
+            catalog = prepared.selection['catalog_fingerprint']
+            meta_prefix = PREFIX + catalog
+            signer_prefix = SIGNER_PREFIX + catalog
+            suffixes = ('.pending', '.json', '.verified', '.admin.pending', '.admin.approval', '.admin.verified')
+            names = tuple(prefix + suffix for prefix in (meta_prefix, signer_prefix) for suffix in suffixes)
+            records = {name: issuer._read(fd, name, journal.LIMIT) for name in names}
+        finally:
+            os.close(fd)
+        meta_body = canonical(
+            dict(
+                schema=SCHEMA,
+                selection=prepared.selection,
+                packet=prepared.packet,
+                presentation=prepared.presentation,
+                registration_payload=prepared.registration_payload,
+            )
+        )
+        signer_body = canonical(dict(packet=signers.packet, presentation=signers.presentation))
+        meta_approval = admin_approval_payload(prepared.packet, prepared.presentation, now=clock())
+        signer_approval = signer_admin_payload(signers.packet, signers.presentation, now=clock())
+        meta_wire = records[meta_prefix + '.admin.approval']
+        signer_wire = records[signer_prefix + '.admin.approval']
+        expected = {
+            meta_prefix + '.pending': canonical(
+                dict(
+                    schema=SCHEMA,
+                    selection=prepared.selection,
+                    approval=sha256(canonical(prepared.selection)).hexdigest(),
+                )
+            ),
+            meta_prefix + '.json': meta_body,
+            meta_prefix + '.verified': sha256(meta_body).hexdigest().encode('ascii'),
+            meta_prefix + '.admin.pending': canonical(
+                dict(
+                    schema=SCHEMA,
+                    approval=sha256(canonical(meta_approval)).hexdigest(),
+                    cohort_fingerprint=meta_approval['cohort_fingerprint'],
+                )
+            ),
+            meta_prefix + '.admin.approval': meta_wire,
+            meta_prefix + '.admin.verified': sha256(meta_wire).hexdigest().encode('ascii'),
+            signer_prefix + '.pending': canonical(
+                dict(
+                    schema='kaori.automation.native_source_signer_preparation.v1',
+                    approval=signer_preparation_fingerprint(prepared),
+                    metadata_cohort_fingerprint=signers.presentation['metadata_cohort_fingerprint'],
+                )
+            ),
+            signer_prefix + '.json': signer_body,
+            signer_prefix + '.verified': sha256(signer_body).hexdigest().encode('ascii'),
+            signer_prefix + '.admin.pending': canonical(
+                dict(
+                    approval=sha256(canonical(signer_approval)).hexdigest(),
+                    cohort_fingerprint=signer_approval['cohort_fingerprint'],
+                )
+            ),
+            signer_prefix + '.admin.approval': signer_wire,
+            signer_prefix + '.admin.verified': sha256(signer_wire).hexdigest().encode('ascii'),
+        }
+        if (
+            records != expected
+            or qualify_admin_approval(prepared.packet, prepared.presentation, meta_wire, host.pin, now=clock())
+            != meta_approval['cohort_fingerprint']
+            or _verify_envelope(signer_wire, host.pin) != signer_approval
+        ):
+            raise _deny()
+        packet = dict(signer=signers.packet, metadata_approval=meta_wire.hex(), signer_approval=signer_wire.hex())
+        frozen = canonical(packet)
+        frozen_selection = canonical(prepared.selection)
+        pin = host.pin
+
+        def current():
+            host.runtime()
+            if (
+                canonical(packet) != frozen
+                or canonical(prepared.selection) != frozen_selection
+                or pin != host.pin
+                or prepared.selection['permit_evidence_ref'] != host.permit.evidence_ref
+                or not _time(prepared.selection['issued_at'])
+                <= clock()
+                < _time(prepared.selection['expires_at'])
+                <= host.permit.expires_at
+            ):
+                raise _deny()
+            fd = issuer._directory_fd(host.directory)
+            try:
+                if (
+                    issuer._pin(fd) != pin
+                    or any(issuer._read(fd, name, journal.LIMIT) != raw for name, raw in records.items())
+                    or any(issuer._read(fd, name, 4096) != raw for name, raw in value.files)
+                ):
+                    raise _deny()
+            finally:
+                os.close(fd)
+            if (
+                canonical(packet) != frozen
+                or pin != host.pin
+                or canonical(prepared.selection) != frozen_selection
+                or prepared.selection['permit_evidence_ref'] != host.permit.evidence_ref
+                or not _time(prepared.selection['issued_at'])
+                <= clock()
+                < _time(prepared.selection['expires_at'])
+                <= host.permit.expires_at
+            ):
+                raise _deny()
+            return json.loads(frozen)
+
+        current()
+        return current
+    except Exception:
+        raise _deny() from None

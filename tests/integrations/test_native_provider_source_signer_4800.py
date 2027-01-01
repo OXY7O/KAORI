@@ -513,3 +513,100 @@ def test_stock_registered_signer_refuses_partial_or_drifting_journal(registered_
     monkeypatch.setattr(job, 'invoke_source_receipt_signer', drift)
     with pytest.raises(ValueError):
         managed.sign_registered_source_receipt(*args, **kw)
+
+
+@pytest.fixture
+def role_admin_case(signer_case, native_case, monkeypatch):
+    from scripts.devcontainer import native_provider_metadata_cohort_public as meta_public
+    from scripts.devcontainer import native_provider_metadata_install as meta_install
+
+    service, packet, clock = signer_case
+    transport, state, _ = native_case
+    meta = meta_public.admin_approval_payload(packet['metadata'], packet['metadata_presentation'], now=clock())
+    owner = serialization.load_pem_private_key((service.directory / 'root.key').read_bytes(), password=None)
+    wire = canonical(dict(payload=meta, signature=owner.sign(canonical(meta)).hex()))
+    value = dict(signer=packet, metadata_approval=wire.hex(), signer_approval=state['wire'].hex())
+    state['roles'] = value
+    monkeypatch.setattr(meta_install, '_require_current_cluster', lambda *a, **kw: None)
+    return service, transport, state, value, clock
+
+
+def test_combined_native_admin_checks_both_cohorts_before_first_write(role_admin_case):
+    from scripts.devcontainer import native_provider_role_admin as admin
+
+    service, transport, state, packet, clock = role_admin_case
+    kw = dict(
+        transport=transport,
+        root='fixture-root',
+        read_current=lambda: state['roles'],
+        read_owner_pin=lambda: service.pin,
+        clock=clock,
+    )
+    bad = dict(packet, metadata_approval='7b7d')
+    state['roles'] = bad
+    with pytest.raises(ValueError):
+        admin.provision_approved_provider_roles(bad, **kw)
+    assert not transport.writes
+    state['roles'] = packet
+    metadata = derive_metadata_cohort(packet['signer']['metadata'], now=clock())
+    path = '/v1/sys/policies/acl/' + metadata.plans[0].policy
+    transport.data[path] = {'policy': 'unexpected existing role'}
+    with pytest.raises(ValueError):
+        admin.provision_approved_provider_roles(packet, **kw)
+    assert not transport.writes
+    del transport.data[path]
+    result = admin.provision_approved_provider_roles(packet, **kw)
+    assert result['metadata']['cohort_fingerprint'] == metadata.fingerprint
+    assert result['signer']['cohort_fingerprint'] == transport.plan.fingerprint
+    assert len(transport.writes) == 8
+    assert all(
+        '/keys/' not in path and '/sign/' not in path and '/token/create' not in path for path in transport.writes
+    )
+    with pytest.raises(ValueError):
+        admin.provision_approved_provider_roles(packet, **kw)
+    assert len(transport.writes) == 8
+
+
+def test_combined_native_admin_stops_if_other_approval_changes_mid_cohort(role_admin_case):
+    from scripts.devcontainer import native_provider_role_admin as admin
+
+    service, transport, state, packet, clock = role_admin_case
+    transport.after_write = lambda: state.update(roles=dict(packet, metadata_approval='7b7d'))
+    with pytest.raises(ValueError):
+        admin.provision_approved_provider_roles(
+            packet,
+            transport=transport,
+            root='fixture-root',
+            read_current=lambda: state['roles'],
+            read_owner_pin=lambda: service.pin,
+            clock=clock,
+        )
+    assert len(transport.writes) == 1
+
+
+def test_stock_producer_read_port_is_purpose_and_asset_bounded():
+    from scripts.devcontainer import native_source_receipt_producer_job as producer
+
+    assets = ('asset-1', 'asset-2', 'asset-3')
+    assert producer.qualify_producer_read({'op': 'binding', 'argument': 'reference'}, P, assets) == (
+        'binding',
+        'reference',
+    )
+    assert producer.qualify_producer_read({'op': 'binding', 'argument': 'asset-2'}, 'dns_resolution', assets) == (
+        'binding',
+        'asset-2',
+    )
+    assert producer.qualify_producer_read({'op': 'pin', 'argument': 'provider:' + P}, P, assets) == (
+        'pin',
+        'provider:' + P,
+    )
+    for bad in (
+        {'op': 'binding', 'argument': 'asset-2'},
+        {'op': 'pin', 'argument': 'provider:dns_resolution'},
+        {'op': 'network-authority', 'argument': None},
+        {'op': 'shell', 'argument': 'id'},
+        {'op': 'sign', 'argument': 'not-hex'},
+        {'op': 'scope', 'argument': None, 'extra': True},
+    ):
+        with pytest.raises(ValueError):
+            producer.qualify_producer_read(bad, P, assets)

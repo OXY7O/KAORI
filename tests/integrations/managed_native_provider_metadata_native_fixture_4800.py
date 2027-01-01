@@ -371,34 +371,19 @@ def read_pin(role):
     return None if value is None else NativePublicPin(bytes.fromhex(value['public_key']),value['authority_ref'])
 ports=dict(scope=s,read_scope=current_scope,read_expectation=expectation,read_native_pin=read_pin,clock=clock,excluded_keys=(owner,))
 purpose=p['purpose']; mode=p['mode']
-if mode=='issue':
-    now=clock()
-    options={}
-    if purpose=='network_path_policy':
-        from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
-        def authority():
-            a=rpc('network-authority'); return NetworkPolicyAuthority(bytes.fromhex(a['public_key']),a['authority_ref'],a['source_fingerprint'])
-        options['read_network_authority']=authority
-    wire=identity.issue_native_source_identity(purpose=purpose,assets=tuple(p['assets']),
-       read_binding=lambda asset:LocalSourceBinding(**rpc('binding',asset)),
-       sign=lambda statement:bytes.fromhex(rpc('sign',statement.hex())),
-       issued_at=now,expires_at=min(now+timedelta(minutes=10),datetime.fromisoformat(p['expires_at'])),**ports,**options)
-    value={'wire':wire.hex()}
-elif mode=='read':
+if mode=='read':
     read=identity.bind_native_provider_source_reader(**ports)
     value=all(read(q)==expectation(q).source for q in sorted(identity.PURPOSES))
 else: raise ValueError('unexpected fixture phase')
 print(json.dumps({'result':value}),flush=True)
 """
     wire = None
-    signs = set()
     registered_purposes = tuple(
         sorted(p for p, row in registered.catalog['sources'].items() if row['state'] == 'registered')
     )
     with registration.NativeProviderMetadataReaders(service, registered, clock) as readers:
 
         def phase(mode, mounts=(), user='1000:1000'):
-            nonlocal signs
             packet = dict(
                 scope=s,
                 volume=volume,
@@ -453,34 +438,6 @@ print(json.dumps({'result':value}),flush=True)
                             value = catalog_ref
                         elif op == 'pin':
                             value = readers.read_pin(arg)
-                        elif op == 'binding':
-                            need(
-                                mode == 'issue'
-                                and arg in (('reference',) if purpose == 'independent_clock_reference' else ASSETS)
-                            )
-                            value = read_binding(purpose, arg)
-                        elif op == 'network-authority':
-                            need(mode == 'issue' and purpose == 'network_path_policy' and network_authority is not None)
-                            value = network_authority
-                        elif op == 'sign':
-                            need(mode == 'issue' and purpose not in signs)
-                            statement = bytes.fromhex(arg)
-                            payload = json.loads(statement)
-                            need(
-                                payload['purpose'] == purpose
-                                and payload['catalog_fingerprint'] == catalog_ref
-                                and payload['scope'] == s
-                                and payload['execution_authorized'] is False
-                                and payload['mutation_authorized'] is False
-                            )
-                            from scripts.devcontainer import managed_native_source_signing as managed_signing
-                            from scripts.devcontainer import native_provider_source_signer_job as signer_job
-
-                            signer_job.ROOT = checkout
-                            value = managed_signing.sign_registered_source_receipt(
-                                service, registered, purpose, statement, readers=readers, clock=clock
-                            ).hex()
-                            signs.add(purpose)
                         else:
                             raise ValueError('unexpected fixture read')
                         proc.stdin.write(json.dumps({'value': value}) + '\n')
@@ -511,12 +468,21 @@ print(json.dumps({'result':value}),flush=True)
                         proc.wait(timeout=30)
                     proc.stdout.close()
 
-        receipts = {}
-        for purpose in registered_purposes:
-            wire = phase('issue')['wire']
-            receipts[purpose] = bytes.fromhex(wire)
-        need(signs == set(registered_purposes))
-        print('NATIVE_REGISTERED_SOURCE_RECEIPTS=PASS; count=' + str(len(receipts)), flush=True)
+    from scripts.devcontainer import native_provider_source_signer_job as signer_job
+    from scripts.devcontainer import native_source_receipt_producer_job as producer
+    from scripts.devcontainer.managed_issuer_installer import prepare_registered_native_source_receipts
+
+    signer_job.ROOT = producer.ROOT = checkout
+    receipts = prepare_registered_native_source_receipts(
+        service,
+        read_assets=lambda: ASSETS,
+        read_binding=read_binding,
+        read_network_authority=lambda: network_authority,
+        read_excluded_keys=lambda: tuple(bytes.fromhex(k) for k in custody['prior_roots']),
+        clock=clock,
+    )
+    need(set(receipts) == set(registered_purposes))
+    print('NATIVE_REGISTERED_SOURCE_RECEIPTS=PASS; stock producer count=' + str(len(receipts)), flush=True)
     # The real independently signed source receipt already exists before
     # touching generation storage. One exact installer approval now covers
     # generation, publication and initial owner journal (all readbacks).
@@ -1206,15 +1172,6 @@ print(json.dumps(rows))
                 read_admin_approval=lambda: admin_approval,
                 clock=clock,
             )
-            provision_script = """import sys,json
-from datetime import UTC,datetime
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport,KV2TransportPolicy
-from pathlib import Path
-from scripts.devcontainer.native_provider_metadata_cohort import provision_approved_metadata_cohort
-p=json.load(sys.stdin)
-transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
-print(json.dumps(provision_approved_metadata_cohort(p['packet'],transport=transport,root=p['root'],read_owner_pin=lambda:bytes.fromhex(Path('/fixture-owner.pub').read_text().strip()),read_approval_wire=lambda:bytes.fromhex(p['approval_wire']),clock=lambda:datetime.now(UTC))))
-"""
             args = [
                 'run',
                 '--rm',
@@ -1245,7 +1202,7 @@ print(json.dumps(provision_approved_metadata_cohort(p['packet'],transport=transp
                 tool,
                 '-B',
                 '-c',
-                provision_script,
+                '',
             ]
             # Stock signer private identities use independent canonical purpose leaves.
             from scripts.devcontainer import native_provider_source_signer_public as source_signer
@@ -1271,54 +1228,80 @@ print(json.dumps(provision_approved_metadata_cohort(p['packet'],transport=transp
                 read_admin_approval=lambda: signer_admin,
                 clock=clock,
             )
-            signer_script = """import json,sys
+            # A single protected native administrator consumes both exact role claims.
+            # The disposable fixture owns its temporary root, while the production
+            # adapter must obtain it in the existing protected custody lifecycle.
+            read_admin = preparation.bind_prepared_native_role_admin(service, prepared, prepared_signers, clock=clock)
+            need(
+                read_admin()['metadata_approval'] == admin_wire.hex()
+                and read_admin()['signer_approval'] == signer_wire.hex()
+            )
+            native_admin_script = """import json,sys
 from datetime import UTC,datetime
 from pathlib import Path
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport,KV2TransportPolicy
-from scripts.devcontainer.native_provider_source_signer import provision_approved_signer_cohort
-p=json.load(sys.stdin)
+from scripts.devcontainer.native_provider_role_admin import provision_approved_provider_roles
+p=json.loads(sys.stdin.readline())
 transport=KV2HTTPTransport(endpoint='https://secret-store:8200',policy=KV2TransportPolicy(provider_label='OpenBao',allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE'))
-kw=dict(transport=transport,root=p['root'],read_current_packet=lambda:p['packet'],read_owner_pin=lambda:bytes.fromhex(Path('/fixture-owner.pub').read_text().strip()),read_approval_wire=lambda:bytes.fromhex(p['approval_wire']),clock=lambda:datetime.now(UTC))
-result=provision_approved_signer_cohort(p['packet'],**kw)
+def current():
+    print(json.dumps({'op':'current'}),flush=True)
+    return json.loads(sys.stdin.readline())['value']
+kw=dict(transport=transport,root=p['root'],read_current=current,read_owner_pin=lambda:bytes.fromhex(Path('/fixture-owner.pub').read_text().strip()),clock=lambda:datetime.now(UTC))
+result=provision_approved_provider_roles(p['packet'],**kw)
 try:
-    provision_approved_signer_cohort(p['packet'],**kw)
+    provision_approved_provider_roles(p['packet'],**kw)
 except ValueError:
     pass
 else:
-    raise ValueError('source signer role replay accepted')
-print(json.dumps(result))
+    raise ValueError('provider role cohort replay accepted')
+print(json.dumps({'result':result}),flush=True)
 """
-            signer_args = args[:-1]
-            idx = signer_args.index('--entrypoint')
-            signer_args[idx:idx] = ['-e', 'APP_ENV=development', '-e', 'KAORI_LOCAL_RECOVERY_TARGET=' + project]
-            signer_args += [signer_script]
-            signer_receipt = json.loads(
-                invoke(
-                    signer_args,
-                    canonical(
-                        dict(packet=prepared_signers.packet, root=provider.root, approval_wire=signer_wire.hex())
-                    ),
-                    180,
+            admin_args = args[:-1]
+            idx = admin_args.index('--entrypoint')
+            admin_args[idx:idx] = ['-e', 'APP_ENV=development', '-e', 'KAORI_LOCAL_RECOVERY_TARGET=' + project]
+            admin_args += [native_admin_script]
+            root = provider.root
+            with tempfile.TemporaryFile() as error:
+                process = subprocess.Popen(
+                    ['docker', *admin_args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=error, text=True
                 )
-            )
+                try:
+                    process.stdin.write(json.dumps(dict(packet=read_admin(), root=root)) + '\n')
+                    process.stdin.flush()
+                    for line in process.stdout:
+                        row = json.loads(line)
+                        if set(row) == {'result'}:
+                            result = row['result']
+                            break
+                        need(row == {'op': 'current'})
+                        process.stdin.write(json.dumps({'value': read_admin()}) + '\n')
+                        process.stdin.flush()
+                    else:
+                        error.seek(0)
+                        frames = [
+                            line.strip()
+                            for line in error.read().decode('utf-8', 'replace').splitlines()
+                            if 'File "' in line
+                        ]
+                        print('COMBINED_NATIVE_ROLE_ADMIN_REFUSED=' + '; '.join(frames[-4:]), flush=True)
+                        need(False)
+                    process.stdin.close()
+                    need(process.wait(timeout=20) == 0)
+                finally:
+                    if process.poll() is None:
+                        if not process.stdin.closed:
+                            process.stdin.close()
+                        process.wait(timeout=30)
+                    process.stdout.close()
+            signer_receipt = result['signer']
+            receipt = result['metadata']
+            qualify_enrollment_receipt(prepared.presentation, receipt)
             need(
                 signer_receipt['cohort_fingerprint'] == signer_plan['cohort_fingerprint']
                 and signer_receipt['roles'] == signer_plan['roles']
                 and signer_receipt['execution_authorized'] is False
             )
-            print(
-                'NATIVE_PROVIDER_SIGNER_COHORT=PASS; stock purpose identities and exact native JWT roles; replay refused',
-                flush=True,
-            )
-            root = provider.root
-            receipt = json.loads(
-                invoke(
-                    args,
-                    canonical(dict(packet=prepared.packet, root=root, approval_wire=admin_wire.hex())),
-                    90,
-                )
-            )
-            qualify_enrollment_receipt(prepared.presentation, receipt)
+            print('NATIVE_PROVIDER_ROLE_ADMIN=PASS; one exact protected paired role cohort; replay refused', flush=True)
             custody_name = 'kaori-registered-source-custody-' + nonce
             custody_args = [
                 'docker',
