@@ -48,6 +48,7 @@ def require_inactive(*, events, marker, project, connection_id, now):
                 or row.get('schema') != 'kaori.local.managed_ssh_evidence_request.v1'
                 or row.get('purpose') != 'prepare-public-ssh-evidence'
                 or row.get('state') != 'requested'
+                or type(row.get('connection_id')) is not int
                 or row.get('connection_id') != connection_id
             ):
                 raise _deny()
@@ -96,6 +97,7 @@ def observe(packet, *, now):
     from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
     from app.infrastructure_automation.managed_ssh_evidence_request import _ACTION, _TARGET
     from app.infrastructure_automation.managed_ssh_evidence_status import DIRECTORY, controller_marker
+    from app.infrastructure_automation.security_review import begin_security_review_transaction
     from app.models.audit import AuditEvent
     from app.models.integration import IntegrationInstance
 
@@ -115,6 +117,10 @@ def observe(packet, *, now):
         ):
             raise _deny()
         cid = packet['connection_id']
+        # Request writers hold this exact advisory transaction across the
+        # admission check and committed audit append. Wait for those writers
+        # before inspecting history; lock timeout refuses maintenance.
+        begin_security_review_transaction()
         connection = db.session.get(IntegrationInstance, cid, populate_existing=True)
         if (
             connection is None
@@ -143,7 +149,10 @@ def observe(packet, *, now):
                 pass
             else:
                 raise _deny()
-        return require_inactive(events=events, marker=marker, project=packet['project'], connection_id=cid, now=now)
+        result = require_inactive(events=events, marker=marker, project=packet['project'], connection_id=cid, now=now)
+        if controller_marker(cid) != marker:
+            raise _deny()
+        return result
     except Exception:
         raise _deny() from None
     finally:

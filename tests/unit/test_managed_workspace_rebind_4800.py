@@ -482,3 +482,53 @@ docker_local() { printf 'SANITIZED_MODE=%s\n' "${KAORI_PORTABLE_EDITOR:-none}"; 
         assert run.stdout.strip() == ('SANITIZED_MODE=2' if locks else 'SANITIZED_MODE=1')
     else:
         assert 'SANITIZED_MODE' not in run.stdout
+
+
+@pytest.mark.parametrize('fault', ['', 'writer-in-flight', 'marker-changed'])
+def test_maintenance_idle_read_serializes_existing_request_writer(monkeypatch, tmp_path, fault):
+    from datetime import UTC, datetime
+
+    from app.extensions.db import db
+    from app.infrastructure_automation import managed_ssh_evidence_status as status
+    from app.infrastructure_automation import security_review
+    from app.infrastructure_automation.kubernetes import inventory_document
+    from scripts.devcontainer import managed_ssh_rebind_idle as idle
+
+    calls = []
+
+    def barrier():
+        calls.append('lock')
+        if fault == 'writer-in-flight':
+            raise ValueError('lock unavailable')
+
+    def get(*args, **kwargs):
+        calls.append('connection')
+        return SimpleNamespace(environment='development')
+
+    def scalars(*args, **kwargs):
+        calls.append('audit')
+        return []
+
+    def marker(*args):
+        calls.append('marker')
+        return b'changed' if fault == 'marker-changed' and calls.count('marker') == 2 else None
+
+    monkeypatch.setattr(idle.subprocess, 'check_output', lambda args, **kwargs: 'a' * 40 if args[1] == 'rev-parse' else '')
+    monkeypatch.setattr(security_review, 'begin_security_review_transaction', barrier)
+    monkeypatch.setattr(inventory_document, 'is_source_only_inventory_preparation', lambda _: True)
+    monkeypatch.setattr(db.session, 'get', get)
+    monkeypatch.setattr(db.session, 'scalars', scalars)
+    monkeypatch.setattr(db.session, 'rollback', lambda: calls.append('rollback'))
+    monkeypatch.setattr(status, 'controller_marker', marker)
+    monkeypatch.setattr(status, 'DIRECTORY', tmp_path)
+    packet = {'schema': 'kaori.automation.managed_ssh_rebind_idle.v1',
+              'project': PROJECT, 'source': 'a' * 40, 'connection_id': 2}
+    if fault:
+        with pytest.raises(ValueError):
+            idle.observe(packet, now=datetime.now(UTC))
+    else:
+        assert idle.observe(packet, now=datetime.now(UTC)) == {'state': 'inactive'}
+    if fault == 'writer-in-flight':
+        assert calls == ['lock', 'rollback']
+    else:
+        assert calls == ['lock', 'connection', 'audit', 'marker', 'marker', 'rollback']
