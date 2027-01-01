@@ -452,20 +452,29 @@ def publish_five_key_review(
 
             legacy.qualify_wire(legacy_selection_wire, raw, now=clock())
         digest = _write_public(directory, scope, raw, staged)
+        if _read(directory, staged) != raw or host._require_host_context(scope, checkout) != state:
+            raise _deny()
+        if legacy_selection_wire is not None:
+            # Both staged files are tentative. Check local custody/time before
+            # writing the companion selection; a single full native rederive
+            # after both writes must cover the final canonical commit.
+            host._locks(state)
+            if (
+                _identity(base, uid=1000, mode=0o700) != base_identity
+                or _identity(directory, uid=0, mode=0o755) != identity
+                or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
+                or _write_public(directory, scope, legacy_selection_wire, legacy.FILE)
+                != sha256(legacy_selection_wire).hexdigest()
+                or _read(directory, legacy.FILE) != legacy_selection_wire
+            ):
+                raise _deny()
         if (
             current() != deployment
             or _read(directory, staged) != raw
+            or (legacy_selection_wire is not None and _read(directory, legacy.FILE) != legacy_selection_wire)
             or host._require_host_context(scope, checkout) != state
         ):
             raise _deny()
-        if legacy_selection_wire is not None:
-            if (
-                _write_public(directory, scope, legacy_selection_wire, legacy.FILE)
-                != sha256(legacy_selection_wire).hexdigest()
-                or _read(directory, legacy.FILE) != legacy_selection_wire
-                or current() != deployment
-            ):
-                raise _deny()
         if (
             _write_public(directory, scope, raw, key_offer.FILE) != digest
             or _read(directory, key_offer.FILE) != raw

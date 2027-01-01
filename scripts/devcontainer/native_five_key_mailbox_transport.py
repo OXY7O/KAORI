@@ -86,6 +86,27 @@ def _current(request, read_owner, clock):
     return deployment, raw
 
 
+def _current_frozen(request, read_owner, clock, baseline):
+    """Host-only adjacent orchestration read; never an operator mutation guard.
+
+    The immutable intent was already independently derived for ``baseline``.
+    Recheck request expiry, current scope/deployment and exact legacy selection
+    without another native cohort traversal. The operator still independently
+    derives live intent before staging and before canonical commit, and the
+    host rederives it after actual process cessation. Never expose this reader
+    as an operator frame handler.
+    """
+    def frozen(op, arg):
+        if op == 'key-intent' and arg is None:
+            return request['intent_wire']
+        return read_owner(op, arg)
+
+    observed = _current(request, frozen, clock)
+    if observed != baseline:
+        raise _deny()
+    return observed
+
+
 def expected_result(request, raw):
     if request['operation'] == PREPARE:
         return dict(state='mailbox_prepared', execution_authorized=False, mutation_authorized=False)
@@ -346,8 +367,7 @@ def invoke_mailbox_operator(request, *, read_scope, read_deployment, read_prepar
         ):
             raise _deny()
         args[1:1] = ['--pull', 'never', '--log-driver', 'none', '--label', LABEL + '=' + nonce]
-        if _current(request, read_owner, clock) != baseline:
-            raise _deny()
+        _current_frozen(request, read_owner, clock, baseline)
         process = subprocess.Popen(
             [*cmd, *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
@@ -360,8 +380,9 @@ def invoke_mailbox_operator(request, *, read_scope, read_deployment, read_prepar
             row = frames.receive()
             if type(row) is dict and set(row) == {'result'}:
                 result = expected_result(request, baseline[1])
-                if row['result'] != result or _current(request, read_owner, clock) != baseline:
+                if row['result'] != result:
                     raise _deny()
+                _current_frozen(request, read_owner, clock, baseline)
                 process.stdin.close()
                 if process.wait(timeout=20) != 0 or frames.buffer or process.stdout.read(1):
                     raise _deny()
