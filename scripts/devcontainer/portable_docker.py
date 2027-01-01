@@ -3939,6 +3939,15 @@ def write_editor(model: dict) -> None:
             os.unlink(name)
 
 
+def emit_editor_model(model: dict, mode: str) -> None:
+    """Return the independently generated canonical model without trusting a file."""
+    require(mode in ('1', '2'), 'invalid editor projection mode')
+    if mode == '1':
+        write_editor(model)
+    else:
+        print(json.dumps(model, indent=2))
+
+
 def compose_prefix(project: str) -> list[str]:
     prefix = ['compose', '--project-directory', str(ROOT), '--env-file', str(ROOT / '.env'), '--project-name', project]
     for item in FRAGMENTS:
@@ -4175,7 +4184,7 @@ def compose(args: list[str], project: str, source: str) -> int:
             command.extend(['-f', str(combined)])
         if pending := os.environ.get('KAORI_PORTABLE_PENDING_PUBLICATION'):
             require(not profile and operation == ['config', '--quiet']
-                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') not in ('1', '2')
                     and not any(os.environ.get(key) for key in (
                         'KAORI_PORTABLE_PUBLISHER_ACTIVATION', 'KAORI_PORTABLE_PUBLISHER_SWITCH',
                         'KAORI_PORTABLE_PUBLISHER_PLAN', 'KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE',
@@ -4223,7 +4232,7 @@ def compose(args: list[str], project: str, source: str) -> int:
             )
         if transition := os.environ.get('KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE'):
             require(not profile and operation == ['config', '--quiet']
-                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') not in ('1', '2')
                     and not any(os.environ.get(key) for key in (
                         'KAORI_PORTABLE_PUBLISHER_ACTIVATION', 'KAORI_PORTABLE_PUBLISHER_SWITCH',
                         'KAORI_PORTABLE_PUBLISHER_PLAN',
@@ -4236,7 +4245,7 @@ def compose(args: list[str], project: str, source: str) -> int:
             )
         if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):
             require(not profile and operation == ['config', '--quiet']
-                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') not in ('1', '2')
                     and not os.environ.get('KAORI_PORTABLE_PUBLISHER_SWITCH')
                     and not os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN'), 'invalid publisher activation transport')
             parts = activation.split()
@@ -4255,7 +4264,7 @@ def compose(args: list[str], project: str, source: str) -> int:
             require(
                 not profile and operation == PUBLISHER_WORKSPACE_OPERATION
                 and not os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN')
-                and os.environ.get('KAORI_PORTABLE_EDITOR') != '1',
+                and os.environ.get('KAORI_PORTABLE_EDITOR') not in ('1', '2'),
                 'invalid publisher workspace switch operation',
             )
             identity = re.fullmatch(r'(sha256:[a-f0-9]{64}):([a-f0-9]{40})', switch)
@@ -4268,7 +4277,7 @@ def compose(args: list[str], project: str, source: str) -> int:
         if publisher_image := os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN'):
             require(
                 not profile and operation == ['config', '--no-env-resolution', '--format', 'json']
-                and os.environ.get('KAORI_PORTABLE_EDITOR') != '1',
+                and os.environ.get('KAORI_PORTABLE_EDITOR') not in ('1', '2'),
                 'invalid publisher workspace plan operation',
             )
             print(plan_immutable_workspace(
@@ -4277,8 +4286,8 @@ def compose(args: list[str], project: str, source: str) -> int:
             ), end='')
             return 0
         command.extend([*profile, *operation])
-        if os.environ.get('KAORI_PORTABLE_EDITOR') == '1':
-            require(operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
+        if (editor_mode := os.environ.get('KAORI_PORTABLE_EDITOR')) in ('1', '2'):
+            require(not profile and operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
             process = subprocess.run(command, capture_output=True, text=True, check=False)
             require(process.returncode == 0, 'editor Compose model unavailable')
             publisher_dispatch = qualified_editor_dispatch_projection(project)
@@ -4293,7 +4302,7 @@ def compose(args: list[str], project: str, source: str) -> int:
                 or (setup_display is not None and setup_display['image'] != owner_review_display['image'])
             ):
                 owner_review_display = None
-            write_editor(
+            emit_editor_model(
                 workspace_model(
                     json.loads(process.stdout),
                     project,
@@ -4302,7 +4311,7 @@ def compose(args: list[str], project: str, source: str) -> int:
                     issuer_authority=issuer_authority, budget_overlap=budget_overlap,
                     publisher_dispatch=publisher_dispatch, native_setup_display=setup_display,
                     native_owner_review_display=owner_review_display,
-                )
+                ), editor_mode
             )
             return 0
         return subprocess.call(command)

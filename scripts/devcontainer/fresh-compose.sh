@@ -19,12 +19,19 @@ port=$(cat "$state/web-port")
 # Internal portable editor projection is sanitized inside the operator.
 # Never inherit the internal projection flag from the caller.
 unset KAORI_PORTABLE_EDITOR
-if [[ "$1" = editor-config ]]; then
+if [[ "$1" = editor-config || "$1" = editor-config-readback ]]; then
   for marker in "$state/publisher-web-switch.pending" "$state/publisher-web-switch.verified" "$state/publisher-editor-return.pending"; do
     [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve separately managed publisher workspace'
   done
   [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
-  export KAORI_PORTABLE_EDITOR=1
+  if [[ "$1" = editor-config-readback ]]; then
+    [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+       "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+      flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for editor readback'
+    export KAORI_PORTABLE_EDITOR=2
+  else
+    export KAORI_PORTABLE_EDITOR=1
+  fi
   set -- config --no-env-resolution --format json
 fi
 unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION
