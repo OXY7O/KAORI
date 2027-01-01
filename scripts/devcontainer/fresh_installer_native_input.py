@@ -54,6 +54,30 @@ class Request:
     sequence: int = 0  # zero reserved for isolated synthetic fixtures
 
 
+FIVE_KEY_STEPS = (
+    ('custodian-share', 1),
+    ('custodian-share', 2),
+    ('custodian-share', 3),
+    ('recovery-proof-password', 0),
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FiveKeyInputRequest:
+    # Existing approved Development transition, deliberately not a fresh
+    # installation sequence or a fixture-only sequence-zero request.
+    project: str
+    source: str
+    session_nonce: str
+    request_nonce: str
+    kind: str
+    ordinal: int
+    sequence: int
+    scope_fingerprint: str
+    offer_fingerprint: str
+    lifecycle_ref: str
+
+
 @dataclass(frozen=True, slots=True)
 class Peer:
     pid: int
@@ -62,6 +86,28 @@ class Peer:
 
 
 def _wire(request):
+    if type(request) is FiveKeyInputRequest:
+        if (
+            re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', request.project) is None
+            or re.fullmatch(r'[a-f0-9]{40}', request.source) is None
+            or any(
+                re.fullmatch(r'[a-f0-9]{64}', v) is None
+                for v in (
+                    request.scope_fingerprint,
+                    request.offer_fingerprint,
+                    request.lifecycle_ref,
+                )
+            )
+            or request.session_nonce != request.lifecycle_ref[:32]
+            or re.fullmatch(r'[a-f0-9]{32}', request.request_nonce) is None
+            or request.request_nonce == request.session_nonce
+            or type(request.sequence) is not int
+            or not 1 <= request.sequence <= len(FIVE_KEY_STEPS)
+            or type(request.ordinal) is not int
+            or FIVE_KEY_STEPS[request.sequence - 1] != (request.kind, request.ordinal)
+        ):
+            raise _deny()
+        return public.canonical({'schema': 'kaori.native_five_key_input.request.v1', **asdict(request)})
     if (
         type(request) is not Request
         or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}',request.project) is None
@@ -81,11 +127,15 @@ def _wire(request):
 
 
 def _read_request(raw):
-    data=json.loads(raw)
-    if data.pop('schema',None)!='kaori.native_fresh_input.request.v1':
+    data = json.loads(raw)
+    schema = data.pop('schema', None)
+    if schema == 'kaori.native_fresh_input.request.v1':
+        request = Request(**data)
+    elif schema == 'kaori.native_five_key_input.request.v1':
+        request = FiveKeyInputRequest(**data)
+    else:
         raise _deny()
-    request=Request(**data)
-    if _wire(request)!=raw:
+    if _wire(request) != raw:
         raise _deny()
     return request
 

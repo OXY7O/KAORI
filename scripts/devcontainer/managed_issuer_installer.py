@@ -448,5 +448,12 @@ def prepare_managed_native_key_review_approval(host, **ports):
     return prepare_managed_approved_five_key_review(host, **ports)
 
 
+def execute_managed_native_key_review_approval(host, *, private_ui_factory, **ports):
+    """Installer-only fixed private ceremony; an actual protected UI factory is mandatory."""
+    from scripts.devcontainer.native_five_key_installer_dispatch import invoke_stock_five_key_installer
+
+    return invoke_stock_five_key_installer(host, private_ui_factory=private_ui_factory, **ports)
+
+
 if __name__ == '__main__':
     raise SystemExit(main())

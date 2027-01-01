@@ -6,7 +6,6 @@ native custody operations, not any live independent network authority.
 
 import json
 import secrets
-import select
 import subprocess
 import sys
 import tempfile
@@ -69,19 +68,12 @@ if mode=='five-key-bridge-create':
  from scripts.devcontainer import native_five_key_dispatch_native as native_client
  from scripts.devcontainer import combined_native_setup_host_job as host_job
  from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+ from scripts.devcontainer.native_five_key_private_wire import NativeRootPublicWire,write_frame
  wire_out=sys.stdout.buffer
- def owner_frame(frame):
-  wire_out.write(canonical({'frame':frame})+bytes([10]));wire_out.flush()
-  while True:
-   line=sys.stdin.buffer.readline(196609)
-   value=json.loads(line)
-   assert canonical(value)+bytes([10])==line
-   if set(value)=={'value'}:return value['value']
-   assert set(value)=={'native-read'}
-   observed=client.read_native_authority_frame(value['native-read'])
-   wire_out.write(canonical({'native-value':observed})+bytes([10]));wire_out.flush()
+ owner_frame=NativeRootPublicWire(sys.stdin.buffer,wire_out)
  packet=bytes.fromhex(p['packet'])
  client=native_client.NativeFiveKeyPublicClient(packet=packet,scope=s,owner_pin=owner,offer_fingerprint=p['offer_ref'],lifecycle_ref=p['lifecycle_ref'],read_owner=owner_frame,read_lifecycle_ref=lambda:p['lifecycle_ref'],clock=clock)
+ owner_frame.bind_native_read(client.read_native_authority_frame)
  count=[0];original=client.read_current_intent
  def full():
   count[0]+=1
@@ -112,7 +104,8 @@ if mode=='five-key-bridge-create':
    else:client.execute_private_root(**args)
   except ValueError:pass
   else:raise ValueError('bridge replay accepted')
-  sys.stdout.buffer.write(canonical({'result':{'provider_keys':4,'full_native_reads':count[0]}})+bytes([10]));sys.stdout.buffer.flush()
+  counts={'provider_keys':4,'full_native_reads':count[0]}
+  write_frame(wire_out,{'result':receipt,'counts':counts} if p.get('fixture_recovery') else {'result':counts})
 elif mode=='five-key-create':
  from dataclasses import asdict
  from pathlib import Path
@@ -185,7 +178,6 @@ def bridged_batch(provider, network, project, image, packet, owner, *, operator_
     from scripts.devcontainer import native_five_key_offer as offer
     from scripts.devcontainer import native_five_key_review as batch
     from scripts.devcontainer.combined_linux_native_sources import LocalSourceBinding
-    from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
     from scripts.devcontainer.combined_vmware_network_source import VMwareMember, VMwareSource
     from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope
 
@@ -254,30 +246,15 @@ def bridged_batch(provider, network, project, image, packet, owner, *, operator_
     def current_dispatch():
         return protocol.build_dispatch_packet(derive(), decision, lifecycle_ref=lifecycle, now=clock())
 
+    from scripts.devcontainer.combined_native_setup_host_job import _Frames
+    from scripts.devcontainer.native_five_key_private_wire import qualify_retired_result, read_native_authority
+
     def actual_network_authority():
-        # Read through the fixed private native child while its own root is
-        # alive. The host signer never uses the fixture provider root here.
-        need(process is not None and process.poll() is None)
-        frame = {'native-read': {'op': 'network-authority', 'lifecycle_ref': lifecycle}}
-        process.stdin.write(canonical(frame) + bytes([10]))
-        process.stdin.flush()
-        ready = select.select([process.stdout], [], [], 30)[0]
-        need(bool(ready))
-        line = process.stdout.readline(16385)
-        need(bool(line) and len(line) <= 16384)
-        value = json.loads(line)
-        need(canonical(value) + bytes([10]) == line and set(value) == {'native-value'})
-        row = value['native-value']
-        if row is None:
-            return None
-        need(type(row) is dict and set(row) == {'public_key', 'authority_ref', 'source_fingerprint'})
-        native = NetworkPolicyAuthority(
-            bytes.fromhex(row['public_key']), row['authority_ref'], row['source_fingerprint']
-        )
-        need(native.public_payload() == row)
-        return native
+        need(process is not None and process.poll() is None and frames is not None)
+        return read_native_authority(frames, lifecycle)
 
     process = None
+    frames = None
 
     with tempfile.TemporaryDirectory(prefix='kaori-fixture-host-signer-') as folder:
         directory = Path(folder)
@@ -370,23 +347,23 @@ def bridged_batch(provider, network, project, image, packet, owner, *, operator_
                     )
                 else:
                     intake['root'] = provider.root
-                process.stdin.write(canonical(intake) + bytes([10]))
-                process.stdin.flush()
                 deadline = time.monotonic() + 240
+                frames = _Frames(process, deadline)
+                frames.send(intake)
                 while time.monotonic() < deadline:
-                    ready = select.select([process.stdout], [], [], max(1, deadline - time.monotonic()))[0]
-                    need(bool(ready))
-                    line = process.stdout.readline(196609)
-                    need(bool(line) and len(line) <= 196608)
-                    value = json.loads(line)
-                    need(canonical(value) + bytes([10]) == line)
-                    if set(value) == {'result'}:
+                    value = frames.receive()
+                    if set(value) == {'result', 'counts'} and operator_password is not None:
+                        need(value['counts'] == {'provider_keys': 4, 'full_native_reads': 9})
+                        decoded = protocol.qualify_dispatch_packet(
+                            wire, scope=s, owner_pin=pin, offer_fingerprint=ref, lifecycle_ref=lifecycle, now=clock()
+                        )
+                        need(qualify_retired_result(value['result'], decoded, now=clock()) == value['result'])
+                        break
+                    if set(value) == {'result'} and operator_password is None:
                         need(value['result'] == {'provider_keys': 4, 'full_native_reads': 9})
                         break
                     need(set(value) == {'frame'})
-                    response = channel.read_public_frame(value['frame'])
-                    process.stdin.write(canonical({'value': response}) + bytes([10]))
-                    process.stdin.flush()
+                    frames.send({'value': channel.read_public_frame(value['frame'])})
                 else:
                     raise ValueError('Disposable bridge timed out')
                 process.stdin.close()

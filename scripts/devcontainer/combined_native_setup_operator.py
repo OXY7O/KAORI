@@ -388,6 +388,36 @@ def main(project):
         )
         send({'result': result})
         return
+    if type(request) is dict and set(request) == {'five_key_install'}:
+        from scripts.devcontainer.native_five_key_stock_dispatch import run_stock_five_key_install
+        from scripts.devcontainer.native_five_key_stock_lifecycle import qualify_begin
+
+        def clock():
+            return datetime.now(UTC)
+
+        begin, _ = qualify_begin(request['five_key_install'], now=clock())
+        if begin['scope']['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+
+        def exchange(op, argument, nested):
+            send({'op': op, 'argument': argument})
+            for _ in range(512):
+                reply = receive()
+                if type(reply) is not dict:
+                    raise _deny()
+                if set(reply) == {'value'}:
+                    return reply['value']
+                if set(reply) != {'stock-read'}:
+                    raise _deny()
+                send({'stock-value': nested(reply['stock-read'])})
+            raise _deny()
+
+        result = run_stock_five_key_install(
+            begin, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), exchange=exchange, clock=clock
+        )
+        send({'result': result})
+        return
     if type(request) is dict and set(request) == {'five_key_review'}:
         from scripts.devcontainer.native_five_key_mailbox_transport import qualify_request, run_mailbox_request
 

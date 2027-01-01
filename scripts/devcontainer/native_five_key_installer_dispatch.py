@@ -1,0 +1,516 @@
+"""Installed owner-side stock dispatch. Root and recovery input never use signer frames."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import secrets
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import asdict
+from hashlib import sha256
+from pathlib import Path
+
+from scripts.devcontainer import combined_native_setup_host_job as stock_host
+from scripts.devcontainer import fresh_installer_input_bridge as input_bridge
+from scripts.devcontainer import fresh_installer_native_input as native
+from scripts.devcontainer import managed_issuer_host_controller as issuer
+from scripts.devcontainer import managed_native_five_key_dispatch as dispatch
+from scripts.devcontainer import managed_native_owner_host_review as review
+from scripts.devcontainer import native_five_key_dispatch_protocol as protocol
+from scripts.devcontainer import native_five_key_offer as offer
+from scripts.devcontainer import native_five_key_private_wire as wire
+from scripts.devcontainer.fresh_custodian_identity import CustodianGate
+from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
+from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
+from scripts.devcontainer.managed_issuer_host_service import ROOT, HostService
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.native_five_key_credential_sequence import qualify_request
+from scripts.devcontainer.portable_native_setup_display import _utc
+
+LABEL = 'org.kaori.native-five-key-stock-owner'
+
+
+def _deny():
+    return ValueError('Protected installed five-key dispatch unavailable; preserve exact attempt')
+
+
+def qualify_stock_presentation(row, prepared, permit, pin, *, now):
+    try:
+        p = prepared.intent.authority_plan
+        ref = sha256(prepared.offer_wire).hexdigest()
+        public = offer.parse_key_offer(prepared.offer_wire, now=now)
+        s = asdict(p.scope)
+        if (
+            type(row) is not dict
+            or set(row)
+            != {
+                'project',
+                'scope',
+                'offer_fingerprint',
+                'lifecycle_ref',
+                'owner_pin',
+                'permit_ref',
+                'expires_at',
+                *offer.FLAGS,
+            }
+            or row['project'] != p.scope.project
+            or row['scope'] != s
+            or row['offer_fingerprint'] != ref
+            or type(pin) is not bytes
+            or pin != p.deployment_owner
+            or row['owner_pin'] != pin.hex()
+            or row['permit_ref'] != permit.evidence_ref
+            or not offer._hex(row['lifecycle_ref'])
+            or (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
+            != (p.scope.project, p.scope.cluster, p.scope.source, p.scope.image, p.scope.connection_id)
+            or row['expires_at'] != public['expires_at']
+            or not now < _utc(row['expires_at']) <= permit.expires_at
+            or any(row[f] is not False for f in offer.FLAGS)
+        ):
+            raise _deny()
+        return json.loads(canonical(row))
+    except Exception:
+        raise _deny() from None
+
+
+class FiveKeyProtectedInputs:
+    """Existing protected HTTPS wizard and custodian gate, one private native peer.
+
+    The issuer signer sees only request hashes and ready acknowledgements.
+    The socket server transfers private values directly to the qualified native
+    child, never via public stock/operator/signature frames.
+    """
+
+    def __init__(self, public, secure, gate, *, refresh_trust):
+        if (
+            type(public) is not InstallerUI
+            or type(secure) is not ProtectedInstallerUI
+            or type(gate) is not CustodianGate
+            or secure.public_origin != public.origin
+            or not callable(refresh_trust)
+        ):
+            raise _deny()
+        self.public, self.secure, self.gate = public, secure, gate
+        self._refresh_trust = refresh_trust
+        self._pool = None
+        self._future = None
+        self._server = None
+        self._sequence = 1
+
+    def start(self, context, *, live):
+        if self._pool is not None or os.geteuid() != 1000:
+            raise _deny()
+        self.context = json.loads(canonical(context))
+        self._live = live
+        session = context['lifecycle_ref'][:32]
+        roster = self.gate._roster
+        if (roster.project, roster.source, roster.session_nonce) != (
+            context['project'],
+            context['scope']['source'],
+            session,
+        ):
+            raise _deny()
+        live()
+        try:
+            self.secure.require_browser_trust(session)
+        except ValueError:
+            self._refresh_trust()
+            self.secure.require_browser_trust(session)
+        parent = Path('/run/user/1000')
+        parent_identity = native._directory(parent)
+        if (
+            parent_identity != native._directory(parent)
+            or subprocess.check_output(['stat', '-f', '-c', '%T', str(parent)], text=True, timeout=5).strip() != 'tmpfs'
+        ):
+            raise _deny()
+        self.nonce = secrets.token_hex(16)
+        self.folder = parent / ('kaori-five-key-input-' + self.nonce)
+        self.folder.mkdir(mode=0o700)
+        if native._directory(parent) != parent_identity:
+            raise _deny()
+        self._server = native.NativeInputServer(self.folder)
+        self._pool = ThreadPoolExecutor(max_workers=1)
+        return self.nonce
+
+    def finish_previous(self):
+        if self._future is not None:
+            self._future.result(timeout=300)
+            self._future = None
+
+    def serve(self, request, *, host, peer, clock):
+        from scripts.devcontainer.native_five_key_private_job import credential_ready
+
+        self.finish_previous()
+        if self._pool is None:
+            raise _deny()
+        qualify_request(
+            request,
+            scope=self.context['scope'],
+            offer_fingerprint=self.context['offer_fingerprint'],
+            lifecycle_ref=self.context['lifecycle_ref'],
+            sequence=self._sequence,
+        )
+        if (
+            type(peer) is not dict
+            or set(peer) != {'container', 'image', 'pid', 'lifecycle_ref', 'nonce', 'socket_identity'}
+            or not offer._hex(peer['container'])
+            or peer['image'] != self.context['scope']['image']
+            or type(peer['pid']) is not int
+            or peer['pid'] <= 0
+            or peer['lifecycle_ref'] != self.context['lifecycle_ref']
+            or not offer._hex(peer['nonce'])
+            or peer['socket_identity'] != list(native._socket_identity(self._server.path))
+        ):
+            raise _deny()
+
+        def current():
+            self._live()
+            row = json.loads(host.invoke(['inspect', '--type', 'container', peer['container']]))
+            if type(row) is not list or len(row) != 1:
+                raise _deny()
+            actual = row[0]
+            if (
+                actual['Id'] != peer['container']
+                or actual['Image'] != peer['image']
+                or actual['State']['Pid'] != peer['pid']
+                or actual['State']['Running'] is not True
+                or actual['Config']['User'] != '1000:1000'
+                or actual['Config']['Labels'].get('org.kaori.native-five-key-private') != peer['nonce']
+                or peer['socket_identity'] != list(native._socket_identity(self._server.path))
+                or not clock() < _utc(self.context['expires_at'])
+            ):
+                raise _deny()
+
+        def qualify(native_peer, offered):
+            current()
+            if offered != request or native_peer.uid != 1000 or native_peer.pid != peer['pid']:
+                raise _deny()
+
+        def authenticate(offered):
+            current()
+            if offered != request:
+                raise _deny()
+            body = native.server_proof_payload(offered, clock())
+            signed = issuer.sign_with_existing_host_key(host.directory, canonical(body), host.pin)
+            proof = canonical(dict(payload=body, signature=signed.hex()))
+            current()
+            native.verify_server_proof(proof, host.pin, offered, clock())
+            return proof
+
+        current()
+        seconds = min(300, (_utc(self.context['expires_at']) - clock()).total_seconds())
+        if seconds <= 0:
+            raise _deny()
+        self._future = self._pool.submit(
+            input_bridge.serve_protected_input,
+            self.public,
+            self.secure,
+            self._server,
+            request,
+            qualify=qualify,
+            live=current,
+            deadline=time.monotonic() + seconds,
+            authenticate=authenticate,
+            custodian_gate=self.gate,
+        )
+        self._sequence += 1
+        return credential_ready(request)
+
+    def finish(self):
+        self.finish_previous()
+        if self._sequence != len(native.FIVE_KEY_STEPS) + 1:
+            raise _deny()
+
+    def close(self):
+        if self._future is not None:
+            self.secure.abort()
+            try:
+                self.finish_previous()
+            except Exception:
+                pass
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+        if self._server is not None:
+            self._server.__exit__(None, None, None)
+            self.folder.rmdir()
+
+
+def invoke_stock_five_key_installer(
+    host,
+    *,
+    private_ui_factory,
+    scope,
+    offer_fingerprint,
+    read_scope,
+    read_members,
+    read_vmware_pins,
+    read_assets,
+    read_binding,
+    clock,
+    parallel_bindings=False,
+):
+    """Exact approved existing Development installation. No public route or general command.
+
+    The trusted installer owns the protected UI and actual qualified custodian
+    gate factory. Do not invoke until these are available; there is no fallback
+    to a terminal, stored plaintext or a generic signer command.
+    """
+    if type(host) is not HostService or not callable(private_ui_factory) or os.name != 'posix':
+        raise _deny()
+    ports = dict(
+        scope=scope,
+        offer_fingerprint=offer_fingerprint,
+        read_scope=read_scope,
+        read_members=read_members,
+        read_vmware_pins=read_vmware_pins,
+        read_assets=read_assets,
+        read_binding=read_binding,
+        clock=clock,
+        parallel_bindings=parallel_bindings,
+    )
+    initial = review.prepare_managed_approved_five_key_review(host, **ports)
+    if initial is None:
+        raise _deny()
+    prepared, decision = initial.prepared, json.loads(initial.approval_wire)
+    permit, pin = host.permit, host.pin
+    fd = issuer._directory_fd(host.directory)
+    try:
+        raw = issuer._read(fd, 'managed-issuer-' + permit.source_sha + '.json', 16384)
+        if (
+            issuer.verify_install_permit(raw, pin, project=permit.project, source=permit.source_sha, now=clock())
+            != permit
+        ):
+            raise _deny()
+    finally:
+        os.close(fd)
+    begin = dict(
+        schema='kaori.automation.native_five_key_stock_begin.v1',
+        scope=asdict(scope),
+        offer_fingerprint=offer_fingerprint,
+        permit=raw.hex(),
+        expires_at=prepared.intent.authority_plan.expires_at.isoformat(),
+    )
+    portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+    context, socket, identity, source = portable['preflight']()
+    if context != host.context or source != scope.source or scope.project != 'kaori-dev-fresh-vscode-' + identity[:16]:
+        raise _deny()
+    cmd = ['docker', '--context', context]
+    image_row = (
+        subprocess.check_output(
+            [
+                *cmd,
+                'image',
+                'inspect',
+                '--format',
+                '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}',
+                'kaori-dev-portable-operator:' + source,
+            ],
+            text=True,
+            timeout=20,
+        )
+        .strip()
+        .split('|')
+    )
+    if (
+        len(image_row) != 2
+        or not image_row[0].startswith('sha256:')
+        or not offer._hex(image_row[0][7:])
+        or image_row[1] != source
+    ):
+        raise _deny()
+    if (
+        subprocess.check_output(
+            [*cmd, 'volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}', portable['STATE_VOLUME']],
+            text=True,
+            timeout=15,
+        ).strip()
+        != portable['VOLUME_LABEL'].split('=', 1)[1]
+    ):
+        raise _deny()
+    image = image_row[0]
+    args = portable['operator_args'](socket, identity, image, 'native-source-owner-setup')
+    name = 'kaori-portable-operator-' + identity[:16]
+    if (
+        args[args.index('--name') + 1] != name
+        or '--tty' in args
+        or '--interactive' not in args
+        or args[args.index('--network') + 1] != 'none'
+    ):
+        raise _deny()
+    nonce = secrets.token_hex(16)
+    args[1:1] = ['--pull', 'never', '--label', LABEL + '=' + nonce, '--log-driver', 'none']
+    process = None
+    private = None
+    stock_context = None
+    packet = None
+    channel = None
+    retired_ref = None
+
+    with ExitStack() as stack:
+        reader = stack.enter_context(review.ManagedNativeOwnerWorkspaceRead(host, scope=asdict(scope), clock=clock))
+        runtime = host.runtime()
+
+        def current_pair(ref):
+            if (
+                ref != offer_fingerprint
+                or host.pin != pin
+                or host.permit != permit
+                or not clock() < prepared.intent.authority_plan.expires_at
+            ):
+                raise _deny()
+            value = reader.read_key_approved_context(ref)
+            if value != (prepared.offer_wire, decision):
+                raise _deny()
+            return value
+
+        def live():
+            current_pair(offer_fingerprint)
+            if process is None or process.poll() is not None:
+                raise _deny()
+
+        try:
+            current_pair(offer_fingerprint)
+            process = subprocess.Popen(
+                [*cmd, *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
+            deadline = time.monotonic() + min(900, (_utc(begin['expires_at']) - clock()).total_seconds())
+            frames = stock_host._Frames(process, deadline)
+            frames.send({'five_key_install': begin})
+
+            def nested(op):
+                if stock_context is None:
+                    raise _deny()
+                frames.send({'stock-read': {'op': op, 'lifecycle_ref': stock_context['lifecycle_ref']}})
+                row = frames.receive()
+                if type(row) is not dict or set(row) != {'stock-value'}:
+                    raise _deny()
+                return row['stock-value']
+
+            def lifecycle():
+                ref = nested('lifecycle')
+                if ref != stock_context['lifecycle_ref']:
+                    raise _deny()
+                return ref
+
+            def current_dispatch():
+                updated = review.prepare_managed_approved_five_key_review(host, **ports)
+                if updated != initial:
+                    raise _deny()
+                return protocol.build_dispatch_packet(
+                    updated.prepared, decision, lifecycle_ref=lifecycle(), now=clock()
+                )
+
+            def native_authority():
+                row = nested('network-authority')
+                return None if row is None else wire.qualify_authority_row(row)
+
+            while True:
+                row = frames.receive()
+                if private is not None:
+                    private.finish_previous()
+                live()
+                if type(row) is not dict:
+                    raise _deny()
+                if set(row) == {'result'}:
+                    expected = dict(
+                        state='private-recovery-retired',
+                        result_fingerprint=retired_ref,
+                        **{f: False for f in offer.FLAGS},
+                    )
+                    if retired_ref is None or row['result'] != expected or private is None:
+                        raise _deny()
+                    private.finish()
+                    process.stdin.close()
+                    if process.wait(timeout=30) != 0 or frames.buffer or process.stdout.read(1):
+                        raise _deny()
+                    if subprocess.check_output(
+                        [*cmd, 'ps', '-a', '--no-trunc', '-q', '--filter', 'name=^/' + name + '$'],
+                        text=True,
+                        timeout=15,
+                    ).strip():
+                        raise _deny()
+                    if host.runtime() != runtime:
+                        raise _deny()
+                    current_pair(offer_fingerprint)
+                    return expected
+                if set(row) != {'op', 'argument'}:
+                    raise _deny()
+                op, arg = row['op'], row['argument']
+                if op == 'five-key-packet' and stock_context is None:
+                    stock_context = qualify_stock_presentation(arg, prepared, permit, pin, now=clock())
+                    packet = current_dispatch()
+                    channel = stack.enter_context(
+                        dispatch.open_managed_five_key_dispatch(
+                            host,
+                            packet=packet,
+                            scope=scope,
+                            offer_fingerprint=offer_fingerprint,
+                            lifecycle_ref=lifecycle(),
+                            read_current_dispatch=current_dispatch,
+                            read_current_review=current_pair,
+                            read_native_authority=native_authority,
+                            read_lifecycle_ref=lifecycle,
+                            clock=clock,
+                        )
+                    )
+                    response = packet.hex()
+                elif op == 'five-key-input-ready' and channel is not None and private is None:
+                    if arg != stock_context:
+                        raise _deny()
+                    private = private_ui_factory(stock_context)
+                    if type(private) is not FiveKeyProtectedInputs:
+                        raise _deny()
+                    response = private.start(stock_context, live=live)
+                elif op == 'five-key-native' and channel is not None and private is not None:
+                    frame = wire.qualify_public_frame(arg)
+                    if frame['op'] == 'credential-request':
+                        request = native._read_request(bytes.fromhex(frame['argument']))
+                        response = private.serve(request, host=host, peer=nested('native-peer'), clock=clock)
+                    else:
+                        response = channel.read_public_frame(frame)
+                elif (
+                    op == 'five-key-retired-result'
+                    and channel is not None
+                    and private is not None
+                    and retired_ref is None
+                ):
+                    decoded = protocol.qualify_dispatch_packet(
+                        packet,
+                        scope=scope,
+                        owner_pin=pin,
+                        offer_fingerprint=offer_fingerprint,
+                        lifecycle_ref=lifecycle(),
+                        now=clock(),
+                    )
+                    receipt = wire.qualify_retired_result(arg, decoded, now=clock())
+                    private.finish()
+                    retired_ref = sha256(canonical(receipt)).hexdigest()
+                    response = retired_ref
+                else:
+                    raise _deny()
+                frames.send({'value': response})
+        except (Exception, KeyboardInterrupt):
+            if process is not None and process.poll() is None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+                # Never force-kill the outer operator while its native child
+                # might still hold a generated root. EOF lets it retire.
+                try:
+                    process.wait(timeout=360)
+                except subprocess.TimeoutExpired:
+                    raise _deny() from None
+            raise _deny() from None
+        finally:
+            if private is not None:
+                private.close()
+            if process is not None:
+                if process.stdin is not None and not process.stdin.closed:
+                    process.stdin.close()
+                if process.stdout is not None:
+                    process.stdout.close()

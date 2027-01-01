@@ -149,6 +149,48 @@ def operator(project, volume, source, image, checkout, mode=None):
     # Real host context: existing locks, exact clean Git HEAD, canonical
     # project network and exact workspace Docker image, no fixture override.
     need(host._require_host_context(s, checkout) == state)
+    if mode == 'five-key-stock-lifecycle':
+        import json
+
+        from scripts.devcontainer.native_five_key_stock_lifecycle import StockFiveKeyLifecycle
+
+        begin = json.loads(Path('/fixture-five-key-begin.json').read_bytes())
+        active = StockFiveKeyLifecycle(begin, checkout=checkout, clock=lambda: datetime.now(UTC))
+        context = active.presentation()
+        need(
+            context['project'] == project
+            and context['scope'] == s
+            and context['offer_fingerprint'] == begin['offer_fingerprint']
+        )
+        need(context['lifecycle_ref'] == active.current())
+        need(context['execution_authorized'] is context['mutation_authorized'] is False)
+        from scripts.devcontainer import native_five_key_stock_dispatch as dispatch
+
+        dispatch.VOLUME = volume
+        command = dispatch.private_job_command(active, socket_nonce='d' * 32)
+        need(command[-3:] == [image, '-B', '-m', 'scripts.devcontainer.native_five_key_private_job'][-3:])
+        need(command[command.index('--network') + 1] == project + '_default')
+        need('--read-only' in command and '--interactive' in command and '--tty' not in command)
+        need(not any('docker.sock' in arg or 'root.key' in arg or 'BAO_TOKEN' in arg for arg in command))
+        need(any('native-five-key-journal,target=/run/kaori/five-key-journal' in arg for arg in command))
+        need(any('/run/user/1000/kaori-five-key-input-' + 'd' * 32 in arg for arg in command))
+        # Concurrent lock acquisition cannot pass while this exact operator holds it.
+        separate = os.open(state / 'lifecycle.lock', os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            try:
+                fcntl.flock(separate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError('stock lifecycle lock not held')
+        finally:
+            os.close(separate)
+        os.close(9)
+        require_refusal(active.current)
+        print(
+            'STOCK_FIVE_KEY_LIFECYCLE=PASS; actual Docker workspace, verified public permit and both real locks; lost-lock refusal'
+        )
+        return
     if mode == 'source-generation':
         from dataclasses import replace
 
@@ -826,7 +868,7 @@ print(hashlib.sha256(public).hexdigest())"""
     )
 
 
-def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only=False):
+def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only=False, five_key_stock_only=False):
     need(os.getuid() == 1000 and Path(FILE).is_file())
     repo = Path.cwd().resolve()
     sys.path.insert(0, str(repo))
@@ -864,6 +906,60 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
         )
         source = run('git', 'rev-parse', 'HEAD', cwd=checkout)
         need(not run('git', 'status', '--porcelain', '--untracked-files=all', cwd=checkout))
+        stock_mounts, workspace_mounts = [], []
+        if five_key_stock_only:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+            from scripts.devcontainer import managed_issuer_host_controller as issuer
+            from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+
+            owner = Ed25519PrivateKey.generate()
+            public = Path(temp) / 'public-root.pub'
+            public.write_text(owner.public_key().public_bytes_raw().hex() + '\n')
+            public.chmod(0o644)
+            s = scope(project, source, image)
+            now = datetime.now(UTC)
+            permit = dict(
+                schema=issuer._SCHEMA,
+                purpose='publish-issuer-evidence',
+                project=project,
+                source_sha=source,
+                workspace_image=image,
+                job_image=image,
+                provider_image=image,
+                cluster_id=s['cluster'],
+                connection_id=s['connection_id'],
+                issuer_instance_id=1,
+                key_version=1,
+                deployment_ref='a' * 64,
+                key_sha256='b' * 64,
+                source_owner_id=12,
+                checker_id=13,
+                authority_volume=project + '-issuer-authority',
+                issued_at=now.isoformat(),
+                expires_at=(now + timedelta(hours=1)).isoformat(),
+            )
+            wire = canonical(dict(payload=permit, signature=owner.sign(canonical(permit)).hex()))
+            begin = dict(
+                schema='kaori.automation.native_five_key_stock_begin.v1',
+                scope=s,
+                offer_fingerprint='c' * 64,
+                permit=wire.hex(),
+                expires_at=(now + timedelta(minutes=10)).isoformat(),
+            )
+            public_begin = Path(temp) / 'begin.json'
+            public_begin.write_bytes(canonical(begin))
+            public_begin.chmod(0o644)
+            stock_mounts = [
+                '--tmpfs',
+                '/tmp:rw,noexec,nosuid,nodev,size=8m,uid=1000,gid=1000',
+                '--mount',
+                f'type=bind,source={public_begin},target=/fixture-five-key-begin.json,readonly',
+            ]
+            workspace_mounts = [
+                '--mount',
+                f'type=bind,source={public},target=/run/kaori/issuer-authority/root.pub,readonly',
+            ]
         common = [
             '--cap-drop',
             'ALL',
@@ -933,6 +1029,7 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
                 '1000:1000',
                 '--mount',
                 f'type=bind,source={checkout},target={ROOT}',
+                *workspace_mounts,
                 '--entrypoint',
                 'sh',
                 image,
@@ -960,6 +1057,7 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
                     f'type=bind,source={checkout},target={ROOT},readonly',
                     '--mount',
                     f'type=volume,source={volume},target={STATE},volume-nocopy',
+                    *stock_mounts,
                     '--env',
                     'GIT_OPTIONAL_LOCKS=0',
                     '--env',
@@ -979,11 +1077,17 @@ def host_fixture(*, metadata_only=False, generation_only=False, key_mailbox_only
                     source,
                     image,
                     str(checkout),
-                    *(['source-generation'] if generation_only else []),
+                    *(
+                        ['source-generation']
+                        if generation_only
+                        else ['five-key-stock-lifecycle']
+                        if five_key_stock_only
+                        else []
+                    ),
                     timeout=180,
                 )
             )
-            if generation_only:
+            if generation_only or five_key_stock_only:
                 return
             print(
                 docker(
@@ -1035,6 +1139,8 @@ if __name__ == '__main__':
         host_fixture(generation_only=True)
     elif sys.argv[1:] == ['key-mailbox-only']:
         host_fixture(key_mailbox_only=True)
+    elif sys.argv[1:] == ['five-key-stock-only']:
+        host_fixture(five_key_stock_only=True)
     else:
         need(sys.argv[1] in ('seed', 'operator', 'web') and ROOT.is_dir())
         sys.path.insert(0, str(ROOT))
