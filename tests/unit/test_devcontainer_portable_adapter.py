@@ -1979,3 +1979,33 @@ def test_wsl_editor_checkout_alias_requires_two_live_bind_probes(tmp_path, monke
     expected = [] if fault in ('other-distro', 'arbitrary-path') else [old] if fault == 'old-refused' else [old, current]
     assert observations == expected
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('fault', ['', 'wrong-distro', 'wrong-host-root', 'missing-distro', 'old-refused'])
+def test_wsl_canonical_path_rebind_requires_host_origin_and_live_probes(tmp_path, monkeypatch, fault):
+    from scripts.devcontainer import portable_docker as portable
+
+    old = '/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/Ubuntu/' + 'a' * 64
+    current = '/home/owner/projects/KAORI/Application'
+    monkeypatch.setattr(portable, 'ROOT', tmp_path)
+    monkeypatch.setenv('KAORI_PORTABLE_HOST_ROOT', '/home/foreign/clone' if fault == 'wrong-host-root' else current)
+    monkeypatch.setenv('KAORI_PORTABLE_WSL_DISTRO', 'Debian' if fault == 'wrong-distro' else 'Ubuntu')
+    if fault == 'missing-distro':
+        monkeypatch.delenv('KAORI_PORTABLE_WSL_DISTRO')
+    probes = []
+
+    def probe(source, image, marker, payload):
+        assert marker.read_text(encoding='ascii') == payload
+        probes.append(source)
+        return not (fault == 'old-refused' and source == old)
+
+    monkeypatch.setattr(portable, 'verify_checkout_source', probe)
+    assert portable.qualify_wsl_editor_checkout_alias(old, current, 'sha256:' + 'f' * 64) == (fault == '')
+    expected = [old, current] if fault == '' else [old] if fault == 'old-refused' else []
+    assert probes == expected and not list(tmp_path.iterdir())
+
+
+def test_stock_operator_passes_the_exact_wsl_distro_identity(monkeypatch):
+    monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'observe')
+    assert 'KAORI_PORTABLE_WSL_DISTRO=Ubuntu' in args
