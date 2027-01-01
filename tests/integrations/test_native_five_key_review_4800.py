@@ -486,6 +486,14 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
     native_reads = []
     published = []
     reviewed = []
+    full_preparations = []
+    original_prepare = cohort.prepare_current_five_key_offer
+
+    def count_prepare(**kwargs):
+        full_preparations.append((kwargs['issued_at'], kwargs['expires_at']))
+        return original_prepare(**kwargs)
+
+    monkeypatch.setattr(cohort, 'prepare_current_five_key_offer', count_prepare)
 
     class Workspace:
         def __init__(self, actual, *, scope, clock):
@@ -547,6 +555,9 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
     assert result['state'] == 'approval_required'
     assert not any(result[f] for f in offer.FLAGS)
     assert observed == [pipe.PREPARE, pipe.PUBLISH] and len(entered) == 1 and native_reads
+    # One qualified original plan, one fresh plan after preparation, and
+    # independently requalify on pipe read and final return.
+    assert len(full_preparations) == 4
     assert not transport.writes
 
     if timing != "unchanged":
@@ -839,6 +850,9 @@ def test_issue_public_selection_exact_approval_and_durable_one_shot(tmp_path, mo
     else:
         first = managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now)
         assert cohort.canonical(_verify_envelope(first, pin)) == statement
+        # Full checks under the signer lock at each durable boundary.
+        # No duplicate unlocked expensive cohort read before the lock.
+        assert len(reads) == 5
         assert managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now) == first
         assert managed.read_committed_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now) == first
         marker = next(tmp_path.glob("*.verified"))
@@ -944,7 +958,7 @@ def test_parallel_native_binding_drift_still_fails_closed(selection):
     assert len(seen) == 10 and set(seen.values()) == {2}
 
 
-@pytest.mark.parametrize('drift_at, published', [(None, True), (3, False), (4, False), (5, True)])
+@pytest.mark.parametrize('drift_at, published', [(None, True), (2, False), (3, False), (4, True)])
 def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatch, tmp_path, drift_at, published):
     from dataclasses import asdict
 
@@ -999,9 +1013,9 @@ def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatc
     else:
         with pytest.raises(ValueError):
             pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=owner, clock=ports['clock'])
-    assert len(calls) == (drift_at or 5)
+    assert len(calls) == (drift_at or 4)
     assert (offer.FILE in written) is published
-    if drift_at in (4, 5, None):
+    if drift_at in (3, 4, None):
         assert 'key-review-staged.json' in written
     if published:
         assert written[offer.FILE] == written['key-review-staged.json']

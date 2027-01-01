@@ -411,8 +411,15 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
 
         deployment = current()
         raw = key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock())
+        # Building the redacted canonical bytes above is pure. The full
+        # native read immediately preceding it already qualifies this boundary.
+        # Recheck local identity and time before staging; independently read
+        # the whole cohort again after the staging write and before commit.
+        host._locks(state)
         if (
-            current() != deployment
+            _identity(base, uid=1000, mode=0o700) != base_identity
+            or _identity(directory, uid=0, mode=0o755) != identity
+            or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
             or key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock()) != raw
         ):
             raise _deny()
