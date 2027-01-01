@@ -357,7 +357,8 @@ class PublicFiveKeySourceSelection:
 
 
 def prepare_public_five_key_source_selection(
-    host, *, read_scope, read_members, read_vmware_pins, read_assets, read_binding, clock, issued_at, expires_at
+    host, *, read_scope, read_members, read_vmware_pins, read_assets, read_binding, clock, issued_at,
+    expires_at, parallel_bindings=False,
 ):
     """Derive (never sign or publish) the exact public source selection.
 
@@ -373,8 +374,8 @@ def prepare_public_five_key_source_selection(
     from scripts.devcontainer import combined_vmware_network_source as vmware
     from scripts.devcontainer import native_five_key_offer as key_offer
     from scripts.devcontainer import native_five_key_review as cohort
-    from scripts.devcontainer.combined_native_witness_producer import _scope_valid
     from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+    from scripts.devcontainer.native_public_review_primitives import _scope_valid
     from scripts.devcontainer.portable_native_setup_display import _hex
 
     try:
@@ -447,7 +448,7 @@ def prepare_public_five_key_source_selection(
                 scope=scope, read_scope=current_scope, read_source=current_source,
                 read_deployment=current_deployment, read_deployment_owner=current_owner,
                 read_assets=current_assets, read_binding=read_binding, clock=clock,
-                issued_at=issued_at, expires_at=expires_at,
+                issued_at=issued_at, expires_at=expires_at, parallel_bindings=parallel_bindings,
             )
             plan = prepared.intent.authority_plan
             statement = canonical(dict(
@@ -630,7 +631,9 @@ def read_committed_five_key_source_selection(host, review, *, read_approval, clo
             os.close(fd)
 
 
-def prepare_selected_five_key_review(host, *, read_selection, read_scope, read_assets, read_binding, clock):
+def prepare_selected_five_key_review(
+    host, *, read_selection, read_scope, read_assets, read_binding, clock, parallel_bindings=False
+):
     """One installer selection, one authenticated workspace, two fixed public operations.
 
     A signed selection is a pin to actual independent source readers, not a
@@ -646,8 +649,8 @@ def prepare_selected_five_key_review(host, *, read_selection, read_scope, read_a
     from scripts.devcontainer import native_five_key_offer as key_offer
     from scripts.devcontainer import native_five_key_review as cohort
     from scripts.devcontainer.combined_linux_native_sources import PURPOSES
-    from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope, _scope_valid
     from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
+    from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope, _scope_valid
     from scripts.devcontainer.portable_native_setup_display import _hex, _utc
 
     try:
@@ -762,6 +765,7 @@ def prepare_selected_five_key_review(host, *, read_selection, read_scope, read_a
                     clock=clock,
                     issued_at=issued,
                     expires_at=expires,
+                    parallel_bindings=parallel_bindings,
                 )
                 if dict(prepared.intent.source_fingerprints) != payload['source_fingerprints']:
                     raise _deny()

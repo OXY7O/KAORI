@@ -774,7 +774,8 @@ def test_issue_public_selection_exact_approval_and_durable_one_shot(tmp_path, mo
         assert calls == [statement]
 
 
-def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch):
+@pytest.mark.parametrize("parallel_bindings", [False, True])
+def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch, parallel_bindings):
     from scripts.devcontainer import managed_issuer_installer as installer
     from scripts.devcontainer import managed_native_owner_host_review as managed
 
@@ -782,7 +783,7 @@ def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch):
     ports = dict(
         read_scope=lambda: "scope", read_assets=lambda: (), read_binding=lambda p, a: None,
         read_members=lambda: (), read_vmware_pins=lambda: (), clock=lambda: None,
-        issued_at=None, expires_at=None,
+        issued_at=None, expires_at=None, parallel_bindings=parallel_bindings,
     )
     def approval():
         return "selection-approval"
@@ -794,7 +795,8 @@ def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch):
         observed.append("signed")
         return wire
 
-    def publish(actual, *, read_selection, read_scope, read_assets, read_binding, clock):
+    def publish(actual, *, read_selection, read_scope, read_assets, read_binding, clock, parallel_bindings):
+        assert parallel_bindings is ports['parallel_bindings']
         assert actual is host and read_selection() == wire
         assert (read_scope, read_assets, read_binding, clock) == tuple(ports[k] for k in (
             "read_scope", "read_assets", "read_binding", "clock"
@@ -814,3 +816,169 @@ def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch):
         "state": "approval_required"
     }
     assert observed == ["signed", "durable-read", "published"]
+
+
+def test_independent_binding_read_passes_are_parallel_and_exact(selection):
+    from collections import Counter
+    from threading import Barrier, Lock
+
+    ports = _ports(selection)
+    serial = cohort.prepare_five_key_review(**ports)
+    original = ports['read_binding']
+    barrier = Barrier(4, timeout=3)
+    lock = Lock()
+    seen = Counter()
+    first_per_asset = {}
+
+    def independent(purpose, asset):
+        with lock:
+            seen[purpose, asset] += 1
+            first_per_asset[asset] = first_per_asset.get(asset, 0) + 1
+            first = (asset == 'reference' or first_per_asset[asset] in (1, 4))
+        if first:
+            barrier.wait()
+        return original(purpose, asset)
+
+    parallel = cohort.prepare_five_key_review(
+        **dict(ports, read_binding=independent), parallel_bindings=True
+    )
+    assert parallel == serial
+    assert len(seen) == 10 and set(seen.values()) == {2}
+
+
+def test_parallel_native_binding_drift_still_fails_closed(selection):
+    from collections import Counter
+    from threading import Lock
+
+    ports = _ports(selection)
+    original = ports['read_binding']
+    lock = Lock()
+    seen = Counter()
+
+    def independent(purpose, asset):
+        with lock:
+            seen[purpose, asset] += 1
+            count = seen[purpose, asset]
+        value = original(purpose, asset)
+        if purpose == 'independent_clock_reference' and count == 2:
+            return replace(value, implementation_fingerprint='b' * 64)
+        return value
+
+    with pytest.raises(ValueError):
+        cohort.prepare_five_key_review(**dict(ports, read_binding=independent), parallel_bindings=True)
+    assert seen['independent_clock_reference', 'reference'] == 2
+    assert len(seen) == 10 and set(seen.values()) == {2}
+
+
+@pytest.mark.parametrize('drift_at, published', [(None, True), (3, False), (4, True), (5, True)])
+def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatch, tmp_path, drift_at, published):
+    from dataclasses import asdict
+
+    from scripts.devcontainer import combined_native_review_mailbox as mailbox
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    ports = _ports(selection)
+    plan = selection[1]['plan']
+    scope = asdict(plan.scope)
+    deployment = dict(
+        deployment_ref='a' * 64, deployment_evidence_ref='b' * 64,
+        source_owner_id=12, checker_id=13, cluster_id=scope['cluster'],
+        expires_at=plan.expires_at.isoformat(),
+    )
+    independent = offer.independent_owner_ref(scope, deployment)
+    from scripts.devcontainer import native_vmware_authority_key as authority
+    selected = authority.prepare_vmware_authority_key_plan(
+        scope=plan.scope, source=plan.source, read_scope=lambda: plan.scope,
+        read_source=lambda: plan.source, read_deployment_owner=lambda: plan.deployment_owner,
+        read_independent_owner_ref=lambda: independent, read_assets=ports['read_assets'],
+        clock=ports['clock'], issued_at=plan.issued_at, expires_at=plan.expires_at,
+    )
+    intent = cohort.prepare_five_key_review(**dict(ports, read_authority_plan=lambda: selected))
+    wire = cohort.public_intent_wire(intent)
+    packet = dict(operation=pipe.PUBLISH, scope=scope, issued_at=plan.issued_at.isoformat(),
+                  expires_at=plan.expires_at.isoformat(), intent_wire=wire.hex())
+    calls = []
+    written = []
+    monkeypatch.setattr(mailbox.host, '_require_host_context', lambda *args: tmp_path)
+    monkeypatch.setattr(mailbox.host, '_locks', lambda *args: None)
+    monkeypatch.setattr(mailbox, '_identity', lambda *args, **kwargs: (1, 2, 0, 0, 0o755))
+
+    def owner(op, arg):
+        assert arg is None
+        if op == 'key-intent':
+            calls.append(op)
+            return '00' if len(calls) == drift_at else wire.hex()
+        return {'scope': scope, 'deployment': deployment}[op]
+
+    def write(directory, actual_scope, raw, name):
+        assert actual_scope == scope and name == offer.FILE
+        written.append(raw)
+        return sha256(raw).hexdigest()
+
+    monkeypatch.setattr(mailbox, '_write_public', write)
+    monkeypatch.setattr(mailbox, '_read', lambda *args: written[-1] if written else None)
+    if drift_at is None:
+        result = pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=owner, clock=ports['clock'])
+        assert result['state'] == 'approval_required'
+        assert not any(result[f] for f in offer.FLAGS)
+    else:
+        with pytest.raises(ValueError):
+            pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=owner, clock=ports['clock'])
+    assert len(calls) == (drift_at or 5)
+    assert bool(written) == published
+    if written:
+        assert offer.parse_key_offer(written[0], now=ports['clock']())['scope'] == scope
+
+
+def test_public_native_review_imports_without_any_application_runtime():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    program = """
+import importlib.abc,sys
+class NoApp(importlib.abc.MetaPathFinder):
+    def find_spec(self,fullname,path=None,target=None):
+        if fullname == 'app' or fullname.startswith('app.'):
+            raise ImportError('App unavailable in native host runtime')
+sys.meta_path.insert(0,NoApp())
+sys.path.insert(0,sys.argv[1])
+from scripts.devcontainer.native_five_key_review import prepare_current_five_key_offer
+from scripts.devcontainer.native_vmware_authority_key import prepare_vmware_authority_key_plan
+from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope,source_manifest_fingerprint
+from scripts.devcontainer.managed_native_owner_host_review import prepare_public_five_key_source_selection
+assert callable(prepare_current_five_key_offer)
+assert callable(prepare_vmware_authority_key_plan)
+assert callable(prepare_public_five_key_source_selection)
+assert callable(source_manifest_fingerprint)
+assert 'app' not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, '-I', '-B', '-c', program, str(root)],
+        cwd=root, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_bounded_read_sweep_measured_with_independent_delayed_sources(selection):
+    import time
+
+    ports = _ports(selection)
+    reader = ports['read_binding']
+
+    def delayed(purpose, asset):
+        time.sleep(0.08)
+        return reader(purpose, asset)
+
+    ports['read_binding'] = delayed
+    start = time.perf_counter()
+    serial = cohort.prepare_five_key_review(**ports)
+    serial_time = time.perf_counter() - start
+    start = time.perf_counter()
+    concurrent = cohort.prepare_five_key_review(**ports, parallel_bindings=True)
+    concurrent_time = time.perf_counter() - start
+    print(f'BOUNDED_NATIVE_READ_FIXTURE serial={serial_time:.3f}s parallel={concurrent_time:.3f}s')
+    assert concurrent == serial
+    assert concurrent_time < serial_time * 0.75

@@ -14,14 +14,12 @@ import fcntl
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 
-from app.common.credential_version_proof import canonical_statement as canonical
 from scripts.devcontainer import managed_issuer_host_controller as host_signer
 from scripts.devcontainer import managed_native_owner_review_journal as journal
-from scripts.devcontainer import native_provider_key_bootstrap as provider
 from scripts.devcontainer import native_vmware_authority_key as authority
 from scripts.devcontainer.combined_linux_native_sources import PURPOSES, qualify_binding_shape
-from scripts.devcontainer.combined_linux_provider_port import source_manifest_fingerprint
-from scripts.devcontainer.combined_native_witness_producer import _envelope, _valid_signature
+from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.native_public_review_primitives import source_manifest_fingerprint
 
 SCHEMA = 'kaori.automation.native_five_key_intent.v1'
 APPROVAL_SCHEMA = 'kaori.automation.native_five_key_approval.v1'
@@ -81,7 +79,40 @@ def _fingerprint(plan, assets, bindings, fingerprints):
     return sha256(canonical(_body(plan, assets, bindings, fingerprints))).hexdigest()
 
 
-def prepare_five_key_review(*, read_authority_plan, read_assets, read_binding, clock):
+def _binding_pass(assets, read_binding, *, parallel):
+    """Read the same exact cohort once, independently of any previous pass.
+
+    The managed host may opt in only for bounded independent read ports.
+    Each machine is read serially, with at most four machines in flight.
+    No authority, scope, clock, workspace frame or signer runs in a thread.
+    """
+    keys = tuple(
+        (purpose, asset)
+        for purpose in sorted(PURPOSES)
+        for asset in (('reference',) if purpose == 'independent_clock_reference' else assets)
+    )
+    if type(parallel) is not bool:
+        raise _deny()
+    if not parallel:
+        return {(purpose, asset): read_binding(purpose, asset) for purpose, asset in keys}
+    from concurrent.futures import ThreadPoolExecutor
+
+    def read_machine(asset):
+        return {
+            (purpose, member): read_binding(purpose, member)
+            for purpose, member in keys
+            if member == asset
+        }
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        groups = tuple(executor.map(read_machine, (*assets, 'reference')))
+    rows = {key: value for group in groups for key, value in group.items()}
+    if set(rows) != set(keys):
+        raise _deny()
+    return rows
+
+
+def prepare_five_key_review(*, read_authority_plan, read_assets, read_binding, clock, parallel_bindings=False):
     try:
         plan = read_authority_plan()
         authority.authority_key_approval_payload(plan)
@@ -94,9 +125,10 @@ def prepare_five_key_review(*, read_authority_plan, read_assets, read_binding, c
         ):
             raise _deny()
         bindings, fingerprints = [], {}
+        observed = _binding_pass(assets, read_binding, parallel=parallel_bindings)
         for purpose in sorted(PURPOSES):
             selected = ('reference',) if purpose == 'independent_clock_reference' else assets
-            rows = {asset: read_binding(purpose, asset) for asset in selected}
+            rows = {asset: observed[purpose, asset] for asset in selected}
             for asset, b in rows.items():
                 qualify_binding_shape(b, purpose)
                 if b.asset_id != asset:
@@ -115,7 +147,7 @@ def prepare_five_key_review(*, read_authority_plan, read_assets, read_binding, c
             )
             or by['independent_clock_reference', 'reference'].machine_fingerprint in machines.values()
             or len(set(fingerprints.values())) != 4
-            or any(read_binding(p, a) != b for p, a, b in frozen)
+            or _binding_pass(assets, read_binding, parallel=parallel_bindings) != by
             or read_authority_plan() != plan
             or tuple(sorted(read_assets())) != assets
             or not plan.issued_at <= clock() < plan.expires_at
@@ -145,6 +177,7 @@ def prepare_current_five_key_offer(
     clock,
     issued_at,
     expires_at,
+    parallel_bindings=False,
 ):
     """Derive the public review from the current authenticated deployment and native cohort.
 
@@ -185,7 +218,8 @@ def prepare_current_five_key_offer(
             )
 
         intent = prepare_five_key_review(
-            read_authority_plan=read_plan, read_assets=read_assets, read_binding=read_binding, clock=clock
+            read_authority_plan=read_plan, read_assets=read_assets, read_binding=read_binding,
+            clock=clock, parallel_bindings=parallel_bindings,
         )
         raw = offer.build_key_offer(intent, current_deployment(), now=clock())
         if (
@@ -252,6 +286,9 @@ def execute_approved_five_key_batch(
     The durable scope claim is created before the first native write. Any
     interrupted attempt remains held, including mount-created partial states.
     """
+    from scripts.devcontainer import native_provider_key_bootstrap as provider
+    from scripts.devcontainer.combined_native_witness_producer import _envelope, _valid_signature
+
     fd = None
     try:
         expected = five_key_approval_payload(intent)
@@ -433,6 +470,7 @@ def sign_current_five_key_approval(
 ):
     """Protected owner signs only a current, committed two-actor key review."""
     from scripts.devcontainer import native_five_key_offer as offer
+    from scripts.devcontainer.combined_native_witness_producer import _valid_signature
 
     try:
         expected = five_key_approval_payload(intent)

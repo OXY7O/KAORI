@@ -205,6 +205,7 @@ def main() -> int:
             if service.permit != previous or not controller_activation_ready(directory, previous):
                 raise refuse()
             image = portable['prepare_publisher_tooling_image'](context, args.approved_source)
+            portable['prepare_existing_operator'](context, args.approved_source)
 
             def stop():
                 if systemctl('stop', unit).returncode:
@@ -266,6 +267,19 @@ def main() -> int:
                     flush=True,
                 )
                 return 1
+            # The source-bound operator is independent of issuer/SSH custody.
+            # Prepare it automatically after the existing services are healthy;
+            # a failure holds public review without undoing the rebind.
+            try:
+                portable['prepare_existing_operator'](context, args.approved_source)
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError):
+                print(
+                    'MANAGED_NATIVE_REVIEW_OPERATOR=REFUSED; issuer and SSH rebind preserved.',
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 1
+            print('MANAGED_NATIVE_REVIEW_OPERATOR=PASS; exact source ready; no review issued.', flush=True)
         return 0
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError):
         print('MANAGED_ISSUER_SOURCE_REBIND=REFUSED; preserve target; no automatic retry.', file=sys.stderr)

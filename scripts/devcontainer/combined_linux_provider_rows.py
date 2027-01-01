@@ -17,26 +17,15 @@ from scripts.devcontainer.combined_linux_native_sources import (
     EndpointPolicyObservation,
     PrivilegeObservation,
     SourceRefused,
-    qualify_binding_shape,
     qualify_path,
 )
 from scripts.devcontainer.combined_linux_network_authority import verify_network_policy
 from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, packets_for_asset
+from scripts.devcontainer.native_public_review_primitives import expected_bindings
 
 
 def _deny():
     return SourceRefused('Native source observations refused')
-
-
-def expected_bindings(purpose, assets, read_binding):
-    values = {asset: read_binding(asset) for asset in assets}
-    for asset, binding in values.items():
-        qualify_binding_shape(binding, purpose)
-        if binding.asset_id != asset:
-            raise _deny()
-    if len({v.machine_fingerprint for v in values.values()}) != len(values):
-        raise _deny()
-    return values
 
 
 def dns_rows(context, read, read_binding):

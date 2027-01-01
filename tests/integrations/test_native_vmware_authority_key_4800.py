@@ -45,8 +45,13 @@ def selection(prepared, monkeypatch):
     monkeypatch.setenv('APP_ENV', 'development')
     monkeypatch.setenv('KAORI_LOCAL_RECOVERY_TARGET', scope.project)
     monkeypatch.delenv('KAORI_SERVER_NATIVE_TARGET', raising=False)
-    monkeypatch.setattr(setup, '_require_current_cluster', lambda *a, **kw: None)
-    monkeypatch.setattr(setup, 'require_native_audit', lambda *a, **kw: None)
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import qualification
+    from scripts.devcontainer import native_provider_key_bootstrap
+
+    # Patch the same two fixture-only dependencies at their owners; public
+    # review no longer imports the protected App provisioning module eagerly.
+    monkeypatch.setattr(qualification, '_require_current_cluster', lambda *a, **kw: None)
+    monkeypatch.setattr(native_provider_key_bootstrap, 'require_native_audit', lambda *a, **kw: None)
     args = dict(
         transport=t,
         root='fixture-root',

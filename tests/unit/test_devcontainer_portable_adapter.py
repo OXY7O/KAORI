@@ -2051,3 +2051,54 @@ def test_native_editor_inspection_compares_mount_identity_not_daemon_serializati
     assert portable.editor_binding_observation(raw([a, dict(b, RW=True)])) != baseline
     with pytest.raises(ValueError):
         portable.editor_binding_observation(raw([a, b, dict(a)]))
+
+
+@pytest.mark.parametrize('fault', ['missing-image', 'cached', 'wrong-revision', 'missing-volume'])
+def test_rebind_operator_prepared_only_from_exact_git_source_without_volume_creation(monkeypatch, fault):
+    from types import SimpleNamespace
+
+    sha = 'a' * 40
+    image = 'sha256:' + 'b' * 64
+    calls = []
+    archives = []
+    prepare = HOST['prepare_existing_operator']
+
+    def archive(args, *, cwd, stdout, check):
+        assert args == ['git', 'archive', sha + ':.devcontainer']
+        assert cwd == ROOT and check is False
+        archives.append(args)
+        stdout.write(b'exact committed portable operator context')
+        return SimpleNamespace(returncode=0)
+
+    image_checks = 0
+
+    def docker(context, args, **kwargs):
+        nonlocal image_checks
+        calls.append(args)
+        assert context == 'fixture'
+        if args[:2] == ['volume', 'inspect']:
+            return SimpleNamespace(returncode=int(fault == 'missing-volume'), stdout=HOST['VOLUME_LABEL'].split('=', 1)[1])
+        if args[:2] == ['image', 'inspect']:
+            image_checks += 1
+            if fault == 'missing-image' and image_checks == 1:
+                return SimpleNamespace(returncode=1, stdout='')
+            actual = 'c' * 40 if fault == 'wrong-revision' else sha
+            return SimpleNamespace(returncode=0, stdout=image + ' ' + actual)
+        assert args[0] == 'build' and args[-1] == '-'
+        assert args[args.index('--file') + 1] == 'Dockerfile.portable-operator'
+        assert args[args.index('--label') + 1] == 'org.opencontainers.image.revision=' + sha
+        assert args[args.index('--tag') + 1] == 'kaori-dev-portable-operator:' + sha
+        assert kwargs['stdin'].read() == b'exact committed portable operator context'
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setitem(prepare.__globals__, 'docker', docker)
+    monkeypatch.setattr(subprocess, 'run', archive)
+    if fault in ('wrong-revision', 'missing-volume'):
+        with pytest.raises(RuntimeError):
+            prepare('fixture', sha)
+        assert not archives and not any(a[0] == 'build' for a in calls)
+    else:
+        assert prepare('fixture', sha) == image
+        assert bool(archives) == (fault == 'missing-image')
+        assert calls[0][:2] == calls[-1][:2] == ['volume', 'inspect']
+    assert not any(a[:2] in (['volume', 'create'], ['volume', 'rm']) for a in calls)

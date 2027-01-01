@@ -337,10 +337,13 @@ def publish_managed_native_key_review_selection(host, review, *, read_approval, 
         host, read_selection=read_selection,
         read_scope=ports['read_scope'], read_assets=ports['read_assets'],
         read_binding=ports['read_binding'], clock=ports['clock'],
+        parallel_bindings=ports.get('parallel_bindings', False),
     )
 
 
-def prepare_managed_native_key_review(host, *, read_selection, read_scope, read_assets, read_binding, clock):
+def prepare_managed_native_key_review(
+    host, *, read_selection, read_scope, read_assets, read_binding, clock, parallel_bindings=False
+):
     """Installed owner's public-only five-key review preparation.
 
     The protected installer supplies its already authenticated native selection
@@ -357,6 +360,7 @@ def prepare_managed_native_key_review(host, *, read_selection, read_scope, read_
         read_assets=read_assets,
         read_binding=read_binding,
         clock=clock,
+        parallel_bindings=parallel_bindings,
     )
 
 

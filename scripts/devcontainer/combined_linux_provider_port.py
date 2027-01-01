@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import wraps
 from hashlib import sha256
@@ -43,6 +43,9 @@ from scripts.devcontainer.combined_native_witness_producer import (
     _sign,
     qualify_native_provider_start,
 )
+from scripts.devcontainer.native_public_review_primitives import (
+    source_manifest_fingerprint as _public_source_manifest_fingerprint,
+)
 
 
 def _deny():
@@ -50,27 +53,9 @@ def _deny():
 
 
 def source_manifest_fingerprint(purpose, assets, read_binding, *, network_authority=None):
-    """Exact owner-enrolled native reader cohort; never bootstraps its trust."""
-    assets = tuple(sorted(assets))
-    if len(assets) != 3 or len(set(assets)) != 3:
-        raise _deny()
-    if purpose == 'independent_clock_reference':
-        reference = read_binding('reference')
-        qualify_binding_shape(reference, purpose)
-        identities = {'reference': asdict(reference)}
-    else:
-        identities = {asset: asdict(value) for asset, value in expected_bindings(purpose, assets, read_binding).items()}
-    payload = dict(
-        schema='kaori.linux-native-provider-source.v1',
-        purpose=purpose,
-        assets=list(assets),
-        native_identities=identities,
+    return _public_source_manifest_fingerprint(
+        purpose, assets, read_binding, network_authority=network_authority, deny=_deny
     )
-    if network_authority is not None:
-        if purpose != 'network_path_policy' or type(network_authority) is not NetworkPolicyAuthority:
-            raise _deny()
-        payload['network_authority'] = network_authority.public_payload()
-    return sha256(canonical_statement(payload)).hexdigest()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
