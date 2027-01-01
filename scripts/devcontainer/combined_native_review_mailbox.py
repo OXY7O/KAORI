@@ -72,7 +72,7 @@ _WRITE = """
 import hashlib,json,os,stat,sys
 from pathlib import Path
 target,volume,subpath,previous,digest,nonce,name=sys.argv[1:]
-assert name in ('review.json','status.json','key-review.json')
+assert name in ('review.json','status.json','key-review.json','key-review-staged.json')
 rows=[r for line in Path('/proc/self/mountinfo').read_text(encoding='ascii').splitlines()
       if len(r:=line.split())>8 and (r[4]==target or r[4].startswith(target+'/'))]
 assert len(rows)==1 and rows[0][4]==target and rows[0][3].endswith('/volumes/'+volume+'/_data/'+subpath)
@@ -81,15 +81,15 @@ raw=sys.stdin.buffer.read(4097)
 assert 0<len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest
 body=json.loads(raw)
 assert json.dumps(body,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw
-assert body['schema']=={'review.json':'kaori.automation.native_source_owner_review_offer.v1','status.json':'kaori.automation.combined_native_setup_status.v1','key-review.json':'kaori.automation.native_five_key_review_offer.v1'}[name]
-if name=='key-review.json': assert body['provider_registration_authorized'] is False
+assert body['schema']=={'review.json':'kaori.automation.native_source_owner_review_offer.v1','status.json':'kaori.automation.combined_native_setup_status.v1','key-review.json':'kaori.automation.native_five_key_review_offer.v1','key-review-staged.json':'kaori.automation.native_five_key_review_offer.v1'}[name]
+if name in ('key-review.json','key-review-staged.json'): assert body['provider_registration_authorized'] is False
 assert all(body[k] is False for k in ('execution_authorized','mutation_authorized','full_preflight_verified'))
 fd=os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
     i=os.fstat(fd)
     assert os.geteuid()==0 and i.st_uid==i.st_gid==0 and stat.S_IMODE(i.st_mode)==0o755
     names=os.listdir(fd)
-    assert set(names)<={'review.json','status.json','key-review.json'}
+    assert set(names)<={'review.json','status.json','key-review.json','key-review-staged.json'}
     def current():
         try: child=os.open(name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=fd)
         except FileNotFoundError: return '-'
@@ -117,7 +117,7 @@ print('NATIVE_OWNER_REVIEW_MAILBOX=PASS')
 
 
 def _write_public(directory, scope, raw, name):
-    if name not in ('review.json', 'status.json', 'key-review.json'):
+    if name not in ('review.json', 'status.json', 'key-review.json', 'key-review-staged.json'):
         raise _deny()
     identity = _identity(directory, uid=0, mode=0o755)
     previous = _read(directory, name)
@@ -416,11 +416,20 @@ def publish_five_key_review(intent_wire, *, checkout, read_current_context, cloc
             or key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock()) != raw
         ):
             raise _deny()
-        digest = _write_public(directory, scope, raw, key_offer.FILE)
+        # A tentative publication is not the browser's current offer.
+        # Requalify the source and staged bytes before the atomic display commit.
+        # The canonical file remains the only App-readable offer authority.
+        staged = 'key-review-staged.json'
+        digest = _write_public(directory, scope, raw, staged)
         if (
             current() != deployment
-            or _read(directory, key_offer.FILE) != raw
+            or _read(directory, staged) != raw
             or host._require_host_context(scope, checkout) != state
+        ):
+            raise _deny()
+        if (
+            _write_public(directory, scope, raw, key_offer.FILE) != digest
+            or _read(directory, key_offer.FILE) != raw
         ):
             raise _deny()
         return digest
