@@ -2009,3 +2009,27 @@ def test_stock_operator_passes_the_exact_wsl_distro_identity(monkeypatch):
     monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
     args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'observe')
     assert 'KAORI_PORTABLE_WSL_DISTRO=Ubuntu' in args
+
+
+def test_portable_docker_local_retains_wsl_identity_but_not_ambient_environment(tmp_path):
+    # Execute the actual sanitizer instead of asserting on a source string.
+    stub = tmp_path / 'python3'
+    stub.write_text(
+        '#!/bin/sh\nprintf "%s|%s|%s\\n" "${KAORI_PORTABLE_WSL_DISTRO:-missing}" '
+        '"${KAORI_PORTABLE_HOST_ROOT:-missing}" "${UNTRUSTED_AMBIENT:-absent}"\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o700)
+    env = dict(
+        os.environ,
+        PATH=str(tmp_path) + ':' + os.environ['PATH'],
+        KAORI_PORTABLE_PROJECT=PROJECT,
+        KAORI_PORTABLE_WSL_DISTRO='Ubuntu',
+        KAORI_PORTABLE_HOST_ROOT='/home/owner/projects/KAORI/Application',
+        UNTRUSTED_AMBIENT='must-not-cross',
+    )
+    result = subprocess.run(
+        ['bash', '-c', 'source "$1"; docker_local config', 'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh')],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.strip() == 'Ubuntu|/home/owner/projects/KAORI/Application|absent'
