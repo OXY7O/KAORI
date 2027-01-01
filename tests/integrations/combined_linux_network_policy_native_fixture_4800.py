@@ -27,6 +27,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from scripts.devcontainer import combined_linux_native_sources as native
 from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority, verify_network_policy
+from scripts.devcontainer.combined_linux_network_owner_review import (
+    EndpointCompleteness,
+    ForwardingEvidence,
+    prepare_network_policy_review,
+    sign_network_policy_review,
+)
 from scripts.devcontainer.combined_linux_path_policy import NativePathCandidate, PeerPacket, packets_for_asset
 from scripts.devcontainer.combined_linux_read_transport import _canonical as canonical_statement
 
@@ -331,33 +337,50 @@ def main(outer_net, outer_mnt):
             )
             now = datetime.now(UTC)
             scope = sha256(canonical_statement(dict(namespace=parent, assets=assets))).hexdigest()
-            body = dict(
-                schema='kaori.native-network-authority-policy.v2',
+
+            # These readers belong to the fixture's independently owned,
+            # isolated enforcement namespace. The production adapter must own
+            # the corresponding real enforcement layers and not use this fixture.
+            def read_complete(asset):
+                observation = observed[asset]
+                return EndpointCompleteness(
+                    authority,
+                    asset,
+                    sha256(canonical_statement(asdict(observation))).hexdigest(),
+                    complete[asset],
+                    tuple((c.packet, 'allowed') for c in observation.path_candidates),
+                )
+
+            def read_forwarding(packet):
+                # Re-read the native isolated switch policy on each call.
+                current_topology = decode(run('/usr/sbin/bridge', '-j', 'link', 'show'))
+                current_rules = decode(run('/usr/sbin/nft', '-j', 'list', 'ruleset'))
+                need(current_topology == topology and current_rules == rules, 'forwarding-current')
+                return ForwardingEvidence(authority, packet, 'allowed', forwarding)
+
+            end = now + timedelta(seconds=90)
+            ports = dict(
                 scope=scope,
-                authority=authority.public_payload(),
-                issued_at=now.isoformat(),
-                expires_at=(now + timedelta(seconds=30)).isoformat(),
-                endpoints={
-                    a: dict(
-                        observation=asdict(o),
-                        completeness_evidence_ref=complete[a],
-                    )
-                    for a, o in observed.items()
-                },
-                paths=[
-                    dict(
-                        **vars(p),
-                        state='allowed',
-                        native_evidence_ref=forwarding,
-                        source_egress='allowed',
-                        destination_ingress='allowed',
-                    )
-                    for p in paths
-                ],
-                execution_authorized=False,
-                mutation_authorized=False,
+                authority=authority,
+                inventory=inventory,
+                paths=tuple(paths),
+                read_scope=lambda: scope,
+                read_authority=lambda: authority,
+                read_inventory=lambda: inventory,
+                read_paths=lambda: tuple(paths),
+                read_endpoint=observed.__getitem__,
+                read_completeness=read_complete,
+                read_forwarding=read_forwarding,
+                clock=lambda: datetime.now(UTC),
+                not_before=now,
+                not_after=end,
+                issued_at=now,
+                expires_at=end,
             )
-            wire = canonical_statement(dict(payload=body, signature=owner.sign(canonical_statement(body)).hex()))
+            review = prepare_network_policy_review(**ports)
+            wire = sign_network_policy_review(
+                review, read_approval=lambda: review.fingerprint, sign=owner.sign, **ports
+            )
             effective, external = verify_network_policy(
                 wire,
                 authority=authority,
@@ -367,7 +390,7 @@ def main(outer_net, outer_mnt):
                 inventory=inventory,
                 now=datetime.now(UTC),
                 not_before=now,
-                not_after=now + timedelta(seconds=30),
+                not_after=end,
             )
             for p in paths:
                 key = (p.kind, p.source_asset, p.destination_asset, p.protocol, p.port)
