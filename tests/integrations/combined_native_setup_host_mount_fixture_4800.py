@@ -187,6 +187,38 @@ def operator(project, volume, source, image, checkout, mode=None):
             'NATIVE_SOURCE_GENERATION_DIRECTORIES=PASS; six real isolated public leaves, no activation or receipts, exact reuse'
         )
         return
+    # Existing Development recovery may have no combined witness directory yet.
+    # The pre-key review creates only the canonical public mailbox, never keys.
+    from scripts.devcontainer import combined_native_review_mailbox as prekey_mailbox
+
+    prekey_mailbox.VOLUME = volume
+    base = state / 'combined-independent-witness'
+    base.rmdir()
+    kwargs = dict(scope=s, checkout=checkout, read_scope=lambda: s, clock=lambda: datetime.now(UTC))
+    require_refusal(lambda: prekey_mailbox.prepare_five_key_review_mailbox(**kwargs, expires_at=now))
+    need(not os.path.lexists(base))
+    require_refusal(
+        lambda: prekey_mailbox.prepare_five_key_review_mailbox(
+            **dict(kwargs, read_scope=lambda: dict(s, connection_id=3)), expires_at=now + timedelta(minutes=10)
+        )
+    )
+    need(not os.path.lexists(base))
+    base.symlink_to(state, target_is_directory=True)
+    require_refusal(
+        lambda: prekey_mailbox.prepare_five_key_review_mailbox(**kwargs, expires_at=now + timedelta(minutes=10))
+    )
+    need(base.is_symlink())
+    base.unlink()
+    prekey = prekey_mailbox.prepare_five_key_review_mailbox(**kwargs, expires_at=now + timedelta(minutes=10))
+    need(prekey == {'state': 'mailbox_prepared', 'execution_authorized': False, 'mutation_authorized': False})
+    public = base / 'owner-review-public'
+    need(base.stat().st_uid == base.stat().st_gid == 1000 and base.stat().st_mode & 0o777 == 0o700)
+    need(public.stat().st_uid == public.stat().st_gid == 0 and public.stat().st_mode & 0o777 == 0o755)
+    need(list(base.iterdir()) == [public] and not list(public.iterdir()))
+    before = (public.stat().st_dev, public.stat().st_ino)
+    need(prekey_mailbox.prepare_five_key_review_mailbox(**kwargs, expires_at=now + timedelta(minutes=10)) == prekey)
+    need((public.stat().st_dev, public.stat().st_ino) == before)
+    print('NATIVE_PREKEY_MAILBOX_EMPTY_PARENT=PASS; exact current scope, no key/claim, existing root reused')
     adapter = m.ProtectedNativePublicMounts(request, checkout=checkout, ports=ports, clock=lambda: datetime.now(UTC))
     writer = launch.validate_native_setup_request(request)[-1]
     status = launch.validate_native_setup_request(dict(request, phase='publish-status', package_wire=None))[-1]
@@ -373,13 +405,42 @@ def operator(project, volume, source, image, checkout, mode=None):
             **{f: False for f in key_offer.FLAGS},
         )
     )
-    key_ref = mailbox.publish_five_key_review(
-        key_intent,
-        checkout=checkout,
-        read_current_intent_wire=lambda: key_intent,
-        read_deployment=lambda: deployment,
-        clock=lambda: datetime.now(UTC),
+    from scripts.devcontainer import native_five_key_mailbox_transport as prekey_transport
+
+    packet = dict(
+        operation='publish-five-key-review',
+        scope=s,
+        issued_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=10)).isoformat(),
+        intent_wire=key_intent.hex(),
     )
+
+    def read_owner(op, arg):
+        need(arg is None)
+        return {'scope': s, 'deployment': deployment, 'key-intent': key_intent.hex()}[op]
+
+    require_refusal(
+        lambda: prekey_transport.run_mailbox_request(
+            dict(packet, operation='create-keys'),
+            checkout=checkout,
+            read_owner=read_owner,
+            clock=lambda: datetime.now(UTC),
+        )
+    )
+    require_refusal(
+        lambda: prekey_transport.run_mailbox_request(
+            packet,
+            checkout=checkout,
+            read_owner=lambda op, arg: '00' if op == 'key-intent' else read_owner(op, arg),
+            clock=lambda: datetime.now(UTC),
+        )
+    )
+    need(not (state / offer.RELATIVE / key_offer.FILE).exists())
+    result = prekey_transport.run_mailbox_request(
+        packet, checkout=checkout, read_owner=read_owner, clock=lambda: datetime.now(UTC)
+    )
+    need(result['state'] == 'approval_required' and all(result[f] is False for f in key_offer.FLAGS))
+    key_ref = result['offer_fingerprint']
     key_data = key_offer.parse_key_offer((state / offer.RELATIVE / key_offer.FILE).read_bytes(), now=datetime.now(UTC))
     need(key_data['intent_fingerprint'] == sha256(key_intent).hexdigest() and len(key_data['keys']) == 5)
     need(key_ref == sha256((state / offer.RELATIVE / key_offer.FILE).read_bytes()).hexdigest())

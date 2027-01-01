@@ -372,6 +372,21 @@ def main(project):
         return row['value']
 
     request = receive()
+    if type(request) is dict and set(request) == {'five_key_review'}:
+        from scripts.devcontainer.native_five_key_mailbox_transport import qualify_request, run_mailbox_request
+
+        def clock():
+            return datetime.now(UTC)
+
+        review = qualify_request(request['five_key_review'], now=clock())
+        if review['scope']['project'] != project or os.geteuid() != 1000:
+            raise _deny()
+        _locks(project)
+        result = run_mailbox_request(
+            review, checkout=os.environ.get('KAORI_PORTABLE_SOURCE'), read_owner=read_owner, clock=clock
+        )
+        send({'result': result})
+        return
     if type(request) is dict and set(request) == {'request', 'prepare_generation'}:
         if request['prepare_generation'] is not True:
             raise _deny()

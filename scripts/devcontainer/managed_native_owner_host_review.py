@@ -262,3 +262,252 @@ def advance_managed_owner_review(host, request, *, ports, read_catalog, clock):
     if state != 'completed':
         raise _deny()
     return state
+
+
+def prepare_managed_five_key_mailbox(host, *, scope, read_scope, clock, issued_at, expires_at):
+    """Prepare the redacted mailbox on an existing authenticated deployment."""
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer.portable_native_setup_display import _utc
+
+    with ManagedNativeOwnerWorkspaceRead(host, scope=scope, clock=clock) as workspace:
+        deployment = workspace.read_deployment()
+        request = dict(
+            operation=pipe.PREPARE,
+            scope=scope,
+            issued_at=issued_at.isoformat(),
+            expires_at=min(expires_at, _utc(deployment['expires_at'])).isoformat(),
+            intent_wire=None,
+        )
+        return pipe.invoke_mailbox_operator(
+            request, read_scope=read_scope, read_deployment=workspace.read_deployment, read_prepared=None, clock=clock
+        )
+
+
+def publish_managed_five_key_review(
+    host, *, scope, read_scope, read_source, read_assets, read_binding, clock, issued_at, expires_at
+):
+    """Read current authenticated native inputs, publish only the public dual-review offer."""
+    from dataclasses import asdict
+
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer import native_five_key_offer as key_offer
+    from scripts.devcontainer import native_five_key_review as cohort
+
+    scope_wire = asdict(scope)
+    with ManagedNativeOwnerWorkspaceRead(host, scope=scope_wire, clock=clock) as workspace:
+
+        def read_owner_pin():
+            workspace._current()
+            return host.pin
+
+        def read_prepared():
+            return cohort.prepare_current_five_key_offer(
+                scope=scope,
+                read_scope=read_scope,
+                read_source=read_source,
+                read_deployment=workspace.read_deployment,
+                read_deployment_owner=read_owner_pin,
+                read_assets=read_assets,
+                read_binding=read_binding,
+                clock=clock,
+                issued_at=issued_at,
+                expires_at=expires_at,
+            )
+
+        prepared = read_prepared()
+        public = key_offer.parse_key_offer(prepared.offer_wire, now=clock())
+        request = dict(
+            operation=pipe.PUBLISH,
+            scope=scope_wire,
+            issued_at=public['issued_at'],
+            expires_at=public['expires_at'],
+            intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
+        )
+        return pipe.invoke_mailbox_operator(
+            request,
+            read_scope=lambda: asdict(read_scope()),
+            read_deployment=workspace.read_deployment,
+            read_prepared=read_prepared,
+            clock=clock,
+        )
+
+
+FIVE_KEY_SELECTION_SCHEMA = 'kaori.automation.native_five_key_source_selection.v1'
+
+
+def prepare_selected_five_key_review(host, *, read_selection, read_scope, read_assets, read_binding, clock):
+    """One installer selection, one authenticated workspace, two fixed public operations.
+
+    A signed selection is a pin to actual independent source readers, not a
+    grant or provisioning approval. Re-read it at every boundary. VMware is
+    observed through the fixed native implementation; neither a supplied
+    observation nor arbitrary App data may stand in for that read.
+    """
+    from dataclasses import asdict
+    from datetime import timedelta
+
+    from scripts.devcontainer import combined_vmware_network_source as vmware
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+    from scripts.devcontainer import native_five_key_offer as key_offer
+    from scripts.devcontainer import native_five_key_review as cohort
+    from scripts.devcontainer.combined_linux_native_sources import PURPOSES
+    from scripts.devcontainer.combined_native_witness_producer import NativeWitnessScope, _scope_valid
+    from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
+    from scripts.devcontainer.portable_native_setup_display import _hex, _utc
+
+    try:
+        selection_wire = read_selection()
+        payload = _verify_envelope(selection_wire, host.pin)
+        if (
+            set(payload)
+            != {
+                'schema',
+                'scope',
+                'permit_evidence_ref',
+                'members',
+                'vmware_implementation',
+                'powershell_sha256',
+                'network_source_fingerprint',
+                'source_fingerprints',
+                'issued_at',
+                'expires_at',
+                *key_offer.FLAGS,
+            }
+            or payload['schema'] != FIVE_KEY_SELECTION_SCHEMA
+            or any(payload[f] is not False for f in key_offer.FLAGS)
+            or not all(
+                _hex(payload[k])
+                for k in (
+                    'permit_evidence_ref',
+                    'vmware_implementation',
+                    'powershell_sha256',
+                    'network_source_fingerprint',
+                )
+            )
+            or type(payload['source_fingerprints']) is not dict
+            or set(payload['source_fingerprints']) != set(PURPOSES)
+            or not all(_hex(v) for v in payload['source_fingerprints'].values())
+            or type(payload['members']) is not list
+        ):
+            raise _deny()
+        scope = NativeWitnessScope(**payload['scope'])
+        if not _scope_valid(scope):
+            raise _deny()
+        members = vmware._members(tuple(vmware.VMwareMember(**m) for m in payload['members']))
+        if payload['members'] != [asdict(m) for m in members]:
+            raise _deny()
+        issued, expires = _utc(payload['issued_at']), _utc(payload['expires_at'])
+        permit = host.permit
+        pin = host.pin
+
+        def current_scope():
+            if (
+                host.permit != permit
+                or host.pin != pin
+                or read_selection() != selection_wire
+                or read_scope() != scope
+                or payload['permit_evidence_ref'] != permit.evidence_ref
+                or (scope.project, scope.cluster, scope.source, scope.image, scope.connection_id)
+                != (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
+                or not issued <= clock() < expires <= min(permit.expires_at, issued + timedelta(minutes=15))
+            ):
+                raise _deny()
+            return scope
+
+        def current_assets():
+            current_scope()
+            assets = tuple(sorted(read_assets()))
+            if assets != tuple(m.asset_id for m in members):
+                raise _deny()
+            return assets
+
+        def current_source():
+            current_scope()
+            observed = vmware.read_vmware_source(
+                members,
+                expected_implementation=payload['vmware_implementation'],
+                expected_powershell_sha256=payload['powershell_sha256'],
+            )
+            if (
+                type(observed) is not vmware.VMwareSource
+                or observed.members != members
+                or observed.source_fingerprint != payload['network_source_fingerprint']
+                or observed.forwarding != 'unknown'
+                or observed.complete_enforcement is not False
+            ):
+                raise _deny()
+            current_scope()
+            return observed
+
+        current_scope()
+        with ManagedNativeOwnerWorkspaceRead(host, scope=asdict(scope), clock=clock) as workspace:
+            deployment = workspace.read_deployment()
+
+            def current_deployment():
+                current_scope()
+                observed = workspace.read_deployment()
+                if observed != deployment:
+                    raise _deny()
+                return observed
+
+            def owner_pin():
+                workspace._current()
+                current_scope()
+                return pin
+
+            def read_prepared():
+                prepared = cohort.prepare_current_five_key_offer(
+                    scope=scope,
+                    read_scope=current_scope,
+                    read_source=current_source,
+                    read_deployment=current_deployment,
+                    read_deployment_owner=owner_pin,
+                    read_assets=current_assets,
+                    read_binding=read_binding,
+                    clock=clock,
+                    issued_at=issued,
+                    expires_at=expires,
+                )
+                if dict(prepared.intent.source_fingerprints) != payload['source_fingerprints']:
+                    raise _deny()
+                return prepared
+
+            prepared = read_prepared()
+            public = key_offer.parse_key_offer(prepared.offer_wire, now=clock())
+            request = dict(
+                scope=asdict(scope),
+                issued_at=public['issued_at'],
+                expires_at=public['expires_at'],
+                operation=pipe.PREPARE,
+                intent_wire=None,
+            )
+
+            def read_wire_scope():
+                return asdict(current_scope())
+
+            prepared_mailbox = pipe.invoke_mailbox_operator(
+                request,
+                read_scope=read_wire_scope,
+                read_deployment=current_deployment,
+                read_prepared=None,
+                clock=clock,
+            )
+            if prepared_mailbox != pipe.expected_result(request, None) or read_prepared() != prepared:
+                raise _deny()
+            publish_request = dict(
+                request,
+                operation=pipe.PUBLISH,
+                intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
+            )
+            result = pipe.invoke_mailbox_operator(
+                publish_request,
+                read_scope=read_wire_scope,
+                read_deployment=current_deployment,
+                read_prepared=read_prepared,
+                clock=clock,
+            )
+            if result != pipe.expected_result(publish_request, prepared.offer_wire) or read_prepared() != prepared:
+                raise _deny()
+            return result
+    except Exception:
+        raise _deny() from None

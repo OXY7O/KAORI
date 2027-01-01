@@ -127,6 +127,77 @@ def prepare_five_key_review(*, read_authority_plan, read_assets, read_binding, c
         raise _deny() from None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedFiveKeyOffer:
+    intent: FiveKeyIntent
+    offer_wire: bytes
+
+
+def prepare_current_five_key_offer(
+    *,
+    scope,
+    read_scope,
+    read_source,
+    read_deployment,
+    read_deployment_owner,
+    read_assets,
+    read_binding,
+    clock,
+    issued_at,
+    expires_at,
+):
+    """Derive the public review from the current authenticated deployment and native cohort.
+
+    This producer contains no signing, grant, key creation, or provider mutation.
+    Recompute the typed authority plan on every cohort read so a topology,
+    owner or deployment change cannot publish a stale or caller-built offer.
+    """
+    from scripts.devcontainer import native_five_key_offer as offer
+    from scripts.devcontainer.portable_native_setup_display import _utc
+
+    try:
+        scope_wire = asdict(scope)
+        deployment = dict(offer.qualify_deployment_context(read_deployment(), scope=scope_wire, now=clock()))
+        effective_expiry = min(expires_at, _utc(deployment['expires_at']))
+
+        def current_deployment():
+            observed = offer.qualify_deployment_context(read_deployment(), scope=scope_wire, now=clock())
+            if observed != deployment or read_scope() != scope:
+                raise _deny()
+            return observed
+
+        def independent_owner():
+            return offer.independent_owner_ref(scope_wire, current_deployment())
+
+        def read_plan():
+            current_deployment()
+            return authority.prepare_vmware_authority_key_plan(
+                scope=scope,
+                source=read_source(),
+                read_scope=read_scope,
+                read_source=read_source,
+                read_deployment_owner=read_deployment_owner,
+                read_independent_owner_ref=independent_owner,
+                read_assets=read_assets,
+                clock=clock,
+                issued_at=issued_at,
+                expires_at=effective_expiry,
+            )
+
+        intent = prepare_five_key_review(
+            read_authority_plan=read_plan, read_assets=read_assets, read_binding=read_binding, clock=clock
+        )
+        raw = offer.build_key_offer(intent, current_deployment(), now=clock())
+        if (
+            read_plan() != intent.authority_plan
+            or offer.build_key_offer(intent, current_deployment(), now=clock()) != raw
+        ):
+            raise _deny()
+        return PreparedFiveKeyOffer(intent, raw)
+    except Exception:
+        raise _deny() from None
+
+
 def public_intent_wire(intent):
     five_key_approval_payload(intent)
     return canonical(_body(intent.authority_plan, intent.assets, intent.bindings, intent.source_fingerprints))

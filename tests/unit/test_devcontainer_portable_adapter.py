@@ -1951,3 +1951,31 @@ def test_native_owner_review_mailbox_is_stable_read_only_and_not_provider_mount(
     injected['services']['workspace']['volumes'].append(mount)
     with pytest.raises(ValueError):
         project_model(injected,PROJECT,SOURCE,WINDOWS)
+
+
+@pytest.mark.parametrize('fault', ['', 'old-refused', 'new-refused', 'other-distro', 'arbitrary-path'])
+def test_wsl_editor_checkout_alias_requires_two_live_bind_probes(tmp_path, monkeypatch, fault):
+    from scripts.devcontainer import portable_docker as portable
+
+    prefix = '/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/'
+    old = prefix + 'Ubuntu/' + 'a' * 64
+    current = prefix + 'Ubuntu/' + 'b' * 64
+    if fault == 'other-distro':
+        current = prefix + 'Debian/' + 'b' * 64
+    elif fault == 'arbitrary-path':
+        current = '/foreign/checkout'
+    monkeypatch.setattr(portable, 'ROOT', tmp_path)
+    observations = []
+
+    def probe(source, image, marker, payload):
+        assert image == 'sha256:' + 'f' * 64
+        assert marker.parent == tmp_path
+        assert marker.read_text(encoding='ascii') == payload == marker.name
+        observations.append(source)
+        return fault != ('old-refused' if source == old else 'new-refused')
+
+    monkeypatch.setattr(portable, 'verify_checkout_source', probe)
+    assert portable.qualify_wsl_editor_checkout_alias(old, current, 'sha256:' + 'f' * 64) == (fault == '')
+    expected = [] if fault in ('other-distro', 'arbitrary-path') else [old] if fault == 'old-refused' else [old, current]
+    assert observations == expected
+    assert list(tmp_path.iterdir()) == []

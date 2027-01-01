@@ -747,6 +747,32 @@ def web_login_budget_overlap_fragment(project: str) -> dict:
     }}}
 
 
+def qualify_wsl_editor_checkout_alias(previous: str, current: str, image: str) -> bool:
+    """Requalify a Docker Desktop WSL alias after the daemon restarts.
+
+    Identical Git SHA alone is not checkout authority. Only same-distribution
+    opaque Docker bind aliases may differ; both must independently expose one
+    fresh synthetic marker through the stock read-only child and Compose
+    path probe. No state volume, credentials, socket or service is changed.
+    """
+    pattern = r'/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/([A-Za-z0-9_.-]+)/[a-f0-9]{64}'
+    old = re.fullmatch(pattern, previous)
+    new = re.fullmatch(pattern, current)
+    if (old is None or new is None or old[1] != new[1] or
+            re.fullmatch(r'sha256:[a-f0-9]{64}', image) is None):
+        return False
+    fd, filename = tempfile.mkstemp(prefix='.kaori-path-probe-', dir=ROOT)
+    marker = Path(filename)
+    try:
+        payload = marker.name
+        with os.fdopen(fd, 'w', encoding='ascii') as stream:
+            stream.write(payload)
+        return (verify_checkout_source(previous, image, marker, payload)
+                and verify_checkout_source(current, image, marker, payload))
+    finally:
+        marker.unlink()
+
+
 def _current_native_editor_binding(project: str, source: str):
     from scripts.devcontainer.portable_worker_custody_setup import _read_private
 
@@ -776,19 +802,31 @@ def _current_native_editor_binding(project: str, source: str):
     ).splitlines()
     require(len(rows) == 1 and re.fullmatch(r'[a-f0-9]{64}', rows[0]) is not None,
             'current editor identity unavailable')
-    raw = subprocess.check_output(
-        ['docker', 'inspect', '--type', 'container', '--format',
-         '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|'
-         '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{json .Mounts}}',
-         rows[0]], text=True, timeout=10
-    ).strip()
+    def observe():
+        return subprocess.check_output(
+            ['docker', 'inspect', '--type', 'container', '--format',
+             '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|'
+             '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{json .Mounts}}',
+             rows[0]], text=True, timeout=10
+        ).strip()
+
+    raw = observe()
     ident, image, owner, service, status, mounts = raw.split('|', 5)
     require(ident == rows[0] and owner == project and service == 'workspace'
             and status in ('running', 'exited') and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None,
             'current editor identity changed')
     checkout = [m for m in json.loads(mounts) if m.get('Destination') == str(ROOT)]
-    require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True
-            and same_source(checkout[0]['Source'], source), 'native setup editor checkout changed')
+    require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True,
+            'native setup editor checkout changed')
+    if not same_source(checkout[0]['Source'], source):
+        require(qualify_wsl_editor_checkout_alias(checkout[0]['Source'], source, image)
+                and observe() == raw
+                and subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+                                            text=True, timeout=10).strip() == current
+                and not subprocess.check_output(
+                    ['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=all'],
+                    text=True, timeout=10).strip(),
+                'native setup editor checkout changed')
     return installed, cluster, current, ident, image
 
 
