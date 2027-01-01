@@ -655,3 +655,90 @@ def test_existing_legacy_selection_signing_and_protected_publication_is_exact(di
     with pytest.raises(ValueError):
         pipe.run_mailbox_request(request, checkout='fixture', read_owner=reader, clock=ports['clock'])
     assert published == [wire]
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_legacy_final_native_check_covers_both_staged_records(dispatch_case, monkeypatch, tmp_path, drift):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer import combined_native_review_mailbox as mailbox
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+
+    _, prepared, _, _, ports, _ = dispatch_case
+    data = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
+    scope = data['scope']
+    deployment = {k: data[k] for k in ('deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id', 'expires_at')}
+    deployment['cluster_id'] = scope['cluster']
+    binding = dict(mode=offer.LEGACY_MODE, operator_subject_ref='b' * 64, permit_ref='a' * 64, subject_approval_ref='c' * 64)
+    public = offer.build_key_offer(prepared.intent, deployment, now=ports['clock'](), legacy_binding=binding)
+    signer = Ed25519PrivateKey.generate()
+    legacy_wire = legacy.signed_selection(public, permit_ref='a' * 64, owner_pin=signer.public_key().public_bytes_raw(), subject_ref='b' * 64, now=ports['clock'](), sign=signer.sign)
+    wire = cohort.public_intent_wire(prepared.intent)
+    packet = dict(operation=pipe.PUBLISH_LEGACY, scope=scope, issued_at=data['issued_at'], expires_at=data['expires_at'], intent_wire=wire.hex(), legacy_selection_wire=legacy_wire.hex(), legacy_binding=binding)
+    written, calls = {}, []
+    monkeypatch.setattr(mailbox.host, '_require_host_context', lambda *args: tmp_path)
+    monkeypatch.setattr(mailbox.host, '_locks', lambda *args: None)
+    monkeypatch.setattr(mailbox, '_identity', lambda *args, **kwargs: (1, 2, 0, 0, 0o755))
+    def read_owner(op, arg):
+        assert arg is None
+        if op == 'key-intent':
+            calls.append(tuple(written))
+            if drift and legacy.FILE in written and offer.FILE not in written:
+                return '00'
+            return wire.hex()
+        return {'scope': scope, 'deployment': deployment, 'legacy-selection': legacy_wire.hex()}[op]
+    def write(_directory, actual_scope, raw, name):
+        assert actual_scope == scope
+        written[name] = raw
+        return sha256(raw).hexdigest()
+    monkeypatch.setattr(mailbox, '_write_public', write)
+    monkeypatch.setattr(mailbox, '_read', lambda _directory, name: written.get(name))
+    if drift:
+        with pytest.raises(ValueError):
+            pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=read_owner, clock=ports['clock'])
+        assert offer.FILE not in written
+        assert tuple(written) == ('key-review-staged.json', legacy.FILE)
+        assert len(calls) == 3
+    else:
+        result = pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=read_owner, clock=ports['clock'])
+        assert result['state'] == 'approval_required'
+        assert written[offer.FILE] == written['key-review-staged.json'] == public
+        assert calls == [(), (), ('key-review-staged.json', legacy.FILE), ('key-review-staged.json', legacy.FILE, offer.FILE)]
+
+
+def test_adjacent_host_frozen_recheck_preserves_scope_deployment_and_expiry(dispatch_case):
+    from datetime import timedelta
+
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+
+    _, prepared, _, _, ports, _ = dispatch_case
+    public = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
+    deployment = {k: public[k] for k in ('deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id', 'expires_at')}
+    deployment['cluster_id'] = public['scope']['cluster']
+    packet = dict(operation=pipe.PUBLISH, scope=public['scope'], issued_at=public['issued_at'], expires_at=public['expires_at'], intent_wire=cohort.public_intent_wire(prepared.intent).hex())
+    current = [deployment]
+    clock = [ports['clock']()]
+    full = [0]
+    changed = [False]
+
+    def reader(op, arg):
+        if op == 'key-intent':
+            full[0] += 1
+            return '00' if changed[0] else packet['intent_wire']
+        return {'scope': packet['scope'], 'deployment': current[0]}[op]
+    baseline = pipe._current(packet, reader, lambda: clock[0])
+    assert full[0] == 1
+    assert pipe._current_frozen(packet, reader, lambda: clock[0], baseline) == baseline
+    assert full[0] == 1
+    changed[0] = True
+    with pytest.raises(ValueError):
+        pipe._current(packet, reader, lambda: clock[0])
+    changed[0] = False
+    current[0] = dict(deployment, deployment_evidence_ref='f' * 64)
+    with pytest.raises(ValueError):
+        pipe._current_frozen(packet, reader, lambda: clock[0], baseline)
+    current[0] = deployment
+    clock[0] = clock[0] + timedelta(minutes=16)
+    with pytest.raises(ValueError):
+        pipe._current_frozen(packet, reader, lambda: clock[0], baseline)
