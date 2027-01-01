@@ -441,3 +441,205 @@ def test_fixed_host_signer_session_one_shot_and_no_generic_signature(dispatch_ca
         with managed.open_managed_five_key_dispatch(host, **kwargs):
             pass
     assert len(list(tmp_path.glob('native-five-key-host-*.pending'))) >= 1
+
+
+@pytest.mark.parametrize('fault', ['none', 'unapproved', 'wrong-subject', 'stock', 'cleanup'])
+def test_existing_development_temporary_browser_preparation_after_real_pair_read(
+    dispatch_case, tmp_path, monkeypatch, fault
+):
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer import fresh_installer_https as https
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+    from scripts.devcontainer import native_existing_development_installer as installer
+
+    _, prepared, decision, expected, ports, _ = dispatch_case
+    scope = expected['scope']
+    host = object.__new__(installer.HostService)
+    signer = Ed25519PrivateKey.generate()
+    host.pin = signer.public_key().public_bytes_raw()
+    host.directory = tmp_path
+    host.permit = SimpleNamespace(
+        deployment_ref='a' * 64,
+        source_owner_id=12,
+        checker_id=13,
+        evidence_ref='b' * 64,
+        expires_at=prepared.intent.authority_plan.expires_at,
+    )
+    legacy_binding = dict(
+        mode=offer.LEGACY_MODE,
+        operator_subject_ref='a' * 64,
+        permit_ref=host.permit.evidence_ref,
+        subject_approval_ref='c' * 64,
+    )
+    generic = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
+    deployment = {
+        k: generic[k]
+        for k in ('deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id', 'expires_at')
+    }
+    deployment['cluster_id'] = scope.cluster
+    raw = offer.build_key_offer(prepared.intent, deployment, now=ports['clock'](), legacy_binding=legacy_binding)
+    prepared = cohort.PreparedFiveKeyOffer(prepared.intent, raw)
+    expected['offer_fingerprint'] = sha256(raw).hexdigest()
+    decision['offer_fingerprint'] = expected['offer_fingerprint']
+    wire = legacy.signed_selection(
+        prepared.offer_wire,
+        permit_ref=host.permit.evidence_ref,
+        owner_pin=host.pin,
+        subject_ref='a' * 64,
+        now=ports['clock'](),
+        sign=signer.sign,
+    )
+    calls = []
+
+    class Reader:
+        def __init__(self, actual_host, *, scope, clock):
+            assert actual_host is host and scope == decision['scope']
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read_existing_development_custody_approval(self, ref):
+            assert ref == expected['offer_fingerprint']
+            calls.append('read-pair')
+            return None if fault == 'unapproved' else (prepared.offer_wire, decision, wire)
+
+    def create(ref, subject, *, clock, current):
+        current()
+        calls.append('client-prepare')
+        return SimpleNamespace(thumbprint='C' * 40)
+
+    def retire(client):
+        assert client.thumbprint == 'C' * 40
+        calls.append('client-retire')
+        if fault == 'cleanup':
+            raise ValueError('uncertain exact temporary certificate cleanup')
+
+    class Factory:
+        def __init__(self, actual_host, tls, **kwargs):
+            assert actual_host is host and kwargs['thumbprint'] == 'C' * 40
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def finish(self, result):
+            assert result == {'state': 'fixture'}
+            calls.append('visible-complete')
+
+    def stock(*args, **kwargs):
+        calls.append('native-dispatch')
+        if fault == 'stock':
+            raise ValueError('fixture native refusal')
+        return {'state': 'fixture'}
+
+    monkeypatch.setattr(installer, 'ManagedNativeOwnerWorkspaceRead', Reader)
+    monkeypatch.setattr(
+        installer.windows, 'current_windows_subject_ref', lambda: 'c' * 64 if fault == 'wrong-subject' else 'a' * 64
+    )
+    monkeypatch.setattr(installer.windows, 'prepare_windows_client', create)
+    monkeypatch.setattr(installer.windows, 'retire_windows_client', retire)
+    monkeypatch.setattr(installer, 'ExistingDevelopmentUIFactory', Factory)
+    monkeypatch.setattr(installer, 'invoke_stock_five_key_installer', stock)
+    tls = https.create_local_certificate(tmp_path / 'server')
+    kwargs = dict(
+        tls=tls,
+        scope=scope,
+        offer_fingerprint=expected['offer_fingerprint'],
+        clock=ports['clock'],
+        read_scope=lambda: scope,
+    )
+    if fault == 'none':
+        assert installer.run_existing_development_approved_installer(host, **kwargs) == {'state': 'fixture'}
+        assert calls.index('read-pair') < calls.index('client-prepare') < calls.index('native-dispatch')
+        assert calls[-2:] == ['client-retire', 'visible-complete']
+    else:
+        with pytest.raises(ValueError):
+            installer.run_existing_development_approved_installer(host, **kwargs)
+        assert 'visible-complete' not in calls
+        if fault in ('unapproved', 'wrong-subject'):
+            assert 'client-prepare' not in calls and 'native-dispatch' not in calls
+        else:
+            assert calls.count('client-retire') == 1
+
+
+def test_existing_legacy_selection_signing_and_protected_publication_is_exact(dispatch_case, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+    from scripts.devcontainer import native_five_key_mailbox_transport as pipe
+
+    _, prepared, _, expected, ports, _ = dispatch_case
+    raw = prepared.offer_wire
+    data = offer.parse_key_offer(raw, now=ports['clock']())
+    signer = Ed25519PrivateKey.generate()
+    pin = signer.public_key().public_bytes_raw()
+    permit = 'a' * 64
+    legacy_binding = dict(
+        mode=offer.LEGACY_MODE, operator_subject_ref='b' * 64, permit_ref=permit, subject_approval_ref='c' * 64
+    )
+    deployment = {
+        k: data[k] for k in ('deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id', 'expires_at')
+    }
+    deployment['cluster_id'] = data['scope']['cluster']
+    raw = offer.build_key_offer(prepared.intent, deployment, now=ports['clock'](), legacy_binding=legacy_binding)
+    prepared = cohort.PreparedFiveKeyOffer(prepared.intent, raw)
+    data = offer.parse_key_offer(raw, now=ports['clock']())
+    wire = legacy.signed_selection(
+        raw, permit_ref=permit, owner_pin=pin, subject_ref='b' * 64, now=ports['clock'](), sign=signer.sign
+    )
+    assert (
+        legacy.verify_selection(wire, raw, owner_pin=pin, permit_ref=permit, now=ports['clock']())[
+            'operator_subject_ref'
+        ]
+        == 'b' * 64
+    )
+    altered = json.loads(wire)
+    altered['payload']['operator_subject_ref'] = 'c' * 64
+    with pytest.raises(ValueError):
+        legacy.verify_selection(cohort.canonical(altered), raw, owner_pin=pin, permit_ref=permit, now=ports['clock']())
+    deployment = {
+        key: data[key]
+        for key in ('deployment_ref', 'deployment_evidence_ref', 'source_owner_id', 'checker_id', 'expires_at')
+    }
+    deployment['cluster_id'] = data['scope']['cluster']
+    request = dict(
+        operation=pipe.PUBLISH_LEGACY,
+        scope=data['scope'],
+        issued_at=data['issued_at'],
+        expires_at=data['expires_at'],
+        intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
+        legacy_selection_wire=wire.hex(),
+        legacy_binding=legacy_binding,
+    )
+    selection = [wire]
+    reader = pipe.owner_reader(
+        request,
+        read_scope=lambda: request['scope'],
+        read_deployment=lambda: deployment,
+        read_prepared=lambda: prepared,
+        clock=ports['clock'],
+        read_legacy_selection=lambda: selection[0],
+    )
+    published = []
+
+    def publish(intent, *, checkout, read_current_context, clock, legacy_selection_wire, legacy_binding):
+        assert read_current_context() == (intent, deployment)
+        assert legacy_selection_wire == wire
+        published.append(legacy_selection_wire)
+        return sha256(raw).hexdigest()
+
+    monkeypatch.setattr(pipe.mailbox, 'publish_five_key_review', publish)
+    result = pipe.run_mailbox_request(request, checkout='fixture', read_owner=reader, clock=ports['clock'])
+    assert result['legacy_selection_ref'] == sha256(wire).hexdigest() and published == [wire]
+    selection[0] = cohort.canonical(altered)
+    with pytest.raises(ValueError):
+        pipe.run_mailbox_request(request, checkout='fixture', read_owner=reader, clock=ports['clock'])
+    assert published == [wire]

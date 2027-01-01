@@ -22,6 +22,7 @@ from app.models.audit import AuditEvent
 from app.models.integration import IntegrationInstance
 from app.models.user import User
 from app.security.authority_files import read_authority_file
+from scripts.devcontainer import native_existing_custody_selection as legacy
 from scripts.devcontainer import native_five_key_offer as offer
 from scripts.devcontainer.portable_native_setup_display import _utc
 
@@ -59,6 +60,28 @@ def read_current_offer(*, now):
         if not setup._mount(data['scope']['project']):
             return None
         return raw
+    except Exception:
+        return None
+
+
+def read_legacy_selection(offer_raw, *, now):
+    """Independently pinned, exact signed legacy-mode selection, never inferred from the runner."""
+    try:
+        from app.secrets_pki.issuer_authority import _read_authority_file
+
+        raw = read_authority_file(setup.READER, legacy.FILE, max_bytes=legacy.LIMIT)
+        pin = _read_authority_file('root.pub')
+        if raw is None or pin is None:
+            return None
+        owner_pin = bytes.fromhex(pin.decode('ascii').strip())
+        value = legacy.verify_selection(raw, offer_raw, owner_pin=owner_pin, now=now)
+        if (
+            not setup._mount(value['scope']['project'])
+            or read_authority_file(setup.READER, legacy.FILE, max_bytes=legacy.LIMIT) != raw
+            or _read_authority_file('root.pub') != pin
+        ):
+            return None
+        return dict(wire=raw.hex(), fingerprint=sha256(raw).hexdigest(), data=value)
     except Exception:
         return None
 
@@ -120,7 +143,7 @@ def _context(source, connection_id, now):
         raise _deny()
     maker, checker = (db.session.get(User, i, populate_existing=True, with_for_update={'of': User}) for i in ids)
     connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
-    return qualify_context(
+    context = qualify_context(
         raw,
         source=source,
         connection=connection,
@@ -129,6 +152,12 @@ def _context(source, connection_id, now):
         checker=checker,
         now=now,
     )
+    if 'legacy_custody_binding' in data:
+        selected = read_legacy_selection(raw, now=now)
+        if selected is None:
+            raise _deny()
+        context['legacy_custody_selection'] = selected
+    return context
 
 
 def guard(context, role):
@@ -141,6 +170,11 @@ def guard(context, role):
                 actor_id=actor_id,
                 actor_access=list(access),
                 role=role,
+                **(
+                    {'legacy_custody_selection_ref': context['legacy_custody_selection']['fingerprint']}
+                    if 'legacy_custody_selection' in context
+                    else {}
+                ),
             )
         )
     ).hexdigest()
@@ -168,6 +202,15 @@ def record(context, role, *, now, owner_record_ref=None):
         owner_record_ref=owner_record_ref,
         approved_at=now.isoformat(),
         expires_at=d['expires_at'],
+        **(
+            {
+                'legacy_custody_selection_ref': context['legacy_custody_selection']['fingerprint'],
+                'legacy_custody_mode': legacy.MODE,
+                'legacy_operator_subject_ref': context['legacy_custody_selection']['data']['operator_subject_ref'],
+            }
+            if 'legacy_custody_selection' in context
+            else {}
+        ),
         **{x: False for x in offer.FLAGS},
     )
 
@@ -277,6 +320,14 @@ def view_context(context, actor_id, *, now):
         key_count=5,
         authority_count=1,
         provider_count=4,
+        **(
+            {
+                'legacy_custody_mode': True,
+                'legacy_operator_hint': context['legacy_custody_selection']['data']['operator_subject_ref'][-12:],
+            }
+            if 'legacy_custody_selection' in context
+            else {}
+        ),
     )
 
 
@@ -284,7 +335,14 @@ def _fresh_context(source, connection_id, now):
     context = _context(source, connection_id, now)
     from app.infrastructure_automation.remote_combined_technical_review_ui import read_combined_review_source
 
-    if read_current_offer(now=now) != context['raw'] or read_combined_review_source() != source:
+    if (
+        read_current_offer(now=now) != context['raw']
+        or read_combined_review_source() != source
+        or (
+            'legacy_custody_binding' in context['data']
+            and read_legacy_selection(context['raw'], now=now) != context.get('legacy_custody_selection')
+        )
+    ):
         raise _deny()
     return context
 
@@ -337,7 +395,7 @@ def approve_key_review(*, source, connection_id, actor_id, guard_value, auth_gen
         raise _deny() from None
 
 
-def current_five_key_approved_context(*, connection_id, offer_fingerprint, now):
+def _current_five_key_approved_context(*, connection_id, offer_fingerprint, now, require_legacy):
     """Read exact public offer and both committed decisions in one transaction."""
     try:
         from app.infrastructure_automation.remote_combined_technical_review_ui import read_combined_review_source
@@ -345,7 +403,11 @@ def current_five_key_approved_context(*, connection_id, offer_fingerprint, now):
         begin_security_review_transaction()
         context = _fresh_context(read_combined_review_source(), connection_id, now)
         owner, checker, owner_ref, owner_ok, checker_ok = _records(context, now=now)
-        if context['fingerprint'] != offer_fingerprint or not (owner_ok and checker_ok):
+        if (
+            context['fingerprint'] != offer_fingerprint
+            or not (owner_ok and checker_ok)
+            or require_legacy != ('legacy_custody_selection' in context)
+        ):
             return None
         approval = dict(
             scope=context['data']['scope'],
@@ -356,11 +418,27 @@ def current_five_key_approved_context(*, connection_id, offer_fingerprint, now):
             checker_decision=sha256(canonical(dict(event_id=checker.id, record=checker.metadata_json))).hexdigest(),
             **{f: False for f in offer.FLAGS},
         )
-        return dict(offer_wire=context['raw'].hex(), approval=approval)
+        result = dict(offer_wire=context['raw'].hex(), approval=approval)
+        if require_legacy:
+            result['legacy_selection_wire'] = context['legacy_custody_selection']['wire']
+        return result
     except Exception:
         return None
     finally:
         db.session.rollback()
+
+
+def current_five_key_approved_context(*, connection_id, offer_fingerprint, now):
+    return _current_five_key_approved_context(
+        connection_id=connection_id, offer_fingerprint=offer_fingerprint, now=now, require_legacy=False
+    )
+
+
+def current_existing_development_custody_approval(*, connection_id, offer_fingerprint, now):
+    """Explicit legacy mode and exact selected subject are part of both committed records."""
+    return _current_five_key_approved_context(
+        connection_id=connection_id, offer_fingerprint=offer_fingerprint, now=now, require_legacy=True
+    )
 
 
 def current_five_key_approval(*, connection_id, offer_fingerprint, now):

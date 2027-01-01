@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import runpy
 import secrets
 import subprocess
@@ -28,6 +29,7 @@ from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
 from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
 from scripts.devcontainer.managed_issuer_host_service import ROOT, HostService
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
 from scripts.devcontainer.native_five_key_credential_sequence import qualify_request
 from scripts.devcontainer.portable_native_setup_display import _utc
 
@@ -89,7 +91,7 @@ class FiveKeyProtectedInputs:
         if (
             type(public) is not InstallerUI
             or type(secure) is not ProtectedInstallerUI
-            or type(gate) is not CustodianGate
+            or type(gate) not in (CustodianGate, ExistingDevelopmentCustodyGate)
             or secure.public_origin != public.origin
             or not callable(refresh_trust)
         ):
@@ -99,6 +101,8 @@ class FiveKeyProtectedInputs:
         self._pool = None
         self._future = None
         self._server = None
+        self.folder = None
+        self._folder_identity = None
         self._sequence = 1
 
     def start(self, context, *, live):
@@ -107,19 +111,26 @@ class FiveKeyProtectedInputs:
         self.context = json.loads(canonical(context))
         self._live = live
         session = context['lifecycle_ref'][:32]
-        roster = self.gate._roster
-        if (roster.project, roster.source, roster.session_nonce) != (
-            context['project'],
-            context['scope']['source'],
-            session,
-        ):
-            raise _deny()
+        if type(self.gate) is ExistingDevelopmentCustodyGate:
+            self.gate.bind_live(live)
+            self.gate.require_context(context)
+            self.public.begin_existing_development(self.gate)
+        else:
+            roster = self.gate._roster
+            if (roster.project, roster.source, roster.session_nonce) != (
+                context['project'],
+                context['scope']['source'],
+                session,
+            ):
+                raise _deny()
         live()
         try:
             self.secure.require_browser_trust(session)
         except ValueError:
             self._refresh_trust()
             self.secure.require_browser_trust(session)
+        if type(self.gate) is ExistingDevelopmentCustodyGate:
+            self.secure.bind_existing_development_gate(self.gate)
         parent = Path('/run/user/1000')
         parent_identity = native._directory(parent)
         if (
@@ -128,8 +139,10 @@ class FiveKeyProtectedInputs:
         ):
             raise _deny()
         self.nonce = secrets.token_hex(16)
-        self.folder = parent / ('kaori-five-key-input-' + self.nonce)
-        self.folder.mkdir(mode=0o700)
+        folder = parent / ('kaori-five-key-input-' + self.nonce)
+        folder.mkdir(mode=0o700)
+        self._folder_identity = native._directory(folder)
+        self.folder = folder
         if native._directory(parent) != parent_identity:
             raise _deny()
         self._server = native.NativeInputServer(self.folder)
@@ -205,8 +218,14 @@ class FiveKeyProtectedInputs:
         seconds = min(300, (_utc(self.context['expires_at']) - clock()).total_seconds())
         if seconds <= 0:
             raise _deny()
+        if type(self.gate) is ExistingDevelopmentCustodyGate:
+            serve = input_bridge.serve_existing_development_input
+            gate = dict(existing_gate=self.gate)
+        else:
+            serve = input_bridge.serve_protected_input
+            gate = dict(custodian_gate=self.gate)
         self._future = self._pool.submit(
-            input_bridge.serve_protected_input,
+            serve,
             self.public,
             self.secure,
             self._server,
@@ -215,19 +234,23 @@ class FiveKeyProtectedInputs:
             live=current,
             deadline=time.monotonic() + seconds,
             authenticate=authenticate,
-            custodian_gate=self.gate,
+            **gate,
         )
         self._sequence += 1
         return credential_ready(request)
 
     def finish(self):
         self.finish_previous()
-        if self._sequence != len(native.FIVE_KEY_STEPS) + 1:
+        if self._sequence != len(native.FIVE_KEY_STEPS) + 1 or (
+            type(self.gate) is ExistingDevelopmentCustodyGate and not self.gate.complete_all
+        ):
             raise _deny()
 
     def close(self):
+        self.secure.abort()
+        if type(self.gate) is ExistingDevelopmentCustodyGate:
+            self.gate.abort()
         if self._future is not None:
-            self.secure.abort()
             try:
                 self.finish_previous()
             except Exception:
@@ -236,7 +259,27 @@ class FiveKeyProtectedInputs:
             self._pool.shutdown(wait=True)
         if self._server is not None:
             self._server.__exit__(None, None, None)
+        if self.folder is not None:
+            if native._directory(self.folder) != self._folder_identity:
+                raise _deny()
             self.folder.rmdir()
+            self.folder = None
+
+
+def _open_private_dispatch(factory, context, *, live, claim):
+    """Qualify the exact private browser/socket before consuming the host attempt."""
+    private = factory(context)
+    if type(private) is not FiveKeyProtectedInputs:
+        raise _deny()
+    try:
+        nonce = private.start(context, live=live)
+        if type(nonce) is not str or re.fullmatch(r'[a-f0-9]{32}', nonce) is None:
+            raise _deny()
+        live()
+        return private, nonce, claim(private)
+    except (Exception, KeyboardInterrupt):
+        private.close()
+        raise
 
 
 def invoke_stock_five_key_installer(
@@ -252,6 +295,7 @@ def invoke_stock_five_key_installer(
     read_binding,
     clock,
     parallel_bindings=False,
+    legacy_selection_wire=None,
 ):
     """Exact approved existing Development installation. No public route or general command.
 
@@ -271,6 +315,7 @@ def invoke_stock_five_key_installer(
         read_binding=read_binding,
         clock=clock,
         parallel_bindings=parallel_bindings,
+        **({'legacy_selection_wire': legacy_selection_wire} if legacy_selection_wire is not None else {}),
     )
     initial = review.prepare_managed_approved_five_key_review(host, **ports)
     if initial is None:
@@ -346,6 +391,8 @@ def invoke_stock_five_key_installer(
     process = None
     private = None
     stock_context = None
+    socket_nonce = None
+    socket_announced = False
     packet = None
     channel = None
     retired_ref = None
@@ -362,7 +409,13 @@ def invoke_stock_five_key_installer(
                 or not clock() < prepared.intent.authority_plan.expires_at
             ):
                 raise _deny()
-            value = reader.read_key_approved_context(ref)
+            if legacy_selection_wire is None:
+                value = reader.read_key_approved_context(ref)
+            else:
+                current = reader.read_existing_development_custody_approval(ref)
+                if current is None or current[2] != legacy_selection_wire:
+                    raise _deny()
+                value = current[:2]
             if value != (prepared.offer_wire, decision):
                 raise _deny()
             return value
@@ -421,7 +474,7 @@ def invoke_stock_five_key_installer(
                         result_fingerprint=retired_ref,
                         **{f: False for f in offer.FLAGS},
                     )
-                    if retired_ref is None or row['result'] != expected or private is None:
+                    if retired_ref is None or row['result'] != expected or private is None or not socket_announced:
                         raise _deny()
                     private.finish()
                     process.stdin.close()
@@ -443,29 +496,48 @@ def invoke_stock_five_key_installer(
                 if op == 'five-key-packet' and stock_context is None:
                     stock_context = qualify_stock_presentation(arg, prepared, permit, pin, now=clock())
                     packet = current_dispatch()
-                    channel = stack.enter_context(
-                        dispatch.open_managed_five_key_dispatch(
-                            host,
-                            packet=packet,
-                            scope=scope,
-                            offer_fingerprint=offer_fingerprint,
-                            lifecycle_ref=lifecycle(),
-                            read_current_dispatch=current_dispatch,
-                            read_current_review=current_pair,
-                            read_native_authority=native_authority,
-                            read_lifecycle_ref=lifecycle,
-                            clock=clock,
+
+                    def claim(private_input):
+                        if (type(private_input.gate) is ExistingDevelopmentCustodyGate) != (
+                            legacy_selection_wire is not None
+                        ):
+                            raise _deny()
+                        read_custody_audit = (
+                            private_input.gate.audit_metadata
+                            if type(private_input.gate) is ExistingDevelopmentCustodyGate
+                            else None
                         )
+                        # The host dispatch itself independently re-derives the
+                        # exact packet before the durable claim.
+                        return stack.enter_context(
+                            dispatch.open_managed_five_key_dispatch(
+                                host,
+                                packet=packet,
+                                scope=scope,
+                                offer_fingerprint=offer_fingerprint,
+                                lifecycle_ref=lifecycle(),
+                                read_current_dispatch=current_dispatch,
+                                read_current_review=current_pair,
+                                read_native_authority=native_authority,
+                                read_lifecycle_ref=lifecycle,
+                                clock=clock,
+                                read_existing_custody_audit=read_custody_audit,
+                                expected_legacy_selection_ref=sha256(legacy_selection_wire).hexdigest()
+                                if legacy_selection_wire is not None
+                                else None,
+                            )
+                        )
+
+                    private, socket_nonce, channel = _open_private_dispatch(
+                        private_ui_factory, stock_context, live=live, claim=claim
                     )
                     response = packet.hex()
-                elif op == 'five-key-input-ready' and channel is not None and private is None:
-                    if arg != stock_context:
+                elif op == 'five-key-input-ready' and channel is not None and private is not None:
+                    if arg != stock_context or socket_announced:
                         raise _deny()
-                    private = private_ui_factory(stock_context)
-                    if type(private) is not FiveKeyProtectedInputs:
-                        raise _deny()
-                    response = private.start(stock_context, live=live)
-                elif op == 'five-key-native' and channel is not None and private is not None:
+                    socket_announced = True
+                    response = socket_nonce
+                elif op == 'five-key-native' and channel is not None and private is not None and socket_announced:
                     frame = wire.qualify_public_frame(arg)
                     if frame['op'] == 'credential-request':
                         request = native._read_request(bytes.fromhex(frame['argument']))
@@ -476,6 +548,7 @@ def invoke_stock_five_key_installer(
                     op == 'five-key-retired-result'
                     and channel is not None
                     and private is not None
+                    and socket_announced
                     and retired_ref is None
                 ):
                     decoded = protocol.qualify_dispatch_packet(

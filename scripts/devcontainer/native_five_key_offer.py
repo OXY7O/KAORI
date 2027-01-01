@@ -10,6 +10,9 @@ from scripts.devcontainer.portable_native_setup_display import _hex, _scope, _ut
 
 SCHEMA = 'kaori.automation.native_five_key_review_offer.v1'
 PURPOSE = 'approve-native-five-key-bootstrap'
+LEGACY_SCHEMA = 'kaori.automation.native_five_key_review_offer.v2'
+LEGACY_PURPOSE = 'approve-existing-development-native-five-key-bootstrap'
+LEGACY_MODE = 'one-time-existing-development-local-operator'
 FILE = 'key-review.json'
 LIMIT = 4096
 KEYS = (
@@ -57,17 +60,32 @@ def independent_owner_ref(scope, deployment):
     ).hexdigest()
 
 
+def qualify_legacy_binding(value):
+    if (
+        type(value) is not dict
+        or set(value) != {'mode', 'operator_subject_ref', 'permit_ref', 'subject_approval_ref'}
+        or value['mode'] != LEGACY_MODE
+        or not all(_hex(value[k]) for k in ('operator_subject_ref', 'permit_ref', 'subject_approval_ref'))
+    ):
+        raise _deny()
+    return json.loads(canonical(value))
+
+
 def parse_key_offer(raw, *, now):
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= LIMIT:
             raise _deny()
         value = json.loads(raw)
+        if type(value) is not dict:
+            raise _deny()
+        is_legacy = value.get('schema') == LEGACY_SCHEMA
+        if is_legacy:
+            qualify_legacy_binding(value.get('legacy_custody_binding'))
         if (
-            type(value) is not dict
-            or set(value) != FIELDS
+            set(value) != (FIELDS | {'legacy_custody_binding'} if is_legacy else FIELDS)
             or canonical(value) != raw
-            or value['schema'] != SCHEMA
-            or value['purpose'] != PURPOSE
+            or value['schema'] != (LEGACY_SCHEMA if is_legacy else SCHEMA)
+            or value['purpose'] != (LEGACY_PURPOSE if is_legacy else PURPOSE)
             or value['keys'] != list(KEYS)
             or any(value[f] is not False for f in FLAGS)
             or any(
@@ -100,7 +118,7 @@ def parse_key_offer(raw, *, now):
         raise _deny() from None
 
 
-def build_key_offer_from_intent_wire(raw, deployment, *, now):
+def build_key_offer_from_intent_wire(raw, deployment, *, now, legacy_binding=None):
     """Stock operator may validate the exact protected public intent without App imports."""
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= 16384:
@@ -172,8 +190,13 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now):
             raise _deny()
         public = canonical(
             dict(
-                schema=SCHEMA,
-                purpose=PURPOSE,
+                schema=LEGACY_SCHEMA if legacy_binding is not None else SCHEMA,
+                purpose=LEGACY_PURPOSE if legacy_binding is not None else PURPOSE,
+                **(
+                    {'legacy_custody_binding': qualify_legacy_binding(legacy_binding)}
+                    if legacy_binding is not None
+                    else {}
+                ),
                 scope=scope,
                 deployment_ref=deployment['deployment_ref'],
                 deployment_evidence_ref=deployment['deployment_evidence_ref'],
@@ -194,7 +217,9 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now):
         raise _deny() from None
 
 
-def build_key_offer(intent, deployment, *, now):
+def build_key_offer(intent, deployment, *, now, legacy_binding=None):
     from scripts.devcontainer.native_five_key_review import public_intent_wire
 
-    return build_key_offer_from_intent_wire(public_intent_wire(intent), deployment, now=now)
+    return build_key_offer_from_intent_wire(
+        public_intent_wire(intent), deployment, now=now, legacy_binding=legacy_binding
+    )

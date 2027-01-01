@@ -212,6 +212,25 @@ class ManagedNativeOwnerWorkspaceRead:
             value, scope=self.scope, fingerprint=fingerprint, now=self.clock()
         )
 
+    def read_existing_development_custody_approval(self, fingerprint):
+        from scripts.devcontainer import native_existing_custody_selection as legacy
+
+        value = self._read('legacy-approved-context', fingerprint)
+        if value is None:
+            return None
+        if type(value) is not dict or set(value) != {'offer_wire', 'approval', 'legacy_selection_wire'}:
+            raise _deny()
+        raw, decision = _qualify_approved_key_context(
+            {key: value[key] for key in ('offer_wire', 'approval')},
+            scope=self.scope, fingerprint=fingerprint, now=self.clock(),
+        )
+        wire = bytes.fromhex(value['legacy_selection_wire'])
+        if wire.hex() != value['legacy_selection_wire']:
+            raise _deny()
+        legacy.verify_selection(wire, raw, owner_pin=self.host.pin, permit_ref=self.host.permit.evidence_ref,
+                                now=self.clock())
+        return raw, decision, wire
+
     def __exit__(self, exc_type, exc, tb):
         process = self.process
         self.process = None
@@ -686,7 +705,8 @@ def read_committed_five_key_source_selection(host, review, *, read_approval, clo
 
 
 def prepare_selected_five_key_review(
-    host, *, read_selection, read_scope, read_assets, read_binding, clock, parallel_bindings=False
+    host, *, read_selection, read_scope, read_assets, read_binding, clock, parallel_bindings=False,
+    legacy_subject_ref=None, read_legacy_subject_approval=None,
 ):
     """One installer selection, one authenticated workspace, two fixed public operations.
 
@@ -807,6 +827,20 @@ def prepare_selected_five_key_review(
                 current_scope()
                 return pin
 
+            legacy_binding = None
+            if (legacy_subject_ref is None) != (read_legacy_subject_approval is None):
+                raise _deny()
+            if legacy_subject_ref is not None:
+                from scripts.devcontainer import native_existing_custody_selection as legacy
+                approval_ref = legacy.subject_approval_ref(
+                    scope=asdict(scope), permit_ref=permit.evidence_ref,
+                    source_selection_wire=selection_wire, subject_ref=legacy_subject_ref,
+                )
+                legacy_binding = key_offer.qualify_legacy_binding(dict(
+                    mode=key_offer.LEGACY_MODE, operator_subject_ref=legacy_subject_ref,
+                    permit_ref=permit.evidence_ref, subject_approval_ref=approval_ref,
+                ))
+
             def prepare_for(review_issued, review_expires):
                 prepared = cohort.prepare_current_five_key_offer(
                     scope=scope,
@@ -820,6 +854,7 @@ def prepare_selected_five_key_review(
                     issued_at=review_issued,
                     expires_at=review_expires,
                     parallel_bindings=parallel_bindings,
+                    **({'legacy_binding': legacy_binding} if legacy_binding is not None else {}),
                 )
                 current_scope()  # The signed selection is still required through publication.
                 if dict(prepared.intent.source_fingerprints) != payload['source_fingerprints']:
@@ -886,12 +921,54 @@ def prepare_selected_five_key_review(
                 operation=pipe.PUBLISH,
                 intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
             )
+            legacy_ports = {}
+            if (legacy_subject_ref is None) != (read_legacy_subject_approval is None):
+                raise _deny()
+            if legacy_subject_ref is not None:
+                from scripts.devcontainer import native_existing_custody_selection as legacy
+                from scripts.devcontainer import native_existing_custody_windows as windows
+                from scripts.devcontainer.managed_issuer_host_controller import sign_with_existing_host_key
+                from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+
+                approval_ref = legacy.subject_approval_ref(
+                    scope=asdict(scope), permit_ref=permit.evidence_ref, source_selection_wire=selection_wire,
+                    subject_ref=legacy_subject_ref,
+                )
+
+                def approved_subject():
+                    current_scope()
+                    if (not callable(read_legacy_subject_approval) or read_legacy_subject_approval() != approval_ref
+                            or windows.current_windows_subject_ref() != legacy_subject_ref):
+                        raise _deny()
+
+                approved_subject()
+                def sign_selection(body):
+                    approved_subject()
+                    if body != canonical(legacy.payload(prepared.offer_wire, permit_ref=permit.evidence_ref,
+                                           owner_pin=pin, subject_ref=legacy_subject_ref, now=clock())):
+                        raise _deny()
+                    return sign_with_existing_host_key(host.directory, body, pin)
+
+                legacy_wire = legacy.signed_selection(prepared.offer_wire, permit_ref=permit.evidence_ref,
+                    owner_pin=pin, subject_ref=legacy_subject_ref, now=clock(), sign=sign_selection)
+
+                def read_legacy():
+                    approved_subject()
+                    legacy.verify_selection(legacy_wire, prepared.offer_wire, owner_pin=pin,
+                                            permit_ref=permit.evidence_ref, now=clock())
+                    return legacy_wire
+
+                publish_request['operation'] = pipe.PUBLISH_LEGACY
+                publish_request['legacy_selection_wire'] = read_legacy().hex()
+                publish_request['legacy_binding'] = legacy_binding
+                legacy_ports = dict(read_legacy_selection=read_legacy)
             result = pipe.invoke_mailbox_operator(
                 publish_request,
                 read_scope=read_wire_scope,
                 read_deployment=current_deployment,
                 read_prepared=read_prepared,
                 clock=clock,
+                **legacy_ports,
             )
             if result != pipe.expected_result(publish_request, prepared.offer_wire) or read_prepared() != prepared:
                 raise _deny()
@@ -908,7 +985,7 @@ class ManagedApprovedFiveKeyReview:
 
 def prepare_managed_approved_five_key_review(
     host, *, scope, offer_fingerprint, read_scope, read_members, read_vmware_pins,
-    read_assets, read_binding, clock, parallel_bindings=False,
+    read_assets, read_binding, clock, parallel_bindings=False, legacy_selection_wire=None,
 ):
     """Read-only bridge from committed dual review to exact current native intent.
 
@@ -938,7 +1015,15 @@ def prepare_managed_approved_five_key_review(
             raise _deny()
         scope_wire = asdict(scope)
         with ManagedNativeOwnerWorkspaceRead(host, scope=scope_wire, clock=clock) as workspace:
-            approved = workspace.read_key_approved_context(offer_fingerprint)
+            def approved_context():
+                if legacy_selection_wire is None:
+                    return workspace.read_key_approved_context(offer_fingerprint)
+                value = workspace.read_existing_development_custody_approval(offer_fingerprint)
+                if value is None or value[2] != legacy_selection_wire:
+                    raise _deny()
+                return value[:2]
+
+            approved = approved_context()
             if approved is None:
                 return None
             raw, decision = _qualify_approved_key_context(
@@ -1016,8 +1101,9 @@ def prepare_managed_approved_five_key_review(
                 read_deployment=current_deployment, read_deployment_owner=owner_pin,
                 read_assets=current_assets, read_binding=read_binding, clock=clock,
                 issued_at=issued, expires_at=expires, parallel_bindings=parallel_bindings,
+                **({'legacy_binding': data['legacy_custody_binding']} if legacy_selection_wire is not None else {}),
             )
-            latest = workspace.read_key_approved_context(offer_fingerprint)
+            latest = approved_context()
             if (
                 prepared.offer_wire != raw or prepared.intent.fingerprint != data['intent_fingerprint']
                 or latest is None or latest[0] != raw or canonical(latest[1]) != decision_wire

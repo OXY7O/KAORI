@@ -320,7 +320,8 @@ def prepare_managed_native_key_review_selection(host, **ports):
     return prepare_public_five_key_source_selection(host, **ports)
 
 
-def publish_managed_native_key_review_selection(host, review, *, read_approval, **ports):
+def publish_managed_native_key_review_selection(host, review, *, read_approval, legacy_subject_ref=None,
+                                                read_legacy_subject_approval=None, **ports):
     """Sign exact public source evidence, then publish the separate dual-review offer."""
     from scripts.devcontainer import managed_native_owner_host_review as managed
 
@@ -338,6 +339,8 @@ def publish_managed_native_key_review_selection(host, review, *, read_approval, 
         read_scope=ports['read_scope'], read_assets=ports['read_assets'],
         read_binding=ports['read_binding'], clock=ports['clock'],
         parallel_bindings=ports.get('parallel_bindings', False),
+        **({'legacy_subject_ref': legacy_subject_ref, 'read_legacy_subject_approval': read_legacy_subject_approval}
+           if legacy_subject_ref is not None or read_legacy_subject_approval is not None else {}),
     )
 
 
@@ -453,6 +456,13 @@ def execute_managed_native_key_review_approval(host, *, private_ui_factory, **po
     from scripts.devcontainer.native_five_key_installer_dispatch import invoke_stock_five_key_installer
 
     return invoke_stock_five_key_installer(host, private_ui_factory=private_ui_factory, **ports)
+
+
+def execute_existing_development_five_key_review(host, *, tls, **ports):
+    """Distinct installed one-time legacy custody path; current dual review still required."""
+    from scripts.devcontainer.native_existing_development_installer import run_existing_development_approved_installer
+
+    return run_existing_development_approved_installer(host, tls=tls, **ports)
 
 
 if __name__ == '__main__':

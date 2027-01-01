@@ -9,25 +9,36 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
-from cryptography.hazmat.primitives import serialization
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from scripts.devcontainer import combined_native_setup_host_job as stock_host
+from scripts.devcontainer import fresh_credential_launcher as launcher
+from scripts.devcontainer import fresh_installer_https as browser_https
+from scripts.devcontainer import fresh_installer_input_bridge as bridge
 from scripts.devcontainer import fresh_installer_native_input as native
+from scripts.devcontainer import fresh_installer_trust as browser_trust
 from scripts.devcontainer import managed_issuer_host_controller as issuer
 from scripts.devcontainer import managed_native_five_key_dispatch as managed
 from scripts.devcontainer import native_five_key_dispatch_protocol as protocol
@@ -36,7 +47,12 @@ from scripts.devcontainer import native_five_key_private_wire as public_wire
 from scripts.devcontainer import native_five_key_review as batch
 from scripts.devcontainer.combined_linux_native_sources import LocalSourceBinding
 from scripts.devcontainer.combined_vmware_network_source import VMwareMember, VMwareSource
+from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.native_existing_development_custody import (
+    ExistingDevelopmentCustodyGate,
+    qualify_client_identity,
+)
 from scripts.devcontainer.native_five_key_credential_sequence import qualify_request
 from scripts.devcontainer.native_five_key_private_job import credential_ready
 from scripts.devcontainer.native_public_review_primitives import NativeWitnessScope
@@ -114,6 +130,116 @@ def signed_permit(owner, s, image, provider_image, now):
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
     return canonical(dict(payload=body, signature=owner.sign(canonical(body)).hex()))
+
+
+class FixtureCustodyBrowser:
+    """Real local TLS/HTTP form using only discarded test credentials and key."""
+
+    def __init__(self, stack, temp, context, selection_ref):
+        key = generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'disposable existing custody')])
+        now = clock()
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, None, None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        pem = cert.public_bytes(serialization.Encoding.PEM)
+        client_cert, client_key = temp / 'fixture-client.crt', temp / 'fixture-client.key'
+        client_cert.write_bytes(pem)
+        client_key.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+        client_key.chmod(0o600)
+        identity = qualify_client_identity(pem, 'f' * 64, now=now)
+        self.gate = ExistingDevelopmentCustodyGate(
+            context, identity, legacy_selection_ref=selection_ref, read_identity=lambda: identity, clock=clock
+        )
+        # The approved App actors are fixture inputs, exactly as in the prior
+        # stock fixture; actual stock locks and private socket remain real.
+        self.gate.bind_live(lambda: need(clock() < datetime.fromisoformat(context['expires_at'])))
+        tls = browser_https.create_local_certificate(temp / 'fixture-browser-server')
+        self.public = stack.enter_context(InstallerUI())
+        self.public.begin_existing_development(self.gate)
+        self.secure = stack.enter_context(browser_https.ProtectedInstallerUI(tls, tls.fingerprint, self.public.origin))
+        self.tls = tls
+        self.initial_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.initial_ctx.load_verify_locations(cafile=str(tls.certificate))
+        self.client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.client_ctx.load_verify_locations(cafile=str(tls.certificate))
+        self.client_ctx.load_cert_chain(str(client_cert), str(client_key))
+        self.cookie = None
+
+    def post(self, conn, path, fields, origin, cookie=None):
+        headers = {'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'}
+        if cookie is not None:
+            headers['Cookie'] = cookie
+        conn.request('POST', path, urlencode(fields), headers)
+        response = conn.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+
+    def input(self, value=None, *, trust_step=False):
+        until = time.monotonic() + 15
+        while self.public.phase != 'protected-input' and time.monotonic() < until:
+            time.sleep(0.02)
+        need(self.public.phase == 'protected-input')
+        u = urlsplit(self.public.url)
+        with closing(HTTPConnection(u.hostname, u.port, timeout=8)) as conn:
+            if self.cookie is None:
+                conn.request('GET', u.path)
+                response = conn.getresponse()
+                need(response.status == 303)
+                self.cookie = response.getheader('Set-Cookie').split(';')[0]
+                response.read()
+            conn.request('GET', '/', headers={'Cookie': self.cookie})
+            response = conn.getresponse()
+            need(response.status == 200)
+            body = response.read()
+            need(b'type="password"' not in body)
+            match = re.search(rb'name="claim" value="([A-Za-z0-9_-]+)"', body)
+            need(match is not None)
+        u = urlsplit(self.secure.origin)
+        with closing(
+            HTTPSConnection(u.hostname, u.port, context=self.initial_ctx if trust_step else self.client_ctx, timeout=8)
+        ) as conn:
+            status, headers, _ = self.post(conn, '/pair', {'claim': match.group(1).decode()}, self.public.origin)
+            need(status == 303)
+            cookie = headers['Set-Cookie'].split(';')[0]
+            fields = {'csrf': self.secure.csrf, 'prompt': self.secure.prompt_nonce}
+            if trust_step:
+                fields['action'] = 'verify'
+                path = '/trust-ack'
+            else:
+                conn.request('GET', '/', headers={'Cookie': cookie})
+                response = conn.getresponse()
+                need(response.status == 200 and b'Existing Development' in response.read())
+                fields['value'] = value
+                path = '/submit'
+            need(self.post(conn, path, fields, self.secure.origin, cookie)[0] == 303)
+
+    def trust(self, pool):
+        now = clock()
+        future = pool.submit(self.input, trust_step=True)
+        launcher.serve_browser_trust(
+            self.public,
+            self.secure,
+            browser_trust.WindowsTLSReadback(self.secure.origin, self.tls.fingerprint, 'Root', now),
+            self.gate.session_nonce,
+            deadline=time.monotonic() + 20,
+            live=self.gate.require_live,
+        )
+        future.result(timeout=5)
+        self.secure.bind_existing_development_gate(self.gate)
 
 
 def main():
@@ -258,6 +384,18 @@ def main():
                     else None,
                 )
 
+            use_browser = os.environ.get('KAORI_FIXTURE_EXISTING_CUSTODY_UI') == '1'
+            legacy_binding = (
+                dict(
+                    mode=offer.LEGACY_MODE,
+                    operator_subject_ref='f' * 64,
+                    permit_ref=permit.evidence_ref,
+                    subject_approval_ref='e' * 64,
+                )
+                if use_browser
+                else None
+            )
+
             def derive():
                 return batch.prepare_current_five_key_offer(
                     scope=s,
@@ -270,6 +408,7 @@ def main():
                     clock=clock,
                     issued_at=now,
                     expires_at=expires,
+                    legacy_binding=legacy_binding,
                 )
 
             prepared = derive()
@@ -416,6 +555,8 @@ operator.main(sys.argv[1])
             future = None
             result_ref = None
             count = 0
+            browser = None
+            browser_future = None
 
             def nested(op):
                 frames.send({'stock-read': {'op': op, 'lifecycle_ref': context['lifecycle_ref']}})
@@ -431,7 +572,7 @@ operator.main(sys.argv[1])
             def current_dispatch():
                 return protocol.build_dispatch_packet(derive(), decision, lifecycle_ref=current_ref(), now=clock())
 
-            with ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
+            with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
                 stack.enter_context(patch.object(issuer, 'read_controller_permit', lambda *a, **k: permit))
                 stack.enter_context(patch.object(issuer, 'controller_activation_ready', lambda *a, **k: True))
                 while True:
@@ -439,6 +580,9 @@ operator.main(sys.argv[1])
                     if future is not None:
                         future.result(timeout=20)
                         future = None
+                    if browser_future is not None:
+                        browser_future.result(timeout=20)
+                        browser_future = None
                     if set(row) == {'result'}:
                         need(
                             row['result']
@@ -454,6 +598,24 @@ operator.main(sys.argv[1])
                     if op == 'five-key-packet':
                         context = arg
                         packet = current_dispatch()
+                        if use_browser:
+                            from scripts.devcontainer import native_existing_custody_selection as legacy
+
+                            selection_wire = legacy.signed_selection(
+                                prepared.offer_wire,
+                                permit_ref=permit.evidence_ref,
+                                owner_pin=pin,
+                                subject_ref='f' * 64,
+                                now=clock(),
+                                sign=owner.sign,
+                            )
+                            selection_ref = sha256(selection_wire).hexdigest()
+                            browser = FixtureCustodyBrowser(stack, temp, context, selection_ref)
+                            browser.trust(pool)
+                            socket_nonce = secrets.token_hex(16)
+                            folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
+                            folder.mkdir(mode=0o700)
+                            server = stack.enter_context(native.NativeInputServer(folder))
 
                         def native_read():
                             v = nested('network-authority')
@@ -473,14 +635,17 @@ operator.main(sys.argv[1])
                                 read_native_authority=native_read,
                                 read_lifecycle_ref=current_ref,
                                 clock=clock,
+                                read_existing_custody_audit=browser.gate.audit_metadata if use_browser else None,
+                                expected_legacy_selection_ref=selection_ref if use_browser else None,
                             )
                         )
                         response = packet.hex()
                     elif op == 'five-key-input-ready':
-                        socket_nonce = secrets.token_hex(16)
-                        folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
-                        folder.mkdir(mode=0o700)
-                        server = stack.enter_context(native.NativeInputServer(folder))
+                        if not use_browser:
+                            socket_nonce = secrets.token_hex(16)
+                            folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
+                            folder.mkdir(mode=0o700)
+                            server = stack.enter_context(native.NativeInputServer(folder))
                         response = socket_nonce
                     elif op == 'five-key-native':
                         if arg['op'] == 'credential-request':
@@ -520,13 +685,28 @@ operator.main(sys.argv[1])
                                 if request.kind == 'custodian-share'
                                 else password
                             )
-                            future = pool.submit(
-                                server.serve,
-                                request,
-                                qualify,
-                                lambda _: bytearray(value.encode('ascii')),
-                                authenticate=auth,
-                            )
+                            if use_browser:
+                                future = pool.submit(
+                                    bridge.serve_existing_development_input,
+                                    browser.public,
+                                    browser.secure,
+                                    server,
+                                    request,
+                                    qualify=qualify,
+                                    live=browser.gate.require_live,
+                                    deadline=time.monotonic() + 35,
+                                    authenticate=auth,
+                                    existing_gate=browser.gate,
+                                )
+                                browser_future = pool.submit(browser.input, value)
+                            else:
+                                future = pool.submit(
+                                    server.serve,
+                                    request,
+                                    qualify,
+                                    lambda _: bytearray(value.encode('ascii')),
+                                    authenticate=auth,
+                                )
                             response = credential_ready(request)
                         else:
                             response = channel.read_public_frame(arg)
@@ -546,8 +726,22 @@ operator.main(sys.argv[1])
                         raise ValueError('Unexpected fixture public frame')
                     frames.send({'value': response})
                 need(count == 4 and bool(result_ref))
+                if use_browser:
+                    need(browser.gate.complete_all)
+                    claim = directory / (
+                        'native-five-key-host-' + sha256(canonical(decision['scope'])).hexdigest() + '.pending'
+                    )
+                    need(
+                        json.loads(claim.read_bytes())['existing_development_custody']['independent_native_roster']
+                        is False
+                    )
+                    print('DISPOSABLE_EXISTING_CUSTODY_FOUR_INPUTS_AND_AUDIT=PASS', flush=True)
                 process.stdin.close()
                 need(process.wait(timeout=30) == 0)
+            if use_browser:
+                print(
+                    'DISPOSABLE_EXISTING_DEVELOPMENT_UI=PASS; real HTTPS client binding, four native socket inputs, legacy audit, retired receipt'
+                )
             print(
                 'DISPOSABLE_STOCK_FIVE_KEY_FULL=PASS; real outer locks, exact private child, four signed socket inputs, actual TLS quorum, retired public receipt'
             )

@@ -174,6 +174,7 @@ def prepare_current_five_key_offer(
     issued_at,
     expires_at,
     parallel_bindings=False,
+    legacy_binding=None,
 ):
     """Derive the public review from the current authenticated deployment and native cohort.
 
@@ -220,10 +221,10 @@ def prepare_current_five_key_offer(
             clock=clock,
             parallel_bindings=parallel_bindings,
         )
-        raw = offer.build_key_offer(intent, current_deployment(), now=clock())
+        raw = offer.build_key_offer(intent, current_deployment(), now=clock(), legacy_binding=legacy_binding)
         if (
             read_plan() != intent.authority_plan
-            or offer.build_key_offer(intent, current_deployment(), now=clock()) != raw
+            or offer.build_key_offer(intent, current_deployment(), now=clock(), legacy_binding=legacy_binding) != raw
         ):
             raise _deny()
         return PreparedFiveKeyOffer(intent, raw)

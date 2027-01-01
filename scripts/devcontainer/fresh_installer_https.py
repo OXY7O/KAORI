@@ -187,6 +187,7 @@ class ProtectedInstallerUI:
         self._native_authenticator=None
         self._recipient_browser_cohort=None
         self._native_pending=False
+        self._existing_gate = self._existing_request = None
         self.lock = threading.RLock()
         self.kind = None
         self.ordinal = None
@@ -221,12 +222,15 @@ class ProtectedInstallerUI:
             if self._identity_gate is not None:
                 self._identity_gate.abort()
             self._bound_request = self._identity_gate = self.identity_challenge = None
+            if self._existing_gate is not None:
+                self._existing_gate.abort()
+            self._existing_request = None
             if self._encrypted_gate is not None:
                 self._encrypted_gate.abort()
             self._encrypted_gate = self._encrypted_deliver = self._encrypted_qualify = self._encrypted_result = None
 
     def prepare(self, kind, ordinal):
-        if kind in {'custodian-delivery','browser-trust','encrypted-recipient'}:
+        if self._existing_gate is not None or kind in {'custodian-delivery','browser-trust','encrypted-recipient'}:
             raise _deny()
         self._prepare(kind, ordinal)
 
@@ -255,7 +259,7 @@ class ProtectedInstallerUI:
 
         with self.lock:
             if (
-                type(readback) is not WindowsTLSReadback or readback.origin!=self.origin
+                self._existing_gate is not None or type(readback) is not WindowsTLSReadback or readback.origin!=self.origin
                 or readback.fingerprint!=self.fingerprint or readback.store not in {'Root','TrustedPeople'}
                 or re.fullmatch(r'[a-f0-9]{32}',session_nonce) is None
                 or type(now) is not datetime or now.utcoffset()!=timedelta(0)
@@ -291,7 +295,7 @@ class ProtectedInstallerUI:
         from scripts.devcontainer.fresh_recipient_https_approval import RecipientBrowserCohort
 
         with self.lock:
-            if (type(authenticator) is not NativeAuthenticator or self.phase not in {'idle','consumed'}
+            if (self._existing_gate is not None or type(authenticator) is not NativeAuthenticator or self.phase not in {'idle','consumed'}
                     or self._native_authenticator is not None
                     or authenticator.qualify_roster()!=authenticator.roster):
                 raise _deny()
@@ -304,6 +308,53 @@ class ProtectedInstallerUI:
                 self.server.context.verify_mode=ssl.CERT_REQUIRED
                 self._recipient_browser_cohort=recipient_browser_cohort
             self._native_authenticator=authenticator
+
+    def bind_existing_development_gate(self, gate):
+        """After strict server TLS trust, require the exact native local client leaf."""
+        from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+
+        with self.lock:
+            if (
+                type(gate) is not ExistingDevelopmentCustodyGate or self.phase != 'consumed'
+                or self._existing_gate is not None or self._bound_request is not None
+                or self._encrypted_gate is not None or self._native_authenticator is not None
+                or self._recipient_browser_cohort is not None
+            ):
+                raise _deny()
+            gate.require_current()
+            self.require_browser_trust(gate.session_nonce)
+            self.server.context.load_verify_locations(cadata=gate.identity.certificate.decode('ascii'))
+            self.server.context.verify_mode = ssl.CERT_REQUIRED
+            self._existing_gate = gate
+
+    def _existing_args(self):
+        return dict(origin=self.origin, browser_session_sha256=hashlib.sha256(self.session.encode()).hexdigest(),
+                    prompt_nonce=self.prompt_nonce)
+
+    def prepare_existing_development(self, request, gate):
+        """Never dispatch a fresh Request or another protected identity mode here."""
+        from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest
+        from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
+
+        with self.lock:
+            try:
+                if (type(request) is not FiveKeyInputRequest or type(gate) is not ExistingDevelopmentCustodyGate
+                        or self._existing_gate is not gate or self._existing_request is not None):
+                    raise _deny()
+                self.require_browser_trust(request.session_nonce)
+                self._prepare(request.kind, request.ordinal)
+                self._existing_request = request
+                gate.begin(request, **self._existing_args())
+            except Exception:
+                self.abort()
+                raise _deny() from None
+
+    def pair_existing_development(self, connection):
+        if self._existing_gate is None or self._existing_request is None:
+            raise _deny()
+        self.require_browser_trust(self._existing_request.session_nonce)
+        self._existing_gate.pair(self._existing_request, certificate_der=connection.getpeercert(binary_form=True),
+                                 **self._existing_args())
 
     def _recipient_principal(self):
         cohort=self._recipient_browser_cohort
@@ -318,6 +369,11 @@ class ProtectedInstallerUI:
         raise _deny()
 
     def recipient_browser_matches(self, connection):
+        if self._existing_gate is not None:
+            try:
+                return self._existing_gate.matches(connection.getpeercert(binary_form=True))
+            except Exception:
+                return False
         if self._recipient_browser_cohort is None:
             return True
         try:
@@ -374,7 +430,8 @@ class ProtectedInstallerUI:
         from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest, Request, _wire
 
         with self.lock:
-            if type(request) not in (Request, FiveKeyInputRequest) or request.sequence==0 or type(gate) is not CustodianGate:
+            if (self._existing_gate is not None or type(request) not in (Request, FiveKeyInputRequest)
+                    or request.sequence==0 or type(gate) is not CustodianGate):
                 raise _deny()
             _wire(request)
             self.require_browser_trust(request.session_nonce)
@@ -398,7 +455,7 @@ class ProtectedInstallerUI:
         from scripts.devcontainer.fresh_encrypted_recipient import RecipientGate
 
         with self.lock:
-            if type(gate) is not RecipientGate or not callable(deliver) or not callable(qualify_handoff):
+            if self._existing_gate is not None or type(gate) is not RecipientGate or not callable(deliver) or not callable(qualify_handoff):
                 raise _deny()
             self.require_browser_trust(gate.roster.session_nonce)
             self._prepare('encrypted-recipient',slot)
@@ -473,6 +530,10 @@ class ProtectedInstallerUI:
                 raise _deny()
 
     def _identity_current(self,*,finish=False):
+        if self._existing_request is not None:
+            operation = self._existing_gate.finish if finish else self._existing_gate.require_prompt
+            operation(self._existing_request, **self._existing_args())
+            return
         if self._bound_request is None:
             return
         if self._identity_gate is None:
@@ -484,7 +545,7 @@ class ProtectedInstallerUI:
 
     def prepare_share_delivery(self, ordinal, share):
         with self.lock:
-            if ordinal != self.next_share_delivery or type(share) is not bytearray or not 1 <= len(share) <= 1024 or re.fullmatch(rb'[A-Za-z0-9+/=]+', share) is None:
+            if self._existing_gate is not None or ordinal != self.next_share_delivery or type(share) is not bytearray or not 1 <= len(share) <= 1024 or re.fullmatch(rb'[A-Za-z0-9+/=]+', share) is None:
                 raise _deny()
             self._prepare('custodian-delivery', ordinal)
             self.value = share
@@ -505,6 +566,16 @@ class ProtectedInstallerUI:
             return True
 
     def current(self):
+        if self._existing_request is not None:
+            try:
+                self.require_browser_trust(self._existing_request.session_nonce)
+                if self.phase == 'pair':
+                    self._existing_gate.require_pending(self._existing_request, **self._existing_args())
+                else:
+                    self._identity_current()
+            except Exception:
+                self.abort()
+                return False
         if self._recipient_browser_cohort is not None:
             try:
                 self._recipient_browser_cohort.require_current()
@@ -557,11 +628,19 @@ class ProtectedInstallerUI:
             self.value = self.claim = self.session = self.csrf = self.prompt_nonce = None
             self.phase = 'consumed'
             self._bound_request = self._identity_gate = self.identity_challenge = None
+            self._existing_request = None
             return result
 
     def page(self):
         heading, detail, confirm = KINDS[self.kind]
-        if self.kind == 'custodian-share':
+        if self._existing_request is not None:
+            if self.kind == 'custodian-share':
+                heading = f'Original Recovery Share {self.ordinal} of 3'
+                detail = 'Enter the original share privately for this existing Development installation.'
+            else:
+                heading = 'Confirm Existing Recovery Password'
+                detail = 'Enter the original recovery operator password privately.'
+        elif self.kind == 'custodian-share':
             detail += f' Custodian {self.ordinal} of 3.'
         hidden = f'<input type="hidden" name="csrf" value="{html.escape(self.csrf)}"><input type="hidden" name="prompt" value="{html.escape(self.prompt_nonce)}">'
         form = action = ''
@@ -617,6 +696,8 @@ class ProtectedInstallerUI:
             action = 'Continue'
         else:
             raise _deny()
+        if self._existing_request is not None:
+            boundary = 'Existing Development custody only. No new grant, host access or execution is authorized.'
         footer = ''
         if self.phase=='identity-review' and (self._native_authenticator is None or self._native_pending):
             footer=f'<form method="post" action="/cancel">{hidden}<div class="actions"><button type="submit">Cancel Setup</button></div></form>'
@@ -699,6 +780,8 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                     data = self.fields()
                     if set(data) != {'claim'} or not secrets.compare_digest(data['claim'], w.claim):
                         raise _deny()
+                    if w._existing_gate is not None:
+                        w.pair_existing_development(self.connection)
                 except (ValueError, UnicodeError, OSError, TypeError):
                     self.reply(403)
                     return

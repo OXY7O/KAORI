@@ -208,7 +208,10 @@ class StockFiveKeyLifecycle:
                 != (self.permit.source_owner_id, self.permit.checker_id)
                 or value['expires_at'] != self.begin['expires_at']
                 or _utc(value['expires_at']) > self.permit.expires_at
-                or offer.build_key_offer_from_intent_wire(intent, deployment, now=self._clock()) != raw
+                or offer.build_key_offer_from_intent_wire(
+                    intent, deployment, now=self._clock(), legacy_binding=value.get('legacy_custody_binding')
+                )
+                != raw
             ):
                 raise _deny()
             decision = row['approval']
