@@ -313,6 +313,41 @@ def main() -> int:
         return 1
 
 
+def prepare_registered_native_source_receipts(
+    host, *, read_assets, read_binding, read_network_authority, read_excluded_keys, clock
+):
+    """Produce exact signed receipts through protected stock installer jobs.
+
+    Input ports belong to the independently installed source owner. Publication
+    of the resulting public receipt cohort uses the existing separate approval.
+    No native admin, host grant or runtime admission is created here.
+    """
+    from scripts.devcontainer import managed_native_owner_registration as registration
+    from scripts.devcontainer import native_source_receipt_producer_job as producer
+
+    selected = registration.read_registered_native_owner(host, now=clock())
+    if selected is None:
+        raise _deny()
+    receipts = {}
+    with registration.NativeProviderMetadataReaders(host, selected, clock) as readers:
+        for purpose in sorted(registration.PURPOSES):
+            if selected.catalog['sources'][purpose]['state'] == 'registered':
+                receipts[purpose] = producer.invoke_registered_source_receipt_producer(
+                    host,
+                    selected,
+                    purpose,
+                    readers=readers,
+                    read_assets=read_assets,
+                    read_binding=read_binding,
+                    read_network_authority=read_network_authority,
+                    read_excluded_keys=read_excluded_keys,
+                    clock=clock,
+                )
+        registration.source_batch_approval(selected, receipts, now=clock())
+        readers.current()
+    return receipts
+
+
 def prepare_registered_native_owner_sources(host, receipts, *, read_approval, clock):
     """Installer's single exact source-preparation batch, not service activation."""
     from scripts.devcontainer.managed_native_owner_registration import prepare_registered_source_batch
