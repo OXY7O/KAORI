@@ -119,3 +119,45 @@ def test_key_card_exact_review_or_confirm_identity(role, state, editable, fresh)
     assert ('Confirm Independent Review' in html) == (editable and fresh and role == 'checker')
     assert ('review_kind=native-keys' in html) == (editable and not fresh)
     assert 'name="actor_id"' not in html and 'name="key_creation_authorized"' not in html
+
+
+
+@pytest.mark.parametrize('role,expected', [('owner', True), ('checker', True), ('neither', False)])
+def test_native_five_key_confirm_identity_preliminary_role_permission(monkeypatch, role, expected):
+    from app.access.authentication import routes as auth
+    from app.infrastructure_automation import managed_native_setup_review as setup
+    from app.infrastructure_automation import remote_job_review
+
+    common = setup._REQUIRED - {'secrets_pki.request_credential_issuer'}
+    permission = {
+        'owner': {'secrets_pki.request_credential_issuer'},
+        'checker': {'secrets_pki.approve_credential_issuer'},
+        'neither': set(),
+    }[role]
+    monkeypatch.setattr(auth, 'current_user', SimpleNamespace(has_permission=(common | permission).__contains__))
+    monkeypatch.setattr(remote_job_review, 'review_enabled', lambda: True)
+    assert auth._active_combined_review_participant({'purpose': 'native_five_key_review'}) is expected
+    # Existing single-owner source setup is not widened.
+    assert auth._active_combined_review_participant({'purpose': 'native_source_setup_review'}) is (role == 'owner')
+
+
+@pytest.mark.parametrize('role,code', [('owner', 404), ('checker', 404), ('neither', 403)])
+def test_key_review_route_admits_either_role_to_exact_service_guard(monkeypatch, role, code):
+    from app.access.rbac import decorators
+    from app.infrastructure_automation import managed_native_setup_review as setup
+
+    app = Flask(__name__)
+    app.config['LOGIN_DISABLED'] = True
+    keys = (setup._REQUIRED - {'secrets_pki.request_credential_issuer'}) | {
+        'owner': {'secrets_pki.request_credential_issuer'},
+        'checker': {'secrets_pki.approve_credential_issuer'},
+        'neither': set(),
+    }[role]
+    monkeypatch.setattr(decorators, 'current_user', SimpleNamespace(has_permission=keys.__contains__))
+    # The actual decorated entry point reaches its local review gate only
+    # for one of the two permitted role classes; exact actor is locked in service.
+    monkeypatch.setattr(routes, 'review_enabled', lambda: False)
+    with app.test_request_context('/approval', method='POST'):
+        with pytest.raises(HTTPException) as exc:
+            routes.native_provider_key_approval(2)
+        assert exc.value.code == code

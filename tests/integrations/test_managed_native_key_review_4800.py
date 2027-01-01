@@ -14,6 +14,29 @@ from scripts.devcontainer import native_five_key_offer as offer
 @pytest.fixture
 def key_context(context, monkeypatch):
     db, source, cid, mid, oid, rid, state, now = context
+    from uuid import uuid4
+
+    from app.infrastructure_automation import managed_native_setup_review as setup
+    from app.models.rbac import Permission, Role, RolePermission
+    from app.models.user import User
+
+    # Real X300 policy: Maker can request, independent Checker can approve.
+    # Neither actor receives the other's role-specific permission.
+    required = (setup._REQUIRED - {'secrets_pki.request_credential_issuer'}) | {
+        'secrets_pki.approve_credential_issuer'
+    }
+    with db.session.begin():
+        role = Role(name='fixture-key-checker-' + uuid4().hex, display_name='Fixture key checker')
+        db.session.add(role)
+        db.session.flush()
+        for key in required:
+            p = db.session.scalar(select(Permission).where(Permission.key == key))
+            if p is None:
+                p = Permission(key=key, module=key.split('.')[0], action=key.split('.')[-1])
+                db.session.add(p)
+                db.session.flush()
+            db.session.add(RolePermission(role_id=role.id, permission_id=p.id))
+        db.session.get(User, oid).role_id = role.id
     old = state['offer']
     value = dict(
         schema=offer.SCHEMA,
@@ -47,6 +70,10 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
 
     first = view(mid)
     assert first['state'] == 'owner_required' and first['guard'] and view(oid)['guard'] is None
+    preflight = dict(schema=job.SCHEMA, operation='key-deployment',
+                     scope=state['key_offer']['scope'], offer_fingerprint=None)
+    qualified = job.read(preflight, now=now)
+    assert qualified['source_owner_id'] == mid and qualified['checker_id'] == oid
     with pytest.raises(ValueError):
         review.approve_key_review(
             source=source, connection_id=cid, actor_id=oid, guard_value=first['guard'], auth_generation=1, now=now
@@ -99,3 +126,30 @@ def test_changed_offer_refuses_stale_guard(key_context):
         review.approve_key_review(
             source=source, connection_id=cid, actor_id=mid, guard_value=first['guard'], auth_generation=1, now=now
         )
+
+
+
+@pytest.mark.parametrize('actor_role,missing', [('owner', 'secrets_pki.request_credential_issuer'),
+                                                 ('checker', 'secrets_pki.approve_credential_issuer')])
+def test_missing_role_specific_permission_refuses_both_views(key_context, actor_role, missing):
+    from app.models.rbac import Permission, RolePermission
+    from app.models.user import User
+    from scripts.devcontainer import combined_native_owner_review_workspace_job as job
+
+    db, source, cid, mid, oid, _, state, now = key_context
+    first = review.key_review_view(source=source, connection_id=cid, actor_id=mid, now=now)
+    assert first is not None and first['guard']
+    with db.session.begin():
+        role_id = db.session.get(User, mid if actor_role == 'owner' else oid).role_id
+        permission = db.session.scalar(select(Permission).where(Permission.key == missing))
+        binding = db.session.scalar(select(RolePermission).where(
+            RolePermission.role_id == role_id, RolePermission.permission_id == permission.id
+        ))
+        db.session.delete(binding)
+    for actor in (mid, oid):
+        assert review.key_review_view(source=source, connection_id=cid, actor_id=actor, now=now) is None
+    assert job.read(dict(schema=job.SCHEMA, operation='key-deployment',
+                         scope=state['key_offer']['scope'], offer_fingerprint=None), now=now) is None
+    with pytest.raises(ValueError):
+        review.approve_key_review(source=source, connection_id=cid, actor_id=mid,
+                                  guard_value=first['guard'], auth_generation=1, now=now)

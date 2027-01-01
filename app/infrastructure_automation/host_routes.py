@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
-from app.access.rbac.decorators import permission_required
+from app.access.rbac.decorators import any_permission_required, permission_required
 from app.access.scoped_grants import (
     ScopedGrantRejected,
     ScopeGrantValidity,
@@ -2014,7 +2014,7 @@ def native_source_setup_approval(connection_id: int) -> ResponseReturnValue:
 @permission_required('inventory.view')
 @permission_required('secrets_pki.view')
 @permission_required('secrets_pki.use_automation_credential')
-@permission_required('secrets_pki.request_credential_issuer')
+@any_permission_required('secrets_pki.request_credential_issuer', 'secrets_pki.approve_credential_issuer')
 @permission_required('jobs.execute')
 @permission_required('jobs.view')
 def native_provider_key_approval(connection_id: int) -> ResponseReturnValue:
