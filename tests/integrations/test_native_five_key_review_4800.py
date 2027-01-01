@@ -422,8 +422,10 @@ def test_installed_owner_only_dispatches_public_prekey_review(selection, monkeyp
     assert not transport.writes
 
 
-def test_installer_prepares_and_publishes_one_current_native_selection(selection, monkeypatch):
+@pytest.mark.parametrize("timing", ["unchanged", "late", "permit-cap", "deployment-cap", "expired-prepare", "expired-publish"])
+def test_installer_prepares_and_publishes_one_current_native_selection(selection, monkeypatch, timing):
     from dataclasses import asdict
+    from datetime import timedelta
     from types import SimpleNamespace
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -434,19 +436,21 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
     from scripts.devcontainer import native_five_key_mailbox_transport as pipe
     from scripts.devcontainer import native_five_key_offer as offer
 
-    transport, args, _ = selection
+    transport, args, state = selection
     original = args['plan']
     ports = _ports(selection)
     scope = asdict(original.scope)
     owner_key = Ed25519PrivateKey.generate()
     pin = owner_key.public_key().public_bytes_raw()
+    permit_expiry = original.issued_at + timedelta(minutes=12 if timing == "permit-cap" else 30)
+    deployment_expiry = original.issued_at + timedelta(minutes=13 if timing == "deployment-cap" else 30)
     deployment = dict(
         deployment_ref='a' * 64,
         deployment_evidence_ref='b' * 64,
         source_owner_id=12,
         checker_id=13,
         cluster_id=original.scope.cluster,
-        expires_at=original.expires_at.isoformat(),
+        expires_at=deployment_expiry.isoformat(),
     )
     permit = SimpleNamespace(
         project=original.scope.project,
@@ -455,7 +459,7 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         workspace_image=original.scope.image,
         connection_id=original.scope.connection_id,
         evidence_ref='d' * 64,
-        expires_at=original.expires_at,
+        expires_at=permit_expiry,
     )
     host = SimpleNamespace(pin=pin, permit=permit)
     payload = dict(
@@ -480,6 +484,8 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
     observed = []
     entered = []
     native_reads = []
+    published = []
+    reviewed = []
 
     class Workspace:
         def __init__(self, actual, *, scope, clock):
@@ -510,6 +516,15 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         )
         actual = pipe._current(request, reader, clock)
         observed.append(request['operation'])
+        if request['operation'] == pipe.PUBLISH:
+            reviewed.append(request['intent_wire'])
+        if timing != "unchanged":
+            if request['operation'] == pipe.PREPARE:
+                state['now'] = original.issued_at + timedelta(minutes=10 if timing == "expired-prepare" else 8)
+            else:
+                published.append(actual[1])
+                if timing == "expired-publish":
+                    state['now'] = original.expires_at
         return pipe.expected_result(request, actual[1])
 
     monkeypatch.setattr(managed, 'ManagedNativeOwnerWorkspaceRead', Workspace)
@@ -522,11 +537,70 @@ def test_installer_prepares_and_publishes_one_current_native_selection(selection
         read_binding=ports['read_binding'],
         clock=ports['clock'],
     )
+    if timing.startswith("expired"):
+        with pytest.raises(ValueError):
+            installer.prepare_managed_native_key_review(host, **call)
+        assert observed == ([pipe.PREPARE] if timing == "expired-prepare" else [pipe.PREPARE, pipe.PUBLISH])
+        assert not transport.writes
+        return
     result = installer.prepare_managed_native_key_review(host, **call)
     assert result['state'] == 'approval_required'
     assert not any(result[f] for f in offer.FLAGS)
     assert observed == [pipe.PREPARE, pipe.PUBLISH] and len(entered) == 1 and native_reads
     assert not transport.writes
+
+    if timing != "unchanged":
+        data = offer.parse_key_offer(published[0], now=state['now'])
+        review_issued = original.issued_at + timedelta(minutes=8)
+        review_expires = min(review_issued + timedelta(minutes=15), permit_expiry, deployment_expiry)
+        assert data['issued_at'] == review_issued.isoformat()
+        assert data['expires_at'] == review_expires.isoformat()
+        assert data['expires_at'] > payload['expires_at']
+        assert data['network_source_fingerprint'] == payload['network_source_fingerprint']
+        # Once the selection expires, the newly timed public review is still
+        # usable only with its own exact fresh intent, not the old selection.
+        state['now'] = original.expires_at + timedelta(seconds=1)
+        assert offer.parse_key_offer(published[0], now=state['now']) == data
+        exact = cohort.prepare_current_five_key_offer(
+            scope=original.scope, read_scope=call['read_scope'],
+            read_source=lambda: original.source, read_deployment=lambda: deployment,
+            read_deployment_owner=lambda: pin, read_assets=call['read_assets'],
+            read_binding=call['read_binding'], clock=call['clock'],
+            issued_at=review_issued, expires_at=review_expires,
+        )
+        assert exact.offer_wire == published[0]
+        assert dict(exact.intent.source_fingerprints) == payload['source_fingerprints']
+        assert cohort.public_intent_wire(exact.intent).hex() == reviewed[0]
+        # A decision for an earlier review cannot authorize this new intent.
+        # A current decision still requires the exact two distinct actor records.
+        decision = dict(scope=scope, offer_fingerprint=sha256(published[0]).hexdigest(),
+                        intent_fingerprint=exact.intent.fingerprint,
+                        independent_owner_ref=exact.intent.authority_plan.independent_owner_ref,
+                        owner_decision='7' * 64, checker_decision='8' * 64,
+                        **{f: False for f in offer.FLAGS})
+        signatures = []
+
+        def sign(value):
+            signatures.append(value)
+            return owner_key.sign(value)
+
+        selected_decision = [dict(decision, offer_fingerprint='f' * 64, intent_fingerprint='e' * 64)]
+        decision_call = dict(offer_wire=published[0], read_current_intent=lambda: exact.intent,
+                             read_current_offer=lambda: published[0],
+                             read_dual_approval=lambda _: selected_decision[0],
+                             read_owner_pin=lambda: pin, sign_owner=sign, clock=call['clock'])
+        with pytest.raises(ValueError):
+            cohort.sign_current_five_key_approval(exact.intent, **decision_call)
+        assert not signatures
+        selected_decision[0] = decision
+        assert cohort.sign_current_five_key_approval(exact.intent, **decision_call)
+        assert len(signatures) == 1
+        # The expired selection cannot produce another review.
+        count = len(observed)
+        with pytest.raises(ValueError):
+            installer.prepare_managed_native_key_review(host, **call)
+        assert len(observed) == count and not transport.writes
+        return
 
     observed.clear()
     selected[0] = b'{}'
@@ -870,7 +944,7 @@ def test_parallel_native_binding_drift_still_fails_closed(selection):
     assert len(seen) == 10 and set(seen.values()) == {2}
 
 
-@pytest.mark.parametrize('drift_at, published', [(None, True), (3, False), (4, True), (5, True)])
+@pytest.mark.parametrize('drift_at, published', [(None, True), (3, False), (4, False), (5, True)])
 def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatch, tmp_path, drift_at, published):
     from dataclasses import asdict
 
@@ -899,7 +973,7 @@ def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatc
     packet = dict(operation=pipe.PUBLISH, scope=scope, issued_at=plan.issued_at.isoformat(),
                   expires_at=plan.expires_at.isoformat(), intent_wire=wire.hex())
     calls = []
-    written = []
+    written = {}
     monkeypatch.setattr(mailbox.host, '_require_host_context', lambda *args: tmp_path)
     monkeypatch.setattr(mailbox.host, '_locks', lambda *args: None)
     monkeypatch.setattr(mailbox, '_identity', lambda *args, **kwargs: (1, 2, 0, 0, 0o755))
@@ -912,12 +986,12 @@ def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatc
         return {'scope': scope, 'deployment': deployment}[op]
 
     def write(directory, actual_scope, raw, name):
-        assert actual_scope == scope and name == offer.FILE
-        written.append(raw)
+        assert actual_scope == scope and name in ('key-review-staged.json', offer.FILE)
+        written[name] = raw
         return sha256(raw).hexdigest()
 
     monkeypatch.setattr(mailbox, '_write_public', write)
-    monkeypatch.setattr(mailbox, '_read', lambda *args: written[-1] if written else None)
+    monkeypatch.setattr(mailbox, '_read', lambda _directory, name: written.get(name))
     if drift_at is None:
         result = pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=owner, clock=ports['clock'])
         assert result['state'] == 'approval_required'
@@ -926,9 +1000,12 @@ def test_mailbox_requalifies_once_per_publication_boundary(selection, monkeypatc
         with pytest.raises(ValueError):
             pipe.run_mailbox_request(packet, checkout=tmp_path, read_owner=owner, clock=ports['clock'])
     assert len(calls) == (drift_at or 5)
-    assert bool(written) == published
-    if written:
-        assert offer.parse_key_offer(written[0], now=ports['clock']())['scope'] == scope
+    assert (offer.FILE in written) is published
+    if drift_at in (4, 5, None):
+        assert 'key-review-staged.json' in written
+    if published:
+        assert written[offer.FILE] == written['key-review-staged.json']
+        assert offer.parse_key_offer(written[offer.FILE], now=ports['clock']())['scope'] == scope
 
 
 def test_public_native_review_imports_without_any_application_runtime():

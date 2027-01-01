@@ -759,7 +759,7 @@ def prepare_selected_five_key_review(
                 current_scope()
                 return pin
 
-            def read_prepared():
+            def prepare_for(review_issued, review_expires):
                 prepared = cohort.prepare_current_five_key_offer(
                     scope=scope,
                     read_scope=current_scope,
@@ -769,15 +769,16 @@ def prepare_selected_five_key_review(
                     read_assets=current_assets,
                     read_binding=read_binding,
                     clock=clock,
-                    issued_at=issued,
-                    expires_at=expires,
+                    issued_at=review_issued,
+                    expires_at=review_expires,
                     parallel_bindings=parallel_bindings,
                 )
+                current_scope()  # The signed selection is still required through publication.
                 if dict(prepared.intent.source_fingerprints) != payload['source_fingerprints']:
                     raise _deny()
                 return prepared
 
-            prepared = read_prepared()
+            prepared = prepare_for(issued, expires)
             public = key_offer.parse_key_offer(prepared.offer_wire, now=clock())
             request = dict(
                 scope=asdict(scope),
@@ -797,10 +798,27 @@ def prepare_selected_five_key_review(
                 read_prepared=None,
                 clock=clock,
             )
-            if prepared_mailbox != pipe.expected_result(request, None) or read_prepared() != prepared:
+            if prepared_mailbox != pipe.expected_result(request, None) or prepare_for(issued, expires) != prepared:
                 raise _deny()
+
+            # Native selection/signing and mailbox preparation do not consume
+            # the human decision window. Mint one distinct, fixed review intent
+            # only now, without extending the signed selection's own deadline.
+            current_scope()
+            review_issued = clock()
+            review_expires = min(
+                review_issued + timedelta(minutes=15), permit.expires_at, _utc(deployment['expires_at'])
+            )
+
+            def read_prepared():
+                return prepare_for(review_issued, review_expires)
+
+            prepared = read_prepared()
+            public = key_offer.parse_key_offer(prepared.offer_wire, now=clock())
             publish_request = dict(
                 request,
+                issued_at=public['issued_at'],
+                expires_at=public['expires_at'],
                 operation=pipe.PUBLISH,
                 intent_wire=cohort.public_intent_wire(prepared.intent).hex(),
             )
