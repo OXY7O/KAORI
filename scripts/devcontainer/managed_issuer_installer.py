@@ -313,6 +313,33 @@ def main() -> int:
         return 1
 
 
+def prepare_managed_native_key_review_selection(host, **ports):
+    """Read-only native installer preparation; no signed selection or key request."""
+    from scripts.devcontainer.managed_native_owner_host_review import prepare_public_five_key_source_selection
+
+    return prepare_public_five_key_source_selection(host, **ports)
+
+
+def publish_managed_native_key_review_selection(host, review, *, read_approval, **ports):
+    """Sign exact public source evidence, then publish the separate dual-review offer."""
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+
+    wire = managed.issue_public_five_key_source_selection(host, review, read_approval=read_approval, **ports)
+    def read_selection():
+        current = managed.read_committed_five_key_source_selection(
+            host, review, read_approval=read_approval, clock=ports['clock']
+        )
+        if current != wire:
+            raise ValueError('Committed native five-key selection changed')
+        return current
+
+    return managed.prepare_selected_five_key_review(
+        host, read_selection=read_selection,
+        read_scope=ports['read_scope'], read_assets=ports['read_assets'],
+        read_binding=ports['read_binding'], clock=ports['clock'],
+    )
+
+
 def prepare_managed_native_key_review(host, *, read_selection, read_scope, read_assets, read_binding, clock):
     """Installed owner's public-only five-key review preparation.
 

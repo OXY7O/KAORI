@@ -601,3 +601,216 @@ def test_mailbox_cleanup_qualifies_daemon_even_after_cli_exits(monkeypatch, faul
         with pytest.raises(ValueError):
             pipe.cleanup_mailbox_operator(process, context='fixture', name=name, nonce=nonce, image=image)
     assert removed == ([ident] if fault in ('owned', 'still-present') else [])
+
+
+@pytest.mark.parametrize("fault", ["", "foreign", "changed-permit", "changed-nic", "changed-binding", "expired"])
+def test_prepare_public_five_key_source_selection(selection, monkeypatch, fault):
+    from dataclasses import asdict
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import combined_vmware_network_source as vmware
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    transport, args, _ = selection
+    plan = args["plan"]
+    ports = _ports(selection)
+    pin = plan.deployment_owner
+    permit = SimpleNamespace(
+        project=plan.scope.project, cluster_id=plan.scope.cluster, source_sha=plan.scope.source,
+        workspace_image=plan.scope.image, connection_id=plan.scope.connection_id,
+        evidence_ref="d" * 64, expires_at=plan.expires_at,
+        deployment_ref="a" * 64, source_owner_id=12, checker_id=13,
+    )
+    host = SimpleNamespace(pin=pin, permit=permit)
+    deployment = dict(
+        deployment_ref=permit.deployment_ref, deployment_evidence_ref="b" * 64,
+        source_owner_id=12, checker_id=13, cluster_id=plan.scope.cluster,
+        expires_at=plan.expires_at.isoformat(),
+    )
+    calls = []
+    source_reads = []
+
+    class Workspace:
+        def __init__(self, actual, *, scope, clock):
+            assert actual is host and scope == asdict(plan.scope)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _current(self):
+            return None
+
+        def read_deployment(self):
+            return deployment
+
+    def read_members():
+        calls.append("members")
+        if fault == "changed-nic" and len(calls) > 1:
+            return (replace(plan.source.members[0], nic_sha256="e" * 64), *plan.source.members[1:])
+        return plan.source.members
+
+    def read_source(members, **pins):
+        source_reads.append(True)
+        assert members == plan.source.members
+        if fault == "changed-permit" and len(source_reads) == 1:
+            host.permit = SimpleNamespace(**{**vars(permit), "evidence_ref": "f" * 64})
+        return plan.source
+
+    binding_reads = []
+    def binding(purpose, asset):
+        binding_reads.append((purpose, asset))
+        result = ports["read_binding"](purpose, asset)
+        if fault == "changed-binding" and binding_reads.count((purpose, asset)) > 1:
+            return replace(result, implementation_fingerprint="a" * 64)
+        return result
+
+    monkeypatch.setattr(managed, "ManagedNativeOwnerWorkspaceRead", Workspace)
+    monkeypatch.setattr(vmware, "read_vmware_source", read_source)
+    call = dict(
+        read_scope=lambda: replace(plan.scope, project="foreign") if fault == "foreign" else plan.scope,
+        read_assets=ports["read_assets"], read_binding=binding, read_members=read_members,
+        read_vmware_pins=lambda: ("5" * 64, "6" * 64),
+        clock=ports["clock"], issued_at=plan.issued_at,
+        expires_at=plan.issued_at - timedelta(seconds=1) if fault == "expired" else plan.expires_at,
+    )
+    if fault:
+        with pytest.raises(ValueError):
+            managed.prepare_public_five_key_source_selection(host, **call)
+    else:
+        result = managed.prepare_public_five_key_source_selection(host, **call)
+        import json
+        body = json.loads(result.statement)
+        assert result.fingerprint == sha256(result.statement).hexdigest()
+        assert body["schema"] == managed.FIVE_KEY_SELECTION_SCHEMA
+        assert body["permit_evidence_ref"] == permit.evidence_ref
+        assert body["members"] == [asdict(m) for m in plan.source.members]
+        assert body["network_source_fingerprint"] == plan.source.source_fingerprint
+        assert body["source_fingerprints"] == dict(cohort.prepare_five_key_review(**ports).source_fingerprints)
+        assert not any(body[f] for f in offer.FLAGS)
+        assert result.presentation()["key_count"] == 5
+        assert result.presentation()["state"] == "source_selection_prepared"
+    assert not transport.writes
+
+
+@pytest.mark.parametrize("fault", ["", "approval-missing", "drift", "partial", "wrong-signature", "drift-after-pending", "drift-after-receipt"])
+def test_issue_public_selection_exact_approval_and_durable_one_shot(tmp_path, monkeypatch, fault):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from scripts.devcontainer import managed_issuer_host_controller as signer
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer.fresh_native_custody_exchange import _verify_envelope
+
+    key = Ed25519PrivateKey.generate()
+    pin = key.public_key().public_bytes_raw()
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    scope = dict(project="fixture", cluster="fixture", source="a"*40, image="sha256:"+"b"*64, connection_id=2)
+    permit = SimpleNamespace(project=scope["project"], cluster_id=scope["cluster"], source_sha=scope["source"],
+                             workspace_image=scope["image"], connection_id=2, evidence_ref="c"*64,
+                             expires_at=now+timedelta(minutes=10))
+    statement = cohort.canonical({"schema": managed.FIVE_KEY_SELECTION_SCHEMA, "scope": scope,
+                                  "permit_evidence_ref": permit.evidence_ref, "issued_at": now.isoformat(),
+                                  "expires_at": permit.expires_at.isoformat()})
+    review = managed.PublicFiveKeySourceSelection(statement, sha256(statement).hexdigest(), b"fixture-offer")
+    host = SimpleNamespace(pin=pin, directory=tmp_path, permit=permit)
+    tmp_path.chmod(0o700)
+    calls = []
+    reads = []
+    changed = [False]
+
+    def prepare(actual, **ports):
+        assert actual is host
+        reads.append(True)
+        return replace(review, statement=b"changed") if changed[0] or (fault == "drift" and len(reads) > 1) else review
+
+    def sign(directory, data, owner):
+        calls.append(data)
+        assert directory == tmp_path and owner == pin and data == statement
+        if fault == "partial":
+            raise ValueError("signer interrupted")
+        return b"x" * 64 if fault == "wrong-signature" else key.sign(data)
+
+    monkeypatch.setattr(managed, "prepare_public_five_key_source_selection", prepare)
+    original_create = managed.journal._create
+    def create(fd, name, raw):
+        original_create(fd, name, raw)
+        if (fault == "drift-after-pending" and name.endswith(".pending")) or (
+            fault == "drift-after-receipt" and name.endswith(".json")
+        ):
+            changed[0] = True
+
+    monkeypatch.setattr(managed.journal, "_create", create)
+    monkeypatch.setattr(signer, "_pin", lambda fd: pin)
+    monkeypatch.setattr(signer, "sign_with_existing_host_key", sign)
+    def approval():
+        return None if fault == "approval-missing" else review.fingerprint
+
+    if fault:
+        with pytest.raises(ValueError):
+            managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now)
+        if fault in ("partial", "wrong-signature", "drift-after-receipt"):
+            with pytest.raises(ValueError):
+                managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now)
+            assert calls == [statement]
+        else:
+            assert not calls
+        assert not list(tmp_path.glob("*.verified"))
+    else:
+        first = managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now)
+        assert cohort.canonical(_verify_envelope(first, pin)) == statement
+        assert managed.issue_public_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now) == first
+        assert managed.read_committed_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now) == first
+        marker = next(tmp_path.glob("*.verified"))
+        marker.unlink()
+        with pytest.raises(ValueError):
+            managed.read_committed_five_key_source_selection(host, review, read_approval=approval, clock=lambda: now)
+        assert calls == [statement]
+
+
+def test_installer_publishes_only_the_approved_prepared_selection(monkeypatch):
+    from scripts.devcontainer import managed_issuer_installer as installer
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+
+    host, review, wire = object(), object(), b"exact-signed-public-selection"
+    ports = dict(
+        read_scope=lambda: "scope", read_assets=lambda: (), read_binding=lambda p, a: None,
+        read_members=lambda: (), read_vmware_pins=lambda: (), clock=lambda: None,
+        issued_at=None, expires_at=None,
+    )
+    def approval():
+        return "selection-approval"
+
+    observed = []
+
+    def issue(actual, selected, *, read_approval, **incoming):
+        assert actual is host and selected is review and read_approval is approval and incoming == ports
+        observed.append("signed")
+        return wire
+
+    def publish(actual, *, read_selection, read_scope, read_assets, read_binding, clock):
+        assert actual is host and read_selection() == wire
+        assert (read_scope, read_assets, read_binding, clock) == tuple(ports[k] for k in (
+            "read_scope", "read_assets", "read_binding", "clock"
+        ))
+        observed.append("published")
+        return {"state": "approval_required"}
+
+    monkeypatch.setattr(managed, "issue_public_five_key_source_selection", issue)
+    def read_committed(actual, selected, *, read_approval, clock):
+        assert actual is host and selected is review and read_approval is approval and clock is ports["clock"]
+        observed.append("durable-read")
+        return wire
+
+    monkeypatch.setattr(managed, "read_committed_five_key_source_selection", read_committed)
+    monkeypatch.setattr(managed, "prepare_selected_five_key_review", publish)
+    assert installer.publish_managed_native_key_review_selection(host, review, read_approval=approval, **ports) == {
+        "state": "approval_required"
+    }
+    assert observed == ["signed", "durable-read", "published"]
