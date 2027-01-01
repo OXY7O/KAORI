@@ -610,3 +610,63 @@ def test_stock_producer_read_port_is_purpose_and_asset_bounded():
     ):
         with pytest.raises(ValueError):
             producer.qualify_producer_read(bad, P, assets)
+
+
+@pytest.mark.parametrize('operation', ['scope', 'owner', 'catalog', 'catalog_fingerprint', 'pin', 'binding', 'network-authority', 'sign'])
+@pytest.mark.parametrize('drift', [False, True])
+def test_serial_source_producer_reply_checks_currentness_at_external_boundaries(operation, drift):
+    from scripts.devcontainer import native_source_receipt_producer_job as producer
+
+    purpose = 'network_path_policy'
+    assets = ('asset-1', 'asset-2', 'asset-3')
+    packet = {
+        'scope': {'scope': 'fixture'},
+        'owner': 'fixture-owner',
+        'catalog': 'fixture-catalog',
+        'catalog_fingerprint': 'a' * 64,
+    }
+    fixed = operation in packet
+    argument = {
+        'pin': 'provider:' + purpose, 'binding': assets[0],
+        'network-authority': None, 'sign': 'aa',
+    }.get(operation)
+    calls = []
+
+    def current():
+        calls.append('current')
+        if drift and (fixed or calls == ['current', operation, 'current']):
+            raise ValueError('selected source drift')
+
+    def external(name):
+        def read(*_):
+            calls.append(name)
+            return name
+        return read
+
+    request = dict(op=operation, argument=argument)
+    kw = dict(
+        current=current, read_pin=external('pin'), read_binding=external('binding'),
+        read_network_authority=external('network-authority'), sign=external('sign'),
+    )
+    if drift:
+        with pytest.raises(ValueError, match='selected source drift'):
+            producer.guarded_producer_reply(request, purpose, assets, packet, **kw)
+    else:
+        assert producer.guarded_producer_reply(request, purpose, assets, packet, **kw) == (
+            packet[operation] if fixed else operation
+        )
+    assert calls == (['current'] if fixed else ['current', operation, 'current'])
+
+
+def test_serial_source_producer_refuses_unqualified_request_before_external_read():
+    from scripts.devcontainer import native_source_receipt_producer_job as producer
+
+    calls = []
+    with pytest.raises(ValueError):
+        producer.guarded_producer_reply(
+            {'op': 'binding', 'argument': 'asset-99'}, 'dns_resolution',
+            ('asset-1', 'asset-2', 'asset-3'), {}, current=lambda: calls.append('current'),
+            read_pin=lambda *_: calls.append('pin'), read_binding=lambda *_: calls.append('binding'),
+            read_network_authority=lambda: calls.append('network'), sign=lambda *_: calls.append('sign'),
+        )
+    assert not calls

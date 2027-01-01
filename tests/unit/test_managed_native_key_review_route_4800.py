@@ -74,8 +74,12 @@ def test_key_approval_route_exact_fresh_actor_or_clear_refusal(monkeypatch, mode
             if mode == 'valid':
                 assert response.status_code == 303 and calls == ['approve']
             else:
-                assert response[1] == 204 and response[2]['HX-Redirect'] == '/same-modal'
-                assert ('approve' in calls) == (mode == 'wrong-guard')
+                assert response[1] == (403 if mode == 'stale' else 409)
+                assert response[2]['X-Kaori-Combined-Review'] == (
+                    'recent-sign-in-required' if mode == 'stale' else 'review-changed'
+                )
+                assert 'HX-Redirect' not in response[2]
+                assert calls == (['approve'] if mode == 'wrong-guard' else [])
     assert calls.count('approve') <= 1
 
 

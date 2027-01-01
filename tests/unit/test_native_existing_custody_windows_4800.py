@@ -81,3 +81,25 @@ def test_temporary_client_lifecycle_scoped_to_current_subject(monkeypatch):
     with pytest.raises(ValueError):
         windows.retire_windows_client(prepared)
     assert len(actions) == 2
+
+
+def test_windows_native_process_uses_stock_certificate_provider_before_any_store_operation(monkeypatch):
+    from scripts.devcontainer import native_existing_custody_windows as windows
+
+    monkeypatch.setattr(windows, '_windows_executable', lambda: 'fixture-powershell')
+    seen = []
+
+    def run(args, **kwargs):
+        seen.append(args)
+        script = args[-1]
+        assert "$env:PSModulePath=Join-Path $PSHOME 'Modules'" in script
+        assert "Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1" in script
+        assert 'Get-PSDrive -Name Cert -ErrorAction Stop' in script
+        assert script.index('Import-Module') < script.index('New-SelfSignedCertificate')
+        assert 'ExecutionPolicy' not in script and 'SetEnvironmentVariable' not in script
+        return SimpleNamespace(returncode=0, stdout='fixture-ok')
+
+    monkeypatch.setattr(windows.subprocess, 'run', run)
+    assert windows._run(windows._prepare_script('a' * 64, 'b' * 64)) == 'fixture-ok'
+    assert len(seen) == 1
+    assert seen[0][1:4] == ['-NoProfile', '-NonInteractive', '-Command']

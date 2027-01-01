@@ -224,3 +224,111 @@ def test_combined_review_confirmation_modal(page, width, height, theme, state):
     page.keyboard.press('Escape')
     expect(dialog).not_to_be_visible()
     expect(opener).to_be_focused()
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+@pytest.mark.parametrize('failure', ['review-changed', 'identity-required', 'no-swap'])
+def test_review_modal_pending_and_refused_decision_is_inline(page, width, height, theme, failure):
+    """Real HTMX request is held, not duplicated, then explicit status check recovers."""
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    env.globals.update(
+        url_for=lambda endpoint, **params: '/check' if endpoint.endswith('combined_technical_review') else '/approve',
+        csrf_token=lambda: 'fixture-token',
+    )
+    env.filters['user_datetime'] = lambda _: '2 Jan 2027 04:30 WIB'
+    from app.infrastructure_automation.remote_combined_technical_review_ui import unavailable
+
+    args = dict(
+        details={'connection': {'id': 2}, 'combined_review_ui': True,
+                 'remote_review': {'tone': 'info', 'label': 'Not Recorded', 'description': 'Current evidence.'}},
+        show_combined_technical=False, show_remote_facts=False, technical_review_open=False,
+    )
+    modal = env.from_string("""
+        {% import "integrations/components/_record_detail_modal.html" as modal %}
+        {% call modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence',
+            'Remote Preflight Review', 'Review current technical readiness and recorded evidence.',
+            icon='server-cog', size='standard', cycle_focus=true, inline_context=true) %}
+            {% include "infrastructure_automation/_remote_preflight_review_panel.html" %}
+        {% endcall %}
+    """).render(**args)
+
+    def fragment(state, guard):
+        return env.get_template('infrastructure_automation/_combined_technical_review_content.html').render(
+            posture=unavailable().presentation(), owner_review=None, connection_id=2, fresh=True,
+            key_review=dict(state=state, role='owner', guard=guard, expires_at='2027-01-01T21:30:00+00:00'),
+            confirm_ref=None, feedback=None, review_changed=False,
+        )
+
+    first = fragment('owner_required', 'a' * 64)
+    approved = fragment('approved', None)
+    css = (ROOT / 'app/static/css/output.css').read_text()
+    html = (
+        f'<!doctype html><html class="{theme}"><head><style>{css}</style></head><body>'
+        f'<button data-kaori-dialog-open data-dialog-target="automation-evidence-remote">View Details</button>'
+        f'{modal}</body></html>'
+    )
+    pending = []
+    checks = []
+    page.route('https://kaori.test/', lambda route: route.fulfill(status=200, content_type='text/html', body=html))
+    page.route('https://kaori.test/approve', lambda route: pending.append(route))
+    page.route('https://kaori.test/check', lambda route: (checks.append(route), route.fulfill(
+        status=200, content_type='text/html', body=approved)))
+    page.set_viewport_size({'width': width, 'height': height})
+    page.goto('https://kaori.test/')
+    page.add_script_tag(path=ROOT / 'app/static/vendor/htmx/htmx.min.js')
+    page.add_script_tag(path=ROOT / 'app/static/js/native_dialogs.js')
+    page.get_by_role('button', name='View Details').click()
+    dialog = page.get_by_role('dialog')
+    header = dialog.locator('[data-kaori-dialog-header]')
+    expect(header.get_by_role('heading', name='Remote Preflight Review', exact=True)).to_be_visible()
+    expect(header.locator('[data-kaori-dialog-context-badge]')).to_have_text('Committed Evidence')
+    if width > 1000:
+        assert header.get_by_role('heading').evaluate(
+            '(h) => Math.abs(h.getBoundingClientRect().top - h.parentElement.querySelector("[data-kaori-dialog-context-badge]").getBoundingClientRect().top) < 15'
+        )
+    slot = dialog.locator('#automation-combined-review-slot')
+    slot.evaluate('(el, html) => { el.innerHTML = html; window.htmx.process(el); }', first)
+    approve = slot.get_by_role('button', name='Approve Key Setup')
+    expect(approve).to_be_visible()
+    approve.click()
+    expect(dialog.locator('[data-kaori-combined-review-progress]')).to_be_visible()
+    expect(slot).to_have_attribute('aria-busy', 'true')
+    expect(approve).to_be_disabled()
+    expect(slot.get_by_role('button', name='Check Status')).to_be_disabled()
+    # The user cannot submit the same operation again while a request is pending.
+    approve.evaluate('(button) => button.click()')
+    assert len(pending) == 1
+    code, reason, title = {
+        'review-changed': (409, 'review-changed', 'Review Needs Attention'),
+        'identity-required': (403, 'recent-sign-in-required', 'Confirm Identity Required'),
+        'no-swap': (204, '', 'Review Unavailable'),
+    }[failure]
+    pending[0].fulfill(status=code, headers={'X-Kaori-Combined-Review': reason}, body='')
+    feedback = dialog.locator('[data-kaori-combined-review-feedback]')
+    expect(feedback).to_contain_text(title)
+    expect(feedback).to_be_visible()
+    expect(dialog.locator('[data-kaori-combined-review-progress]')).to_be_hidden()
+    expect(dialog.get_by_role('button', name='Check Current Review')).to_be_enabled()
+    dialog.get_by_role('button', name='Check Current Review').click()
+    expect(slot.get_by_text('Approval Recorded', exact=True)).to_be_visible()
+    expect(slot).not_to_have_attribute('aria-busy', 'true')
+    assert len(checks) == 1 and len(pending) == 1
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+
+
+def test_combined_review_feedback_precedes_action_cards():
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    env.globals.update(url_for=lambda *a, **kw: '/check', csrf_token=lambda: 'fixture-token')
+    env.filters['user_datetime'] = lambda _: '2 Jan 2027 04:30 WIB'
+    from app.infrastructure_automation.remote_combined_technical_review_ui import unavailable
+    html = env.get_template('infrastructure_automation/_combined_technical_review_content.html').render(
+        posture=unavailable().presentation(), owner_review=None, connection_id=2, fresh=True,
+        key_review=dict(state='approved', role='owner', guard=None, expires_at='2027-01-01T21:30:00+00:00'),
+        confirm_ref=None, feedback=dict(tone='success', title='Review Updated', message='The committed review is current.'),
+        review_changed=False,
+    )
+    assert 'data-kaori-combined-review-feedback' in html
+    assert html.index('data-kaori-combined-review-feedback') < html.index('data-kaori-native-key-review')
+    assert 'role="status"' in html

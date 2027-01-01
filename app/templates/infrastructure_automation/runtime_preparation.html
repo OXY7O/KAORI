@@ -51,6 +51,20 @@
             {% endset %}
             {% call section_card.render('Runtime Activation Request', 'Review the current source-only request.', 'clipboard-check',
                 id='runtime-activation-request', header_badge=header_badge, body_classes='p-4 space-y-3') %}
+                {% if feedback %}
+                    <div data-kaori-runtime-preparation-feedback role="{{ 'status' if feedback.tone == 'success' else 'alert' }}" class="space-y-2">
+                        {{ operational_callout.render(feedback.title, feedback.message, icon='shield-check', tone='normal' if feedback.tone == 'success' else 'warning', variant='semantic', compact_message=true) }}
+                        {% if feedback.tone == 'warning' %}
+                            <div class="flex justify-end">
+                                <button type="button" class="{{ action_button.classes('secondary') }}"
+                                        hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}"
+                                        hx-target="#automation-runtime-preparation-slot" hx-swap="innerHTML" hx-sync="#automation-runtime-preparation-slot:drop">
+                                    Check Current Review
+                                </button>
+                            </div>
+                        {% endif %}
+                    </div>
+                {% endif %}
                 {% if review_changed %}
                     {{ operational_callout.render('Review Changed', 'Review the current request. Nothing was changed automatically.', icon='refresh-cw', tone='info', variant='semantic', compact_message=true) }}
                 {% endif %}
@@ -76,7 +90,7 @@
                     {% endif %}
                 </div>
                 {% set has_timing = posture.request or (posture.retry_after and posture.status in ('acknowledgement_not_current', 'stale_request_window')) %}
-                {% set has_actions = fresh and (posture.selection or posture.may_ack or posture.withdrawal) %}
+                {% set has_actions = fresh and not (feedback and feedback.tone == 'warning') and (posture.selection or posture.may_ack or posture.withdrawal) %}
                 {% if has_timing or has_actions %}
                 <div data-kaori-runtime-review-controls
                      class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle pt-3">

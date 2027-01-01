@@ -10,6 +10,11 @@
         {{ integration_status(posture.tone, posture.label, display='indicator') }}
     </div>
     <p class="text-xs leading-5 text-content-secondary">{{ posture.message }}</p>
+    {% if feedback %}
+        <div data-kaori-combined-review-feedback role="{{ 'status' if feedback.tone == 'success' else 'alert' }}">
+            {{ operational_callout.render(feedback.title, feedback.message, icon='shield-check', tone='normal' if feedback.tone == 'success' else 'warning', variant='semantic', compact_message=true) }}
+        </div>
+    {% endif %}
     {% if key_review|default(none) %}
         {% set key_setup = key_review %}
         <section class="rounded-xl border border-outline-subtle bg-surface-card" data-kaori-native-key-review aria-label="Provider Key Setup">
@@ -135,9 +140,7 @@
             <time datetime="{{ posture.expires_at }}" class="font-medium text-content-primary">{{ posture.expires_at|user_datetime }}</time>
         </div>
     {% endif %}
-    {% if feedback %}
-        {{ operational_callout.render(feedback.title, feedback.message, icon='shield-check', tone='normal' if feedback.tone == 'success' else 'warning', variant='semantic', compact_message=true) }}
-    {% endif %}
+
     {% if review_changed or (feedback and feedback.tone == 'warning') %}
         <button type="button" hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=connection_id) }}" hx-target="#automation-combined-review-slot" hx-swap="innerHTML" hx-sync="#automation-combined-review-slot:drop" class="{{ action_button.classes('secondary') }}">Check Current Review</button>
     {% elif posture.guard and (posture.may_request or posture.may_acknowledge or posture.may_withdraw) %}

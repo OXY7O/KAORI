@@ -43,6 +43,24 @@ def _windows_executable():
     return path
 
 
+
+def stock_windows_certificate_script(script):
+    """Use this Windows PowerShell process's stock certificate provider.
+
+    WSL may inherit module search entries from a different PowerShell edition.
+    Loading the wrong Security module fails before Cert: is mounted. Limit
+    lookup to the running stock host and import its exact manifest, without
+    modifying machine/user environment, execution policy or certificate trust.
+    """
+    return (
+        "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n"
+        "$env:PSModulePath=Join-Path $PSHOME 'Modules'\n"
+        "Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop\n"
+        "if (@(Get-PSDrive -Name Cert -ErrorAction Stop).Count -ne 1) {throw 'Certificate provider unavailable'}\n"
+        + script
+    )
+
+
 def _script(thumb, fingerprint, port):
     # All interpolated values are validated hexadecimal or a numeric port.
     return rf"""$ErrorActionPreference='Stop'
@@ -107,7 +125,7 @@ def qualify_windows_tls(tls,origin):
             raise _deny()
         thumb=hashlib.sha1(der,usedforsecurity=False).hexdigest().upper()
         command=[_windows_executable(),'-NoProfile','-NonInteractive','-Command',
-                 _script(thumb,fingerprint,int(match.group(1)))]
+                 stock_windows_certificate_script(_script(thumb,fingerprint,int(match.group(1))))]
         result=subprocess.run(command,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=25,check=False)
         if result.returncode or len(result.stdout)>1024:
             raise _deny()

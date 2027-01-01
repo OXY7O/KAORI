@@ -191,6 +191,8 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
     if not offer._hex(ref):
         raise _deny()
     prepared = None
+    # Fixed stage labels only; never surface underlying native errors or input.
+    stage = 'approval-readback'
     try:
         with ManagedNativeOwnerWorkspaceRead(host, scope=scoped, clock=clock) as reader:
             approved = reader.read_existing_development_custody_approval(ref)
@@ -221,8 +223,11 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
                 ):
                     raise _deny()
 
+            stage = 'approval-currentness'
             current()
+            stage = 'local-tls'
             https._context(tls, tls.fingerprint)
+            stage = 'local-profile'
             if windows.current_windows_subject_ref() != subject:
                 raise _deny()
             temporary_ref = sha256(
@@ -237,8 +242,11 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
                     )
                 )
             ).hexdigest()
+            stage = 'temporary-client'
             prepared = windows.prepare_windows_client(temporary_ref, subject, clock=clock, current=current)
+            stage = 'approval-after-client'
             current()
+        stage = 'private-ui'
         with ExistingDevelopmentUIFactory(
             host,
             tls,
@@ -248,17 +256,26 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
             selection_ref=selection_ref,
             clock=clock,
         ) as factory:
+            stage = 'stock-dispatch'
             result = invoke_stock_five_key_installer(
                 host, private_ui_factory=factory, legacy_selection_wire=selection_wire, **ports
             )
             temporary = prepared
             prepared = None
+            stage = 'client-retirement'
             windows.retire_windows_client(temporary)
+            stage = 'completion'
             factory.finish(result)
             return result
     except (Exception, KeyboardInterrupt):
         if prepared is not None:
             temporary = prepared
             prepared = None
-            windows.retire_windows_client(temporary)
-        raise _deny() from None
+            try:
+                windows.retire_windows_client(temporary)
+            except (Exception, KeyboardInterrupt):
+                # Cleanup uncertainty is the controlling refusal. Do not retry.
+                stage = 'client-retirement'
+        raise ValueError(
+            f'Existing Development protected installer unavailable; stage={stage}; no automatic retry'
+        ) from None

@@ -7,7 +7,7 @@
   - it does not depend on an Alpine scope surviving HTMX replacement;
   - Escape and focus containment are handled by the browser.
 #}
-{% macro render(modal_id, detail_key, context_label, title, subtitle, icon='panel-top-open', footer_text='Details use the latest persisted integration evidence.', size='wide', navigation_html=none, auto_open=false, cycle_focus=false) -%}
+{% macro render(modal_id, detail_key, context_label, title, subtitle, icon='panel-top-open', footer_text='Details use the latest persisted integration evidence.', size='wide', navigation_html=none, auto_open=false, cycle_focus=false, inline_context=false) -%}
     <dialog id="{{ modal_id }}"
             data-kaori-native-dialog
             {% if auto_open %}data-kaori-dialog-auto-open{% endif %}
@@ -19,17 +19,24 @@
             class="kaori-native-dialog m-auto w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-2rem)] lg:w-[calc(100vw-3rem)] {% if size == 'standard' %}max-h-[calc(100dvh-1rem)] max-w-5xl sm:max-h-[calc(100dvh-2rem)] lg:max-h-[calc(100dvh-3rem)]{% else %}h-[calc(100dvh-1rem)] max-w-6xl sm:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-3rem)]{% endif %}">
         <section class="flex min-h-0 w-full flex-col overflow-hidden {% if size == 'standard' %}max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] lg:max-h-[calc(100dvh-3rem)]{% else %}h-full{% endif %}"
                  role="document">
-            <header class="shrink-0 border-b border-outline-subtle bg-surface-card px-4 py-4 sm:px-6">
+            <header data-kaori-dialog-header class="shrink-0 border-b border-outline-subtle bg-surface-card px-4 py-4 sm:px-6">
                 <div class="flex min-w-0 items-start justify-between gap-4">
-                    <div class="flex min-w-0 items-start gap-3">
+                    <div class="flex min-w-0 {{ 'items-center' if inline_context else 'items-start' }} gap-3">
                         <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-kaori-primary/15 bg-kaori-soft text-kaori-primary dark:border-brand-outline dark:text-kaori-accent"
                               aria-hidden="true">
                             <i data-lucide="{{ icon }}" class="h-5 w-5"></i>
                         </span>
                         <div class="min-w-0">
-                            <p class="text-xs font-semibold text-kaori-primary dark:text-kaori-accent">{{ context_label }}</p>
-                            <h2 id="{{ modal_id }}-title"
-                                class="mt-1 break-words {{ 'text-base' if navigation_html else 'text-lg' }} font-semibold leading-6 text-content-primary [overflow-wrap:anywhere]">{{ title }}</h2>
+                            {% if inline_context %}
+                                <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                                    <h2 id="{{ modal_id }}-title" class="min-w-0 break-words text-lg font-semibold leading-6 tracking-tight text-content-primary [overflow-wrap:anywhere] sm:text-xl">{{ title }}</h2>
+                                    <span data-kaori-dialog-context-badge class="inline-flex shrink-0 items-center rounded-md border border-kaori-primary/15 bg-kaori-soft px-2 py-1 text-xs font-semibold leading-none text-kaori-primary dark:border-brand-outline dark:text-kaori-accent">{{ context_label }}</span>
+                                </div>
+                            {% else %}
+                                <p class="text-xs font-semibold text-kaori-primary dark:text-kaori-accent">{{ context_label }}</p>
+                                <h2 id="{{ modal_id }}-title"
+                                    class="mt-1 break-words {{ 'text-base' if navigation_html else 'text-lg' }} font-semibold leading-6 text-content-primary [overflow-wrap:anywhere]">{{ title }}</h2>
+                            {% endif %}
                             <p id="{{ modal_id }}-description"
                                class="mt-1 text-xs leading-5 text-content-muted">{{ subtitle }}</p>
                         </div>

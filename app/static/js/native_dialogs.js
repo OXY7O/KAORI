@@ -272,65 +272,93 @@
         }
     })
 
-    // Reset a previous technical-review action before loading new evidence.
-    const renderCombinedReviewState = (slot, state) => {
-        const template = slot.closest('dialog')?.querySelector('[data-kaori-combined-review-state="' + state + '"]')
+    // Keep request progress and feedback in the native dialog's top layer.
+    // A single request owns this slot; never repeat an uncertain decision.
+    const reviewModalRequests = new WeakMap()
+    const reviewModalConfig = {
+        'automation-combined-review-slot': { prefix: 'kaori-combined-review', header: 'X-Kaori-Combined-Review' },
+        'automation-runtime-preparation-slot': {
+            prefix: 'kaori-runtime-preparation',
+            header: 'X-Kaori-Runtime-Review',
+        },
+    }
+    const reviewConfig = (slot) => (Object.hasOwn(reviewModalConfig, slot?.id) ? reviewModalConfig[slot.id] : null)
+    const renderProtectedReviewState = (slot, state) => {
+        const config = reviewConfig(slot)
+        const template = slot.closest('dialog')?.querySelector('[data-' + config.prefix + '-state="' + state + '"]')
         if (!(template instanceof HTMLTemplateElement)) return
         slot.replaceChildren(template.content.cloneNode(true))
+        window.htmx?.process(slot)
         window.renderKaoriIcons?.()
     }
-    document.addEventListener('htmx:beforeRequest', (event) => {
+    const protectedReviewSlot = (event) => {
         const slot = event.detail?.target
-        if (slot?.id === 'automation-combined-review-slot' && event.detail?.elt?.matches('[data-kaori-dialog-open]')) {
-            renderCombinedReviewState(slot, 'loading')
+        return reviewConfig(slot) ? slot : null
+    }
+    const finishProtectedReview = (slot, request) => {
+        const current = reviewModalRequests.get(slot)
+        if (!current || current.request !== request) return false
+        reviewModalRequests.delete(slot)
+        slot.removeAttribute('aria-busy')
+        slot.inert = false
+        for (const button of current.buttons) {
+            if (button.isConnected) button.disabled = false
         }
+        if (current.progress) current.progress.hidden = true
+        return true
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = protectedReviewSlot(event)
+        const request = event.detail?.xhr
+        if (!slot || !request) return
+        if (reviewModalRequests.has(slot)) {
+            event.preventDefault()
+            return
+        }
+        const initiator = event.detail?.elt
+        if (initiator?.matches('[data-kaori-dialog-open]')) renderProtectedReviewState(slot, 'loading')
+        const config = reviewConfig(slot)
+        const progress = slot.closest('dialog')?.querySelector('[data-' + config.prefix + '-progress]')
+        const label = progress?.querySelector('[data-' + config.prefix + '-progress-label]')
+        if (label)
+            label.textContent = initiator?.matches('form[hx-post],form[method="post"]')
+                ? 'Recording review decision…'
+                : 'Checking current review…'
+        const buttons = [...slot.querySelectorAll('button:not([disabled])')]
+        reviewModalRequests.set(slot, { request, buttons, progress })
+        for (const button of buttons) button.disabled = true
+        slot.setAttribute('aria-busy', 'true')
+        slot.inert = true
+        if (progress) progress.hidden = false
     })
-    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout', 'htmx:sendAbort']) {
         document.addEventListener(type, (event) => {
-            const slot = event.detail?.target
-            if (slot?.id === 'automation-combined-review-slot') renderCombinedReviewState(slot, 'error')
+            const slot = protectedReviewSlot(event)
+            if (!slot || !finishProtectedReview(slot, event.detail?.xhr)) return
+            const reason = event.detail?.xhr?.getResponseHeader?.(reviewConfig(slot).header)
+            const status = event.detail?.xhr?.status
+            renderProtectedReviewState(
+                slot,
+                status === 403 && reason === 'recent-sign-in-required'
+                    ? 'identity-required'
+                    : status === 409 && reason === 'review-changed'
+                      ? 'review-changed'
+                      : 'error'
+            )
         })
     }
     document.addEventListener('htmx:afterSwap', (event) => {
-        const slot = event.detail?.target
-        if (
-            slot?.id === 'automation-combined-review-slot' &&
-            !slot.querySelector('[data-kaori-combined-review-content]')
-        ) {
-            renderCombinedReviewState(slot, 'error')
-        }
+        const slot = protectedReviewSlot(event)
+        if (!slot || !finishProtectedReview(slot, event.detail?.xhr)) return
+        if (!slot.querySelector('[data-' + reviewConfig(slot).prefix + '-content]'))
+            renderProtectedReviewState(slot, 'error')
     })
-
-    // Runtime review stays in the same bounded dialog. Never replay a failed decision.
-    const renderRuntimePreparationState = (slot, state) => {
-        const template = slot.closest('dialog')?.querySelector('[data-kaori-runtime-preparation-state="' + state + '"]')
-        if (!(template instanceof HTMLTemplateElement)) return
-        slot.replaceChildren(template.content.cloneNode(true))
-        window.renderKaoriIcons?.()
-    }
-    document.addEventListener('htmx:beforeRequest', (event) => {
-        const slot = event.detail?.target
-        if (
-            slot?.id === 'automation-runtime-preparation-slot' &&
-            event.detail?.elt?.matches('[data-kaori-dialog-open]')
-        ) {
-            renderRuntimePreparationState(slot, 'loading')
-        }
-    })
-    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
-        document.addEventListener(type, (event) => {
-            const slot = event.detail?.target
-            if (slot?.id === 'automation-runtime-preparation-slot') renderRuntimePreparationState(slot, 'error')
-        })
-    }
-    document.addEventListener('htmx:afterSwap', (event) => {
-        const slot = event.detail?.target
-        if (
-            slot?.id === 'automation-runtime-preparation-slot' &&
-            !slot.querySelector('[data-kaori-runtime-preparation-content]')
-        ) {
-            renderRuntimePreparationState(slot, 'error')
-        }
+    document.addEventListener('htmx:afterRequest', (event) => {
+        const slot = protectedReviewSlot(event)
+        if (!slot || event.detail?.failed) return
+        // A successful transport without the expected committed fragment is
+        // not a verified review decision; do not leave the old action enabled.
+        if (finishProtectedReview(slot, event.detail?.xhr)) renderProtectedReviewState(slot, 'error')
     })
 
     // Managed SSH preparation remains a bounded modal; failed POSTs are never replayed.
