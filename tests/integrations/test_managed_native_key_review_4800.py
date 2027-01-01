@@ -87,6 +87,9 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
     )
     fingerprint = sha256(canonical(state['key_offer'])).hexdigest()
     assert review.current_five_key_approval(connection_id=cid, offer_fingerprint=fingerprint, now=now) is None
+    packet = dict(schema=job.SCHEMA, operation='key-approved-context',
+                  scope=state['key_offer']['scope'], offer_fingerprint=fingerprint)
+    assert job.read(packet, now=now) is None
     second = view(oid)
     assert second['state'] == 'checker_required' and second['guard'] and view(mid)['guard'] is None
     review.approve_key_review(
@@ -104,6 +107,10 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
     )
     assert result['intent_fingerprint'] == '9' * 64 and all(result[f] is False for f in offer.FLAGS)
     assert result['owner_decision'] != result['checker_decision']
+    assert job.read(packet, now=now) == dict(offer_wire=canonical(state['key_offer']).hex(), approval=result)
+    assert job.read(dict(packet, offer_fingerprint='0' * 64), now=now) is None
+    from datetime import timedelta
+    assert job.read(packet, now=now + timedelta(hours=25)) is None
     with db.session.begin():
         count = list(
             db.session.scalars(
@@ -115,6 +122,7 @@ def test_owner_and_checker_exact_order_and_committed_readback(key_context):
             AuditEvent(target_type='role', target_id=str(rid), action='role.updated', summary='Fixture role changed')
         )
     assert view(mid)['state'] == 'held'
+    assert job.read(packet, now=now) is None
     assert review.current_five_key_approval(connection_id=cid, offer_fingerprint=fingerprint, now=now) is None
 
 

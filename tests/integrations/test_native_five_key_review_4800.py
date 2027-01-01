@@ -62,7 +62,9 @@ def test_stale_native_source_refuses_combined_review(selection):
         cohort.prepare_five_key_review(**dict(ports, read_binding=read))
 
 
-def test_dual_review_claim_and_exact_five_native_keys(selection, monkeypatch, tmp_path):
+@pytest.mark.parametrize("native_drift", [False, True])
+@pytest.mark.parametrize("atomic_context", [False, True])
+def test_dual_review_claim_and_exact_five_native_keys(selection, monkeypatch, tmp_path, native_drift, atomic_context):
     from dataclasses import asdict
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -156,6 +158,27 @@ def test_dual_review_claim_and_exact_five_native_keys(selection, monkeypatch, tm
             clock=ports['clock'],
         )
     assert sign_calls == []
+    def forbidden_separate_read(*args):
+        pytest.fail('atomic context must not use split decision readers')
+
+    atomic = dict(
+        read_current_review=lambda actual: (offer_wire, decision) if actual == ref else None,
+        read_current_offer=forbidden_separate_read,
+        read_dual_approval=forbidden_separate_read,
+    )
+    if atomic_context:
+        signing_reads = []
+
+        def fresh_before_signing():
+            signing_reads.append(True)
+            return intent
+
+        atomic_wire = cohort.sign_current_five_key_approval(
+            intent, offer_wire=offer_wire, read_current_intent=fresh_before_signing,
+            read_owner_pin=lambda: pin, sign_owner=owner.sign, clock=ports['clock'], **atomic,
+        )
+        assert atomic_wire and len(signing_reads) == 2
+
     wire = cohort.sign_current_five_key_approval(
         intent,
         offer_wire=offer_wire,
@@ -206,8 +229,37 @@ def test_dual_review_claim_and_exact_five_native_keys(selection, monkeypatch, tm
         )
     assert transport.writes == [] and list(directory.glob('native-five-key-*')) == []
     state_intent[0] = intent
+    full_reads = []
+
+    def fresh_intent():
+        full_reads.append(len(transport.writes))
+        return state_intent[0]
+
+    params['read_current_intent'] = fresh_intent
+    if atomic_context:
+        params.update(atomic)
+    if native_drift:
+        def changed_after_write():
+            state_intent[0] = None
+
+        transport.on_write = changed_after_write
+        with pytest.raises(ValueError):
+            cohort.execute_approved_five_key_batch(**params)
+        assert len(transport.writes) == 1
+        assert len(list(directory.glob('native-five-key-*.pending'))) == 1
+        assert not list(directory.glob('native-five-key-*.json'))
+        state_intent[0] = intent
+        with pytest.raises(ValueError):
+            cohort.execute_approved_five_key_batch(**params)
+        assert len(transport.writes) == 1
+        return
+
     result = json.loads(cohort.execute_approved_five_key_batch(**params))
     assert len(result['provider_keys']) == 4 and len(transport.writes) == 7
+    # A complete independently rederived cohort must precede every native
+    # mutation and the durable result, not every pure scalar callback.
+    assert set(range(8)).issubset(full_reads)
+    assert len(full_reads) <= 12
     assert all('/sign/' not in path and '/auth/' not in path for path, _ in transport.writes)
     with pytest.raises(ValueError):
         cohort.execute_approved_five_key_batch(**params)
@@ -1073,3 +1125,241 @@ def test_bounded_read_sweep_measured_with_independent_delayed_sources(selection)
     print(f'BOUNDED_NATIVE_READ_FIXTURE serial={serial_time:.3f}s parallel={concurrent_time:.3f}s')
     assert concurrent == serial
     assert concurrent_time < serial_time * 0.75
+
+
+@pytest.mark.parametrize('fault', ['none', 'missing-dual', 'expired', 'native-drift', 'approval-drift', 'foreign'])
+def test_managed_current_approved_review_rederives_exact_native_intent(selection, monkeypatch, fault):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import combined_vmware_network_source as vmware
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    transport, args, state = selection
+    plan = args['plan']
+    scope = plan.scope
+    ports = _ports(selection)
+    deployment = dict(
+        deployment_ref='a' * 64, deployment_evidence_ref='b' * 64,
+        source_owner_id=12, checker_id=13, cluster_id=scope.cluster,
+        expires_at=plan.expires_at.isoformat(),
+    )
+    permit = SimpleNamespace(
+        project=scope.project, cluster_id=scope.cluster, source_sha=scope.source,
+        workspace_image=scope.image, connection_id=scope.connection_id,
+        expires_at=plan.expires_at, deployment_ref=deployment['deployment_ref'],
+        source_owner_id=12, checker_id=13,
+    )
+    host = SimpleNamespace(pin=plan.deployment_owner, permit=permit)
+
+    prepared = cohort.prepare_current_five_key_offer(
+        scope=scope, read_scope=lambda: scope, read_source=lambda: plan.source,
+        read_deployment=lambda: deployment, read_deployment_owner=lambda: host.pin,
+        read_assets=ports['read_assets'], read_binding=ports['read_binding'], clock=ports['clock'],
+        issued_at=plan.issued_at, expires_at=plan.expires_at,
+    )
+    raw = prepared.offer_wire
+    ref = sha256(raw).hexdigest()
+    decision = dict(
+        scope=asdict(scope), offer_fingerprint=ref, intent_fingerprint=prepared.intent.fingerprint,
+        independent_owner_ref=prepared.intent.authority_plan.independent_owner_ref,
+        owner_decision='7' * 64, checker_decision='8' * 64, **{f: False for f in offer.FLAGS},
+    )
+    reads = []
+
+    class Workspace:
+        def __init__(self, actual, *, scope, clock):
+            assert actual is host and scope == asdict(plan.scope)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _current(self):
+            return None
+
+        def read_key_deployment(self):
+            return deployment
+
+        def read_key_approved_context(self, fingerprint):
+            reads.append(fingerprint)
+            if fault == 'missing-dual':
+                return None
+            current = dict(decision)
+            if fault == 'approval-drift' and len(reads) > 1:
+                current['checker_decision'] = 'e' * 64
+            return raw, current
+
+    def native(members, *, expected_implementation, expected_powershell_sha256):
+        assert members == plan.source.members
+        assert (expected_implementation, expected_powershell_sha256) == ('5' * 64, '6' * 64)
+        return replace(plan.source, source_fingerprint='f' * 64) if fault == 'native-drift' else plan.source
+
+    monkeypatch.setattr(managed, 'ManagedNativeOwnerWorkspaceRead', Workspace)
+    monkeypatch.setattr(vmware, 'read_vmware_source', native)
+    kwargs = dict(
+        scope=scope, offer_fingerprint=ref if fault != 'foreign' else '0' * 64,
+        read_scope=lambda: scope, read_members=lambda: plan.source.members,
+        read_vmware_pins=lambda: ('5' * 64, '6' * 64),
+        read_assets=ports['read_assets'], read_binding=ports['read_binding'], clock=ports['clock'],
+    )
+    if fault == 'expired':
+        state['now'] = plan.expires_at
+    if fault == 'missing-dual':
+        assert managed.prepare_managed_approved_five_key_review(host, **kwargs) is None
+    elif fault == 'none':
+        result = managed.prepare_managed_approved_five_key_review(host, **kwargs)
+        assert result.prepared == prepared
+        assert result.approval_wire == cohort.canonical(decision)
+        assert reads == [ref, ref]
+    else:
+        with pytest.raises(ValueError):
+            managed.prepare_managed_approved_five_key_review(host, **kwargs)
+    assert not transport.writes
+
+
+def test_key_approved_context_requires_exact_offer_and_distinct_approval(selection, monkeypatch):
+    from dataclasses import asdict
+
+    from scripts.devcontainer import combined_native_owner_review_workspace_job as job
+    from scripts.devcontainer import managed_native_owner_host_review as managed
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    _, args, _ = selection
+    plan = args['plan']
+    scope = asdict(plan.scope)
+    ports = _ports(selection)
+    deployment = dict(
+        deployment_ref='a' * 64, deployment_evidence_ref='b' * 64,
+        source_owner_id=12, checker_id=13, cluster_id=plan.scope.cluster,
+        expires_at=plan.expires_at.isoformat(),
+    )
+    prepared = cohort.prepare_current_five_key_offer(
+        scope=plan.scope, read_scope=lambda: plan.scope, read_source=lambda: plan.source,
+        read_deployment=lambda: deployment, read_deployment_owner=lambda: plan.deployment_owner,
+        read_assets=ports['read_assets'], read_binding=ports['read_binding'], clock=ports['clock'],
+        issued_at=plan.issued_at, expires_at=plan.expires_at,
+    )
+    raw = prepared.offer_wire
+    ref = sha256(raw).hexdigest()
+    decision = dict(
+        scope=scope, offer_fingerprint=ref, intent_fingerprint=prepared.intent.fingerprint,
+        independent_owner_ref=prepared.intent.authority_plan.independent_owner_ref,
+        owner_decision='7' * 64, checker_decision='8' * 64, **{f: False for f in offer.FLAGS},
+    )
+    packet = dict(schema=job.SCHEMA, operation='key-approved-context', scope=scope, offer_fingerprint=ref)
+    assert job.qualify_request(packet) == packet
+    with pytest.raises(ValueError):
+        job.qualify_request(dict(packet, offer_fingerprint=None))
+
+    reader = object.__new__(managed.ManagedNativeOwnerWorkspaceRead)
+    reader.scope, reader.clock = scope, ports['clock']
+    frame = [dict(offer_wire=raw.hex(), approval=decision)]
+    monkeypatch.setattr(reader, '_read', lambda op, fingerprint: frame[0])
+    assert reader.read_key_approved_context(ref) == (raw, decision)
+    for changed in (
+        dict(decision, checker_decision=decision['owner_decision']),
+        dict(decision, intent_fingerprint='0' * 64),
+        dict(decision, execution_authorized=True),
+        dict(decision, offer_fingerprint='0' * 64),
+    ):
+        frame[0] = dict(offer_wire=raw.hex(), approval=changed)
+        with pytest.raises(ValueError):
+            reader.read_key_approved_context(ref)
+    frame[0] = dict(offer_wire=raw.hex(), approval=decision)
+    with pytest.raises(ValueError):
+        reader.read_key_approved_context('0' * 64)
+    frame[0] = None
+    assert reader.read_key_approved_context(ref) is None
+
+
+def test_exact_native_boundary_rejects_uncertain_or_unexpected_mutation(selection, monkeypatch):
+    from scripts.devcontainer import native_provider_key_bootstrap as provider
+
+    transport, args, _ = selection
+    plan = args['plan']
+    checks = []
+    monkeypatch.setattr(provider, '_require_current_cluster', lambda *a, **kw: None)
+    monkeypatch.setattr(provider, 'require_native_audit', lambda *a, **kw: None)
+
+    def after():
+        checks.append('after')
+        raise ValueError('fixture uncertain result')
+
+    boundary = cohort._FiveKeyNativeBoundaryTransport(
+        transport, 'fixture-root', plan, local=lambda: None,
+        before_write=lambda: checks.append('before'), before_commit=lambda: None, after_write=after,
+    )
+    mount_path = '/v1/sys/mounts/' + plan.mount
+    # Neither arbitrary writes nor unexpected exact operations can reach root.
+    for path, body in (
+        ('/v1/auth/token/create', {'policies': ['root']}),
+        (f'/v1/{plan.mount}/keys/vmware-network-policy-v1', {'type': 'ed25519'}),
+        (mount_path, {'type': 'kv'}),
+    ):
+        with pytest.raises(ValueError):
+            boundary._request(path, token='fixture-root', method='POST', payload=body)
+    assert not transport.writes
+    with pytest.raises(ValueError):
+        boundary._request(mount_path, token='fixture-root', method='POST', payload={'type': 'transit'})
+    assert len(transport.writes) == 1 and checks[0] == 'before'
+    # The physical mutation may have happened. No further native request or
+    # retry can escape this uncertain boundary.
+    with pytest.raises(ValueError):
+        boundary._request('/v1/sys/mounts', token='fixture-root')
+    with pytest.raises(ValueError):
+        boundary._request(mount_path, token='fixture-root', method='POST', payload={'type': 'transit'})
+    assert len(transport.writes) == 1
+
+
+def test_exact_native_boundary_refuses_mount_created_during_deep_read(selection, monkeypatch):
+    from scripts.devcontainer import native_provider_key_bootstrap as provider
+
+    transport, args, _ = selection
+    plan = args['plan']
+    monkeypatch.setattr(provider, '_require_current_cluster', lambda *a, **kw: None)
+    monkeypatch.setattr(provider, 'require_native_audit', lambda *a, **kw: None)
+
+    def drift():
+        transport.mounts[plan.mount + '/'] = {'type': 'transit'}
+
+    boundary = cohort._FiveKeyNativeBoundaryTransport(
+        transport, 'fixture-root', plan, local=lambda: None,
+        before_write=drift, before_commit=lambda: None, after_write=lambda: None,
+    )
+    with pytest.raises(ValueError):
+        boundary._request('/v1/sys/mounts/' + plan.mount, token='fixture-root', method='POST', payload={'type': 'transit'})
+    assert not transport.writes
+
+
+def test_exact_native_boundary_refuses_approval_changed_during_native_readback(selection, monkeypatch):
+    from scripts.devcontainer import native_provider_key_bootstrap as provider
+
+    transport, args, _ = selection
+    plan = args['plan']
+    monkeypatch.setattr(provider, '_require_current_cluster', lambda *a, **kw: None)
+    monkeypatch.setattr(provider, 'require_native_audit', lambda *a, **kw: None)
+    current = [True]
+    original = transport._request
+
+    def native(path, token=None, method='GET', payload=None):
+        result = original(path, token=token, method=method, payload=payload)
+        if path == '/v1/sys/mounts' and method == 'GET':
+            current[0] = False
+        return result
+
+    def before_commit():
+        if not current[0]:
+            raise ValueError('fixture approval changed during readback')
+
+    monkeypatch.setattr(transport, '_request', native)
+    boundary = cohort._FiveKeyNativeBoundaryTransport(
+        transport, 'fixture-root', plan, local=lambda: None, before_write=lambda: None,
+        before_commit=before_commit, after_write=lambda: None,
+    )
+    with pytest.raises(ValueError):
+        boundary._request('/v1/sys/mounts/' + plan.mount, token='fixture-root', method='POST', payload={'type': 'transit'})
+    assert not transport.writes

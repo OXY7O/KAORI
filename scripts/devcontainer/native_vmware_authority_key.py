@@ -168,6 +168,83 @@ def authority_key_approval_payload(plan):
     )
 
 
+def read_native_authority_public(*, transport, root, plan):
+    """Actual native metadata read, only the fixed authority key, never root egress."""
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
+        TransitIssuerBinding,
+        _decode_canonical,
+        qualify_transit_public_key,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+    from scripts.devcontainer.native_provider_key_bootstrap import require_native_audit
+    from scripts.openbao_native_recovery import root_authority
+
+    try:
+        authority_key_approval_payload(plan)
+        if (
+            os.getenv('APP_ENV') != 'development'
+            or os.getenv('KAORI_LOCAL_RECOVERY_TARGET') != plan.scope.project
+            or os.getenv('KAORI_SERVER_NATIVE_TARGET')
+            or transport.endpoint != bootstrap.ENDPOINT
+            or transport.namespace
+        ):
+            raise _deny()
+
+        def current():
+            _require_current_cluster(transport, cluster_id=plan.scope.cluster)
+            require_native_audit(transport, root)
+            root_authority(transport, root)
+
+        def mount_read():
+            return bootstrap._read_metadata(transport, root, '/v1/sys/mounts').get(plan.mount + '/')
+
+        def key_read():
+            data = bootstrap._data(transport, root, f'/v1/{plan.mount}/keys/{KEY}')
+            if type(data) is not dict:
+                raise _deny()
+            pub = _decode_canonical(data.get('keys', {}).get('1', {}).get('public_key'), 32)
+            if pub is None or pub == plan.deployment_owner:
+                raise _deny()
+            binding = TransitIssuerBinding(
+                'openbao', bootstrap.ENDPOINT, plan.scope.cluster, '', plan.mount, KEY, 1, sha256(pub).hexdigest()
+            )
+            if qualify_transit_public_key(data, binding) != pub:
+                raise _deny()
+            return NetworkPolicyAuthority(
+                pub,
+                sha256(
+                    canonical_statement(
+                        dict(
+                            cluster=plan.scope.cluster,
+                            mount=plan.mount,
+                            key=KEY,
+                            version=1,
+                        )
+                    )
+                ).hexdigest(),
+                plan.source.source_fingerprint,
+            )
+
+        current()
+        mounted = mount_read()
+        if mounted is None:
+            current()
+            if mount_read() is not None:
+                raise _deny()
+            return None
+        if type(mounted) is not dict or mounted.get('type') != 'transit':
+            raise _deny()
+        selected = key_read()
+        current()
+        if mount_read() != mounted or key_read() != selected:
+            raise _deny()
+        current()
+        return selected
+    except Exception:
+        raise _deny() from None
+
+
 def provision_approved_vmware_authority_key(
     *,
     transport,

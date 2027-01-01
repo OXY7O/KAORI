@@ -337,8 +337,8 @@ def approve_key_review(*, source, connection_id, actor_id, guard_value, auth_gen
         raise _deny() from None
 
 
-def current_five_key_approval(*, connection_id, offer_fingerprint, now):
-    """Protected workspace readback only; both exact distinct current decisions."""
+def current_five_key_approved_context(*, connection_id, offer_fingerprint, now):
+    """Read exact public offer and both committed decisions in one transaction."""
     try:
         from app.infrastructure_automation.remote_combined_technical_review_ui import read_combined_review_source
 
@@ -347,7 +347,7 @@ def current_five_key_approval(*, connection_id, offer_fingerprint, now):
         owner, checker, owner_ref, owner_ok, checker_ok = _records(context, now=now)
         if context['fingerprint'] != offer_fingerprint or not (owner_ok and checker_ok):
             return None
-        return dict(
+        approval = dict(
             scope=context['data']['scope'],
             intent_fingerprint=context['data']['intent_fingerprint'],
             offer_fingerprint=context['fingerprint'],
@@ -356,10 +356,19 @@ def current_five_key_approval(*, connection_id, offer_fingerprint, now):
             checker_decision=sha256(canonical(dict(event_id=checker.id, record=checker.metadata_json))).hexdigest(),
             **{f: False for f in offer.FLAGS},
         )
+        return dict(offer_wire=context['raw'].hex(), approval=approval)
     except Exception:
         return None
     finally:
         db.session.rollback()
+
+
+def current_five_key_approval(*, connection_id, offer_fingerprint, now):
+    """Existing protected decision-only readback contract."""
+    current = current_five_key_approved_context(
+        connection_id=connection_id, offer_fingerprint=offer_fingerprint, now=now
+    )
+    return current['approval'] if current is not None else None
 
 
 def confirmation_ref(connection_id, actor):

@@ -17,6 +17,7 @@ from app.integrations.secrets_management.secrets_pki.providers.issuer_transit im
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
 from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_workload_identity as native
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from scripts.devcontainer.native_provider_key_plan import provider_mount_key
 
 PURPOSES = {
     'dns_resolution': 'dns',
@@ -38,7 +39,8 @@ def provider_metadata_contract(project, purpose):
     suffix = match.group(1)
     short = PURPOSES[purpose]
     authority = f'native-provider-{suffix}-{short}-metadata'
-    return authority, 'kaori-' + authority, f'kaori-native-provider-{suffix}', short + '-source'
+    mount, key = provider_mount_key(project, purpose)
+    return authority, 'kaori-' + authority, mount, key
 
 
 def provider_metadata_policy(project, purpose):

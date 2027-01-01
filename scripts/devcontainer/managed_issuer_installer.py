@@ -441,5 +441,12 @@ def activate_registered_native_owner_unit(host, *, root, unit_directory, read_ap
     return unit
 
 
+def prepare_managed_native_key_review_approval(host, **ports):
+    """Read-only preparation of exact current dual approval for native lifecycle."""
+    from scripts.devcontainer.managed_native_owner_host_review import prepare_managed_approved_five_key_review
+
+    return prepare_managed_approved_five_key_review(host, **ports)
+
+
 if __name__ == '__main__':
     raise SystemExit(main())
