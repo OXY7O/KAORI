@@ -138,6 +138,26 @@ class ManagedNativeOwnerWorkspaceRead:
             raise _deny()
         return value
 
+    def read_key_approval(self, fingerprint):
+        from scripts.devcontainer import native_five_key_offer as key_offer
+
+        value = self._read('key-approval', fingerprint)
+        if value is None:
+            return None
+        if (
+            type(value) is not dict
+            or value.get('scope') != self.scope
+            or value.get('offer_fingerprint') != fingerprint
+            or any(value.get(k) is not False for k in key_offer.FLAGS)
+            or not all(
+                key_offer._hex(value.get(k))
+                for k in ('intent_fingerprint', 'independent_owner_ref', 'owner_decision', 'checker_decision')
+            )
+            or value['owner_decision'] == value['checker_decision']
+        ):
+            raise _deny()
+        return value
+
     def __exit__(self, exc_type, exc, tb):
         process = self.process
         self.process = None

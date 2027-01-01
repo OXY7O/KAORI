@@ -72,7 +72,7 @@ _WRITE = """
 import hashlib,json,os,stat,sys
 from pathlib import Path
 target,volume,subpath,previous,digest,nonce,name=sys.argv[1:]
-assert name in ('review.json','status.json')
+assert name in ('review.json','status.json','key-review.json')
 rows=[r for line in Path('/proc/self/mountinfo').read_text(encoding='ascii').splitlines()
       if len(r:=line.split())>8 and (r[4]==target or r[4].startswith(target+'/'))]
 assert len(rows)==1 and rows[0][4]==target and rows[0][3].endswith('/volumes/'+volume+'/_data/'+subpath)
@@ -81,14 +81,15 @@ raw=sys.stdin.buffer.read(4097)
 assert 0<len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest
 body=json.loads(raw)
 assert json.dumps(body,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw
-assert body['schema']==('kaori.automation.native_source_owner_review_offer.v1' if name=='review.json' else 'kaori.automation.combined_native_setup_status.v1')
+assert body['schema']=={'review.json':'kaori.automation.native_source_owner_review_offer.v1','status.json':'kaori.automation.combined_native_setup_status.v1','key-review.json':'kaori.automation.native_five_key_review_offer.v1'}[name]
+if name=='key-review.json': assert body['provider_registration_authorized'] is False
 assert all(body[k] is False for k in ('execution_authorized','mutation_authorized','full_preflight_verified'))
 fd=os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
     i=os.fstat(fd)
     assert os.geteuid()==0 and i.st_uid==i.st_gid==0 and stat.S_IMODE(i.st_mode)==0o755
     names=os.listdir(fd)
-    assert set(names)<={'review.json','status.json'}
+    assert set(names)<={'review.json','status.json','key-review.json'}
     def current():
         try: child=os.open(name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=fd)
         except FileNotFoundError: return '-'
@@ -116,7 +117,7 @@ print('NATIVE_OWNER_REVIEW_MAILBOX=PASS')
 
 
 def _write_public(directory, scope, raw, name):
-    if name not in ('review.json', 'status.json'):
+    if name not in ('review.json', 'status.json', 'key-review.json'):
         raise _deny()
     identity = _identity(directory, uid=0, mode=0o755)
     previous = _read(directory, name)
@@ -283,6 +284,108 @@ def publish_current_setup_status(request, result, *, checkout, ports, clock):
         raw = current()
         digest = _write_public(directory, scope, raw, 'status.json')
         if current() != raw or host._require_host_context(scope, checkout) != state:
+            raise _deny()
+        return digest
+    except Exception:
+        raise _deny() from None
+
+
+def prepare_five_key_review_mailbox(*, scope, checkout, read_scope, clock, expires_at):
+    """Prepare only the canonical public mailbox directory for editor mount.
+
+    A subsequent ordinary editor refresh attaches its existing read-only
+    projection. No key offer, approval, native credential or service action.
+    """
+    try:
+        state = host._require_host_context(scope, checkout)
+        base = state / 'combined-independent-witness'
+        base_identity = _identity(base, uid=1000, mode=0o700)
+        directory = state / offer.RELATIVE
+
+        def current():
+            host._locks(state)
+            if (
+                read_scope() != scope
+                or clock() >= expires_at
+                or _identity(base, uid=1000, mode=0o700) != base_identity
+                or host._require_host_context(scope, checkout) != state
+            ):
+                raise _deny()
+
+        current()
+        if not os.path.lexists(directory):
+            fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != base_identity[:2]:
+                    raise _deny()
+                current()
+                os.mkdir(directory.name, mode=0o755, dir_fd=fd)
+                child = os.open(directory.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    os.fchmod(child, 0o755)
+                    os.fsync(child)
+                finally:
+                    os.close(child)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            before = _identity(directory, uid=1000, mode=0o755)
+            current()
+            mounts._run(
+                mounts.directory_claim_command(scope, 'owner-review-public', device=before[0], inode=before[1]),
+                'NATIVE_PUBLIC_DIRECTORY=PASS',
+            )
+            if _identity(directory, uid=0, mode=0o755)[:2] != before[:2]:
+                raise _deny()
+        identity = _identity(directory, uid=0, mode=0o755)
+        current()
+        if _identity(directory, uid=0, mode=0o755) != identity:
+            raise _deny()
+        return {'state': 'mailbox_prepared', 'execution_authorized': False, 'mutation_authorized': False}
+    except Exception:
+        raise _deny() from None
+
+
+def publish_five_key_review(intent_wire, *, checkout, read_current_intent_wire, read_deployment, clock):
+    """Stock operator publishes exact redacted pre-key intent; no App/crypto imports."""
+    from scripts.devcontainer import native_five_key_offer as key_offer
+
+    try:
+        if type(intent_wire) is not bytes or not 0 < len(intent_wire) <= 16384:
+            raise _deny()
+        data = json.loads(intent_wire)
+        scope = data['scope']
+        state = host._require_host_context(scope, checkout)
+        base = state / 'combined-independent-witness'
+        base_identity = _identity(base, uid=1000, mode=0o700)
+        directory = state / offer.RELATIVE
+        identity = _identity(directory, uid=0, mode=0o755)
+
+        def current():
+            host._locks(state)
+            if (
+                read_current_intent_wire() != intent_wire
+                or _identity(base, uid=1000, mode=0o700) != base_identity
+                or _identity(directory, uid=0, mode=0o755) != identity
+                or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
+            ):
+                raise _deny()
+            return offer.qualify_deployment_context(read_deployment(), scope=scope, now=clock())
+
+        deployment = current()
+        raw = key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock())
+        if (
+            current() != deployment
+            or key_offer.build_key_offer_from_intent_wire(intent_wire, deployment, now=clock()) != raw
+        ):
+            raise _deny()
+        digest = _write_public(directory, scope, raw, key_offer.FILE)
+        if (
+            current() != deployment
+            or _read(directory, key_offer.FILE) != raw
+            or host._require_host_context(scope, checkout) != state
+        ):
             raise _deny()
         return digest
     except Exception:
