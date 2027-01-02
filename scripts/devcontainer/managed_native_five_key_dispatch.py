@@ -13,6 +13,8 @@ import fcntl
 import json
 import os
 import secrets
+import threading
+import weakref
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import timedelta
@@ -42,22 +44,56 @@ class NativeCeremonyBudgetUnavailable(ValueError):
 def require_ceremony_budget(expires_at, *, clock):
     if expires_at - clock() < timedelta(minutes=5):
         raise NativeCeremonyBudgetUnavailable(
-            'Insufficient protected ceremony time; no new host claim started'
+            'Insufficient protected ceremony time; any reserved operation remains held'
         )
+
+
+# Object identity is registered only after the exclusive durable reservation.
+# A deserialized, copied, newly constructed, or inherited object is not a lease.
+_OPERATION_LEASES = weakref.WeakKeyDictionary()
+_OPERATION_LEASES_LOCK = threading.Lock()
 
 
 class TimedOperationLease:
     """Process-local one-use capability, backed by immutable protected custody journal."""
 
-    __slots__ = ('wire', 'started')
+    __slots__ = ('_wire', '__weakref__')
 
     def __init__(self, wire):
-        self.wire, self.started = wire, False
+        self._wire = wire
+
+    @property
+    def wire(self):
+        return self._wire
+
+    @property
+    def started(self):
+        with _OPERATION_LEASES_LOCK:
+            return _registered_lease(self)[2]
 
     def start(self):
-        if self.started:
-            raise _deny()
-        self.started = True
+        with _OPERATION_LEASES_LOCK:
+            pid, raw, started = _registered_lease(self)
+            if started:
+                raise _deny()
+            _OPERATION_LEASES[self] = (pid, raw, True)
+
+
+def _registered_lease(lease):
+    # Caller holds the registry lock. PID binding rejects fork inheritance.
+    if type(lease) is not TimedOperationLease:
+        raise _deny()
+    value = _OPERATION_LEASES.get(lease)
+    if value is None or value[:2] != (os.getpid(), lease.wire):
+        raise _deny()
+    return value
+
+
+def _register_lease(raw):
+    lease = TimedOperationLease(raw)
+    with _OPERATION_LEASES_LOCK:
+        _OPERATION_LEASES[lease] = (os.getpid(), raw, False)
+    return lease
 
 
 def _operation_prefix(scope):
@@ -122,14 +158,14 @@ def reserve_timed_operation(host, *, scope, offer_wire, decision, read_current_r
             raise _deny()
         raw = canonical(dict(body, claimed_at=claimed.isoformat(), nonce=secrets.token_hex(32)))
         journal._create(fd, prefix + '.lease', raw)
-        return TimedOperationLease(raw)
+        return _register_lease(raw)
     finally:
         os.close(fd)
 
 
 def require_timed_operation(host, lease, *, scope, offer_wire, decision, clock):
-    if type(lease) is not TimedOperationLease:
-        raise _deny()
+    with _OPERATION_LEASES_LOCK:
+        _registered_lease(lease)
     body, public, expires = _operation_body(host, scope, offer_wire, decision, now=clock())
     row = json.loads(lease.wire)
     if (set(row) != set(body) | {'claimed_at', 'nonce'}

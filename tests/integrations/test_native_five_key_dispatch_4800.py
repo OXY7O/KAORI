@@ -804,6 +804,17 @@ def test_operation_lease_claim_must_start_before_approval_deadline_and_cannot_re
     assert not list(tmp_path.glob('*.lease'))
     state['now'] = checker + timedelta(seconds=1)
     lease = managed.reserve_timed_operation(host, **params)
+    # A process interruption after the durable lease but before native .pending
+    # must never make the bytes themselves a restartable capability.
+    reconstructed = managed.TimedOperationLease(lease.wire)
+    with pytest.raises(ValueError):
+        reconstructed.start()
+    with pytest.raises(ValueError):
+        managed.require_timed_operation(host, reconstructed, scope=p.scope, offer_wire=result.offer_wire,
+                                        decision=decision, clock=ports['clock'])
+    lease.start()
+    with pytest.raises(ValueError):
+        lease.start()
     with pytest.raises(ValueError):
         managed.reserve_timed_operation(host, **params)
     with pytest.raises(ValueError):
