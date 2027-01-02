@@ -719,7 +719,7 @@ class ProtectedHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Referrer-Policy', 'strict-origin')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Content-Security-Policy', f"default-src 'none'; style-src 'sha256-{STYLE_HASH}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -789,7 +789,19 @@ class ProtectedHandler(BaseHTTPRequestHandler):
                 w.phase = ('identity-review' if w._bound_request is not None or w._encrypted_gate is not None
                            else 'trust-review' if w.kind=='browser-trust'
                            else 'share' if w.kind=='custodian-delivery' else 'input')
-                self.reply(303, Location='/', Set_Cookie=f'{w.cookie}={w.session}; Path=/; HttpOnly; Secure; SameSite=Strict')
+                # Finish the cross-site POST on this HTTPS origin before the
+                # next navigation: a redirect chain suppresses the Strict
+                # cookie in real browsers. This page carries no input or secret.
+                cookie = f'{w.cookie}={w.session}; Path=/; HttpOnly; Secure; SameSite=Strict'
+                if self.headers.get_all('Sec-Fetch-Mode') == ['navigate']:
+                    landing = (
+                        b'<!doctype html><html lang="en"><meta charset="utf-8">'
+                        b'<meta http-equiv="refresh" content="0;url=/"><title>Opening Secure Input</title>'
+                        b'<p>Opening secure input. <a href="/">Continue</a></p></html>'
+                    )
+                    self.reply(200, landing, Set_Cookie=cookie)
+                else:
+                    self.reply(303, Location='/', Set_Cookie=cookie)
                 return
             if self.path == '/cancel' and self.headers.get_all('Origin') == [w.origin] and self.authorized():
                 if w.phase not in {'input','share','share-displayed','trust-review','identity-review'}:
