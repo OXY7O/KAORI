@@ -89,7 +89,7 @@ $stream=$null
 try {{
     $connect=$client.ConnectAsync('127.0.0.1',$port)
     if (-not $connect.Wait(5000)) {{ throw 'TLS endpoint unavailable' }}
-    $connect.GetAwaiter().GetResult()
+    $null = $connect.GetAwaiter().GetResult()
     # No custom certificate validation callback or trust override.
     $stream=[System.Net.Security.SslStream]::new($client.GetStream(),$false)
     $stream.ReadTimeout=5000
