@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from hashlib import sha256
@@ -24,7 +25,7 @@ from scripts.devcontainer.native_five_key_credential_sequence import qualify_req
 from scripts.devcontainer.native_five_key_daemon_exec_transport import transport_mode
 from scripts.devcontainer.native_five_key_stock_lifecycle import StockFiveKeyLifecycle, _decode_hex
 from scripts.devcontainer.portable_docker import ROOT, VOLUME, source_path
-from scripts.devcontainer.portable_native_setup_display import _utc
+from scripts.devcontainer.portable_native_setup_display import _scope, _utc
 from scripts.devcontainer.portable_worker_custody_setup import _job, _read_private
 
 LABEL = 'org.kaori.native-five-key-private'
@@ -53,17 +54,127 @@ def expected_job_env(lifecycle):
     ]
 
 
+def _stock_names(lifecycle):
+    # The existing single-slot path remains the default for the unchanged
+    # short review. Only the explicit timed existing-Development path may
+    # consider a separately approved descendant source.
+    if 'offer_expires_at' not in getattr(lifecycle, 'begin', {}):
+        return STOCK, JOURNAL
+    _scope(lifecycle.scope)
+    suffix = sha256(canonical(lifecycle.scope)).hexdigest()
+    return STOCK + '-' + suffix, JOURNAL + '-' + suffix
+
+
+def _history_directory(path):
+    info = path.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or stat.S_IMODE(info.st_mode) != 0o700
+        or info.st_uid != os.geteuid()
+        or path.resolve(strict=True) != path
+    ):
+        raise _deny()
+    return set(os.listdir(path))
+
+
+def _prior_unstarted(lifecycle, stock, journal, suffix):
+    # Only a fully recorded stopped pre-native stock reservation is eligible.
+    # Any missing, partial, foreign or native-recovery journal remains held.
+    if (_history_directory(stock) != {'claim.json', 'lease.json'}
+            or _history_directory(journal) != {'root.pub'}):
+        raise _deny()
+    if _read_private(journal / 'root.pub', 65) != lifecycle.pin.hex().encode('ascii') + b'\n':
+        raise _deny()
+    claim_raw = _read_private(stock / 'claim.json', 65536)
+    lease_raw = _read_private(stock / 'lease.json', 65536)
+    claim, lease = json.loads(claim_raw), json.loads(lease_raw)
+    shared = {'scope', 'offer_fingerprint', 'packet_fingerprint', 'lifecycle_ref', *offer.FLAGS}
+    if (
+        type(claim) is not dict or type(lease) is not dict
+        or canonical(claim) != claim_raw or canonical(lease) != lease_raw
+        or set(claim) != shared | {'schema', 'socket_nonce'}
+        or set(lease) != shared | {'schema', 'project', 'owner_pin', 'permit_ref', 'expires_at'}
+        or claim['schema'] != 'kaori.automation.native_five_key_stock_claim.v1'
+        or lease['schema'] != 'kaori.automation.native_five_key_stock_lease.v1'
+        or any(claim[k] != lease[k] for k in shared)
+        or any(claim[f] is not False or lease[f] is not False for f in offer.FLAGS)
+        or not all(offer._hex(claim[k]) for k in ('offer_fingerprint', 'packet_fingerprint', 'lifecycle_ref'))
+        or not offer._hex(lease['permit_ref'])
+        or re.fullmatch(r'[a-f0-9]{32}', claim['socket_nonce']) is None
+        or lease['owner_pin'] != lifecycle.pin.hex()
+        or lease['project'] != lifecycle.scope['project']
+        or not _utc(lease['expires_at']) <= lifecycle._clock()
+    ):
+        raise _deny()
+    previous = claim['scope']
+    _scope(previous)
+    if (
+        previous['source'] == lifecycle.scope['source']
+        or dict(previous, source=lifecycle.scope['source']) != lifecycle.scope
+        or (suffix and sha256(canonical(previous)).hexdigest() != suffix)
+    ):
+        raise _deny()
+    # An unrelated branch or stale/replaced key pin cannot authorize another
+    # attempt. The actual source checkout must contain this historical ancestor.
+    subprocess.run(
+        ['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', previous['source'], lifecycle.scope['source']],
+        check=True, capture_output=True, timeout=15,
+    )
+
+
+def qualify_stock_slot(lifecycle):
+    """Read-only refusal gate, before the host presents any private wizard.
+
+    Existing unstarted history stays byte-for-byte in place. Any evidence of
+    native recovery, an incomplete pair, live child, or same source is HOLD.
+    """
+    try:
+        lifecycle.current()
+        state = lifecycle._state
+        stock_name, journal_name = _stock_names(lifecycle)
+        stock, journal = state / stock_name, state / journal_name
+        if os.path.lexists(stock) or os.path.lexists(journal):
+            raise _deny()
+        names = os.listdir(state)
+        if len(names) > 4096:
+            raise _deny()
+        pairs = {}
+        for name in names:
+            if not name.startswith((STOCK, JOURNAL)):
+                continue
+            match = re.fullmatch(r'(native-five-key-stock|native-five-key-journal)(?:-([a-f0-9]{64}))?', name)
+            if match is None:
+                raise _deny()
+            pairs.setdefault(match.group(2) or '', {})[match.group(1)] = state / name
+        if pairs and 'offer_expires_at' not in lifecycle.begin:
+            raise _deny()
+        for suffix, pair in pairs.items():
+            if set(pair) != {STOCK, JOURNAL}:
+                raise _deny()
+            _prior_unstarted(lifecycle, pair[STOCK], pair[JOURNAL], suffix)
+        # A detached or stopped tagged child can still own a historical RW
+        # journal. Refuse every residual private child, including a foreign
+        # project, rather than assume network attachment proves absence.
+        if host._docker('ps', '-a', '-q', '--filter', 'label=' + LABEL):
+            raise _deny()
+        lifecycle.current()
+        return stock, journal
+    except Exception:
+        raise _deny() from None
+
+
 def expected_child_mount_config(lifecycle, socket_nonce):
     if not re.fullmatch(r'[a-f0-9]{32}', socket_nonce):
         raise _deny()
     project = lifecycle.scope['project']
+    stock_name, journal_name = _stock_names(lifecycle)
     rows = {}
     for name in ('app', 'scripts'):
         dest = '/workspace/kaori/' + name
         rows[dest] = dict(Type='bind', Source=source_path(lifecycle._checkout, name), Target=dest, ReadOnly=True)
     for relative, dest, readonly in (
-        (JOURNAL, '/run/kaori/five-key-journal', False),
-        (STOCK + '/lease.json', '/run/kaori/five-key-lease.json', True),
+        (journal_name, '/run/kaori/five-key-journal', False),
+        (stock_name + '/lease.json', '/run/kaori/five-key-lease.json', True),
         ('public-ca.crt', '/run/kaori/operator-ca.crt', True),
     ):
         row = dict(
@@ -119,6 +230,7 @@ def private_job_command(lifecycle, *, socket_nonce):
     lifecycle.current()
     s = lifecycle.scope
     project = s['project']
+    stock_name, journal_name = _stock_names(lifecycle)
     args = _job(project, lifecycle._checkout, network=project + '_default')
     args += [
         '--interactive',
@@ -129,9 +241,9 @@ def private_job_command(lifecycle, *, socket_nonce):
         '--tmpfs',
         '/tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000',
         '--mount',
-        f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/{JOURNAL},target=/run/kaori/five-key-journal',
+        f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/{journal_name},target=/run/kaori/five-key-journal',
         '--mount',
-        f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/{STOCK}/lease.json,target=/run/kaori/five-key-lease.json,readonly',
+        f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/{stock_name}/lease.json,target=/run/kaori/five-key-lease.json,readonly',
         '--mount',
         f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly',
         '--mount',
@@ -178,9 +290,7 @@ def _write_once(path, raw):
 def _reserve(lifecycle, packet, socket_nonce):
     lifecycle.qualify_packet(packet)
     state = lifecycle._state
-    stock, journal = state / STOCK, state / JOURNAL
-    if os.path.lexists(stock) or os.path.lexists(journal):
-        raise _deny()
+    stock, journal = qualify_stock_slot(lifecycle)
     stock.mkdir(mode=0o700)
     journal.mkdir(mode=0o700)
     state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -299,11 +409,12 @@ def _child(lifecycle, socket_nonce):
         paths.append('/run/kaori/five-key-input/credential.sock')
     code = 'import os,json,sys;print(json.dumps([[os.stat(p).st_dev,os.stat(p).st_ino] for p in sys.argv[1:]]))'
     observed = json.loads(host._docker('exec', '--user', '1000:1000', ident, 'python', '-B', '-c', code, *paths))
+    stock_name, journal_name = _stock_names(lifecycle)
     expected_paths = [
         ROOT / 'app',
         ROOT / 'scripts',
-        lifecycle._state / JOURNAL,
-        lifecycle._state / STOCK / 'lease.json',
+        lifecycle._state / journal_name,
+        lifecycle._state / stock_name / 'lease.json',
         lifecycle._state / 'public-ca.crt',
     ]
     expected_stats = [[p.stat().st_dev, p.stat().st_ino] for p in expected_paths]
@@ -537,6 +648,7 @@ def run_stock_five_key_install(begin, *, checkout, exchange, clock):
         raise _deny()
 
     try:
+        qualify_stock_slot(lifecycle)
         packet = _decode_hex(exchange('five-key-packet', lifecycle.presentation(), nested), limit=65536)
         packet_row = lifecycle.qualify_packet(packet)
         socket_nonce = exchange('five-key-input-ready', lifecycle.presentation(), nested)
