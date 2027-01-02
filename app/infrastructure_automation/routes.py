@@ -14,6 +14,7 @@ from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
 from app.access.rbac.policy import is_local_break_glass
 from app.common.http import htmx_target, is_htmx_request
+from app.common.navigation import BreadcrumbItem, build_navigation_breadcrumb
 from app.extensions.db import db
 from app.infrastructure_automation.host_access_binding import reference_confirmation_ref
 from app.infrastructure_automation.inventory_maker_identity import preview_for_return
@@ -459,6 +460,14 @@ def index() -> ResponseReturnValue:
         details is None or details['connection'].id != connection_id or not details.get('combined_review_ui')
     ):
         abort(404)
+    if technical_review_open:
+        # Existing canonical links (including identity confirmation and Inbox)
+        # now arrive on a standalone page, with the exact same scope guards.
+        template = 'infrastructure_automation/remote_preflight_checker.html'
+        context['navigation_breadcrumb'] = [
+            *build_navigation_breadcrumb('platform_operations.infrastructure_automation.index'),
+            BreadcrumbItem('Remote Preflight Checker').as_dict(),
+        ]
     if access_reference_host is not None and (
         details is None or details['connection'].id != connection_id or not details.get('pilot_access')
     ):

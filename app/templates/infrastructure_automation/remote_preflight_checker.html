@@ -1,0 +1,36 @@
+{% extends "layouts/app.html" %}
+{% import "components/page_hero.html" as page_hero %}
+{% import "components/section_intro.html" as section_intro %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% block title %}Remote Preflight Checker · Infrastructure Automation · KAORI{% endblock title %}
+{% block dashboard_content %}
+    {% set remote_facts = details.remote_facts|default(none) %}
+    {% set combined_technical = details.combined_technical|default(none) %}
+    {% set show_combined_technical = details.can_jobs and combined_technical and combined_technical.state != 'not_recorded' %}
+    {% set show_remote_facts = details.can_jobs and remote_facts and remote_facts.state != 'not_recorded' %}
+    <div class="min-w-0 space-y-6" data-kaori-remote-preflight-checker data-kaori-protected-review-surface>
+        <section class="{{ page_hero.shell_classes() }}">
+            <div class="{{ page_hero.layout_classes() }}">
+                <div class="{{ page_hero.content_classes() }}">
+                    {% call page_hero.intro('shield-check', 'Kubespray · Infrastructure Automation', 'clipboard-check') %}
+                        <h1 class="{{ page_hero.title_classes() }}">Remote Preflight Checker</h1>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review technical readiness and independent evidence for {{ details.connection.name }}.</p>
+                        <div class="{{ page_hero.metadata_row_classes() }}">
+                            {{ page_hero.meta_label('server', details.connection.name) }}
+                            {{ page_hero.meta_label('shield-check', 'Independent Review') }}
+                            {{ page_hero.meta_label('lock-keyhole', 'Read-only Review') }}
+                        </div>
+                    {% endcall %}
+                </div>
+                {{ page_hero.context_card('Remote preflight context', 'Technical Review', 'Review Evidence', 'Execution Not Admitted', 'warning',
+                    [('clipboard-check', 'Committed Review', combined_technical.label if show_combined_technical else details.remote_review.label, 'Current technical receipt'),
+                     ('server', 'Historical Hosts', remote_facts.host_count if show_remote_facts and remote_facts.state == 'recorded' else 'Not Recorded', 'Observed host facts only')],
+                    'Back to Plans', url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=details.connection.id), action_icon='arrow-left') }}
+            </div>
+        </section>
+        {{ section_intro.render('Technical Review & Evidence', 'Review source readiness, independent decisions and committed results.', 'remote-preflight-checker-heading') }}
+        <div class="min-w-0" aria-label="Technical Review and Evidence" role="region">
+            {% include "infrastructure_automation/_remote_preflight_review_panel.html" %}
+        </div>
+    </div>
+{% endblock dashboard_content %}
