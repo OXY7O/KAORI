@@ -266,8 +266,63 @@ class FiveKeyProtectedInputs:
             self.folder = None
 
 
-def _open_private_dispatch(factory, context, *, live, claim):
-    """Qualify the exact private browser/socket before consuming the host attempt."""
+class NativePeerNamespaceUnavailable(ValueError):
+    """The Docker daemon process cannot be identified in the installer namespace."""
+
+
+def qualify_stock_peer_namespace(read_container, read_cgroups, *, name, image, nonce):
+    """Fail before custody or a durable claim if daemon PIDs are not host-visible.
+
+    This read-only preflight is necessary, not sufficient: the existing per-child
+    SO_PEERCRED, exact image/container, socket, lifecycle and currentness checks
+    still apply to every private input.
+    """
+
+    def identity(row):
+        cid, pid = row['Id'], row['State']['Pid']
+        if (
+            not offer._hex(cid)
+            or type(pid) is not int
+            or pid <= 0
+            or row['Name'] != '/' + name
+            or row['Image'] != image
+            or row['State']['Running'] is not True
+            or row['Config']['Labels'].get(LABEL) != nonce
+            or row['HostConfig']['PidMode'] != ''
+        ):
+            raise ValueError()
+        return cid, pid
+
+    def cgroups(cid, pid):
+        raw = read_cgroups(pid)
+        if type(raw) is not str or not 0 < len(raw) <= 65536:
+            raise ValueError()
+        # Only complete Docker cgroup components qualify, never substring matches.
+        expected = {cid, 'docker-' + cid + '.scope'}
+        paths = [line.split(':', 2)[2] for line in raw.splitlines()]
+        if not any(expected.intersection(path.split('/')) for path in paths):
+            raise ValueError()
+        return raw
+
+    try:
+        cid, pid = identity(read_container())
+        observed = cgroups(cid, pid)
+        if identity(read_container()) != (cid, pid) or cgroups(cid, pid) != observed:
+            raise ValueError()
+    except Exception:
+        raise NativePeerNamespaceUnavailable(
+            'Protected installer peer namespace unavailable; no private custody or claim started'
+        ) from None
+
+
+def _read_stock_cgroups(pid):
+    with Path('/proc', str(pid), 'cgroup').open(encoding='ascii') as stream:
+        return stream.read(65537)
+
+
+def _open_private_dispatch(factory, context, *, live, claim, qualify_peer):
+    """Qualify the exact daemon peer and private browser/socket before the host attempt."""
+    qualify_peer()
     private = factory(context)
     if type(private) is not FiveKeyProtectedInputs:
         raise _deny()
@@ -528,8 +583,24 @@ def invoke_stock_five_key_installer(
                             )
                         )
 
+                    def inspect_stock_peer():
+                        # An allowlisted projection avoids reading operator environment or mounts.
+                        return json.loads(subprocess.check_output(
+                            [*cmd, 'inspect', '--type', 'container', '--format',
+                             '{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},'
+                             '"State":{"Pid":{{json .State.Pid}},"Running":{{json .State.Running}}},'
+                             '"Config":{"Labels":{{json .Config.Labels}}},'
+                             '"HostConfig":{"PidMode":{{json .HostConfig.PidMode}}}}', name],
+                            text=True,
+                            timeout=15,
+                        ))
+
                     private, socket_nonce, channel = _open_private_dispatch(
-                        private_ui_factory, stock_context, live=live, claim=claim
+                        private_ui_factory, stock_context, live=live, claim=claim,
+                        qualify_peer=lambda: qualify_stock_peer_namespace(
+                            inspect_stock_peer, _read_stock_cgroups,
+                            name=name, image=image, nonce=nonce,
+                        ),
                     )
                     response = packet.hex()
                 elif op == 'five-key-input-ready' and channel is not None and private is not None:
@@ -566,7 +637,7 @@ def invoke_stock_five_key_installer(
                 else:
                     raise _deny()
                 frames.send({'value': response})
-        except (Exception, KeyboardInterrupt):
+        except (Exception, KeyboardInterrupt) as exc:
             if process is not None and process.poll() is None:
                 try:
                     process.stdin.close()
@@ -578,6 +649,8 @@ def invoke_stock_five_key_installer(
                     process.wait(timeout=360)
                 except subprocess.TimeoutExpired:
                     raise _deny() from None
+            if isinstance(exc, NativePeerNamespaceUnavailable):
+                raise exc from None
             raise _deny() from None
         finally:
             if private is not None:
