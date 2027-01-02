@@ -94,6 +94,9 @@ def fixture_checkout(repo, target):
         dest.chmod(0o755 if src.stat().st_mode & 0o111 else 0o644)
     shutil.copyfile(repo / FILE, target / 'fixture.py')
     run('git', 'init', '-q', cwd=target)
+    if os.environ.get('KAORI_FIXTURE_HISTORICAL_STOCK') == '1':
+        run('git', '-c', 'user.name=Disposable Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '--allow-empty', '-qm', 'historical stock source', cwd=target)
     run('git', 'add', '.', cwd=target)
     run(
         'git',
@@ -394,6 +397,35 @@ def main():
 
             use_browser = os.environ.get('KAORI_FIXTURE_EXISTING_CUSTODY_UI') == '1'
             timed = use_browser and os.environ.get('KAORI_FIXTURE_SPLIT_WINDOW') == '1'
+            historical = os.environ.get('KAORI_FIXTURE_HISTORICAL_STOCK') == '1'
+            historical_wire = None
+            if historical:
+                need(timed)
+                old_source = run('git', 'rev-parse', 'HEAD^', cwd=checkout)
+                old_scope = dict(scope(project, old_source, image), cluster=s.cluster)
+                historical_common = dict(scope=old_scope, offer_fingerprint='1'*64, lifecycle_ref='2'*64,
+                              packet_fingerprint='3'*64, **{f:False for f in offer.FLAGS})
+                claim = canonical(dict(historical_common, schema='kaori.automation.native_five_key_stock_claim.v1',
+                                       socket_nonce='4'*32))
+                old_lease = canonical(dict(historical_common, schema='kaori.automation.native_five_key_stock_lease.v1',
+                                           project=project, owner_pin=pin.hex(), permit_ref='5'*64,
+                                           expires_at=(clock()-timedelta(seconds=1)).isoformat()))
+                historical_wire = canonical(dict(project=project, claim=claim.hex(), lease=old_lease.hex(),
+                                                 pin=pin.hex()))
+                seed = (
+                    "import json,pathlib,sys,os;v=json.load(sys.stdin);p=pathlib.Path('/fixture')/v['project'];"
+                    "s=p/'native-five-key-stock';j=p/'native-five-key-journal';"
+                    "s.mkdir(mode=0o700);j.mkdir(mode=0o700);"
+                    "[(f.write_bytes(b),f.chmod(0o600)) for f,b in ((s/'claim.json',bytes.fromhex(v['claim'])),"
+                    "(s/'lease.json',bytes.fromhex(v['lease'])),(j/'root.pub',v['pin'].encode()+b'\\n'))]"
+                )
+                seeded = subprocess.run(
+                    ['docker','run','--rm','-i','--network','none',*common,
+                     '--user','1000:1000','--mount',f'type=volume,source={volume},target=/fixture,volume-nocopy',
+                     '--entrypoint','python3',operator_image,'-B','-c',seed],
+                    input=historical_wire,capture_output=True,timeout=60)
+                need(seeded.returncode==0)
+                print('DISPOSABLE_OLD_UNSTARTED_STOCK_SEEDED=PASS',flush=True)
             approval_deadline = None
             legacy_binding = (
                 dict(
@@ -836,6 +868,25 @@ operator.main(sys.argv[1])
                     need(clock() >= approval_deadline and clock() < actual_deadline)
                     print('DISPOSABLE_TIMED_OPERATION_AFTER_APPROVAL_EXPIRY=PASS', flush=True)
                     print(f'DISPOSABLE_TIMED_OPERATION_SECONDS={(clock()-checker_at).total_seconds():.3f}; FULL_SOURCE_READS={derive_count}; RUNTIME_READS={runtime_count}', flush=True)
+                    if historical:
+                        verify = (
+                            "import json,pathlib,sys,hashlib;v=json.load(sys.stdin);p=pathlib.Path('/fixture')/v['project'];"
+                            "s=p/'native-five-key-stock';j=p/'native-five-key-journal';"
+                            "assert (s/'claim.json').read_bytes()==bytes.fromhex(v['claim']);"
+                            "assert (s/'lease.json').read_bytes()==bytes.fromhex(v['lease']);"
+                            "assert set(x.name for x in j.iterdir())=={'root.pub'};"
+                            "assert (j/'root.pub').read_bytes()==v['pin'].encode()+b'\\n';"
+                            "assert (p/sys.argv[1]/'retired.json').is_file()"
+                        )
+                        new_stock='native-five-key-stock-'+sha256(canonical(decision['scope'])).hexdigest()
+                        verified=subprocess.run(
+                            ['docker','run','--rm','-i','--network','none',*common,
+                             '--read-only','--user','1000:1000','--mount',
+                             f'type=volume,source={volume},target=/fixture,readonly,volume-nocopy',
+                             '--entrypoint','python3',operator_image,'-B','-c',verify,new_stock],
+                            input=historical_wire,capture_output=True,timeout=60)
+                        need(verified.returncode==0)
+                        print('DISPOSABLE_OLD_JOURNAL_PRESERVED_NEW_SCOPE_RETIRED=PASS',flush=True)
             if use_browser:
                 print(
                     'DISPOSABLE_EXISTING_DEVELOPMENT_UI=PASS; real HTTPS client binding, four native socket inputs, legacy audit, retired receipt'

@@ -294,3 +294,77 @@ def test_wsl_direct_child_cannot_mount_external_recovery_socket(monkeypatch, fau
     else:
         with pytest.raises(ValueError):
             stock.qualify_child_config(row, life, nonce, base_env=['BASE=fixture'])
+
+
+@pytest.mark.parametrize('fault', ['none', 'same-source', 'partial-journal', 'foreign-scope', 'tampered-lease', 'unknown-directory', 'same-slot', 'live-child', 'unexpired-lease', 'foreign-pin'])
+def test_timed_stock_history_preserved_and_exact_new_source_isolated(dispatch_case, tmp_path, monkeypatch, fault):
+    import subprocess
+    from dataclasses import asdict
+    from datetime import timedelta
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import native_five_key_offer as offer
+    from scripts.devcontainer import native_five_key_stock_dispatch as stock
+    from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+
+    _, prepared, _, _, ports, _ = dispatch_case
+    p = prepared.intent.authority_plan
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+    git('init', '-q')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'old')
+    old = git('rev-parse', 'HEAD')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'new')
+    new = git('rev-parse', 'HEAD')
+    monkeypatch.setattr(stock, 'ROOT', repo)
+    monkeypatch.setattr(stock.host, '_docker', lambda *a: 'fixture-child' if fault == 'live-child' else '')
+    scope = dict(asdict(p.scope), source=new)
+    before = dict(scope, source=old if fault != 'same-source' else new)
+    if fault == 'foreign-scope':
+        before['connection_id'] += 1
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    prev_stock, prev_journal = state / stock.STOCK, state / stock.JOURNAL
+    prev_stock.mkdir(mode=0o700)
+    prev_journal.mkdir(mode=0o700)
+    common = dict(scope=before, offer_fingerprint='a'*64, lifecycle_ref='b'*64,
+                  packet_fingerprint='c'*64, **{f:False for f in offer.FLAGS})
+    claim = dict(common, schema='kaori.automation.native_five_key_stock_claim.v1', socket_nonce='d'*32)
+    lease = dict(common, schema='kaori.automation.native_five_key_stock_lease.v1',
+                 project=scope['project'], owner_pin=p.deployment_owner.hex(), permit_ref='e'*64,
+                 expires_at=(p.expires_at+timedelta(minutes=2) if fault == 'unexpired-lease' else p.expires_at).isoformat())
+    if fault == 'foreign-pin':
+        lease['owner_pin'] = '9'*64
+    if fault == 'tampered-lease':
+        lease['packet_fingerprint'] = 'f'*64
+    def put(path, raw):
+        path.write_bytes(raw)
+        path.chmod(0o600)
+    put(prev_stock/'claim.json', canonical(claim))
+    put(prev_stock/'lease.json', canonical(lease))
+    put(prev_journal/'root.pub', p.deployment_owner.hex().encode()+b'\n')
+    if fault == 'partial-journal':
+        put(prev_journal/'native-five-key-held.recovery.pending', b'{}')
+    if fault == 'unknown-directory':
+        (state/'native-five-key-stock-unrecognized').mkdir(mode=0o700)
+    life = SimpleNamespace(scope=scope, begin={'offer_expires_at':p.expires_at.isoformat()},
+                           pin=p.deployment_owner, _state=state, _checkout=str(repo), current=lambda:'b'*64,
+                           _clock=lambda:p.expires_at+timedelta(minutes=1))
+    digest=sha256(canonical(scope)).hexdigest()
+    if fault == 'same-slot':
+        (state/(stock.STOCK+'-'+digest)).mkdir(mode=0o700)
+    if fault == 'none':
+        paths = stock.qualify_stock_slot(life)
+        assert paths == (state/(stock.STOCK+'-'+digest), state/(stock.JOURNAL+'-'+digest))
+        assert not any(q.exists() for q in paths)
+        assert (prev_stock/'claim.json').read_bytes()==canonical(claim)
+        mounts = stock.expected_child_mount_config(life, 'd'*32)
+        assert mounts['/run/kaori/five-key-journal']['VolumeOptions']['Subpath'].endswith(stock.JOURNAL+'-'+digest)
+        assert mounts['/run/kaori/five-key-lease.json']['VolumeOptions']['Subpath'].endswith(stock.STOCK+'-'+digest+'/lease.json')
+    else:
+        with pytest.raises(ValueError):
+            stock.qualify_stock_slot(life)
+    assert (prev_stock/'claim.json').is_file() and (prev_journal/'root.pub').is_file()
