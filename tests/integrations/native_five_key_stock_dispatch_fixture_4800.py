@@ -41,6 +41,7 @@ from scripts.devcontainer import fresh_installer_native_input as native
 from scripts.devcontainer import fresh_installer_trust as browser_trust
 from scripts.devcontainer import managed_issuer_host_controller as issuer
 from scripts.devcontainer import managed_native_five_key_dispatch as managed
+from scripts.devcontainer import native_five_key_daemon_exec_transport as daemon_input
 from scripts.devcontainer import native_five_key_dispatch_protocol as protocol
 from scripts.devcontainer import native_five_key_offer as offer
 from scripts.devcontainer import native_five_key_private_wire as public_wire
@@ -249,7 +250,14 @@ def main():
     volume = 'kaori-native-mount-fixture-' + nonce
     authority_volume = project + '-issuer-authority'
     network = project + '_default'
-    image = docker('image', 'inspect', '--format', '{{.Id}}', WORKSPACE)
+    workspace_image = os.environ.get('KAORI_FIXTURE_WORKSPACE_IMAGE', WORKSPACE)
+    operator_image = os.environ.get('KAORI_FIXTURE_OPERATOR_IMAGE', OPERATOR)
+    for selected, default in ((workspace_image, WORKSPACE), (operator_image, OPERATOR)):
+        need(selected == default or re.fullmatch(r'sha256:[a-f0-9]{64}', selected) is not None)
+    image = docker('image', 'inspect', '--format', '{{.Id}}', workspace_image)
+    wsl_distro = os.environ.get('WSL_DISTRO_NAME', '')
+    mode = daemon_input.transport_mode(wsl_distro)
+    docker_context = docker('context', 'show')
     created = []
     network_id = docker(
         'network',
@@ -482,6 +490,20 @@ def main():
             command = """import sys
 from scripts.devcontainer import native_five_key_stock_dispatch as dispatch
 from scripts.devcontainer import combined_native_setup_operator as operator
+def trace(frame,event,arg):
+    if event=='exception' and frame.f_code.co_filename.endswith('native_five_key_stock_dispatch.py'):
+        print('FIXTURE_STOCK_REFUSAL_LINE='+str(frame.f_lineno),file=sys.stderr,flush=True)
+        if frame.f_code.co_name=='qualify_child_config':
+            l=frame.f_locals
+            expected,actual=l['expected'],{m['Target']:m for m in l['mounts']}
+            for key in expected:
+                if actual.get(key)!=expected[key]:
+                    print('FIXTURE_CONFIG_MOUNT_MISMATCH='+str(list(expected).index(key)),file=sys.stderr,flush=True)
+            cfg=l['cfg']
+            for label,ok in [('ENTRY',cfg['Entrypoint']==['python']),('CMD',cfg['Cmd']==['-B','-m','scripts.devcontainer.native_five_key_private_job']),('DIR',cfg['WorkingDir']=='/workspace/kaori'),('ENV',dispatch._env_map(cfg['Env'])==l['expected_env'])]:
+                print('FIXTURE_CONFIG_'+label+'='+str(ok),file=sys.stderr,flush=True)
+    return trace
+sys.settrace(trace)
 dispatch.VOLUME=sys.argv[2]
 operator.main(sys.argv[1])
 """
@@ -513,11 +535,12 @@ operator.main(sys.argv[1])
                     'KAORI_PORTABLE_PROJECT=' + project,
                     '-e',
                     'KAORI_PORTABLE_SOURCE=' + str(checkout),
+                    *(['-e', 'KAORI_PORTABLE_WSL_DISTRO=' + wsl_distro] if wsl_distro else []),
                     '--workdir',
                     str(ROOT),
                     '--entrypoint',
                     'python3',
-                    OPERATOR,
+                    operator_image,
                     '-B',
                     '-c',
                     command,
@@ -526,7 +549,7 @@ operator.main(sys.argv[1])
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
             )
             frames = stock_host._Frames(process, time.monotonic() + 420)
             begin = dict(
@@ -595,6 +618,9 @@ operator.main(sys.argv[1])
                         break
                     need(set(row) == {'op', 'argument'})
                     op, arg = row['op'], row['argument']
+                    # Fixed stage labels only; never emit public frames or credential values.
+                    if op in ('five-key-packet', 'five-key-input-ready', 'five-key-native', 'five-key-retired-result'):
+                        print('STOCK_FIXTURE_STAGE=' + op, flush=True)
                     if op == 'five-key-packet':
                         context = arg
                         packet = current_dispatch()
@@ -613,9 +639,10 @@ operator.main(sys.argv[1])
                             browser = FixtureCustodyBrowser(stack, temp, context, selection_ref)
                             browser.trust(pool)
                             socket_nonce = secrets.token_hex(16)
-                            folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
-                            folder.mkdir(mode=0o700)
-                            server = stack.enter_context(native.NativeInputServer(folder))
+                            if mode == 'unix-peer':
+                                folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
+                                folder.mkdir(mode=0o700)
+                                server = stack.enter_context(native.NativeInputServer(folder))
 
                         def native_read():
                             v = nested('network-authority')
@@ -643,9 +670,10 @@ operator.main(sys.argv[1])
                     elif op == 'five-key-input-ready':
                         if not use_browser:
                             socket_nonce = secrets.token_hex(16)
-                            folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
-                            folder.mkdir(mode=0o700)
-                            server = stack.enter_context(native.NativeInputServer(folder))
+                            if mode == 'unix-peer':
+                                folder = Path('/run/user/1000') / ('kaori-five-key-input-' + socket_nonce)
+                                folder.mkdir(mode=0o700)
+                                server = stack.enter_context(native.NativeInputServer(folder))
                         response = socket_nonce
                     elif op == 'five-key-native':
                         if arg['op'] == 'credential-request':
@@ -660,14 +688,32 @@ operator.main(sys.argv[1])
                             )
                             peer = nested('native-peer')
 
+                            need(peer['transport'] == mode)
+                            direct_peer = daemon_input.DirectDaemonPeer(
+                                peer['container'], peer['image'], peer['nonce'], peer['lifecycle_ref']
+                            ) if mode == 'daemon-exec' else None
+
+                            def current_child():
+                                actual = json.loads(docker('inspect', '--type', 'container', peer['container']))[0]
+                                need(actual['Id'] == peer['container'] and actual['Image'] == peer['image']
+                                     and actual['State']['Running'] is True and actual['State']['Pid'] == peer['pid']
+                                     and actual['Config']['User'] == '1000:1000'
+                                     and actual['Config']['Labels']['org.kaori.native-five-key-private'] == peer['nonce']
+                                     and (peer['socket_identity'] is None if direct_peer is not None else
+                                          peer['socket_identity'] == list(native._socket_identity(server.path))))
+
                             def qualify(actual, offered):
-                                need(
-                                    actual.uid == 1000
-                                    and actual.pid == peer['pid']
-                                    and offered == request
-                                    and offer._hex(peer['nonce'])
-                                    and peer['socket_identity'] == list(native._socket_identity(server.path))
-                                )
+                                current_child()
+                                need(offered == request and offer._hex(peer['nonce']))
+                                if direct_peer is not None:
+                                    need(actual == direct_peer)
+                                else:
+                                    need(actual.uid == 1000 and actual.pid == peer['pid'])
+
+                            input_channel = server if direct_peer is None else daemon_input.DirectDaemonExecInput(
+                                context=docker_context, peer=direct_peer, current=current_child,
+                                deadline=time.monotonic() + 35,
+                            )
 
                             def auth(r):
                                 body = native.server_proof_payload(r, clock())
@@ -690,7 +736,7 @@ operator.main(sys.argv[1])
                                     bridge.serve_existing_development_input,
                                     browser.public,
                                     browser.secure,
-                                    server,
+                                    input_channel,
                                     request,
                                     qualify=qualify,
                                     live=browser.gate.require_live,
@@ -701,7 +747,7 @@ operator.main(sys.argv[1])
                                 browser_future = pool.submit(browser.input, value)
                             else:
                                 future = pool.submit(
-                                    server.serve,
+                                    input_channel.serve,
                                     request,
                                     qualify,
                                     lambda _: bytearray(value.encode('ascii')),
@@ -752,6 +798,11 @@ operator.main(sys.argv[1])
             except OSError:
                 pass
             process.wait(timeout=360)
+        if process is not None and process.stderr is not None:
+            for line in process.stderr.read().splitlines():
+                if re.fullmatch(rb'FIXTURE_STOCK_REFUSAL_LINE=[0-9]+|FIXTURE_CONFIG_MOUNT_MISMATCH=[0-9]+|FIXTURE_CONFIG_(?:ENTRY|CMD|DIR|ENV)=(?:True|False)', line):
+                    print(line.decode('ascii'),flush=True)
+            process.stderr.close()
         if folder is not None and folder.exists():
             folder.rmdir()
         if workspace is not None:

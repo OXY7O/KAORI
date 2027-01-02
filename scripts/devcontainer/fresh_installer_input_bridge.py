@@ -12,6 +12,7 @@ from scripts.devcontainer.fresh_custodian_identity import CustodianGate
 from scripts.devcontainer.fresh_installer_https import ProtectedInstallerUI
 from scripts.devcontainer.fresh_installer_native_input import WINDOW, NativeInputServer, Request
 from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
+from scripts.devcontainer.native_five_key_daemon_exec_transport import DirectDaemonExecInput
 
 
 def _deny():
@@ -21,8 +22,12 @@ def _deny():
 def _serve(public, secure, channel, request, *, qualify, live, deadline, authenticate, delivery, custodian_gate,
            existing_gate=None):
     try:
-        if type(public) is not InstallerUI or type(secure) is not ProtectedInstallerUI or type(channel) is not NativeInputServer:
+        if type(public) is not InstallerUI or type(secure) is not ProtectedInstallerUI or type(channel) not in (NativeInputServer, DirectDaemonExecInput):
             raise _deny()
+        if type(channel) is DirectDaemonExecInput:
+            from scripts.devcontainer.fresh_installer_native_input import FiveKeyInputRequest
+            if type(request) is not FiveKeyInputRequest or delivery or authenticate is None:
+                raise _deny()
         if secure.public_origin != public.origin or time.monotonic() >= deadline:
             raise _deny()
         if existing_gate is not None:
@@ -69,7 +74,8 @@ def _serve(public, secure, channel, request, *, qualify, live, deadline, authent
                 public.server.handle_request()
                 secure.server.handle_request()
             raise _deny()
-        channel.listener.settimeout(min(WINDOW, max(0.01, deadline-time.monotonic())))
+        if type(channel) is NativeInputServer:
+            channel.listener.settimeout(min(WINDOW, max(0.01, deadline-time.monotonic())))
         if delivery:
             channel.serve_delivery(request,current,collect,authenticate=authenticate)
         else:

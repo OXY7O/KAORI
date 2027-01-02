@@ -31,6 +31,11 @@ from scripts.devcontainer.managed_issuer_host_service import ROOT, HostService
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
 from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
 from scripts.devcontainer.native_five_key_credential_sequence import qualify_request
+from scripts.devcontainer.native_five_key_daemon_exec_transport import (
+    DirectDaemonExecInput,
+    DirectDaemonPeer,
+    transport_mode,
+)
 from scripts.devcontainer.portable_native_setup_display import _utc
 
 LABEL = 'org.kaori.native-five-key-stock-owner'
@@ -131,6 +136,11 @@ class FiveKeyProtectedInputs:
             self.secure.require_browser_trust(session)
         if type(self.gate) is ExistingDevelopmentCustodyGate:
             self.secure.bind_existing_development_gate(self.gate)
+        self.nonce = secrets.token_hex(16)
+        if transport_mode(os.getenv('WSL_DISTRO_NAME', '')) == 'daemon-exec':
+            # The WSL host never exposes a private Unix socket to the daemon.
+            self._pool = ThreadPoolExecutor(max_workers=1)
+            return self.nonce
         parent = Path('/run/user/1000')
         parent_identity = native._directory(parent)
         if (
@@ -138,7 +148,6 @@ class FiveKeyProtectedInputs:
             or subprocess.check_output(['stat', '-f', '-c', '%T', str(parent)], text=True, timeout=5).strip() != 'tmpfs'
         ):
             raise _deny()
-        self.nonce = secrets.token_hex(16)
         folder = parent / ('kaori-five-key-input-' + self.nonce)
         folder.mkdir(mode=0o700)
         self._folder_identity = native._directory(folder)
@@ -167,16 +176,20 @@ class FiveKeyProtectedInputs:
             lifecycle_ref=self.context['lifecycle_ref'],
             sequence=self._sequence,
         )
+        mode = transport_mode(os.getenv('WSL_DISTRO_NAME', ''))
         if (
             type(peer) is not dict
-            or set(peer) != {'container', 'image', 'pid', 'lifecycle_ref', 'nonce', 'socket_identity'}
+            or set(peer) != {'container', 'image', 'pid', 'lifecycle_ref', 'nonce', 'socket_identity', 'transport'}
+            or peer['transport'] != mode
             or not offer._hex(peer['container'])
             or peer['image'] != self.context['scope']['image']
             or type(peer['pid']) is not int
             or peer['pid'] <= 0
             or peer['lifecycle_ref'] != self.context['lifecycle_ref']
             or not offer._hex(peer['nonce'])
-            or peer['socket_identity'] != list(native._socket_identity(self._server.path))
+            or (mode == 'unix-peer' and (self._server is None or
+                peer['socket_identity'] != list(native._socket_identity(self._server.path))))
+            or (mode == 'daemon-exec' and (self._server is not None or peer['socket_identity'] is not None))
         ):
             raise _deny()
 
@@ -192,15 +205,40 @@ class FiveKeyProtectedInputs:
                 or actual['State']['Pid'] != peer['pid']
                 or actual['State']['Running'] is not True
                 or actual['Config']['User'] != '1000:1000'
+                or actual['Name'] != '/kaori-native-five-key-' + peer['nonce'][:32]
+                or actual['Config']['Entrypoint'] != ['python']
+                or actual['Config']['Cmd'] != ['-B', '-m', 'scripts.devcontainer.native_five_key_private_job']
+                or [v for v in actual['Config']['Env'] if v.split('=', 1)[0] == 'KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT']
+                    != ['KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT=' + mode]
+                or actual['HostConfig']['ReadonlyRootfs'] is not True
+                or actual['HostConfig']['Privileged'] is not False
+                or actual['HostConfig']['CapDrop'] != ['ALL']
+                or actual['HostConfig']['CapAdd'] not in (None, [])
+                or actual['HostConfig']['SecurityOpt'] != ['no-new-privileges:true']
+                or actual['HostConfig']['PidMode'] not in ('', 'private')
+                or set(actual['NetworkSettings']['Networks']) != {self.context['project'] + '_default'}
+                or any('docker.sock' in m['Destination'] or 'root.key' in m['Destination'] for m in actual['Mounts'])
                 or actual['Config']['Labels'].get('org.kaori.native-five-key-private') != peer['nonce']
-                or peer['socket_identity'] != list(native._socket_identity(self._server.path))
+                or (mode == 'unix-peer' and
+                    peer['socket_identity'] != list(native._socket_identity(self._server.path)))
+                or (mode == 'daemon-exec' and any(
+                    m['Destination'] == '/run/kaori/five-key-input' for m in actual['Mounts']))
                 or not clock() < _utc(self.context['expires_at'])
             ):
                 raise _deny()
 
+        direct_peer = DirectDaemonPeer(
+            peer['container'], peer['image'], peer['nonce'], peer['lifecycle_ref']
+        ) if mode == 'daemon-exec' else None
+
         def qualify(native_peer, offered):
             current()
-            if offered != request or native_peer.uid != 1000 or native_peer.pid != peer['pid']:
+            if offered != request:
+                raise _deny()
+            if direct_peer is not None:
+                if type(native_peer) is not DirectDaemonPeer or native_peer != direct_peer:
+                    raise _deny()
+            elif type(native_peer) is not native.Peer or native_peer.uid != 1000 or native_peer.pid != peer['pid']:
                 raise _deny()
 
         def authenticate(offered):
@@ -224,15 +262,19 @@ class FiveKeyProtectedInputs:
         else:
             serve = input_bridge.serve_protected_input
             gate = dict(custodian_gate=self.gate)
+        deadline = time.monotonic() + seconds
+        channel = self._server if direct_peer is None else DirectDaemonExecInput(
+            context=host.context, peer=direct_peer, current=current, deadline=deadline,
+        )
         self._future = self._pool.submit(
             serve,
             self.public,
             self.secure,
-            self._server,
+            channel,
             request,
             qualify=qualify,
             live=current,
-            deadline=time.monotonic() + seconds,
+            deadline=deadline,
             authenticate=authenticate,
             **gate,
         )
@@ -312,6 +354,35 @@ def qualify_stock_peer_namespace(read_container, read_cgroups, *, name, image, n
     except Exception:
         raise NativePeerNamespaceUnavailable(
             'Protected installer peer namespace unavailable; no private custody or claim started'
+        ) from None
+
+
+def qualify_stock_daemon_exec(read_container, probe, *, name, image, nonce):
+    """Qualify the direct daemon pipe before private UI or durable claim."""
+
+    def identity(row):
+        cid, pid = row['Id'], row['State']['Pid']
+        if (
+            not offer._hex(cid)
+            or type(pid) is not int
+            or pid <= 0
+            or row['Name'] != '/' + name
+            or row['Image'] != image
+            or row['State']['Running'] is not True
+            or row['Config']['Labels'].get(LABEL) != nonce
+            or row['HostConfig']['PidMode'] != ''
+        ):
+            raise _deny()
+        return cid, pid
+
+    try:
+        cid, pid = identity(read_container())
+        challenge = secrets.token_bytes(32)
+        if probe(cid, challenge) != challenge or identity(read_container()) != (cid, pid):
+            raise _deny()
+    except Exception:
+        raise NativePeerNamespaceUnavailable(
+            'Protected installer daemon pipe unavailable; no private custody or claim started'
         ) from None
 
 
@@ -595,12 +666,29 @@ def invoke_stock_five_key_installer(
                             timeout=15,
                         ))
 
+                    def qualify_peer():
+                        if transport_mode(os.getenv('WSL_DISTRO_NAME', '')) == 'unix-peer':
+                            qualify_stock_peer_namespace(inspect_stock_peer, _read_stock_cgroups,
+                                                         name=name, image=image, nonce=nonce)
+                        else:
+                            def probe(cid, challenge):
+                                # Fixed public challenge with no recovery data, no TTY, and no privileged exec.
+                                code = (
+                                    "import os,socket,struct,sys;"
+                                    "a,b=socket.socketpair();"
+                                    "p,u,g=struct.unpack('3i',a.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12));"
+                                    "sys.exit(1) if not (p==os.getpid()>1 and u==os.getuid()==1000 and g==os.getgid()==1000) else None;"
+                                    "v=sys.stdin.buffer.read(33);sys.exit(1) if len(v)!=32 else None;sys.stdout.buffer.write(v)"
+                                )
+                                return host.invoke(
+                                    ['exec','--interactive','--user','1000:1000',cid,'python','-B','-c',code],
+                                    challenge,
+                                    timeout=15,
+                                )
+                            qualify_stock_daemon_exec(inspect_stock_peer, probe, name=name, image=image, nonce=nonce)
+
                     private, socket_nonce, channel = _open_private_dispatch(
-                        private_ui_factory, stock_context, live=live, claim=claim,
-                        qualify_peer=lambda: qualify_stock_peer_namespace(
-                            inspect_stock_peer, _read_stock_cgroups,
-                            name=name, image=image, nonce=nonce,
-                        ),
+                        private_ui_factory, stock_context, live=live, claim=claim, qualify_peer=qualify_peer,
                     )
                     response = packet.hex()
                 elif op == 'five-key-input-ready' and channel is not None and private is not None:

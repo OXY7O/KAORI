@@ -21,6 +21,7 @@ from scripts.devcontainer import managed_issuer_host_controller as issuer
 from scripts.devcontainer import native_five_key_offer as offer
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
 from scripts.devcontainer.native_five_key_credential_sequence import qualify_request
+from scripts.devcontainer.native_five_key_daemon_exec_transport import transport_mode
 from scripts.devcontainer.native_five_key_stock_lifecycle import StockFiveKeyLifecycle, _decode_hex
 from scripts.devcontainer.portable_docker import ROOT, VOLUME, source_path
 from scripts.devcontainer.portable_native_setup_display import _utc
@@ -44,6 +45,7 @@ def expected_job_env(lifecycle):
         'APP_ENV=development',
         'KAORI_LOCAL_RECOVERY_TARGET=' + lifecycle.scope['project'],
         'KAORI_NATIVE_FIVE_KEY_PRIVATE_JOB=1',
+        'KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT=' + transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', '')),
         'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
         'INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt',
         'PYTHONDONTWRITEBYTECODE=1',
@@ -74,10 +76,11 @@ def expected_child_mount_config(lifecycle, socket_nonce):
     rows[dest] = dict(
         Type='volume', Source=project + '-issuer-authority', Target=dest, ReadOnly=True, VolumeOptions=dict(NoCopy=True)
     )
-    dest = '/run/kaori/five-key-input'
-    rows[dest] = dict(
-        Type='bind', Source='/run/user/1000/kaori-five-key-input-' + socket_nonce, Target=dest, ReadOnly=True
-    )
+    if transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', '')) == 'unix-peer':
+        dest = '/run/kaori/five-key-input'
+        rows[dest] = dict(
+            Type='bind', Source='/run/user/1000/kaori-five-key-input-' + socket_nonce, Target=dest, ReadOnly=True
+        )
     return rows
 
 
@@ -133,14 +136,16 @@ def private_job_command(lifecycle, *, socket_nonce):
         f'type=volume,source={VOLUME},volume-nocopy,volume-subpath={project}/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly',
         '--mount',
         f'type=volume,source={project}-issuer-authority,target=/run/kaori/issuer-authority,volume-nocopy,readonly',
-        '--mount',
-        f'type=bind,source=/run/user/1000/kaori-five-key-input-{socket_nonce},target=/run/kaori/five-key-input,readonly',
+        *(['--mount', f'type=bind,source=/run/user/1000/kaori-five-key-input-{socket_nonce},target=/run/kaori/five-key-input,readonly']
+          if transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', '')) == 'unix-peer' else []),
         '--env',
         'APP_ENV=development',
         '--env',
         'KAORI_LOCAL_RECOVERY_TARGET=' + project,
         '--env',
         'KAORI_NATIVE_FIVE_KEY_PRIVATE_JOB=1',
+        '--env',
+        'KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT=' + transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', '')),
         '--env',
         'INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200',
         '--env',
@@ -223,8 +228,8 @@ def _child(lifecycle, socket_nonce):
     qualify_child_config(value, lifecycle, socket_nonce, base_env=image_env)
     declared = expected_child_mount_config(lifecycle, socket_nonce)
     mounts = value['Mounts']
+    mode = transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', ''))
     expected = {
-        '/run/kaori/five-key-input': ('bind', False),
         '/run/kaori/five-key-journal': ('volume', True),
         '/run/kaori/five-key-lease.json': ('volume', False),
         '/run/kaori/issuer-authority': ('volume', False),
@@ -232,6 +237,8 @@ def _child(lifecycle, socket_nonce):
         '/workspace/kaori/app': ('bind', False),
         '/workspace/kaori/scripts': ('bind', False),
     }
+    if mode == 'unix-peer':
+        expected['/run/kaori/five-key-input'] = ('bind', False)
     if (
         type(mounts) is not list
         or len(mounts) != len(expected)
@@ -287,8 +294,9 @@ def _child(lifecycle, socket_nonce):
         '/run/kaori/five-key-journal',
         '/run/kaori/five-key-lease.json',
         '/run/kaori/operator-ca.crt',
-        '/run/kaori/five-key-input/credential.sock',
     ]
+    if mode == 'unix-peer':
+        paths.append('/run/kaori/five-key-input/credential.sock')
     code = 'import os,json,sys;print(json.dumps([[os.stat(p).st_dev,os.stat(p).st_ino] for p in sys.argv[1:]]))'
     observed = json.loads(host._docker('exec', '--user', '1000:1000', ident, 'python', '-B', '-c', code, *paths))
     expected_paths = [
@@ -301,16 +309,18 @@ def _child(lifecycle, socket_nonce):
     expected_stats = [[p.stat().st_dev, p.stat().st_ino] for p in expected_paths]
     if (
         type(observed) is not list
-        or len(observed) != 6
+        or len(observed) != (6 if mode == 'unix-peer' else 5)
         or observed[:5] != expected_stats
-        or type(observed[5]) is not list
-        or len(observed[5]) != 2
-        or any(type(v) is not int or v <= 0 for v in observed[5])
+        or (mode == 'unix-peer' and (
+            type(observed[5]) is not list
+            or len(observed[5]) != 2
+            or any(type(v) is not int or v <= 0 for v in observed[5])
+        ))
         or host._docker('exec', '--user', '1000:1000', ident, 'cat', '/run/kaori/issuer-authority/root.pub')
         != lifecycle.pin.hex()
     ):
         raise _deny()
-    return value, observed[5]
+    return value, observed[5] if mode == 'unix-peer' else None
 
 
 def verify_native_retirement_records(lifecycle, journal, packet_row, receipt):
@@ -509,6 +519,7 @@ def run_stock_five_key_install(begin, *, checkout, exchange, clock):
                 nonce=lifecycle._nonce,
                 socket_identity=socket_identity,
                 lifecycle_ref=lifecycle.local(),
+                transport=transport_mode(os.getenv('KAORI_PORTABLE_WSL_DISTRO', '')),
             )
         if op == 'network-authority' and active_op == 'sign-phase' and frames is not None:
             frames.send({'native-read': request})
