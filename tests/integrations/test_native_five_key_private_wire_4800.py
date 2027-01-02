@@ -296,7 +296,7 @@ def test_wsl_direct_child_cannot_mount_external_recovery_socket(monkeypatch, fau
             stock.qualify_child_config(row, life, nonce, base_env=['BASE=fixture'])
 
 
-@pytest.mark.parametrize('fault', ['none', 'same-source', 'partial-journal', 'foreign-scope', 'tampered-lease', 'unknown-directory', 'same-slot', 'live-child', 'unexpired-lease', 'foreign-pin'])
+@pytest.mark.parametrize('fault', ['none', 'same-source', 'partial-journal', 'foreign-scope', 'tampered-lease', 'unknown-directory', 'same-slot', 'live-child', 'unexpired-lease', 'foreign-pin', 'detached-child'])
 def test_timed_stock_history_preserved_and_exact_new_source_isolated(dispatch_case, tmp_path, monkeypatch, fault):
     import subprocess
     from dataclasses import asdict
@@ -320,7 +320,7 @@ def test_timed_stock_history_preserved_and_exact_new_source_isolated(dispatch_ca
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'new')
     new = git('rev-parse', 'HEAD')
     monkeypatch.setattr(stock, 'ROOT', repo)
-    monkeypatch.setattr(stock.host, '_docker', lambda *a: 'fixture-child' if fault == 'live-child' else '')
+    monkeypatch.setattr(stock.host, '_docker', lambda *a: 'fixture-child' if fault == 'live-child' or (fault == 'detached-child' and not any(str(v).startswith('network=') for v in a)) else '')
     scope = dict(asdict(p.scope), source=new)
     before = dict(scope, source=old if fault != 'same-source' else new)
     if fault == 'foreign-scope':

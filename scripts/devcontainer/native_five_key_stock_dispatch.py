@@ -152,10 +152,10 @@ def qualify_stock_slot(lifecycle):
             if set(pair) != {STOCK, JOURNAL}:
                 raise _deny()
             _prior_unstarted(lifecycle, pair[STOCK], pair[JOURNAL], suffix)
-        # A stale daemon job may not be allowed to reach its native journal
-        # concurrently with this generation. Scope the check to this project.
-        if host._docker('ps', '-a', '-q', '--filter', 'network=' + lifecycle.scope['project'] + '_default',
-                        '--filter', 'label=' + LABEL):
+        # A detached or stopped tagged child can still own a historical RW
+        # journal. Refuse every residual private child, including a foreign
+        # project, rather than assume network attachment proves absence.
+        if host._docker('ps', '-a', '-q', '--filter', 'label=' + LABEL):
             raise _deny()
         lifecycle.current()
         return stock, journal
