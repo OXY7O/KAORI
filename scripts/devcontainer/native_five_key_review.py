@@ -66,6 +66,7 @@ def _body(plan, assets, bindings, fingerprints):
         source_fingerprints=dict(fingerprints),
         keys=list(KEYS),
         issued_at=plan.issued_at.isoformat(),
+        **({'approval_expires_at': plan.approval_expires_at.isoformat()} if plan.approval_expires_at else {}),
         expires_at=plan.expires_at.isoformat(),
         provider_registration_authorized=False,
         execution_authorized=False,
@@ -175,6 +176,7 @@ def prepare_current_five_key_offer(
     expires_at,
     parallel_bindings=False,
     legacy_binding=None,
+    approval_expires_at=None,
 ):
     """Derive the public review from the current authenticated deployment and native cohort.
 
@@ -186,6 +188,8 @@ def prepare_current_five_key_offer(
     from scripts.devcontainer.portable_native_setup_display import _utc
 
     try:
+        if approval_expires_at is not None and legacy_binding is None:
+            raise _deny()
         scope_wire = asdict(scope)
         deployment = dict(offer.qualify_deployment_context(read_deployment(), scope=scope_wire, now=clock()))
         effective_expiry = min(expires_at, _utc(deployment['expires_at']))
@@ -196,22 +200,31 @@ def prepare_current_five_key_offer(
                 raise _deny()
             return observed
 
-        def independent_owner():
-            return offer.independent_owner_ref(scope_wire, current_deployment())
-
         def read_plan():
-            current_deployment()
+            # Each outer plan checkpoint independently observes every physical
+            # source once. The lower derivation is pure: repeated scalar reads
+            # within that derivation refer only to this immutable observation.
+            # No observation is reused across the initial, post-binding, or
+            # final plan checkpoint (or across a signer / commit boundary).
+            observed = current_deployment()
+            source = read_source()
+            owner = read_deployment_owner()
+            assets = tuple(sorted(read_assets()))
+            independent = offer.independent_owner_ref(scope_wire, observed)
+            if current_deployment() != observed or read_scope() != scope:
+                raise _deny()
             return authority.prepare_vmware_authority_key_plan(
                 scope=scope,
-                source=read_source(),
-                read_scope=read_scope,
-                read_source=read_source,
-                read_deployment_owner=read_deployment_owner,
-                read_independent_owner_ref=independent_owner,
-                read_assets=read_assets,
+                source=source,
+                read_scope=lambda: scope,
+                read_source=lambda: source,
+                read_deployment_owner=lambda: owner,
+                read_independent_owner_ref=lambda: independent,
+                read_assets=lambda: assets,
                 clock=clock,
                 issued_at=issued_at,
                 expires_at=effective_expiry,
+                approval_expires_at=approval_expires_at,
             )
 
         intent = prepare_five_key_review(
@@ -473,6 +486,7 @@ def execute_approved_five_key_batch(
             )
 
         approval = review()
+        offer.qualify_operation_window(public, approval, now=clock())
         if (
             type(approval) is not dict
             or approval.get('scope') != scope
@@ -487,6 +501,7 @@ def execute_approved_five_key_batch(
 
         def current(*, deep):
             require_native_lifecycle()
+            offer.qualify_operation_window(public, approval, now=clock())
             current_host()
             pin = read_owner_pin()
             wire = read_approval_wire()
@@ -592,6 +607,7 @@ def execute_approved_five_key_batch(
                 read_network_authority=lambda: (bound_local(), selected)[1],
                 issued_at=p.issued_at,
                 expires_at=p.expires_at,
+                approval_expires_at=p.approval_expires_at,
                 clock=clock,
             )
 
@@ -685,6 +701,7 @@ def sign_current_five_key_approval(
         first = review()
 
         def current():
+            offer.qualify_operation_window(data, first, now=clock())
             if (
                 type(first) is not dict
                 or first.get('offer_fingerprint') != ref

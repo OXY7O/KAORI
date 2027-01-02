@@ -82,6 +82,7 @@ def test_unqualified_peer_does_not_reach_private_custody(fault):
             {},
             live=lambda: calls.append('live'),
             claim=lambda _: calls.append('claim'),
+            require_budget=lambda: calls.append('budget'),
             qualify_peer=lambda: installer.qualify_stock_peer_namespace(
                 lambda: next(rows), proc, name=NAME, image=IMAGE, nonce=NONCE
             ),

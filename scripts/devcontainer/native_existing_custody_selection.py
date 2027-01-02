@@ -51,6 +51,7 @@ def payload(offer_wire, *, permit_ref, owner_pin, subject_ref, now):
         independent_native_roster=False,
         local_operator_may_hold_original_shares=True,
         issued_at=data['issued_at'],
+        **({'approval_expires_at': data['approval_expires_at']} if 'approval_expires_at' in data else {}),
         expires_at=data['expires_at'],
         **{f: False for f in offer.FLAGS},
     )
@@ -103,6 +104,8 @@ def verify_selection(raw, offer_wire, *, owner_pin, now, permit_ref=None):
 
 
 def signed_selection(offer_wire, *, permit_ref, owner_pin, subject_ref, now, sign):
+    if not offer.decision_open(offer.parse_key_offer(offer_wire, now=now), now=now):
+        raise _deny()
     value = payload(offer_wire, permit_ref=permit_ref, owner_pin=owner_pin, subject_ref=subject_ref, now=now)
     signature = sign(canonical(value))
     if type(signature) is not bytes or len(signature) != 64:

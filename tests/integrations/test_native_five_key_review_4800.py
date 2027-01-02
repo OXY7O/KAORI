@@ -348,7 +348,15 @@ def test_current_prekey_offer_derives_exact_deployment_and_rechecks_native_sourc
         issued_at=original.issued_at,
         expires_at=original.expires_at,
     )
-    prepared = cohort.prepare_current_five_key_offer(**bound)
+    # Each independent checkpoint must obtain a new source observation, but
+    # local immutable plan derivation must not repeat expensive native reads.
+    samples = []
+    def observe_source():
+        samples.append(source[0])
+        return source[0]
+
+    prepared = cohort.prepare_current_five_key_offer(**dict(bound, read_source=observe_source))
+    assert len(samples) == 3
     public = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
     assert public['scope'] == asdict(original.scope)
     assert public['independent_owner_ref'] == offer.independent_owner_ref(asdict(original.scope), deployment)
@@ -1400,3 +1408,42 @@ def test_exact_native_boundary_refuses_approval_changed_during_native_readback(s
     with pytest.raises(ValueError):
         boundary._request('/v1/sys/mounts/' + plan.mount, token='fixture-root', method='POST', payload={'type': 'transit'})
     assert not transport.writes
+
+
+def test_existing_development_separates_approval_and_operation_windows(selection):
+    from datetime import timedelta
+
+    from scripts.devcontainer import native_five_key_offer as offer
+
+    _, args, _ = selection
+    p = args['plan']
+    ports = _ports(selection)
+    issued = ports['clock']()
+    approval_deadline = issued + timedelta(minutes=15)
+    upper = approval_deadline + timedelta(minutes=30)
+    dep = dict(deployment_ref='a'*64, deployment_evidence_ref='b'*64,
+               source_owner_id=12, checker_id=13, cluster_id=p.scope.cluster,
+               expires_at=upper.isoformat())
+    result = cohort.prepare_current_five_key_offer(
+        scope=p.scope, read_scope=lambda: p.scope, read_source=lambda: p.source,
+        read_deployment=lambda: dep, read_deployment_owner=lambda: p.deployment_owner,
+        read_assets=ports['read_assets'], read_binding=ports['read_binding'],
+        clock=ports['clock'], issued_at=issued, expires_at=upper,
+        approval_expires_at=approval_deadline,
+        legacy_binding=dict(mode=offer.LEGACY_MODE, operator_subject_ref='1'*64,
+                            permit_ref='2'*64, subject_approval_ref='3'*64))
+    data = offer.parse_key_offer(result.offer_wire, now=issued)
+    assert data['approval_expires_at'] == approval_deadline.isoformat()
+    assert data['expires_at'] == upper.isoformat()
+    assert offer.decision_open(data, now=approval_deadline - timedelta(seconds=1))
+    assert not offer.decision_open(data, now=approval_deadline)
+    # Exact immutable offer can be read after the decision deadline, but
+    # only a prior committed approval may authorize a bounded operation.
+    checker_at = approval_deadline - timedelta(seconds=25)
+    lease = offer.operation_window(data, checker_approved_at=checker_at)
+    assert lease == checker_at + timedelta(minutes=30)
+    with pytest.raises(ValueError):
+        offer.operation_window(data, checker_approved_at=approval_deadline)
+    assert offer.parse_key_offer(result.offer_wire, now=approval_deadline) == data
+    with pytest.raises(ValueError):
+        offer.parse_key_offer(result.offer_wire, now=upper)

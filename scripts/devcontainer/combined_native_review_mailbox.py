@@ -81,7 +81,7 @@ raw=sys.stdin.buffer.read(4097)
 assert 0<len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest
 body=json.loads(raw)
 assert json.dumps(body,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw
-schemas={'review.json':('kaori.automation.native_source_owner_review_offer.v1',),'status.json':('kaori.automation.combined_native_setup_status.v1',),'key-review.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'key-review-staged.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2'),'legacy-custody-selection.json':('kaori.automation.existing_development_custody_selection.v1',),'dns-policy-input.json':('kaori.automation.native_dns_policy_input_offer.v1',),'dns-policy-input-staged.json':('kaori.automation.native_dns_policy_input_offer.v1',),'full-artifact-review.json':('kaori.automation.native_full_artifact_offer.v1',),'full-artifact-review-staged.json':('kaori.automation.native_full_artifact_offer.v1',)}
+schemas={'review.json':('kaori.automation.native_source_owner_review_offer.v1',),'status.json':('kaori.automation.combined_native_setup_status.v1',),'key-review.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2','kaori.automation.native_five_key_review_offer.v3'),'key-review-staged.json':('kaori.automation.native_five_key_review_offer.v1','kaori.automation.native_five_key_review_offer.v2','kaori.automation.native_five_key_review_offer.v3'),'legacy-custody-selection.json':('kaori.automation.existing_development_custody_selection.v1',),'dns-policy-input.json':('kaori.automation.native_dns_policy_input_offer.v1',),'dns-policy-input-staged.json':('kaori.automation.native_dns_policy_input_offer.v1',),'full-artifact-review.json':('kaori.automation.native_full_artifact_offer.v1',),'full-artifact-review-staged.json':('kaori.automation.native_full_artifact_offer.v1',)}
 assert body['schema'] in schemas[name]
 if name in ('key-review.json','key-review-staged.json','legacy-custody-selection.json'): assert body['provider_registration_authorized'] is False
 assert all(body[k] is False for k in ('execution_authorized','mutation_authorized','full_preflight_verified'))
@@ -417,7 +417,7 @@ def publish_five_key_review(
                 observed_intent != intent_wire
                 or _identity(base, uid=1000, mode=0o700) != base_identity
                 or _identity(directory, uid=0, mode=0o755) != identity
-                or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
+                or not key_offer.decision_open(data, now=clock())
             ):
                 raise _deny()
             return offer.qualify_deployment_context(observed_deployment, scope=scope, now=clock())
@@ -436,7 +436,7 @@ def publish_five_key_review(
         if (
             _identity(base, uid=1000, mode=0o700) != base_identity
             or _identity(directory, uid=0, mode=0o755) != identity
-            or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
+            or not key_offer.decision_open(data, now=clock())
             or key_offer.build_key_offer_from_intent_wire(
                 intent_wire, deployment, now=clock(), legacy_binding=legacy_binding
             )
@@ -462,7 +462,7 @@ def publish_five_key_review(
             if (
                 _identity(base, uid=1000, mode=0o700) != base_identity
                 or _identity(directory, uid=0, mode=0o755) != identity
-                or not _time(data['issued_at']) <= clock() < _time(data['expires_at'])
+                or not key_offer.decision_open(data, now=clock())
                 or _write_public(directory, scope, legacy_selection_wire, legacy.FILE)
                 != sha256(legacy_selection_wire).hexdigest()
                 or _read(directory, legacy.FILE) != legacy_selection_wire
@@ -476,7 +476,8 @@ def publish_five_key_review(
         ):
             raise _deny()
         if (
-            _write_public(directory, scope, raw, key_offer.FILE) != digest
+            not key_offer.decision_open(data, now=clock())
+            or _write_public(directory, scope, raw, key_offer.FILE) != digest
             or _read(directory, key_offer.FILE) != raw
             or (legacy_selection_wire is not None and _read(directory, legacy.FILE) != legacy_selection_wire)
         ):

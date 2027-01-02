@@ -38,13 +38,19 @@ def _decode_hex(value, *, limit):
 
 def qualify_begin(begin, *, now):
     try:
-        if type(begin) is not dict or set(begin) != {'schema', 'scope', 'offer_fingerprint', 'permit', 'expires_at'}:
+        if type(begin) is not dict or set(begin) not in (
+            {'schema', 'scope', 'offer_fingerprint', 'permit', 'expires_at'},
+            {'schema', 'scope', 'offer_fingerprint', 'permit', 'expires_at', 'offer_expires_at'},
+        ):
             raise _deny()
         if begin['schema'] != SCHEMA or not offer._hex(begin['offer_fingerprint']):
             raise _deny()
         _scope(begin['scope'])
         expires = _utc(begin['expires_at'])
-        if not now < expires <= now + timedelta(minutes=15):
+        timed = 'offer_expires_at' in begin
+        if not now < expires <= now + timedelta(minutes=30 if timed else 15):
+            raise _deny()
+        if timed and not expires <= _utc(begin['offer_expires_at']) <= now + timedelta(minutes=45):
             raise _deny()
         raw = _decode_hex(begin['permit'], limit=16384)
         return json.loads(canonical(begin)), raw
@@ -98,7 +104,7 @@ class StockFiveKeyLifecycle:
                 self.scope['cluster'],
                 self.scope['image'],
                 self.scope['connection_id'],
-            ) or _utc(self.begin['expires_at']) > self.permit.expires_at:
+            ) or _utc(self.begin.get('offer_expires_at', self.begin['expires_at'])) > self.permit.expires_at:
                 raise _deny()
             self._nonce = secrets.token_hex(32)
             self._ref = sha256(
@@ -111,6 +117,7 @@ class StockFiveKeyLifecycle:
                         workspace=self._workspace,
                         nonce=self._nonce,
                         expires_at=self.begin['expires_at'],
+                        **({'offer_expires_at': self.begin['offer_expires_at']} if 'offer_expires_at' in self.begin else {}),
                     )
                 )
             ).hexdigest()
@@ -206,7 +213,8 @@ class StockFiveKeyLifecycle:
                 or value['deployment_ref'] != self.permit.deployment_ref
                 or (value['source_owner_id'], value['checker_id'])
                 != (self.permit.source_owner_id, self.permit.checker_id)
-                or value['expires_at'] != self.begin['expires_at']
+                or value['expires_at'] != self.begin.get('offer_expires_at', self.begin['expires_at'])
+                or ('approval_expires_at' in value) != ('offer_expires_at' in self.begin)
                 or _utc(value['expires_at']) > self.permit.expires_at
                 or offer.build_key_offer_from_intent_wire(
                     intent, deployment, now=self._clock(), legacy_binding=value.get('legacy_custody_binding')
@@ -226,6 +234,7 @@ class StockFiveKeyLifecycle:
                     'owner_decision',
                     'checker_decision',
                     *offer.FLAGS,
+                    *offer.decision_fields(value),
                 }
                 or decision['scope'] != self.scope
                 or decision['offer_fingerprint'] != self.begin['offer_fingerprint']
@@ -235,6 +244,8 @@ class StockFiveKeyLifecycle:
                 or decision['owner_decision'] == decision['checker_decision']
                 or any(decision[f] is not False for f in offer.FLAGS)
             ):
+                raise _deny()
+            if offer.qualify_operation_window(value, decision, now=self._clock()).isoformat() != self.begin['expires_at']:
                 raise _deny()
             network = row['network_source']
             if (

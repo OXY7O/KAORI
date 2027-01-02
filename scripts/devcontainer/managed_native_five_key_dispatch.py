@@ -12,8 +12,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import secrets
+import threading
+import weakref
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import timedelta
 from hashlib import sha256
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -31,6 +35,154 @@ SCHEMA = 'kaori.automation.native_five_key_host_dispatch_claim.v1'
 
 def _deny():
     return ValueError('Protected five-key host dispatch unavailable or uncertain; preserve attempt')
+
+
+class NativeCeremonyBudgetUnavailable(ValueError):
+    """Insufficient current time before any irreversible host claim."""
+
+
+def require_ceremony_budget(expires_at, *, clock):
+    if expires_at - clock() < timedelta(minutes=5):
+        raise NativeCeremonyBudgetUnavailable(
+            'Insufficient protected ceremony time; any reserved operation remains held'
+        )
+
+
+# Object identity is registered only after the exclusive durable reservation.
+# A deserialized, copied, newly constructed, or inherited object is not a lease.
+_OPERATION_LEASES = weakref.WeakKeyDictionary()
+_OPERATION_LEASES_LOCK = threading.Lock()
+
+
+class TimedOperationLease:
+    """Process-local one-use capability, backed by immutable protected custody journal."""
+
+    __slots__ = ('_wire', '__weakref__')
+
+    def __init__(self, wire):
+        self._wire = wire
+
+    @property
+    def wire(self):
+        return self._wire
+
+    @property
+    def started(self):
+        with _OPERATION_LEASES_LOCK:
+            return _registered_lease(self)[2]
+
+    def start(self):
+        with _OPERATION_LEASES_LOCK:
+            pid, raw, started = _registered_lease(self)
+            if started:
+                raise _deny()
+            _OPERATION_LEASES[self] = (pid, raw, True)
+
+
+def _registered_lease(lease):
+    # Caller holds the registry lock. PID binding rejects fork inheritance.
+    if type(lease) is not TimedOperationLease:
+        raise _deny()
+    value = _OPERATION_LEASES.get(lease)
+    if value is None or value[:2] != (os.getpid(), lease.wire):
+        raise _deny()
+    return value
+
+
+def _register_lease(raw):
+    lease = TimedOperationLease(raw)
+    with _OPERATION_LEASES_LOCK:
+        _OPERATION_LEASES[lease] = (os.getpid(), raw, False)
+    return lease
+
+
+def _operation_prefix(scope):
+    return 'native-five-key-host-' + sha256(canonical(asdict(scope))).hexdigest()
+
+
+def _operation_body(host, scope, offer_wire, decision, *, now):
+    data = offer.parse_key_offer(offer_wire, now=now)
+    permit = host.permit
+    ref = sha256(offer_wire).hexdigest()
+    if (
+        'approval_expires_at' not in data
+        or data['scope'] != asdict(scope)
+        or (scope.project, scope.cluster, scope.source, scope.image, scope.connection_id)
+        != (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
+        or data['deployment_ref'] != permit.deployment_ref
+        or (data['source_owner_id'], data['checker_id']) != (permit.source_owner_id, permit.checker_id)
+        or data['legacy_custody_binding']['permit_ref'] != permit.evidence_ref
+        or _utc(data['expires_at']) > permit.expires_at
+    ):
+        raise _deny()
+    protocol._approval(data, decision, ref=ref, now=now)
+    expires = offer.qualify_operation_window(data, decision, now=now)
+    return dict(
+        schema='kaori.automation.native_five_key_operation_lease.v1',
+        scope=asdict(scope), offer_fingerprint=ref,
+        approval_fingerprint=sha256(canonical(decision)).hexdigest(),
+        permit_ref=permit.evidence_ref, owner_pin=host.pin.hex(),
+        approval_expires_at=data['approval_expires_at'],
+        checker_approved_at=decision['checker_approved_at'],
+        operation_expires_at=expires.isoformat(),
+    ), data, expires
+
+
+def _lease_host_current(host, scope, fd, *, clock):
+    info, path = os.fstat(fd), host.directory.lstat()
+    if (
+        (info.st_dev, info.st_ino) != (path.st_dev, path.st_ino)
+        or issuer._pin(fd) != host.pin
+        or issuer.read_controller_permit(host.directory, project=scope.project, source=scope.source, now=clock())
+        != host.permit
+        or not issuer.controller_activation_ready(host.directory, host.permit)
+    ):
+        raise _deny()
+
+
+def reserve_timed_operation(host, *, scope, offer_wire, decision, read_current_review, clock):
+    """A new scope lease is committed only while both actual decisions remain actionable."""
+    fd = issuer._directory_fd(host.directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        prefix = _operation_prefix(scope)
+        body, public, expires = _operation_body(host, scope, offer_wire, decision, now=clock())
+        _lease_host_current(host, scope, fd, clock=clock)
+        if (not offer.decision_open(public, now=clock())
+                or read_current_review(body['offer_fingerprint']) != (offer_wire, decision)
+                or any(name.startswith(prefix + '.') for name in os.listdir(fd))):
+            raise _deny()
+        require_ceremony_budget(expires, clock=clock)
+        claimed = clock()
+        if not offer.decision_open(public, now=claimed):
+            raise _deny()
+        raw = canonical(dict(body, claimed_at=claimed.isoformat(), nonce=secrets.token_hex(32)))
+        journal._create(fd, prefix + '.lease', raw)
+        return _register_lease(raw)
+    finally:
+        os.close(fd)
+
+
+def require_timed_operation(host, lease, *, scope, offer_wire, decision, clock):
+    with _OPERATION_LEASES_LOCK:
+        _registered_lease(lease)
+    body, public, expires = _operation_body(host, scope, offer_wire, decision, now=clock())
+    row = json.loads(lease.wire)
+    if (set(row) != set(body) | {'claimed_at', 'nonce'}
+            or canonical(row) != lease.wire
+            or any(row[k] != v for k, v in body.items())
+            or not offer._hex(row['nonce'])
+            or not offer.decision_open(public, now=_utc(row['claimed_at']))
+            or not _utc(row['checker_approved_at']) <= _utc(row['claimed_at']) <= clock()):
+        raise _deny()
+    fd = issuer._directory_fd(host.directory)
+    try:
+        _lease_host_current(host, scope, fd, clock=clock)
+        if journal._optional(fd, _operation_prefix(scope) + '.lease') != lease.wire:
+            raise _deny()
+    finally:
+        os.close(fd)
+    return expires
 
 
 class _FixedPhaseChannel:
@@ -192,6 +344,7 @@ def open_managed_five_key_dispatch(
     clock,
     read_existing_custody_audit=None,
     expected_legacy_selection_ref=None,
+    operation_lease=None,
 ):
     """Reserve one exact protected native dispatch; no recovery or keys here.
 
@@ -202,6 +355,7 @@ def open_managed_five_key_dispatch(
     """
     fd = None
     channel = None
+    claim_started = False
     try:
         pin, permit, directory = host.pin, host.permit, host.directory
         decoded = protocol.qualify_dispatch_packet(
@@ -223,6 +377,15 @@ def open_managed_five_key_dispatch(
         ):
             raise _deny()
         decision = json.loads(decoded.approval_wire)
+        timed = 'approval_expires_at' in public
+        if timed != (operation_lease is not None) or (timed and not operation_lease.started):
+            raise _deny()
+        def check_operation():
+            if timed:
+                return require_timed_operation(host, operation_lease, scope=scope,
+                                               offer_wire=decoded.prepared.offer_wire, decision=decision, clock=clock)
+            return intent.authority_plan.expires_at
+        check_operation()
         runtime = host.runtime()
         fd = issuer._directory_fd(directory)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -258,12 +421,14 @@ def open_managed_five_key_dispatch(
                 intent_fingerprint=intent.fingerprint,
                 approval_fingerprint=sha256(decoded.approval_wire).hexdigest(),
                 lifecycle_ref=lifecycle_ref,
-                expires_at=public['expires_at'],
+                expires_at=check_operation().isoformat(),
+                **({'operation_lease_ref': sha256(operation_lease.wire).hexdigest()} if timed else {}),
                 **({'existing_development_custody': custody} if custody is not None else {}),
             )
         )
 
         def light():
+            check_operation()
             info, path = os.fstat(fd), directory.lstat()
             if (
                 host.pin != pin
@@ -331,8 +496,15 @@ def open_managed_five_key_dispatch(
         deep()
         if read_custody() != custody:
             raise _deny()
-        if any(name.startswith(prefix + '.') for name in os.listdir(fd)):
+        if any(name.startswith(prefix + '.') and not (timed and name == prefix + '.lease') for name in os.listdir(fd)):
             raise _deny()
+        # Never burn the one-shot scope on a ceremony with insufficient time
+        # left for private input and the fixed native operation. Recheck after
+        # the expensive live qualification and immediately before the write.
+        if public['expires_at'] != intent.authority_plan.expires_at.isoformat():
+            raise _deny()
+        require_ceremony_budget(check_operation(), clock=clock)
+        claim_started = True  # A failed journal write is potentially durable.
         journal._create(fd, prefix + '.pending', claim)
         guard()
         approval_wire = cohort.sign_current_five_key_approval(
@@ -379,6 +551,10 @@ def open_managed_five_key_dispatch(
             lifecycle=protocol.lifecycle_payload(decoded),
         )
         yield channel
+    except NativeCeremonyBudgetUnavailable:
+        if claim_started:
+            raise _deny() from None
+        raise
     except Exception:
         raise _deny() from None
     finally:

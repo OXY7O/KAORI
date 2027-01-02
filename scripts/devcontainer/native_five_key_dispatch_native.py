@@ -134,7 +134,7 @@ class NativeFiveKeyPublicClient:
             raise _deny()
         raw = protocol._decode_hex(value['offer_wire'], limit=offer.LIMIT)
         public = offer.parse_key_offer(raw, now=self._clock())
-        decision_wire = protocol._approval(public, value['approval'], ref=ref)
+        decision_wire = protocol._approval(public, value['approval'], ref=ref, now=self._clock())
         if raw != self._decoded.prepared.offer_wire or decision_wire != self._decoded.approval_wire:
             raise _deny()
         return raw, value['approval']

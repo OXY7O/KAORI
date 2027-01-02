@@ -26,6 +26,11 @@ from scripts.devcontainer.fresh_native_custody_installer_ui import InstallerUI
 from scripts.devcontainer.managed_issuer_host_controller import read_controller_permit, read_existing_host_pin
 from scripts.devcontainer.managed_issuer_host_service import HostService
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
+from scripts.devcontainer.managed_native_five_key_dispatch import (
+    NativeCeremonyBudgetUnavailable,
+    require_timed_operation,
+    reserve_timed_operation,
+)
 from scripts.devcontainer.managed_native_owner_host_review import ManagedNativeOwnerWorkspaceRead
 from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
 from scripts.devcontainer.native_five_key_installer_dispatch import (
@@ -101,9 +106,10 @@ class ExistingDevelopmentUIFactory:
             or context['permit_ref'] != permit.evidence_ref
             or any(
                 context[k] != self.selection[k]
-                for k in ('scope', 'offer_fingerprint', 'owner_pin', 'permit_ref', 'expires_at')
+                for k in ('scope', 'offer_fingerprint', 'owner_pin', 'permit_ref')
             )
-            or not self.clock() < _utc(context['expires_at']) <= permit.expires_at
+            or not self.clock() < _utc(context['expires_at']) <= min(permit.expires_at, _utc(self.selection['expires_at']))
+            or ('approval_expires_at' not in self.selection and context['expires_at'] != self.selection['expires_at'])
             or self._identity() != self.identity
         ):
             raise _deny()
@@ -113,6 +119,7 @@ class ExistingDevelopmentUIFactory:
             legacy_selection_ref=self.selection_ref,
             read_identity=self._identity,
             clock=self.clock,
+            timed_operation='approval_expires_at' in self.selection,
         )
         public = self._stack.enter_context(InstallerUI())
         secure = self._stack.enter_context(https.ProtectedInstallerUI(self.tls, self.tls.fingerprint, public.origin))
@@ -192,6 +199,7 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
     if not offer._hex(ref):
         raise _deny()
     prepared = None
+    operation_lease = None
     # Fixed stage labels only; never surface underlying native errors or input.
     stage = 'approval-readback'
     try:
@@ -200,6 +208,8 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
             if approved is None:
                 raise _deny()
             public = offer.parse_key_offer(approved[0], now=clock())
+            if not offer.decision_open(public, now=clock()):
+                raise _deny()
             selection_wire = approved[2]
             selection = legacy.verify_selection(
                 selection_wire, approved[0], owner_pin=pin, permit_ref=permit.evidence_ref, now=clock()
@@ -215,6 +225,9 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
                 raise _deny()
 
             def current():
+                if operation_lease is not None:
+                    require_timed_operation(host, operation_lease, scope=scope, offer_wire=approved[0],
+                                            decision=approved[1], clock=clock)
                 if (
                     host.permit != permit
                     or host.pin != pin
@@ -243,6 +256,14 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
                     )
                 )
             ).hexdigest()
+            if 'approval_expires_at' in public:
+                stage = 'operation-lease'
+                def read_pair(fingerprint):
+                    value = reader.read_existing_development_custody_approval(fingerprint)
+                    return value[:2] if value is not None and value[2] == selection_wire else None
+                operation_lease = reserve_timed_operation(host, scope=scope, offer_wire=approved[0],
+                                                          decision=approved[1], read_current_review=read_pair,
+                                                          clock=clock)
             stage = 'temporary-client'
             prepared = windows.prepare_windows_client(temporary_ref, subject, clock=clock, current=current)
             stage = 'approval-after-client'
@@ -259,7 +280,8 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
         ) as factory:
             stage = 'stock-dispatch'
             result = invoke_stock_five_key_installer(
-                host, private_ui_factory=factory, legacy_selection_wire=selection_wire, **ports
+                host, private_ui_factory=factory, legacy_selection_wire=selection_wire,
+                **({'operation_lease': operation_lease} if operation_lease is not None else {}), **ports
             )
             temporary = prepared
             prepared = None
@@ -271,6 +293,8 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
     except (Exception, KeyboardInterrupt) as exc:
         if isinstance(exc, NativePeerNamespaceUnavailable):
             stage = 'private-peer-namespace'
+        elif isinstance(exc, NativeCeremonyBudgetUnavailable):
+            stage = 'ceremony-time-budget'
         if prepared is not None:
             temporary = prepared
             prepared = None

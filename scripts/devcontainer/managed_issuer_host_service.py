@@ -14,6 +14,7 @@ import runpy
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -123,6 +124,29 @@ class HostService:
             raise _deny()
         return result.stdout
 
+    def runtime_identity(self):
+        """One coherent, project-scoped inventory of the four exact roles."""
+        raw = self.invoke(
+            [
+                'ps', '--no-trunc', '--filter',
+                'label=com.docker.compose.project=' + self.project,
+                '--format', '{{.ID}}|{{.Label "com.docker.compose.service"}}',
+            ]
+        )
+        found = {}
+        for row in raw.decode('ascii').splitlines():
+            identifier, separator, service = row.partition('|')
+            if not separator or '|' in service:
+                raise _deny()
+            if service not in _SERVICE_NAMES:
+                continue
+            if service in found or re.fullmatch(r'[a-f0-9]{64}', identifier) is None:
+                raise _deny()
+            found[service] = identifier
+        if set(found) != set(_SERVICE_NAMES) or len(set(found.values())) != len(_SERVICE_NAMES):
+            raise _deny()
+        return tuple(found[service] for service in _SERVICE_NAMES)
+
     def runtime(self):
         head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, check=False, timeout=5)
         clean = subprocess.run(
@@ -137,97 +161,61 @@ class HostService:
         permit = read_controller_permit(self.directory, project=self.project, source=self.source, now=datetime.now(UTC))
         if permit != self.permit or read_existing_host_pin(self.directory) != self.pin:
             raise _deny()
-        ids = []
-        for service in _SERVICE_NAMES:
-            identifier = (
-                self.invoke(
-                    [
-                        'ps',
-                        '--no-trunc',
-                        '-q',
-                        '--filter',
-                        'label=com.docker.compose.project=' + self.project,
-                        '--filter',
-                        'label=com.docker.compose.service=' + service,
-                    ]
-                )
-                .decode('ascii')
-                .strip()
-            )
-            if re.fullmatch(r'[a-f0-9]{64}', identifier) is None:
-                raise _deny()
-            ids.append(identifier)
-        result = self.invoke(['inspect', '--type', 'container', '--format', _CONTAINER_FORMAT, *ids]).splitlines()
+        ids = self.runtime_identity()
+        # Only independent, read-only Docker queries run concurrently. Keep
+        # every original container, image, volume, git and config hash check.
+        # Nothing is cached between calls or across a signing boundary.
+        commands = (
+            ['inspect', '--type', 'container', '--format', _CONTAINER_FORMAT, *ids],
+            ['image', 'inspect', '--format', _IMAGE_FORMAT, permit.job_image],
+            ['volume', 'inspect', '--format', _VOLUME_FORMAT, permit.authority_volume],
+            ['volume', 'inspect', '--format', _VOLUME_FORMAT, 'kaori-dev-native-portable-state-v1'],
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            result, image, volume, state_volume = pool.map(self.invoke, commands)
+        result = result.splitlines()
         if len(result) != 4:
             raise _deny()
         workspace, *proxies = (json.loads(line) for line in result)
         by_purpose = dict(zip(('owner', 'checker', 'possession'), proxies, strict=True))
-        image = json.loads(self.invoke(['image', 'inspect', '--format', _IMAGE_FORMAT, self.permit.job_image]))
-        volume = json.loads(
-            self.invoke(['volume', 'inspect', '--format', _VOLUME_FORMAT, self.permit.authority_volume])
+        binding = verify_runtime_binding(
+            permit, workspace, by_purpose, json.loads(image), json.loads(volume), json.loads(state_volume)
         )
-        state_volume = json.loads(
-            self.invoke(['volume', 'inspect', '--format', _VOLUME_FORMAT, 'kaori-dev-native-portable-state-v1'])
+        if (binding.workspace, binding.owner_proxy, binding.checker_proxy, binding.possession_proxy) != ids:
+            raise _deny()
+        workspace_prefix = [
+            'exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', binding.workspace, 'git',
+        ]
+        purposes = ('owner', 'checker', 'possession')
+        identifiers = (binding.owner_proxy, binding.checker_proxy, binding.possession_proxy)
+        hashes = tuple(
+            hashlib.sha256((ROOT / f'deploy/server/secret-store/issuer-{purpose}-proxy.hcl').read_bytes()).hexdigest()
+            for purpose in purposes
         )
-        binding = verify_runtime_binding(self.permit, workspace, by_purpose, image, volume, state_volume)
-        if (
-            self.invoke(
-                [
-                    'exec',
-                    '--user',
-                    '1000:1000',
-                    '--workdir',
-                    '/workspace/kaori',
-                    binding.workspace,
-                    'git',
-                    'rev-parse',
-                    'HEAD',
-                ]
-            )
-            .decode('ascii')
-            .strip()
-            != self.source
-        ):
+        reads = (
+            workspace_prefix + ['rev-parse', 'HEAD'],
+            workspace_prefix + ['status', '--porcelain', '--untracked-files=no'],
+            *(
+                ['exec', '--user', 'openbao', identifier, 'sha256sum',
+                 f'/run/kaori/issuer-{purpose}-proxy/proxy.hcl']
+                for purpose, identifier in zip(purposes, identifiers, strict=True)
+            ),
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            source, dirty, *configs = pool.map(self.invoke, reads)
+        if source.decode('ascii').strip() != self.source or dirty:
             raise _deny()
-        if self.invoke(
-            [
-                'exec',
-                '--user',
-                '1000:1000',
-                '--workdir',
-                '/workspace/kaori',
-                binding.workspace,
-                'git',
-                'status',
-                '--porcelain',
-                '--untracked-files=no',
-            ]
-        ):
-            raise _deny()
-        for purpose, identifier in zip(
-            ('owner', 'checker', 'possession'),
-            (binding.owner_proxy, binding.checker_proxy, binding.possession_proxy),
-            strict=True,
-        ):
-            expected = hashlib.sha256(
-                (ROOT / f'deploy/server/secret-store/issuer-{purpose}-proxy.hcl').read_bytes()
-            ).hexdigest()
-            actual = (
-                self.invoke(
-                    [
-                        'exec',
-                        '--user',
-                        'openbao',
-                        identifier,
-                        'sha256sum',
-                        f'/run/kaori/issuer-{purpose}-proxy/proxy.hcl',
-                    ]
-                )
-                .decode('ascii')
-                .split()
-            )
-            if not actual or actual[0] != expected:
+        for expected, actual in zip(hashes, configs, strict=True):
+            value = actual.decode('ascii').split()
+            if not value or value[0] != expected:
                 raise _deny()
+        if (
+            self.runtime_identity() != ids
+            or read_controller_permit(self.directory, project=self.project, source=self.source, now=datetime.now(UTC))
+            != permit
+            or read_existing_host_pin(self.directory) != self.pin
+        ):
+            raise _deny()
         return binding
 
     def qualify(self) -> str:
