@@ -9,11 +9,14 @@ host access or general recovery command.
 
 from __future__ import annotations
 
+import base64
+import re
 import threading
 import time
 from contextlib import ExitStack
 from dataclasses import asdict
 from hashlib import sha256
+from pathlib import Path
 
 from scripts.devcontainer import fresh_credential_launcher as launcher
 from scripts.devcontainer import fresh_installer_https as https
@@ -45,10 +48,41 @@ def _deny():
     return ValueError('Existing Development protected installer unavailable; no automatic retry')
 
 
-class ExistingDevelopmentUIFactory:
-    """One host-owned browser ceremony, never a public App route that handles secrets."""
+def _open_maintenance_console(public_url, secure_origin, thumbprint, fingerprint):
+    # One-time existing Development only. No change to the protected endpoints,
+    # TLS, selected client certificate, dual review, recovery, or retirement.
+    if (
+        not all(type(v) is str for v in (public_url, secure_origin, thumbprint, fingerprint))
+        or not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{3,4}/open/[A-Za-z0-9_-]{43}', public_url)
+        or not re.fullmatch(r'https://127\.0\.0\.1:[1-9][0-9]{3,4}', secure_origin)
+        or not 1024 <= int(public_url.split(':')[2].split('/')[0]) <= 65535
+        or not 1024 <= int(secure_origin.rsplit(':', 1)[1]) <= 65535
+        or not re.fullmatch(r'[A-F0-9]{40}', thumbprint)
+        or not offer._hex(fingerprint)
+    ):
+        raise _deny()
+    prefix = (
+        f"$PublicUrl='{public_url}';$SecureOrigin='{secure_origin}';"
+        f"$ClientThumbprint='{thumbprint}';$LeafSha256='{fingerprint}'\n"
+    )
+    script = (Path(__file__).with_name('native_existing_custody_console.ps1')).read_text(encoding='utf-8')
+    encoded = base64.b64encode((prefix + script).encode('utf-16-le')).decode('ascii')
+    if len(encoded) > 27000:
+        raise _deny()
+    if windows._run(
+        "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') "
+        f"-ArgumentList @('-NoProfile','-EncodedCommand','{encoded}') -WindowStyle Normal; 'started'"
+    ) != 'started':
+        raise _deny()
 
-    def __init__(self, host, tls, *, thumbprint, subject_ref, selection, selection_ref, clock):
+
+class ExistingDevelopmentUIFactory:
+    """One host-owned private ceremony, never a public App route that handles secrets."""
+
+    def __init__(self, host, tls, *, thumbprint, subject_ref, selection, selection_ref, clock, maintenance_console=False):
+        if type(maintenance_console) is not bool:
+            raise _deny()
+        self.maintenance_console = maintenance_console
         if type(host) is not HostService or type(tls) is not https.LocalTLS or not callable(clock):
             raise _deny()
         self.host, self.tls, self.clock = host, tls, clock
@@ -147,7 +181,10 @@ class ExistingDevelopmentUIFactory:
             gate.require_current()
             if public.opened:
                 raise _deny()
-            _open_browser(public.url)
+            if self.maintenance_console:
+                _open_maintenance_console(public.url, secure.origin, self.thumbprint, self.tls.fingerprint)
+            else:
+                _open_browser(public.url)
             remaining = (_utc(context['expires_at']) - self.clock()).total_seconds()
             if remaining <= 0:
                 raise _deny()
@@ -183,7 +220,7 @@ class ExistingDevelopmentUIFactory:
             self._stack.close()
 
 
-def run_existing_development_approved_installer(host, *, tls, **ports):
+def run_existing_development_approved_installer(host, *, tls, maintenance_console=False, **ports):
     """Actual private installer entry: no caller-created custodian or browser key.
 
     The current installed App pair authorizes the exact five-key operation.
@@ -191,7 +228,7 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
     authenticator, not an OpenBao key or a provider credential. Retire it
     after the one ceremony; uncertainty is a preserved failed attempt.
     """
-    if type(host) is not HostService or type(tls) is not https.LocalTLS:
+    if type(host) is not HostService or type(tls) is not https.LocalTLS or type(maintenance_console) is not bool:
         raise _deny()
     scope, ref, clock = ports['scope'], ports['offer_fingerprint'], ports['clock']
     scoped = asdict(scope)
@@ -208,7 +245,7 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
             if approved is None:
                 raise _deny()
             public = offer.parse_key_offer(approved[0], now=clock())
-            if not offer.decision_open(public, now=clock()):
+            if not offer.decision_open(public, now=clock()) or (maintenance_console and 'approval_expires_at' not in public):
                 raise _deny()
             selection_wire = approved[2]
             selection = legacy.verify_selection(
@@ -277,6 +314,7 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
             selection=selection,
             selection_ref=selection_ref,
             clock=clock,
+            **({'maintenance_console': True} if maintenance_console else {}),
         ) as factory:
             stage = 'stock-dispatch'
             result = invoke_stock_five_key_installer(
