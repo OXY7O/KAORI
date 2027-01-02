@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 
 from scripts.devcontainer.combined_linux_native_sources import PURPOSES, qualify_binding_shape
@@ -45,6 +45,7 @@ class ProviderKeyBatch:
     issued_at: datetime
     expires_at: datetime
     fingerprint: str
+    approval_expires_at: datetime | None = None
 
 
 def prepare_provider_key_batch(
@@ -59,8 +60,11 @@ def prepare_provider_key_batch(
     clock,
     issued_at,
     expires_at,
+    approval_expires_at=None,
 ):
     """Read-only exact approved inventory and independently authenticated native bindings."""
+    from scripts.devcontainer.native_five_key_offer import valid_window
+
     try:
         assets = tuple(sorted(assets))
         if (
@@ -73,7 +77,8 @@ def prepare_provider_key_batch(
                 type(stamp) is datetime and stamp.utcoffset() == UTC.utcoffset(None)
                 for stamp in (issued_at, expires_at)
             )
-            or not issued_at <= clock() < expires_at <= issued_at + timedelta(minutes=15)
+            or not issued_at <= clock() < expires_at
+            or not valid_window(issued_at, expires_at, approval_expires_at)
         ):
             raise _deny()
         owner = read_owner_key()
@@ -137,6 +142,7 @@ def prepare_provider_key_batch(
                 purpose: provider_mount_key(scope.project, purpose)[1] for purpose in sorted(PURPOSES)
             },
             issued_at=issued_at.isoformat(),
+            **({'approval_expires_at': approval_expires_at.isoformat()} if approval_expires_at else {}),
             expires_at=expires_at.isoformat(),
             execution_authorized=False,
             mutation_authorized=False,
@@ -152,6 +158,7 @@ def prepare_provider_key_batch(
             issued_at,
             expires_at,
             sha256(canonical_statement(statement)).hexdigest(),
+            approval_expires_at,
         )
     except Exception:
         raise _deny() from None

@@ -49,7 +49,7 @@ def _decode_hex(value, *, limit):
     return raw
 
 
-def _approval(data, decision, *, ref):
+def _approval(data, decision, *, ref, now=None):
     if (
         type(decision) is not dict
         or set(decision)
@@ -61,6 +61,7 @@ def _approval(data, decision, *, ref):
             'owner_decision',
             'checker_decision',
             *offer.FLAGS,
+            *offer.decision_fields(data),
         }
         or decision['scope'] != data['scope']
         or decision['offer_fingerprint'] != ref
@@ -71,6 +72,10 @@ def _approval(data, decision, *, ref):
         or any(decision[k] is not False for k in offer.FLAGS)
     ):
         raise _deny()
+    if now is None and offer.decision_fields(data):
+        raise _deny()
+    if now is not None:
+        offer.qualify_operation_window(data, decision, now=now)
     return canonical(decision)
 
 
@@ -117,7 +122,7 @@ def qualify_dispatch_packet(packet, *, scope, owner_pin, offer_fingerprint, life
         public = offer.parse_key_offer(raw, now=now)
         if sha256(raw).hexdigest() != offer_fingerprint or public['scope'] != asdict(scope):
             raise _deny()
-        approval_wire = _approval(public, value['approval'], ref=offer_fingerprint)
+        approval_wire = _approval(public, value['approval'], ref=offer_fingerprint, now=now)
         typed_wire = _decode_hex(value['intent_wire'], limit=16384)
         body = json.loads(typed_wire)
         if (
@@ -128,6 +133,7 @@ def qualify_dispatch_packet(packet, *, scope, owner_pin, offer_fingerprint, life
             or body['keys'] != list(offer.KEYS)
             or body['issued_at'] != public['issued_at']
             or body['expires_at'] != public['expires_at']
+            or body.get('approval_expires_at') != public.get('approval_expires_at')
         ):
             raise _deny()
         candidate = value['network_source']
@@ -149,6 +155,7 @@ def qualify_dispatch_packet(packet, *, scope, owner_pin, offer_fingerprint, life
             _utc(public['issued_at']),
             _utc(public['expires_at']),
             body['authority_plan_fingerprint'],
+            _utc(public['approval_expires_at']) if 'approval_expires_at' in public else None,
         )
         authority.authority_key_approval_payload(plan)
         if type(body['assets']) is not list or type(body['bindings']) is not list or len(body['bindings']) != 10:
@@ -304,6 +311,7 @@ def qualify_dispatch_phase(
                 clock=clock,
                 issued_at=plan.issued_at,
                 expires_at=plan.expires_at,
+                approval_expires_at=plan.approval_expires_at,
             )
             expected = provider.provider_key_approval_payload(provider_plan)
         else:

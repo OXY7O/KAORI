@@ -126,7 +126,7 @@ class ExistingDevelopmentCustodyGate:
     authorization gate, a way to enroll a custodian, or a fresh setup fallback.
     """
 
-    def __init__(self, context, identity, *, legacy_selection_ref, read_identity, clock):
+    def __init__(self, context, identity, *, legacy_selection_ref, read_identity, clock, timed_operation=False):
         try:
             if (
                 type(context) is not dict
@@ -158,7 +158,8 @@ class ExistingDevelopmentCustodyGate:
             now = clock()
             expires = _utc(context['expires_at'])
             if (
-                not now < expires <= now + timedelta(minutes=15)
+                type(timed_operation) is not bool
+                or not now < expires <= now + timedelta(minutes=30 if timed_operation else 15)
                 or qualify_client_identity(identity.certificate, identity.subject_ref, now=now) != identity
                 or identity.expires_at < expires
                 or read_identity() != identity

@@ -65,6 +65,7 @@ def _qualify_approved_key_context(value, *, scope, fingerprint, now):
                 'owner_decision',
                 'checker_decision',
                 *key_offer.FLAGS,
+                *key_offer.decision_fields(data),
             }
             or decision['scope'] != scope
             or decision['offer_fingerprint'] != fingerprint
@@ -75,6 +76,7 @@ def _qualify_approved_key_context(value, *, scope, fingerprint, now):
             or any(decision[k] is not False for k in key_offer.FLAGS)
         ):
             raise _deny()
+        key_offer.qualify_operation_window(data, decision, now=now)
         return raw, decision
     except Exception:
         raise _deny() from None
@@ -174,7 +176,10 @@ def _qualify_approved_dns_context(value, *, scope, fingerprint, source_owner_id,
 class ManagedNativeOwnerWorkspaceRead:
     """Open one exact installed workspace read process, never a generic job."""
 
-    def __init__(self, host, *, scope, clock):
+    def __init__(self, host, *, scope, clock, timed_operation=False):
+        if type(timed_operation) is not bool:
+            raise _deny()
+        self.timed_operation = timed_operation
         self.host, self.scope, self.clock = host, scope, clock
         self.process = None
         if type(host) is not HostService or os.name != 'posix':
@@ -220,6 +225,7 @@ class ManagedNativeOwnerWorkspaceRead:
             'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1',
             '-e',
             'KAORI_MANAGED_NATIVE_OWNER_REVIEW_JOB=1',
+            *(['-e', 'KAORI_MANAGED_NATIVE_OWNER_REVIEW_TIMED=1'] if self.timed_operation else []),
             self.binding.workspace,
             'python',
             '-B',
@@ -230,7 +236,7 @@ class ManagedNativeOwnerWorkspaceRead:
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
         try:
-            self.frames = _Frames(self.process, time.monotonic() + 1200)
+            self.frames = _Frames(self.process, time.monotonic() + (1800 if self.timed_operation else 1200))
             self._current()
             return self
         except Exception as exc:
@@ -239,6 +245,8 @@ class ManagedNativeOwnerWorkspaceRead:
 
     def _read(self, operation, fingerprint=None):
         self._current()
+        if self.timed_operation and operation not in ('legacy-approved-context', 'key-deployment'):
+            raise _deny()
         if self.process is None or self.process.poll() is not None:
             raise _deny()
         request = qualify_request(
@@ -1391,7 +1399,7 @@ def prepare_selected_five_key_review(
                     )
                 )
 
-            def prepare_for(review_issued, review_expires):
+            def prepare_for(review_issued, review_expires, approval_expires_at=None):
                 prepared = cohort.prepare_current_five_key_offer(
                     scope=scope,
                     read_scope=current_scope,
@@ -1403,6 +1411,7 @@ def prepare_selected_five_key_review(
                     clock=clock,
                     issued_at=review_issued,
                     expires_at=review_expires,
+                    approval_expires_at=approval_expires_at,
                     parallel_bindings=parallel_bindings,
                     **({'legacy_binding': legacy_binding} if legacy_binding is not None else {}),
                 )
@@ -1443,8 +1452,16 @@ def prepare_selected_five_key_review(
                 review_issued + timedelta(minutes=15), permit.expires_at, _utc(deployment['expires_at'])
             )
 
+            approval_expires = None
+            if legacy_binding is not None:
+                upper = min(review_expires + timedelta(minutes=30), permit.expires_at, _utc(deployment['expires_at']))
+                if upper > review_expires:
+                    approval_expires, review_expires = review_expires, upper
+                else:
+                    raise _deny()
+
             def read_prepared():
-                return prepare_for(review_issued, review_expires)
+                return prepare_for(review_issued, review_expires, approval_expires)
 
             # The fresh independently derived timed review also performs the
             # post-mailbox qualification. Compare every original untimed
@@ -1458,6 +1475,7 @@ def prepare_selected_five_key_review(
                     issued_at=after.authority_plan.issued_at,
                     expires_at=after.authority_plan.expires_at,
                     fingerprint=after.authority_plan.fingerprint,
+                    approval_expires_at=after.authority_plan.approval_expires_at,
                 )
                 != after.authority_plan
                 or replace(before, authority_plan=after.authority_plan, fingerprint=after.fingerprint) != after
@@ -1698,6 +1716,7 @@ def prepare_managed_approved_five_key_review(
                 clock=clock,
                 issued_at=issued,
                 expires_at=expires,
+                approval_expires_at=_utc(data['approval_expires_at']) if 'approval_expires_at' in data else None,
                 parallel_bindings=parallel_bindings,
                 **({'legacy_binding': data['legacy_custody_binding']} if legacy_selection_wire is not None else {}),
             )

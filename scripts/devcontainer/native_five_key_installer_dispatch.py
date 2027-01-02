@@ -45,7 +45,7 @@ def _deny():
     return ValueError('Protected installed five-key dispatch unavailable; preserve exact attempt')
 
 
-def qualify_stock_presentation(row, prepared, permit, pin, *, now):
+def qualify_stock_presentation(row, prepared, permit, pin, *, now, operation_expires_at=None):
     try:
         p = prepared.intent.authority_plan
         ref = sha256(prepared.offer_wire).hexdigest()
@@ -74,7 +74,7 @@ def qualify_stock_presentation(row, prepared, permit, pin, *, now):
             or not offer._hex(row['lifecycle_ref'])
             or (permit.project, permit.cluster_id, permit.source_sha, permit.workspace_image, permit.connection_id)
             != (p.scope.project, p.scope.cluster, p.scope.source, p.scope.image, p.scope.connection_id)
-            or row['expires_at'] != public['expires_at']
+            or row['expires_at'] != (operation_expires_at.isoformat() if operation_expires_at is not None else public['expires_at'])
             or not now < _utc(row['expires_at']) <= permit.expires_at
             or any(row[f] is not False for f in offer.FLAGS)
         ):
@@ -424,6 +424,7 @@ def invoke_stock_five_key_installer(
     clock,
     parallel_bindings=False,
     legacy_selection_wire=None,
+    operation_lease=None,
 ):
     """Exact approved existing Development installation. No public route or general command.
 
@@ -450,8 +451,23 @@ def invoke_stock_five_key_installer(
         raise _deny()
     prepared, decision = initial.prepared, json.loads(initial.approval_wire)
 
+    public = offer.parse_key_offer(prepared.offer_wire, now=clock())
+    timed = 'approval_expires_at' in public
+    if timed != (operation_lease is not None):
+        raise _deny()
+
+    def current_operation():
+        if timed:
+            return dispatch.require_timed_operation(host, operation_lease, scope=scope,
+                                                    offer_wire=prepared.offer_wire, decision=decision, clock=clock)
+        return prepared.intent.authority_plan.expires_at
+
+    operation_expiry = current_operation()
+    if timed:
+        operation_lease.start()
+
     def require_budget():
-        dispatch.require_ceremony_budget(prepared.intent.authority_plan.expires_at, clock=clock)
+        dispatch.require_ceremony_budget(current_operation(), clock=clock)
 
     require_budget()
     permit, pin = host.permit, host.pin
@@ -470,7 +486,8 @@ def invoke_stock_five_key_installer(
         scope=asdict(scope),
         offer_fingerprint=offer_fingerprint,
         permit=raw.hex(),
-        expires_at=prepared.intent.authority_plan.expires_at.isoformat(),
+        expires_at=operation_expiry.isoformat(),
+        **({'offer_expires_at': public['expires_at']} if timed else {}),
     )
     portable = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
     context, socket, identity, source = portable['preflight']()
@@ -531,10 +548,14 @@ def invoke_stock_five_key_installer(
     retired_ref = None
 
     with ExitStack() as stack:
-        reader = stack.enter_context(review.ManagedNativeOwnerWorkspaceRead(host, scope=asdict(scope), clock=clock))
+        reader = stack.enter_context(review.ManagedNativeOwnerWorkspaceRead(
+            host, scope=asdict(scope), clock=clock, **({'timed_operation': True} if timed else {})
+        ))
         runtime = host.runtime()
 
         def current_pair(ref):
+            if current_operation() != operation_expiry:
+                raise _deny()
             if (
                 ref != offer_fingerprint
                 or host.pin != pin
@@ -563,7 +584,7 @@ def invoke_stock_five_key_installer(
             process = subprocess.Popen(
                 [*cmd, *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
             )
-            deadline = time.monotonic() + min(900, (_utc(begin['expires_at']) - clock()).total_seconds())
+            deadline = time.monotonic() + min(1800 if timed else 900, (_utc(begin['expires_at']) - clock()).total_seconds())
             frames = stock_host._Frames(process, deadline)
             frames.send({'five_key_install': begin})
 
@@ -627,7 +648,8 @@ def invoke_stock_five_key_installer(
                     raise _deny()
                 op, arg = row['op'], row['argument']
                 if op == 'five-key-packet' and stock_context is None:
-                    stock_context = qualify_stock_presentation(arg, prepared, permit, pin, now=clock())
+                    stock_context = qualify_stock_presentation(arg, prepared, permit, pin, now=clock(),
+                                                               operation_expires_at=operation_expiry if timed else None)
                     packet = current_dispatch()
 
                     def claim(private_input):
@@ -655,6 +677,7 @@ def invoke_stock_five_key_installer(
                                 read_lifecycle_ref=lifecycle,
                                 clock=clock,
                                 read_existing_custody_audit=read_custody_audit,
+                                operation_lease=operation_lease,
                                 expected_legacy_selection_ref=sha256(legacy_selection_wire).hexdigest()
                                 if legacy_selection_wire is not None
                                 else None,

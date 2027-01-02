@@ -250,3 +250,50 @@ def test_explicit_legacy_selection_changes_guard_and_must_be_approved_by_both_ac
     assert job.read(request, now=now) is None
     assert job.read(dict(request, operation='key-approved-context'), now=now) is None
     assert view(mid) is None
+
+
+def test_timed_legacy_context_keeps_only_committed_decisions_after_review_deadline(key_context, monkeypatch):
+    from datetime import timedelta
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.models.audit import AuditEvent
+    from app.secrets_pki import issuer_authority
+    from scripts.devcontainer import native_existing_custody_selection as legacy
+
+    db, source, cid, mid, oid, _, state, now = key_context
+    deadline = now + timedelta(minutes=10)
+    upper = now + timedelta(minutes=20)
+    state['key_offer'].update(
+        schema=offer.TIMED_LEGACY_SCHEMA, purpose=offer.LEGACY_PURPOSE,
+        approval_expires_at=deadline.isoformat(), expires_at=upper.isoformat(),
+        legacy_custody_binding=dict(mode=offer.LEGACY_MODE, permit_ref='3'*64,
+                                    operator_subject_ref='a'*64, subject_approval_ref='4'*64))
+    raw = canonical(state['key_offer'])
+    fingerprint = sha256(raw).hexdigest()
+    signer = Ed25519PrivateKey.generate()
+    pin = signer.public_key().public_bytes_raw()
+    signed = legacy.signed_selection(raw, permit_ref='3'*64, owner_pin=pin,
+                                    subject_ref='a'*64, now=now, sign=signer.sign)
+    monkeypatch.setattr(review, 'read_authority_file', lambda directory, name, **kw: signed if name == legacy.FILE else None)
+    monkeypatch.setattr(issuer_authority, '_read_authority_file', lambda name: pin.hex().encode()+b'\n')
+    monkeypatch.setattr(review.setup, '_mount', lambda project: True)
+    def view(actor, when):
+        return review.key_review_view(source=source, connection_id=cid, actor_id=actor, now=when)
+    first = view(mid, now)
+    assert first['expires_at'] == deadline.isoformat()
+    review.approve_key_review(source=source, connection_id=cid, actor_id=mid, guard_value=first['guard'], auth_generation=1, now=now)
+    second = view(oid, now)
+    with pytest.raises(ValueError):
+        review.approve_key_review(source=source, connection_id=cid, actor_id=oid, guard_value=second['guard'], auth_generation=1, now=deadline)
+    review.approve_key_review(source=source, connection_id=cid, actor_id=oid, guard_value=second['guard'], auth_generation=1, now=now)
+    def read(when):
+        return review.current_existing_development_custody_approval(connection_id=cid, offer_fingerprint=fingerprint, now=when)
+    committed = read(now)
+    assert committed['approval']['checker_approved_at'] == now.isoformat()
+    assert committed['approval']['operation_expires_at'] == upper.isoformat()
+    assert read(deadline) == committed
+    assert read(upper) is None
+    with db.session.begin():
+        db.session.add(AuditEvent(target_type='user', target_id=str(oid), action='user.deactivated', summary='Fixture revoke'))
+    assert read(deadline) is None

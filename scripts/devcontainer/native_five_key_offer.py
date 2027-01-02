@@ -12,6 +12,7 @@ SCHEMA = 'kaori.automation.native_five_key_review_offer.v1'
 PURPOSE = 'approve-native-five-key-bootstrap'
 LEGACY_SCHEMA = 'kaori.automation.native_five_key_review_offer.v2'
 LEGACY_PURPOSE = 'approve-existing-development-native-five-key-bootstrap'
+TIMED_LEGACY_SCHEMA = 'kaori.automation.native_five_key_review_offer.v3'
 LEGACY_MODE = 'one-time-existing-development-local-operator'
 FILE = 'key-review.json'
 LIMIT = 4096
@@ -71,6 +72,53 @@ def qualify_legacy_binding(value):
     return json.loads(canonical(value))
 
 
+def valid_window(issued, expires, approval_expires=None):
+    """Fixed upper bound for a separate, explicitly reviewed legacy ceremony."""
+    stamps = (issued, expires) if approval_expires is None else (issued, expires, approval_expires)
+    if not all(type(t) is datetime and t.utcoffset() == timedelta(0) for t in stamps):
+        return False
+    if approval_expires is None:
+        return issued < expires <= issued + timedelta(minutes=15)
+    return (
+        issued < approval_expires <= issued + timedelta(minutes=15)
+        and approval_expires < expires <= approval_expires + timedelta(minutes=30)
+    )
+
+
+def approval_deadline(data):
+    return _utc(data.get('approval_expires_at', data['expires_at']))
+
+
+def decision_open(data, *, now):
+    return _utc(data['issued_at']) <= now < approval_deadline(data)
+
+
+def operation_window(data, *, checker_approved_at):
+    if not decision_open(data, now=checker_approved_at):
+        raise _deny()
+    return min(_utc(data['expires_at']), checker_approved_at + timedelta(minutes=30))
+
+
+def decision_fields(data):
+    return {'checker_approved_at', 'operation_expires_at'} if 'approval_expires_at' in data else set()
+
+
+def qualify_operation_window(data, decision, *, now):
+    """Only committed timed decisions can supply the bounded operation time."""
+    if not decision_fields(data):
+        if any(k in decision for k in ('checker_approved_at', 'operation_expires_at')):
+            raise _deny()
+        expires = _utc(data['expires_at'])
+        if not _utc(data['issued_at']) <= now < expires:
+            raise _deny()
+        return expires
+    checker_at = _utc(decision['checker_approved_at'])
+    expires = operation_window(data, checker_approved_at=checker_at)
+    if decision['operation_expires_at'] != expires.isoformat() or not checker_at <= now < expires:
+        raise _deny()
+    return expires
+
+
 def parse_key_offer(raw, *, now):
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= LIMIT:
@@ -78,13 +126,15 @@ def parse_key_offer(raw, *, now):
         value = json.loads(raw)
         if type(value) is not dict:
             raise _deny()
-        is_legacy = value.get('schema') == LEGACY_SCHEMA
+        is_timed = value.get('schema') == TIMED_LEGACY_SCHEMA
+        is_legacy = is_timed or value.get('schema') == LEGACY_SCHEMA
         if is_legacy:
             qualify_legacy_binding(value.get('legacy_custody_binding'))
         if (
-            set(value) != (FIELDS | {'legacy_custody_binding'} if is_legacy else FIELDS)
+            set(value) != (FIELDS | ({'legacy_custody_binding'} if is_legacy else set())
+                           | ({'approval_expires_at'} if is_timed else set()))
             or canonical(value) != raw
-            or value['schema'] != (LEGACY_SCHEMA if is_legacy else SCHEMA)
+            or value['schema'] != (TIMED_LEGACY_SCHEMA if is_timed else LEGACY_SCHEMA if is_legacy else SCHEMA)
             or value['purpose'] != (LEGACY_PURPOSE if is_legacy else PURPOSE)
             or value['keys'] != list(KEYS)
             or any(value[f] is not False for f in FLAGS)
@@ -107,7 +157,8 @@ def parse_key_offer(raw, *, now):
             or not _utc(value['issued_at'])
             <= now
             < _utc(value['expires_at'])
-            <= _utc(value['issued_at']) + timedelta(minutes=15)
+            or not valid_window(_utc(value['issued_at']), _utc(value['expires_at']),
+                                _utc(value['approval_expires_at']) if is_timed else None)
         ):
             raise _deny()
         _scope(value['scope'])
@@ -138,9 +189,11 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now, legacy_binding=Non
             'expires_at',
             *FLAGS,
         }
+        timed = type(intent) is dict and 'approval_expires_at' in intent
         if (
-            type(intent) is not dict
-            or set(intent) != fields
+            (timed and legacy_binding is None)
+            or type(intent) is not dict
+            or set(intent) != fields | ({'approval_expires_at'} if timed else set())
             or canonical(intent) != raw
             or intent['schema'] != 'kaori.automation.native_five_key_intent.v1'
             or intent['keys'] != list(KEYS)
@@ -160,7 +213,8 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now, legacy_binding=Non
             or not _utc(intent['issued_at'])
             <= now
             < _utc(intent['expires_at'])
-            <= _utc(intent['issued_at']) + timedelta(minutes=15)
+            or not valid_window(_utc(intent['issued_at']), _utc(intent['expires_at']),
+                                _utc(intent['approval_expires_at']) if timed else None)
         ):
             raise _deny()
         scope = intent['scope']
@@ -190,7 +244,7 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now, legacy_binding=Non
             raise _deny()
         public = canonical(
             dict(
-                schema=LEGACY_SCHEMA if legacy_binding is not None else SCHEMA,
+                schema=TIMED_LEGACY_SCHEMA if timed else LEGACY_SCHEMA if legacy_binding is not None else SCHEMA,
                 purpose=LEGACY_PURPOSE if legacy_binding is not None else PURPOSE,
                 **(
                     {'legacy_custody_binding': qualify_legacy_binding(legacy_binding)}
@@ -207,6 +261,7 @@ def build_key_offer_from_intent_wire(raw, deployment, *, now, legacy_binding=Non
                 network_source_fingerprint=intent['network_source_fingerprint'],
                 keys=list(KEYS),
                 issued_at=intent['issued_at'],
+                **({'approval_expires_at': intent['approval_expires_at']} if timed else {}),
                 expires_at=min(_utc(intent['expires_at']), _utc(deployment['expires_at'])).isoformat(),
                 **{flag: False for flag in FLAGS},
             )

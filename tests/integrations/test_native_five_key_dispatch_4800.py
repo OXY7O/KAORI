@@ -753,3 +753,69 @@ def test_adjacent_host_frozen_recheck_preserves_scope_deployment_and_expiry(disp
     clock[0] = clock[0] + timedelta(minutes=16)
     with pytest.raises(ValueError):
         pipe._current_frozen(packet, reader, lambda: clock[0], baseline)
+
+
+def test_operation_lease_claim_must_start_before_approval_deadline_and_cannot_replay(dispatch_case, tmp_path, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import managed_issuer_host_controller as issuer
+    from scripts.devcontainer import managed_native_five_key_dispatch as managed
+
+    _, original, decision, _, ports, state = dispatch_case
+    p = original.intent.authority_plan
+    issued = ports['clock']()
+    cutoff = issued + timedelta(minutes=15)
+    upper = cutoff + timedelta(minutes=30)
+    dep = dict(deployment_ref='a'*64, deployment_evidence_ref='b'*64,
+               source_owner_id=12, checker_id=13, cluster_id=p.scope.cluster,
+               expires_at=upper.isoformat())
+    result = cohort.prepare_current_five_key_offer(
+        scope=p.scope, read_scope=lambda:p.scope, read_source=lambda:p.source,
+        read_deployment=lambda:dep, read_deployment_owner=lambda:p.deployment_owner,
+        read_assets=ports['read_assets'], read_binding=ports['read_binding'],
+        clock=ports['clock'], issued_at=issued, expires_at=upper,
+        approval_expires_at=cutoff,
+        legacy_binding=dict(mode=offer.LEGACY_MODE, operator_subject_ref='1'*64,
+                            permit_ref='2'*64, subject_approval_ref='3'*64))
+    checker = cutoff - timedelta(seconds=25)
+    end = checker + timedelta(minutes=30)
+    decision.update(offer_fingerprint=sha256(result.offer_wire).hexdigest(),
+                    intent_fingerprint=result.intent.fingerprint,
+                    independent_owner_ref=result.intent.authority_plan.independent_owner_ref,
+                    checker_approved_at=checker.isoformat(), operation_expires_at=end.isoformat())
+    permit = SimpleNamespace(project=p.scope.project, source_sha=p.scope.source, cluster_id=p.scope.cluster,
+                             workspace_image=p.scope.image, connection_id=p.scope.connection_id,
+                             deployment_ref='a'*64, source_owner_id=12, checker_id=13,
+                             evidence_ref='2'*64, expires_at=upper)
+    tmp_path.chmod(0o700)
+    public = tmp_path/'root.pub'
+    public.write_text(p.deployment_owner.hex()+'\n')
+    public.chmod(0o600)
+    host = SimpleNamespace(pin=p.deployment_owner, permit=permit, directory=tmp_path)
+    monkeypatch.setattr(issuer,'read_controller_permit',lambda *a,**kw:permit)
+    monkeypatch.setattr(issuer,'controller_activation_ready',lambda *a,**kw:True)
+    current = [(result.offer_wire, decision)]
+    params = dict(scope=p.scope, offer_wire=result.offer_wire, decision=decision,
+                  read_current_review=lambda ref:current[0], clock=ports['clock'])
+    state['now'] = cutoff
+    with pytest.raises(ValueError):
+        managed.reserve_timed_operation(host, **params)
+    assert not list(tmp_path.glob('*.lease'))
+    state['now'] = checker + timedelta(seconds=1)
+    lease = managed.reserve_timed_operation(host, **params)
+    with pytest.raises(ValueError):
+        managed.reserve_timed_operation(host, **params)
+    with pytest.raises(ValueError):
+        managed.require_timed_operation(host, lease, scope=p.scope, offer_wire=result.offer_wire,
+            decision=dict(decision, operation_expires_at=upper.isoformat()), clock=ports['clock'])
+    state['now'] = cutoff + timedelta(minutes=5)
+    assert managed.require_timed_operation(host, lease, scope=p.scope, offer_wire=result.offer_wire,
+                                           decision=decision, clock=ports['clock']) == end
+    with pytest.raises(ValueError):
+        managed.reserve_timed_operation(host, **params)
+    state['now'] = end
+    with pytest.raises(ValueError):
+        managed.require_timed_operation(host, lease, scope=p.scope, offer_wire=result.offer_wire,
+                                        decision=decision, clock=ports['clock'])
+    assert len(list(tmp_path.glob('*.lease'))) == 1

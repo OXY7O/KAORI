@@ -10,7 +10,7 @@ token, policy, listener, or provider key is installed by this operation.
 
 import os
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 
 from scripts.devcontainer.combined_linux_network_authority import NetworkPolicyAuthority
@@ -36,6 +36,7 @@ class VMwareAuthorityKeyPlan:
     issued_at: datetime
     expires_at: datetime
     fingerprint: str
+    approval_expires_at: datetime | None = None
 
 
 def prepare_vmware_authority_key_plan(
@@ -50,7 +51,10 @@ def prepare_vmware_authority_key_plan(
     clock,
     issued_at,
     expires_at,
+    approval_expires_at=None,
 ):
+    from scripts.devcontainer.native_five_key_offer import valid_window
+
     try:
         if (
             not _scope_valid(scope)
@@ -62,7 +66,8 @@ def prepare_vmware_authority_key_plan(
             or source.complete_enforcement is not False
             or len(source.members) != 3
             or not all(type(t) is datetime and t.utcoffset() == UTC.utcoffset(None) for t in (issued_at, expires_at))
-            or not issued_at <= clock() < expires_at <= issued_at + timedelta(minutes=15)
+            or not issued_at <= clock() < expires_at
+            or not valid_window(issued_at, expires_at, approval_expires_at)
         ):
             raise _deny()
         assets = tuple(m.asset_id for m in _members(source.members))
@@ -88,15 +93,17 @@ def prepare_vmware_authority_key_plan(
             raise _deny()
         suffix = scope.project.removeprefix('kaori-dev-fresh-vscode-')
         mount = 'kaori-native-network-owner-' + suffix
-        plan = VMwareAuthorityKeyPlan(scope, source, owner, independent, mount, issued_at, expires_at, '')
+        plan = VMwareAuthorityKeyPlan(scope, source, owner, independent, mount, issued_at, expires_at, '', approval_expires_at)
         return VMwareAuthorityKeyPlan(
-            scope, source, owner, independent, mount, issued_at, expires_at, _plan_fingerprint(plan)
+            scope, source, owner, independent, mount, issued_at, expires_at, _plan_fingerprint(plan), approval_expires_at
         )
     except Exception:
         raise _deny() from None
 
 
 def _plan_fingerprint(plan):
+    from scripts.devcontainer.native_five_key_offer import valid_window
+
     if (
         type(plan) is not VMwareAuthorityKeyPlan
         or not _scope_valid(plan.scope)
@@ -115,7 +122,7 @@ def _plan_fingerprint(plan):
         or not all(
             type(t) is datetime and t.utcoffset() == UTC.utcoffset(None) for t in (plan.issued_at, plan.expires_at)
         )
-        or not plan.issued_at < plan.expires_at <= plan.issued_at + timedelta(minutes=15)
+        or not valid_window(plan.issued_at, plan.expires_at, plan.approval_expires_at)
     ):
         raise _deny()
     return sha256(
@@ -129,6 +136,7 @@ def _plan_fingerprint(plan):
                 mount=plan.mount,
                 key=KEY,
                 issued_at=plan.issued_at.isoformat(),
+                **({'approval_expires_at': plan.approval_expires_at.isoformat()} if plan.approval_expires_at else {}),
                 expires_at=plan.expires_at.isoformat(),
                 full_policy_verified=False,
                 provider_registration_authorized=False,

@@ -211,7 +211,8 @@ def main():
     from app.extensions.db import db
 
     app = create_app()
-    end = time.monotonic() + 1200
+    timed = os.getenv('KAORI_MANAGED_NATIVE_OWNER_REVIEW_TIMED') == '1'
+    end = time.monotonic() + (1800 if timed else 1200)
     first = None
     for _ in range(4096):
         raw = sys.stdin.buffer.readline(LIMIT + 1)
@@ -223,6 +224,8 @@ def main():
         if canonical(value) + b'\n' != raw:
             raise _deny()
         checked = qualify_request(value)
+        if timed and checked['operation'] not in ('legacy-approved-context', 'key-deployment'):
+            raise _deny()
         if first is None:
             first = checked['scope']
         elif first != checked['scope']:

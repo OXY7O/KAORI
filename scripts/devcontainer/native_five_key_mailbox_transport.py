@@ -36,7 +36,9 @@ def qualify_request(request, *, now):
             raise _deny()
         _scope(request['scope'])
         issued, expires = _utc(request['issued_at']), _utc(request['expires_at'])
-        if not issued <= now < expires <= issued + timedelta(minutes=15):
+        if not issued <= now < expires:
+            raise _deny()
+        if request['operation'] != PUBLISH_LEGACY and expires > issued + timedelta(minutes=15):
             raise _deny()
         wire = request['intent_wire']
         if request['operation'] == PREPARE:
@@ -50,6 +52,11 @@ def qualify_request(request, *, now):
                 raise _deny()
             data = json.loads(raw)
             if canonical(data) != raw or any(data[k] != request[k] for k in ('scope', 'issued_at', 'expires_at')):
+                raise _deny()
+            approval_expires = _utc(data['approval_expires_at']) if 'approval_expires_at' in data else None
+            if (approval_expires is not None and request['operation'] != PUBLISH_LEGACY
+                    or not offer.valid_window(issued, expires, approval_expires)
+                    or approval_expires is not None and not now < approval_expires):
                 raise _deny()
         if request['operation'] == PUBLISH_LEGACY:
             offer.qualify_legacy_binding(request['legacy_binding'])

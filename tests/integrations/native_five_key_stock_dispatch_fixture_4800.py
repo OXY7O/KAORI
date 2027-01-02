@@ -136,7 +136,7 @@ def signed_permit(owner, s, image, provider_image, now):
 class FixtureCustodyBrowser:
     """Real local TLS/HTTP form using only discarded test credentials and key."""
 
-    def __init__(self, stack, temp, context, selection_ref):
+    def __init__(self, stack, temp, context, selection_ref, *, timed=False):
         key = generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'disposable existing custody')])
         now = clock()
@@ -164,7 +164,7 @@ class FixtureCustodyBrowser:
         client_key.chmod(0o600)
         identity = qualify_client_identity(pem, 'f' * 64, now=now)
         self.gate = ExistingDevelopmentCustodyGate(
-            context, identity, legacy_selection_ref=selection_ref, read_identity=lambda: identity, clock=clock
+            context, identity, legacy_selection_ref=selection_ref, read_identity=lambda: identity, clock=clock, timed_operation=timed
         )
         # The approved App actors are fixture inputs, exactly as in the prior
         # stock fixture; actual stock locks and private socket remain real.
@@ -393,6 +393,8 @@ def main():
                 )
 
             use_browser = os.environ.get('KAORI_FIXTURE_EXISTING_CUSTODY_UI') == '1'
+            timed = use_browser and os.environ.get('KAORI_FIXTURE_SPLIT_WINDOW') == '1'
+            approval_deadline = None
             legacy_binding = (
                 dict(
                     mode=offer.LEGACY_MODE,
@@ -404,7 +406,12 @@ def main():
                 else None
             )
 
+            derive_count = 0
+            runtime_count = 0
+
             def derive():
+                nonlocal derive_count
+                derive_count += 1
                 return batch.prepare_current_five_key_offer(
                     scope=s,
                     read_scope=lambda: s,
@@ -417,6 +424,7 @@ def main():
                     issued_at=now,
                     expires_at=expires,
                     legacy_binding=legacy_binding,
+                    approval_expires_at=approval_deadline,
                 )
 
             prepared = derive()
@@ -552,14 +560,36 @@ operator.main(sys.argv[1])
                 stderr=subprocess.PIPE,
             )
             frames = stock_host._Frames(process, time.monotonic() + 420)
+            if timed:
+                # Real wall-clock expiry, not a fake clock or time-skipping production code.
+                # Short review cutoff is explicitly part of this disposable offer only.
+                from scripts.devcontainer import native_existing_custody_selection as legacy
+                now = clock()
+                approval_deadline = now + timedelta(seconds=20)
+                expires = approval_deadline + timedelta(minutes=30)
+                deployment['expires_at'] = expires.isoformat()
+                prepared = derive()
+                ref = sha256(prepared.offer_wire).hexdigest()
+                checker_at = clock()
+                actual_deadline = min(expires, checker_at + timedelta(minutes=30))
+                decision.update(offer_fingerprint=ref, intent_fingerprint=prepared.intent.fingerprint,
+                                independent_owner_ref=prepared.intent.authority_plan.independent_owner_ref,
+                                checker_approved_at=checker_at.isoformat(),
+                                operation_expires_at=actual_deadline.isoformat())
+                selection_wire = legacy.signed_selection(prepared.offer_wire, permit_ref=permit.evidence_ref,
+                                                         owner_pin=pin, subject_ref='f'*64,
+                                                         now=clock(), sign=owner.sign)
+                selection_ref = sha256(selection_wire).hexdigest()
+            else:
+                actual_deadline = expires
             begin = dict(
                 schema='kaori.automation.native_five_key_stock_begin.v1',
                 scope=decision['scope'],
                 offer_fingerprint=ref,
                 permit=permit_wire.hex(),
-                expires_at=expires.isoformat(),
+                expires_at=actual_deadline.isoformat(),
+                **({'offer_expires_at': expires.isoformat()} if timed else {}),
             )
-            frames.send({'five_key_install': begin})
             directory = temp / 'host-signer'
             directory.mkdir(mode=0o700)
             (directory / 'root.pub').write_text(pin.hex() + '\n')
@@ -570,7 +600,12 @@ operator.main(sys.argv[1])
                 )
             )
             (directory / 'root.key').chmod(0o600)
-            fixture_host = SimpleNamespace(pin=pin, permit=permit, directory=directory, runtime=lambda: workspace)
+            def fixture_runtime():
+                nonlocal runtime_count
+                runtime_count += 1
+                return workspace
+
+            fixture_host = SimpleNamespace(pin=pin, permit=permit, directory=directory, runtime=fixture_runtime)
             context = None
             packet = None
             channel = None
@@ -598,6 +633,17 @@ operator.main(sys.argv[1])
             with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
                 stack.enter_context(patch.object(issuer, 'read_controller_permit', lambda *a, **k: permit))
                 stack.enter_context(patch.object(issuer, 'controller_activation_ready', lambda *a, **k: True))
+                operation_lease = None
+                if timed:
+                    operation_lease = managed.reserve_timed_operation(
+                        fixture_host, scope=s, offer_wire=prepared.offer_wire, decision=decision,
+                        read_current_review=lambda actual: (prepared.offer_wire, decision) if actual == ref else None,
+                        clock=clock)
+                    operation_lease.start()
+                    time.sleep(max(0, (approval_deadline-clock()).total_seconds()) + 1)
+                    need(not offer.decision_open(offer.parse_key_offer(prepared.offer_wire, now=clock()), now=clock()))
+                    print('DISPOSABLE_TIMED_APPROVAL_EXPIRED_LEASE_ACTIVE=PASS', flush=True)
+                frames.send({'five_key_install': begin})
                 while True:
                     row = frames.receive()
                     if future is not None:
@@ -627,16 +673,17 @@ operator.main(sys.argv[1])
                         if use_browser:
                             from scripts.devcontainer import native_existing_custody_selection as legacy
 
-                            selection_wire = legacy.signed_selection(
-                                prepared.offer_wire,
-                                permit_ref=permit.evidence_ref,
-                                owner_pin=pin,
-                                subject_ref='f' * 64,
-                                now=clock(),
-                                sign=owner.sign,
-                            )
-                            selection_ref = sha256(selection_wire).hexdigest()
-                            browser = FixtureCustodyBrowser(stack, temp, context, selection_ref)
+                            if not timed:
+                                selection_wire = legacy.signed_selection(
+                                    prepared.offer_wire,
+                                    permit_ref=permit.evidence_ref,
+                                    owner_pin=pin,
+                                    subject_ref='f' * 64,
+                                    now=clock(),
+                                    sign=owner.sign,
+                                )
+                                selection_ref = sha256(selection_wire).hexdigest()
+                            browser = FixtureCustodyBrowser(stack, temp, context, selection_ref, timed=timed)
                             browser.trust(pool)
                             socket_nonce = secrets.token_hex(16)
                             if mode == 'unix-peer':
@@ -664,6 +711,7 @@ operator.main(sys.argv[1])
                                 clock=clock,
                                 read_existing_custody_audit=browser.gate.audit_metadata if use_browser else None,
                                 expected_legacy_selection_ref=selection_ref if use_browser else None,
+                                operation_lease=operation_lease,
                             )
                         )
                         response = packet.hex()
@@ -784,6 +832,10 @@ operator.main(sys.argv[1])
                     print('DISPOSABLE_EXISTING_CUSTODY_FOUR_INPUTS_AND_AUDIT=PASS', flush=True)
                 process.stdin.close()
                 need(process.wait(timeout=30) == 0)
+                if timed:
+                    need(clock() >= approval_deadline and clock() < actual_deadline)
+                    print('DISPOSABLE_TIMED_OPERATION_AFTER_APPROVAL_EXPIRY=PASS', flush=True)
+                    print(f'DISPOSABLE_TIMED_OPERATION_SECONDS={(clock()-checker_at).total_seconds():.3f}; FULL_SOURCE_READS={derive_count}; RUNTIME_READS={runtime_count}', flush=True)
             if use_browser:
                 print(
                     'DISPOSABLE_EXISTING_DEVELOPMENT_UI=PASS; real HTTPS client binding, four native socket inputs, legacy audit, retired receipt'

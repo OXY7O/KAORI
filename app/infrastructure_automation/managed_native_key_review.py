@@ -184,7 +184,7 @@ def record(context, role, *, now, owner_record_ref=None):
     d = context['data']
     actor_id, access = context['actors'][role]
     if (
-        not _utc(d['issued_at']) <= now < _utc(d['expires_at'])
+        not offer.decision_open(d, now=now)
         or (role == 'owner' and owner_record_ref is not None)
         or (role == 'checker' and not setup._hex(owner_record_ref))
     ):
@@ -201,7 +201,7 @@ def record(context, role, *, now, owner_record_ref=None):
         independent_owner_ref=d['independent_owner_ref'],
         owner_record_ref=owner_record_ref,
         approved_at=now.isoformat(),
-        expires_at=d['expires_at'],
+        expires_at=d.get('approval_expires_at', d['expires_at']),
         **(
             {
                 'legacy_custody_selection_ref': context['legacy_custody_selection']['fingerprint'],
@@ -240,7 +240,8 @@ def _matches(event, context, role, *, now, owner_record_ref=None):
         approved = _utc(d['approved_at'])
         if (
             event.actor_user_id != actor
-            or not _utc(context['data']['issued_at']) <= approved <= now < _utc(context['data']['expires_at'])
+            or not offer.decision_open(context['data'], now=approved)
+            or not approved <= now < _utc(context['data']['expires_at'])
             or canonical(d) != canonical(record(context, role, now=approved, owner_record_ref=owner_record_ref))
         ):
             return False
@@ -311,15 +312,26 @@ def view_context(context, actor_id, *, now):
         state = 'owner_required'
     else:
         state = 'checker_required'
-    editable = (role, state) in (('owner', 'owner_required'), ('checker', 'checker_required'))
+    timing = {}
+    if 'approval_expires_at' in context['data']:
+        timing['separate_installer_window'] = True
+        if checker_ok:
+            operation_expires = offer.operation_window(context['data'], checker_approved_at=_utc(checker.metadata_json['approved_at']))
+            timing['operation_expires_at'] = operation_expires.isoformat()
+            if now >= operation_expires:
+                state = 'held'
+    editable = offer.decision_open(context['data'], now=now) and (role, state) in (('owner', 'owner_required'), ('checker', 'checker_required'))
+    if not offer.decision_open(context['data'], now=now) and not checker_ok:
+        state = 'held'
     return dict(
         state=state,
         role=role,
         guard=guard(context, role) if editable else None,
-        expires_at=context['data']['expires_at'],
+        expires_at=context['data'].get('approval_expires_at', context['data']['expires_at']),
         key_count=5,
         authority_count=1,
         provider_count=4,
+        **timing,
         **(
             {
                 'legacy_custody_mode': True,
@@ -409,8 +421,16 @@ def _current_five_key_approved_context(*, connection_id, offer_fingerprint, now,
             or require_legacy != ('legacy_custody_selection' in context)
         ):
             return None
+        timing = {}
+        if 'approval_expires_at' in context['data']:
+            checker_at = _utc(checker.metadata_json['approved_at'])
+            operation_expires = offer.operation_window(context['data'], checker_approved_at=checker_at)
+            if not checker_at <= now < operation_expires:
+                return None
+            timing = dict(checker_approved_at=checker_at.isoformat(), operation_expires_at=operation_expires.isoformat())
         approval = dict(
             scope=context['data']['scope'],
+            **timing,
             intent_fingerprint=context['data']['intent_fingerprint'],
             offer_fingerprint=context['fingerprint'],
             independent_owner_ref=context['data']['independent_owner_ref'],
