@@ -30,6 +30,7 @@ from scripts.devcontainer.managed_native_owner_host_review import ManagedNativeO
 from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
 from scripts.devcontainer.native_five_key_installer_dispatch import (
     FiveKeyProtectedInputs,
+    NativePeerNamespaceUnavailable,
     invoke_stock_five_key_installer,
 )
 from scripts.devcontainer.portable_native_setup_display import _utc
@@ -267,7 +268,9 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
             stage = 'completion'
             factory.finish(result)
             return result
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, NativePeerNamespaceUnavailable):
+            stage = 'private-peer-namespace'
         if prepared is not None:
             temporary = prepared
             prepared = None

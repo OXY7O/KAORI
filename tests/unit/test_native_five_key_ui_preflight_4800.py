@@ -7,7 +7,7 @@ import pytest
 from scripts.devcontainer import native_five_key_installer_dispatch as installer
 
 
-@pytest.mark.parametrize('fault', ['none', 'factory', 'start', 'expired', 'nonce', 'dispatch'])
+@pytest.mark.parametrize('fault', ['none', 'peer', 'factory', 'start', 'expired', 'nonce', 'dispatch'])
 def test_private_ui_preflight_before_host_dispatch_claim(monkeypatch, fault):
     context = {'project': 'fixture'}
     events = []
@@ -15,6 +15,11 @@ def test_private_ui_preflight_before_host_dispatch_claim(monkeypatch, fault):
     # and TLS fixtures. Here the side-effect boundaries are instrumented to
     # assert order and cleanup in the host coordinator.
     private = object.__new__(installer.FiveKeyProtectedInputs)
+
+    def qualify_peer():
+        events.append('peer')
+        if fault == 'peer':
+            raise ValueError('peer namespace unavailable')
 
     def factory(row):
         assert row == context
@@ -50,13 +55,15 @@ def test_private_ui_preflight_before_host_dispatch_claim(monkeypatch, fault):
     monkeypatch.setattr(installer.FiveKeyProtectedInputs, 'close', close)
 
     if fault == 'none':
-        value, nonce, channel = installer._open_private_dispatch(factory, context, live=live, claim=claim)
+        value, nonce, channel = installer._open_private_dispatch(factory, context, live=live, claim=claim, qualify_peer=qualify_peer)
         assert value is private and nonce == 'a' * 32 and channel.channel
-        assert events == ['factory', 'start', 'live', 'host-claim']
+        assert events == ['peer', 'factory', 'start', 'live', 'host-claim']
     else:
         with pytest.raises(ValueError):
-            installer._open_private_dispatch(factory, context, live=live, claim=claim)
+            installer._open_private_dispatch(factory, context, live=live, claim=claim, qualify_peer=qualify_peer)
         if fault != 'dispatch':
             assert 'host-claim' not in events
-        if fault != 'factory':
+        if fault not in ('factory', 'peer'):
             assert events[-1] == 'close'
+        if fault == 'peer':
+            assert events == ['peer']
