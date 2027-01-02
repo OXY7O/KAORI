@@ -31,6 +31,8 @@ def test_windows_readonly_probe_requires_exact_leaf_and_strict_tls(monkeypatch,t
         assert 'ExecutionPolicy' not in script and 'SetEnvironmentVariable' not in script
         assert 'Cert:\\CurrentUser\\' in script and 'Get-Item -LiteralPath' in script
         assert 'AuthenticateAsClient' in script and 'RemoteCertificate' in script
+        # Windows PowerShell returns VoidTaskResult into stdout unless discarded.
+        assert '$null = $connect.GetAwaiter().GetResult()' in script
         assert 'Import-Certificate' not in script and 'SkipCertificateCheck' not in script
         assert '127.0.0.1' in script and '54321' in script
         assert 'Remove-Item' not in script and 'ValidateServerCertificate' not in script
