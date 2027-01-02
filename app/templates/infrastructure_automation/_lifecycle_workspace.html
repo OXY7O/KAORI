@@ -588,7 +588,14 @@
                                         </div>
                                         <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3">
                                             {{ integration_status(tone, label, display='indicator') }}
-                                            {{ record_actions.view_more(modal_id, label='View Details', role='readiness-evidence', hx_get=url_for('platform_operations.infrastructure_automation_hosts.combined_technical_review', connection_id=details.connection.id) if kind == 'remote' and details.combined_review_ui|default(false) else none, hx_target='#automation-combined-review-slot' if kind == 'remote' and details.combined_review_ui|default(false) else none, open_after_request=false) }}
+                                            {% if kind == 'remote' and details.combined_review_ui|default(false) %}
+                                                <a href="{{ url_for(endpoint, tab='plans', connection_id=details.connection.id, technical_review='1') }}"
+                                                   class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap" data-kaori-remote-preflight-checker-link>
+                                                    <i data-lucide="clipboard-check" class="h-3.5 w-3.5" aria-hidden="true"></i> Open Checker
+                                                </a>
+                                            {% else %}
+                                                {{ record_actions.view_more(modal_id, label='View Details', role='readiness-evidence', open_after_request=false) }}
+                                            {% endif %}
                                         </div>
                                     </section>
                                 {% endif %}
@@ -609,7 +616,7 @@
                                 </dl>
                             </section>
                         {% endcall %}
-                        {% if details.can_jobs and details.remote_review %}
+                        {% if details.can_jobs and details.remote_review and not details.combined_review_ui|default(false) %}
                             {% call record_detail_modal.render('automation-evidence-remote', 'automation-evidence-remote', 'Committed Evidence', 'Remote Preflight Review', 'Review current technical readiness and recorded evidence.', icon='server-cog', footer_text='Read-only review. No host execution or cluster mutation.', size='standard', auto_open=technical_review_open|default(false), cycle_focus=true, inline_context=true) %}
                                 {% include "infrastructure_automation/_remote_preflight_review_panel.html" %}
                             {% endcall %}

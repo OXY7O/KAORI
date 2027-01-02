@@ -272,7 +272,7 @@
         }
     })
 
-    // Keep request progress and feedback in the native dialog's top layer.
+    // Keep request progress and feedback within the active review surface.
     // A single request owns this slot; never repeat an uncertain decision.
     const reviewModalRequests = new WeakMap()
     const reviewModalConfig = {
@@ -283,9 +283,10 @@
         },
     }
     const reviewConfig = (slot) => (Object.hasOwn(reviewModalConfig, slot?.id) ? reviewModalConfig[slot.id] : null)
+    const reviewSurface = (slot) => slot.closest('[data-kaori-protected-review-surface],dialog')
     const renderProtectedReviewState = (slot, state) => {
         const config = reviewConfig(slot)
-        const template = slot.closest('dialog')?.querySelector('[data-' + config.prefix + '-state="' + state + '"]')
+        const template = reviewSurface(slot)?.querySelector('[data-' + config.prefix + '-state="' + state + '"]')
         if (!(template instanceof HTMLTemplateElement)) return
         slot.replaceChildren(template.content.cloneNode(true))
         window.htmx?.process(slot)
@@ -318,7 +319,7 @@
         const initiator = event.detail?.elt
         if (initiator?.matches('[data-kaori-dialog-open]')) renderProtectedReviewState(slot, 'loading')
         const config = reviewConfig(slot)
-        const progress = slot.closest('dialog')?.querySelector('[data-' + config.prefix + '-progress]')
+        const progress = reviewSurface(slot)?.querySelector('[data-' + config.prefix + '-progress]')
         const label = progress?.querySelector('[data-' + config.prefix + '-progress-label]')
         if (label)
             label.textContent = initiator?.matches('form[hx-post],form[method="post"]')
