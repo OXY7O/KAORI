@@ -677,3 +677,37 @@ def test_controller_does_not_sign_or_publish_before_installer_activation(tmp_pat
         host_service.cycle()
     with pytest.raises(ValueError):
         host_service.report_status('IDLE')
+
+
+@pytest.mark.parametrize('fault', [None, 'duplicate', 'missing', 'bad-id', 'same-id'])
+def test_runtime_container_inventory_is_single_exact_project_snapshot(fault):
+    from scripts.devcontainer.managed_issuer_host_service import HostService, _SERVICE_NAMES
+
+    service = HostService.__new__(HostService)
+    service.project = PROJECT
+    ids = tuple(f'{i + 1:064x}' for i in range(len(_SERVICE_NAMES)))
+    rows = list(zip(_SERVICE_NAMES, ids, strict=True))
+    rows.append(('unrelated-worker', 'f' * 64))
+    if fault == 'duplicate':
+        rows.append((_SERVICE_NAMES[0], 'e' * 64))
+    if fault == 'missing':
+        rows.pop(0)
+    if fault == 'bad-id':
+        rows[0] = (_SERVICE_NAMES[0], 'short')
+    if fault == 'same-id':
+        rows[1] = (_SERVICE_NAMES[1], ids[0])
+    calls = []
+
+    def invoke(args):
+        calls.append(args)
+        assert args[0] == 'ps'
+        assert 'label=com.docker.compose.project=' + PROJECT in args
+        return ('\n'.join(f'{ident}|{name}' for name, ident in reversed(rows)) + '\n').encode('ascii')
+
+    service.invoke = invoke
+    if fault:
+        with pytest.raises(ValueError):
+            service.runtime_identity()
+    else:
+        assert service.runtime_identity() == ids
+    assert len(calls) == 1

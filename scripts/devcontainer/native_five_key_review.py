@@ -196,19 +196,27 @@ def prepare_current_five_key_offer(
                 raise _deny()
             return observed
 
-        def independent_owner():
-            return offer.independent_owner_ref(scope_wire, current_deployment())
-
         def read_plan():
-            current_deployment()
+            # Each outer plan checkpoint independently observes every physical
+            # source once. The lower derivation is pure: repeated scalar reads
+            # within that derivation refer only to this immutable observation.
+            # No observation is reused across the initial, post-binding, or
+            # final plan checkpoint (or across a signer / commit boundary).
+            observed = current_deployment()
+            source = read_source()
+            owner = read_deployment_owner()
+            assets = tuple(sorted(read_assets()))
+            independent = offer.independent_owner_ref(scope_wire, observed)
+            if current_deployment() != observed or read_scope() != scope:
+                raise _deny()
             return authority.prepare_vmware_authority_key_plan(
                 scope=scope,
-                source=read_source(),
-                read_scope=read_scope,
-                read_source=read_source,
-                read_deployment_owner=read_deployment_owner,
-                read_independent_owner_ref=independent_owner,
-                read_assets=read_assets,
+                source=source,
+                read_scope=lambda: scope,
+                read_source=lambda: source,
+                read_deployment_owner=lambda: owner,
+                read_independent_owner_ref=lambda: independent,
+                read_assets=lambda: assets,
                 clock=clock,
                 issued_at=issued_at,
                 expires_at=effective_expiry,

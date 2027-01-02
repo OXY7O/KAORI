@@ -196,6 +196,7 @@ assert callable(qualify_dispatch_phase) and callable(qualify_dispatch_packet) an
     [
         'none',
         'unapproved',
+        'late-before-claim',
         'authority-drift',
         'provider-false',
         'uncertain-signature',
@@ -310,7 +311,17 @@ def test_fixed_host_signer_session_one_shot_and_no_generic_signature(dispatch_ca
         read_lifecycle_ref=lambda: lifecycle[0],
         clock=ports['clock'],
     )
-    if fault == 'unapproved':
+    if fault == 'late-before-claim':
+        from datetime import timedelta
+
+        def late_read():
+            # The exact offer was valid at entry but slow live qualification
+            # consumed the remaining time before the irreversible journal write.
+            state['now'] = plan.expires_at - timedelta(seconds=25)
+            return packet
+
+        kwargs['read_current_dispatch'] = late_read
+    if fault in ('unapproved', 'late-before-claim'):
         with pytest.raises(ValueError):
             with managed.open_managed_five_key_dispatch(host, **kwargs):
                 pass

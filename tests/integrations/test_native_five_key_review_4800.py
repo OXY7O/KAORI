@@ -348,7 +348,15 @@ def test_current_prekey_offer_derives_exact_deployment_and_rechecks_native_sourc
         issued_at=original.issued_at,
         expires_at=original.expires_at,
     )
-    prepared = cohort.prepare_current_five_key_offer(**bound)
+    # Each independent checkpoint must obtain a new source observation, but
+    # local immutable plan derivation must not repeat expensive native reads.
+    samples = []
+    def observe_source():
+        samples.append(source[0])
+        return source[0]
+
+    prepared = cohort.prepare_current_five_key_offer(**dict(bound, read_source=observe_source))
+    assert len(samples) == 3
     public = offer.parse_key_offer(prepared.offer_wire, now=ports['clock']())
     assert public['scope'] == asdict(original.scope)
     assert public['independent_owner_ref'] == offer.independent_owner_ref(asdict(original.scope), deployment)

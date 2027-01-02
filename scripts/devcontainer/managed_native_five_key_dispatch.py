@@ -14,6 +14,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import timedelta
 from hashlib import sha256
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -31,6 +32,17 @@ SCHEMA = 'kaori.automation.native_five_key_host_dispatch_claim.v1'
 
 def _deny():
     return ValueError('Protected five-key host dispatch unavailable or uncertain; preserve attempt')
+
+
+class NativeCeremonyBudgetUnavailable(ValueError):
+    """Insufficient current time before any irreversible host claim."""
+
+
+def require_ceremony_budget(expires_at, *, clock):
+    if expires_at - clock() < timedelta(minutes=5):
+        raise NativeCeremonyBudgetUnavailable(
+            'Insufficient protected ceremony time; no new host claim started'
+        )
 
 
 class _FixedPhaseChannel:
@@ -202,6 +214,7 @@ def open_managed_five_key_dispatch(
     """
     fd = None
     channel = None
+    claim_started = False
     try:
         pin, permit, directory = host.pin, host.permit, host.directory
         decoded = protocol.qualify_dispatch_packet(
@@ -333,6 +346,13 @@ def open_managed_five_key_dispatch(
             raise _deny()
         if any(name.startswith(prefix + '.') for name in os.listdir(fd)):
             raise _deny()
+        # Never burn the one-shot scope on a ceremony with insufficient time
+        # left for private input and the fixed native operation. Recheck after
+        # the expensive live qualification and immediately before the write.
+        if public['expires_at'] != intent.authority_plan.expires_at.isoformat():
+            raise _deny()
+        require_ceremony_budget(intent.authority_plan.expires_at, clock=clock)
+        claim_started = True  # A failed journal write is potentially durable.
         journal._create(fd, prefix + '.pending', claim)
         guard()
         approval_wire = cohort.sign_current_five_key_approval(
@@ -379,6 +399,10 @@ def open_managed_five_key_dispatch(
             lifecycle=protocol.lifecycle_payload(decoded),
         )
         yield channel
+    except NativeCeremonyBudgetUnavailable:
+        if claim_started:
+            raise _deny() from None
+        raise
     except Exception:
         raise _deny() from None
     finally:

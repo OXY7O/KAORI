@@ -27,6 +27,7 @@ from scripts.devcontainer.managed_issuer_host_controller import read_controller_
 from scripts.devcontainer.managed_issuer_host_service import HostService
 from scripts.devcontainer.managed_issuer_protocol import canonical_statement as canonical
 from scripts.devcontainer.managed_native_owner_host_review import ManagedNativeOwnerWorkspaceRead
+from scripts.devcontainer.managed_native_five_key_dispatch import NativeCeremonyBudgetUnavailable
 from scripts.devcontainer.native_existing_development_custody import ExistingDevelopmentCustodyGate
 from scripts.devcontainer.native_five_key_installer_dispatch import (
     FiveKeyProtectedInputs,
@@ -271,6 +272,8 @@ def run_existing_development_approved_installer(host, *, tls, **ports):
     except (Exception, KeyboardInterrupt) as exc:
         if isinstance(exc, NativePeerNamespaceUnavailable):
             stage = 'private-peer-namespace'
+        elif isinstance(exc, NativeCeremonyBudgetUnavailable):
+            stage = 'ceremony-time-budget'
         if prepared is not None:
             temporary = prepared
             prepared = None

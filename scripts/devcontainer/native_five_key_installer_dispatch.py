@@ -391,9 +391,10 @@ def _read_stock_cgroups(pid):
         return stream.read(65537)
 
 
-def _open_private_dispatch(factory, context, *, live, claim, qualify_peer):
+def _open_private_dispatch(factory, context, *, live, claim, qualify_peer, require_budget):
     """Qualify the exact daemon peer and private browser/socket before the host attempt."""
     qualify_peer()
+    require_budget()
     private = factory(context)
     if type(private) is not FiveKeyProtectedInputs:
         raise _deny()
@@ -402,6 +403,7 @@ def _open_private_dispatch(factory, context, *, live, claim, qualify_peer):
         if type(nonce) is not str or re.fullmatch(r'[a-f0-9]{32}', nonce) is None:
             raise _deny()
         live()
+        require_budget()
         return private, nonce, claim(private)
     except (Exception, KeyboardInterrupt):
         private.close()
@@ -447,6 +449,11 @@ def invoke_stock_five_key_installer(
     if initial is None:
         raise _deny()
     prepared, decision = initial.prepared, json.loads(initial.approval_wire)
+
+    def require_budget():
+        dispatch.require_ceremony_budget(prepared.intent.authority_plan.expires_at, clock=clock)
+
+    require_budget()
     permit, pin = host.permit, host.pin
     fd = issuer._directory_fd(host.directory)
     try:
@@ -689,6 +696,7 @@ def invoke_stock_five_key_installer(
 
                     private, socket_nonce, channel = _open_private_dispatch(
                         private_ui_factory, stock_context, live=live, claim=claim, qualify_peer=qualify_peer,
+                        require_budget=require_budget,
                     )
                     response = packet.hex()
                 elif op == 'five-key-input-ready' and channel is not None and private is not None:
@@ -737,7 +745,7 @@ def invoke_stock_five_key_installer(
                     process.wait(timeout=360)
                 except subprocess.TimeoutExpired:
                     raise _deny() from None
-            if isinstance(exc, NativePeerNamespaceUnavailable):
+            if isinstance(exc, (NativePeerNamespaceUnavailable, dispatch.NativeCeremonyBudgetUnavailable)):
                 raise exc from None
             raise _deny() from None
         finally:
