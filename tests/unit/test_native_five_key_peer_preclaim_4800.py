@@ -87,3 +87,31 @@ def test_unqualified_peer_does_not_reach_private_custody(fault):
             ),
         )
     assert calls == []
+
+
+@pytest.mark.parametrize('fault', ['none', 'wrong-challenge', 'changed-pid', 'wrong-label', 'probe-refused'])
+def test_direct_daemon_pipe_preclaim_rechecks_exact_stock_container(fault):
+    first, second = candidate(), candidate()
+    if fault == 'wrong-label':
+        first['Config']['Labels'][installer.LABEL] = 'wrong'
+    if fault == 'changed-pid':
+        second['State']['Pid'] += 1
+    rows = iter([first, second])
+    calls = []
+    def probe(cid, challenge):
+        assert cid == CID and len(challenge) == 32
+        calls.append('probe')
+        if fault == 'probe-refused':
+            raise OSError()
+        return b'wrong' if fault == 'wrong-challenge' else challenge
+
+    def check():
+        installer.qualify_stock_daemon_exec(
+            lambda: next(rows), probe, name=NAME, image=IMAGE, nonce=NONCE
+        )
+    if fault == 'none':
+        check()
+    else:
+        with pytest.raises(ValueError, match='daemon pipe'):
+            check()
+    assert calls == ([] if fault == 'wrong-label' else ['probe'])

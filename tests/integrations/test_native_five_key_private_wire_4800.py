@@ -258,3 +258,39 @@ def test_stock_retired_readback_requires_all_native_records(dispatch_case, tmp_p
     else:
         with pytest.raises(ValueError):
             stock.verify_native_retirement_records(life, tmp_path, json.loads(raw), receipt)
+
+
+@pytest.mark.parametrize('fault', ['none', 'external-bind', 'transport-downgrade'])
+def test_wsl_direct_child_cannot_mount_external_recovery_socket(monkeypatch, fault):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from scripts.devcontainer import native_five_key_stock_dispatch as stock
+
+    monkeypatch.setenv('KAORI_PORTABLE_WSL_DISTRO', 'Ubuntu')
+    life = SimpleNamespace(scope={'project': 'kaori-dev-fresh-vscode-' + 'a' * 16}, _checkout='/fixture/checkout')
+    nonce = 'b' * 32
+    mounts = stock.expected_child_mount_config(life, nonce)
+    assert '/run/kaori/five-key-input' not in mounts
+    row = {
+        'HostConfig': {'Mounts': deepcopy(list(mounts.values()))},
+        'Config': {
+            'Entrypoint': ['python'],
+            'Cmd': ['-B', '-m', 'scripts.devcontainer.native_five_key_private_job'],
+            'WorkingDir': '/workspace/kaori',
+            'Env': ['BASE=fixture', *stock.expected_job_env(life)],
+        },
+    }
+    assert 'KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT=daemon-exec' in row['Config']['Env']
+    if fault == 'external-bind':
+        row['HostConfig']['Mounts'].append(dict(
+            Type='bind', Source='/run/user/1000/kaori-five-key-input-' + nonce,
+            Target='/run/kaori/five-key-input', ReadOnly=True,
+        ))
+    if fault == 'transport-downgrade':
+        row['Config']['Env'] = [v.replace('daemon-exec', 'unix-peer') for v in row['Config']['Env']]
+    if fault == 'none':
+        assert stock.qualify_child_config(row, life, nonce, base_env=['BASE=fixture'])
+    else:
+        with pytest.raises(ValueError):
+            stock.qualify_child_config(row, life, nonce, base_env=['BASE=fixture'])

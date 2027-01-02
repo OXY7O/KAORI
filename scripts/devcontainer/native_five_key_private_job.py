@@ -6,11 +6,13 @@ import json
 import os
 import re
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
 from scripts.devcontainer import fresh_installer_native_input as native
+from scripts.devcontainer import native_five_key_daemon_exec_transport as daemon_input
 from scripts.devcontainer import native_five_key_dispatch_protocol as protocol
 from scripts.devcontainer import native_five_key_offer as offer
 from scripts.devcontainer import native_five_key_private_wire as wire
@@ -41,7 +43,7 @@ def credential_ready(request):
 
 
 def collect_private_recovery_inputs(
-    *, folder, scope, offer_fingerprint, lifecycle_ref, owner_pin, read_owner, require_current, clock
+    *, folder, scope, offer_fingerprint, lifecycle_ref, owner_pin, read_owner, require_current, clock, receive=None
 ):
     from scripts import openbao_native_recovery as recovery
 
@@ -69,7 +71,8 @@ def collect_private_recovery_inputs(
             if ready != credential_ready(request):
                 raise _deny()
             current()
-            value = native.native_input(folder, request, verify_server=verify_server)
+            value = (native.native_input(folder, request, verify_server=verify_server)
+                     if receive is None else receive(request, verify_server=verify_server))
             try:
                 current()
                 if type(value) is not bytearray or not value or b'\n' in value or b'\r' in value or b'\0' in value:
@@ -160,6 +163,9 @@ def main():
             or Path('/var/run/docker.sock').exists()
         ):
             raise _deny()
+        mode = os.getenv('KAORI_NATIVE_FIVE_KEY_INPUT_TRANSPORT')
+        if mode not in ('unix-peer', 'daemon-exec'):
+            raise _deny()
         lease_raw, lease = _lease_wire()
         if os.getenv('KAORI_LOCAL_RECOVERY_TARGET') != lease['project']:
             raise _deny()
@@ -201,16 +207,18 @@ def main():
         )
         channel.bind_native_read(client.read_native_authority_frame)
         client.bind_private_lifecycle().current()
-        shares, password = collect_private_recovery_inputs(
-            folder=INPUT,
-            scope=lease['scope'],
-            offer_fingerprint=lease['offer_fingerprint'],
-            lifecycle_ref=lease['lifecycle_ref'],
-            owner_pin=pin,
-            read_owner=channel,
-            require_current=current,
-            clock=clock,
-        )
+        with daemon_input.receiver(current) if mode == 'daemon-exec' else nullcontext() as receive:
+            shares, password = collect_private_recovery_inputs(
+                folder=INPUT,
+                scope=lease['scope'],
+                offer_fingerprint=lease['offer_fingerprint'],
+                lifecycle_ref=lease['lifecycle_ref'],
+                owner_pin=pin,
+                read_owner=channel,
+                require_current=current,
+                clock=clock,
+                receive=receive,
+            )
         transport = KV2HTTPTransport(
             endpoint='https://secret-store:8200',
             policy=KV2TransportPolicy(
